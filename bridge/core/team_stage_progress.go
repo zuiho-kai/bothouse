@@ -33,11 +33,22 @@ func (fact stageFact) supersedes(older stageFact) bool {
 	return false
 }
 
+func sameStageFact(a, b stageFact) bool {
+	return a.Stage == b.Stage && a.Count == b.Count
+}
+
 func (stages *workspaceStages) add(facts []stageFact, now time.Time) bool {
 	changed := false
 	for _, fact := range facts {
-		known := func(other stageFact) bool { return other == fact || other.supersedes(fact) }
+		known := func(other stageFact) bool { return sameStageFact(other, fact) || other.supersedes(fact) }
 		if slices.ContainsFunc(stages.Sent, known) || slices.ContainsFunc(stages.Pending, known) {
+			for index := range stages.Pending {
+				if sameStageFact(stages.Pending[index], fact) && stages.Pending[index].Text == "" && fact.Text != "" {
+					stages.Pending[index].Text = fact.Text
+					stages.Last = now
+					changed = true
+				}
+			}
 			continue
 		}
 		if fact.quiet() && (len(stages.Pending) != 0 || now.Sub(stages.Last) < stageQuietAfter) {
@@ -53,15 +64,35 @@ func (stages *workspaceStages) add(facts []stageFact, now time.Time) bool {
 	return changed
 }
 
+func (fact stageFact) message(engine *Engine) string {
+	fixed := engine.i18n.T(fact.Stage)
+	if fact.Count > 0 {
+		fixed = engine.i18n.Tf(fact.Stage, fact.Count)
+	}
+	if fact.Text != "" {
+		return resultSentence(fact.Text)
+	}
+	return fixed
+}
+
 func (stages workspaceStages) message(engine *Engine) string {
-	var text strings.Builder
+	var pieces []string
+	seenResults := map[string]bool{}
 	var next MsgKey
+	hasPublicResult := false
+	hasNonQuiet := false
 	for _, fact := range stages.Pending {
-		if fact.Count > 0 {
-			text.WriteString(engine.i18n.Tf(fact.Stage, fact.Count))
-		} else {
-			text.WriteString(engine.i18n.T(fact.Stage))
+		duplicateResult := fact.Text != "" && seenResults[fact.Text]
+		if fact.Text != "" {
+			seenResults[fact.Text] = true
 		}
+		if !duplicateResult {
+			if piece := fact.message(engine); piece != "" {
+				pieces = append(pieces, piece)
+			}
+			hasPublicResult = hasPublicResult || fact.Text != ""
+		}
+		hasNonQuiet = hasNonQuiet || !fact.quiet()
 		switch fact.Stage {
 		case MsgStageMerged, MsgStageInstalled, MsgStageEffective, MsgStageRegression, MsgStageCounted, MsgStageIsolated, MsgStageVerified, MsgStageIndependentPass, MsgStageCompared, MsgStageReproduced:
 			next = MsgStageNeedReturn
@@ -81,9 +112,12 @@ func (stages workspaceStages) message(engine *Engine) string {
 		case has(MsgStageMerged) || has(MsgStageInstalled):
 			next = MsgStageNeedEffect
 		}
-		text.WriteString(engine.i18n.T(next))
+		pieces = append(pieces, engine.i18n.T(next))
 	}
-	return text.String()
+	if hasNonQuiet && !hasPublicResult {
+		pieces = append([]string{engine.i18n.T(MsgStageNeedPublicResult)}, pieces...)
+	}
+	return joinResultPieces(pieces)
 }
 
 func queueWorkspaceFacts(engine *Engine, platform Platform, workspace string, handoff TeamHandoff, facts []stageFact, now time.Time) {
@@ -143,7 +177,9 @@ func (event stageEvent) blocked(handoff TeamHandoff) bool {
 func (event stageEvent) settle(handoff TeamHandoff, received bool) {
 	_, err := newHandoffWatch(event.engine).updateHandoff(event.workspace, handoff, func(current *TeamHandoff) {
 		stages := *current.Stages
-		stages.Pending = slices.DeleteFunc(slices.Clone(stages.Pending), func(fact stageFact) bool { return slices.Contains(event.facts, fact) })
+		stages.Pending = slices.DeleteFunc(slices.Clone(stages.Pending), func(fact stageFact) bool {
+			return slices.ContainsFunc(event.facts, func(delivered stageFact) bool { return sameStageFact(delivered, fact) })
+		})
 		if received {
 			stages.Sent = append(slices.Clone(stages.Sent), event.facts...)
 			current.QuietSent = slices.ContainsFunc(event.facts, stageFact.quiet)

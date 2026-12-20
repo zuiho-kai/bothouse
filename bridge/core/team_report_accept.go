@@ -551,7 +551,7 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 	}
 	text := spaceExitLines(heldHeadlineText(name, cp.Headline, unchecked))
 	if cp.Closure != nil && cp.Closure.Result == "stage" {
-		text = fmt.Sprintf("%s 阶段通过，仍缺 %s", name, cp.Closure.Remaining)
+		text = fmt.Sprintf("%s：%s", name, stageAcceptanceText(e.i18n, &cp))
 	}
 	// #1897: a reference task's attachments go out only through th ok's judge against the original.
 	withhold := ref

@@ -41,45 +41,99 @@ var uncertainStage = regexp.MustCompile(`不会|尚未|没有|还没|未能|并�
 type stageFact struct {
 	Stage MsgKey `json:"stage"`
 	Count int    `json:"count,omitempty"`
+	// Text is the public-safe original result sentence that established this fact; it comes
+	// from the same workspace progress line workspaceFacts already classifies, never from a
+	// later inference or from a quote/code-stripped fragment.
+	Text string `json:"text,omitempty"`
 }
 
 var stageCount = regexp.MustCompile(`(?:^|[^0-9/])([1-9][0-9]{0,5})项(?:隔离)?(?:回归(?:测试|检查)?|测试|用例|检查)(?:已)?(?:全(?:部)?|均|都)?通过`)
 var stageNonFact = regexp.MustCompile(`(?:通过|生效|合入|合并)(?:之后|后|前|时|才|的话)|(?:待确认|将要|即将|等到|确认是否|并未|还未|尚不|未曾|未确认|要是|假设|打算|预期|争取|希望|仅当|不能算|不代表)`)
 var stageInternal = regexp.MustCompile(`^(?:Bash\b|Read\b|Exec\b|Tool\b|Shell\b|Command\b|⏰|在做：|推了分支|后台在跑|\[report\]|\[ask\]|示例|原话|引用|>|＞)`)
 
-func workspaceFacts(text string) []stageFact {
-	text = followQuoted.ReplaceAllString(StripCode(text), " ")
-	if stageInternal.MatchString(firstPlainLine(text)) {
-		return nil
+// blankPreservingNewlines blanks a quote/code span without changing the line structure, so a
+// classified line can still be paired with the original line that may be repeated publicly.
+func blankPreservingNewlines(text string) string {
+	var out strings.Builder
+	for _, r := range text {
+		if r == '\n' || r == '\r' {
+			out.WriteRune(r)
+		} else {
+			out.WriteByte(' ')
+		}
 	}
-	var facts []stageFact
-	for _, part := range strings.FieldsFunc(text, func(ch rune) bool { return strings.ContainsRune("。；！\n", ch) }) {
-		part = strings.TrimSpace(part)
-		if followSkip.MatchString(part) || stageInternal.MatchString(part) {
+	return out.String()
+}
+
+// stripCodePreservingNewlines is StripCode with the same parsing, but blanked code keeps its
+// newlines instead of collapsing or shifting the surrounding lines.
+func stripCodePreservingNewlines(text string) string {
+	if !strings.Contains(text, "`") {
+		return text
+	}
+	var out strings.Builder
+	start := 0
+	for i := 0; i < len(text); {
+		if text[i] != '`' {
+			i++
 			continue
 		}
-		for _, clause := range strings.FieldsFunc(part, func(ch rune) bool { return ch == '，' || ch == ',' }) {
-			clause = strings.Join(strings.Fields(clause), "")
-			if uncertainStage.MatchString(clause) || stageNonFact.MatchString(clause) || strings.Contains(clause, "之前") || strings.Contains(clause, "此前") || strings.Contains(clause, "曾经") {
+		n := backtickRun(text, i)
+		end := closingBackticks(text, i+n, n)
+		if end < 0 {
+			i += n
+			continue
+		}
+		out.WriteString(text[start:i])
+		out.WriteString(blankPreservingNewlines(text[i : end+n]))
+		i = end + n
+		start = i
+	}
+	out.WriteString(text[start:])
+	return out.String()
+}
+
+func workspaceFacts(text string) []stageFact {
+	scan := followQuoted.ReplaceAllStringFunc(stripCodePreservingNewlines(text), blankPreservingNewlines)
+	if stageInternal.MatchString(firstPlainLine(scan)) {
+		return nil
+	}
+	originalLines := strings.Split(text, "\n")
+	var facts []stageFact
+	for index, line := range strings.Split(scan, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || stageInternal.MatchString(line) {
+			continue
+		}
+		result := publicResultText(originalLines[index])
+		for _, part := range strings.FieldsFunc(line, func(ch rune) bool { return strings.ContainsRune("。；！", ch) }) {
+			part = strings.TrimSpace(part)
+			if followSkip.MatchString(part) || stageInternal.MatchString(part) {
 				continue
 			}
-			count := 0
-			if match := stageCount.FindStringSubmatch(clause); match != nil {
-				count, _ = strconv.Atoi(match[1])
-				stage := MsgStageCounted
-				if strings.Contains(match[0], "隔离回归") {
-					stage = MsgStageIsolated
-				}
-				facts = append(facts, stageFact{stage, count})
-			}
-			for _, rule := range stageRules {
-				if !rule.pattern.MatchString(clause) || rule.stage != MsgStageResumed && stageRetry.MatchString(part) || rule.stage == MsgStageRegression && count != 0 {
+			for _, clause := range strings.FieldsFunc(part, func(ch rune) bool { return ch == '，' || ch == ',' }) {
+				clause = strings.Join(strings.Fields(clause), "")
+				if uncertainStage.MatchString(clause) || stageNonFact.MatchString(clause) || strings.Contains(clause, "之前") || strings.Contains(clause, "此前") || strings.Contains(clause, "曾经") {
 					continue
 				}
-				if rule.stage == MsgStageInstalled && strings.Contains(clause, "生效") || rule.stage == MsgStageVerified && (strings.Contains(clause, "独立") || strings.Contains(clause, "非作者")) {
-					continue
+				count := 0
+				if match := stageCount.FindStringSubmatch(clause); match != nil {
+					count, _ = strconv.Atoi(match[1])
+					stage := MsgStageCounted
+					if strings.Contains(match[0], "隔离回归") {
+						stage = MsgStageIsolated
+					}
+					facts = append(facts, stageFact{Stage: stage, Count: count, Text: result})
 				}
-				facts = append(facts, stageFact{Stage: rule.stage})
+				for _, rule := range stageRules {
+					if !rule.pattern.MatchString(clause) || rule.stage != MsgStageResumed && stageRetry.MatchString(part) || rule.stage == MsgStageRegression && count != 0 {
+						continue
+					}
+					if rule.stage == MsgStageInstalled && strings.Contains(clause, "生效") || rule.stage == MsgStageVerified && (strings.Contains(clause, "独立") || strings.Contains(clause, "非作者")) {
+						continue
+					}
+					facts = append(facts, stageFact{Stage: rule.stage, Text: result})
+				}
 			}
 		}
 	}
@@ -142,8 +196,12 @@ type stageEvent struct {
 	board                    int
 	stage                    MsgKey
 	workspace, claim, report string
-	facts                    []stageFact
-	retried                  bool
+	// reportResult is the public-safe original first result sentence of the pending report's
+	// existing Headline summary, captured when the report is queued.
+	reportResult        string
+	reportResultMissing bool
+	facts               []stageFact
+	retried             bool
 }
 
 type stageGroup struct{ dir, chat string }
@@ -155,6 +213,7 @@ var stageQueue = struct {
 }{groups: make(map[stageGroup]map[int]stageEvent), sending: make(map[stageGroup]bool)}
 
 func queueReportStage(e *Engine, report *pendingReport, stage MsgKey) {
+	initialReview := stage == MsgStageReview
 	if report.Authorization != nil || report.Board <= 0 || !e.progressOn.Load() {
 		return
 	}
@@ -175,6 +234,10 @@ func queueReportStage(e *Engine, report *pendingReport, stage MsgKey) {
 		return
 	}
 	event := stageEvent{engine: e, platform: platform, board: report.Board, stage: stage, report: report.Key, claim: report.CreatedAt.String()}
+	if initialReview {
+		event.reportResult = reportResultText(report)
+		event.reportResultMissing = event.reportResult == ""
+	}
 	event.queue(report.Platform + ":" + report.Chat)
 }
 
@@ -305,6 +368,11 @@ func flushStages(group stageGroup) {
 			continue
 		} else {
 			text = engine.i18n.T(event.stage)
+			if event.reportResult != "" {
+				text = joinResultPieces([]string{engine.i18n.Tf(MsgStageReportSays, resultSentence(event.reportResult)), text})
+			} else if event.reportResultMissing {
+				text = joinResultPieces([]string{engine.i18n.T(MsgStageNeedPublicResult), text})
+			}
 		}
 		name := fmt.Sprintf("#%d", board)
 		if short := firstPlainLine(item.Short); short != "" && !followPrivate.MatchString(short) && !stageInternal.MatchString(short) && !strings.ContainsAny(short, "`/$@\\") {

@@ -31,7 +31,7 @@ const LeadDutyBody = `你现在是这个团队的主角色。
 // Extras the workspace thinks of go into the report, not into more work.
 const workspaceDuty = `这里是工作区，这件活由你收口。
 - 照用户原话做，范围你从原话和现场自己定；交接里主角色写的话只作参考。拿不准用户意思、或会改变用户原话范围的，用 th ask 问。
-- 验收标准全部达到就当场跑 th back 交回，不再加做；原话外想到的改进写进交回，不当场做。交回写一句话结论，逐条验收标准做到没有、证据在哪。`
+- 验收标准全部达到就当场跑 th back 交回，不再加做；原话外改进写进交回，不当场做。交回首行写可公开结果和影响；没结论写做到哪、卡在哪；逐条列验收证据。`
 
 const LeadWorkspaceDutyBody = "你现在是这个团队的主角色。" + workspaceDuty
 
