@@ -24,12 +24,37 @@ func TestNextProposalCannotChangeScope(t *testing.T) {
 		try("here", `{"ticket":"live","lead":"a","artifact":"../file","criteria":"x"}`) ||
 		try("here", `{"ticket":"live","lead":"a","text":"different brief","criteria":"x"}`) ||
 		try("here", `{"ticket":"live","lead":"a","artifact":"x","criteria":"x","channelFile":true}`) ||
-		!try("here", proposal) || !in.plan.ChannelFile || try("here", proposal) || in.plan.Lead != "b" || in.plan.Reviewer != "a" || in.plan.Limit != 4 {
+		!try("here", proposal) || !in.plan.ChannelFile || try("here", proposal) || in.plan.Lead != "b" || in.plan.Reviewer != "a" || in.plan.Limit != 0 {
 		t.Fatal("invalid proposal accepted or distinct roles lost")
 	}
 	endNextIntake(e, "live")
 	if try("here", proposal) {
 		t.Fatal("replayed ticket")
+	}
+}
+
+func TestNextRepairRounds(t *testing.T) {
+	e := NewEngine("qa", &stubAgent{}, nil, "", LangEnglish)
+	defer e.Stop()
+	for _, tc := range []struct {
+		fields string
+		limit  int
+	}{
+		{`"repair":false`, 2},
+		{`"repair":true`, 0},
+		{`"repair":true,"repairRounds":0`, 2},
+		{`"repairRounds":2`, 6},
+		{`"repairRounds":-1`, -1},
+		{`"repairRounds":4611686018427387903`, -1},
+	} {
+		in := &nextIntake{names: []string{"a", "b"}}
+		in.order.msg.SessionKey = "here"
+		e.relaySessions.orders.intakes = map[string]*nextIntake{"live": in}
+		args := `{"ticket":"live","lead":"a","reviewer":"b","artifact":"tool.py","criteria":"check output",` + tc.fields + `}`
+		_, err := proposeNextWork(context.Background(), TapCall{Engine: e, Caller: TapResult{SessionKey: "here"}, Args: json.RawMessage(args)})
+		if (err != nil) != (tc.limit < 0) || err == nil && in.plan.Limit != tc.limit {
+			t.Errorf("%s: got plan %+v, err %v, want limit %d", tc.fields, in.plan, err, tc.limit)
+		}
 	}
 }
 
@@ -42,12 +67,16 @@ func TestNextReviewRejectsBareHashAndWrongFile(t *testing.T) {
 	step.checked(event)
 	event.ToolResult = `{"sha256":"abc","observed":"42"}`
 	event.ToolInput = "run other.py"
+	step.inspected = false
 	step.checked(event)
+	if step.inspected {
+		t.Fatal("unrelated command counted as inspection")
+	}
 	event.ToolInput = "run tool.py"
 	code = 1
 	step.checked(event)
-	if step.Checks != 0 {
-		t.Fatal("unverified artifact passed")
+	if !step.inspected || step.Checks != 0 {
+		t.Fatal("failing inspection may inform repair but cannot pass review")
 	}
 	code = 0
 	step.reference = "/src/contract"

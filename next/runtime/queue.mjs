@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { field, UserError } from '../input.mjs'
+import { UserError } from '../input.mjs'
 import { createQueue } from '../work/queue.mjs'
 import { receiptPreview, receiptText, reportedUsage } from '../work/receipt.mjs'
 import { canEvaluate, statusText } from '../work/service.mjs'
@@ -16,13 +16,18 @@ const ref = job => '#' + job.id.slice(0,8) + ' v' + job.revision
 const ok = {ok:true}
 const skipped = {ok:true,run:false}
 
+function requiredText(value, name) {
+  if (!present(value)) throw new UserError('请填写'+name+'。')
+  return value.trim()
+}
+
 function nativePlan({lead,reviewer,criteria,limit,artifact,reference} = {}) {
-  if (!present(lead) || (reviewer ? ![2,4].includes(limit) : limit !== 1))
+  if (!present(lead) || !Number.isSafeInteger(limit) || (reviewer ? limit < 0 || limit % 2 !== 0 : limit !== 1))
     throw new UserError('请核对执行人和派发次数上限。')
   if ((reviewer || artifact) && (!present(artifact) || /[/\\\r\n]/.test(artifact) || ['.','..'].includes(artifact)))
     throw new UserError('请指定要交付的单个文件名。')
   // Native roles are separate sessions. Their CLI names need not be unique.
-  const plan = {lead,criteria:field(criteria,'验收标准',2000),limit,...(artifact && {artifact})}
+  const plan = {lead,criteria:requiredText(criteria,'验收标准'),limit,...(artifact && {artifact})}
   return reviewer ? {...plan,reviewer,...(reference && {reference})} : plan
 }
 
@@ -142,29 +147,30 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
 
   // Sum only reported tokens and costs. Attempts overlap on a revision,
   // so measure wall time once, from confirmation until the current finish.
-  const priorUsage = db.prepare('SELECT usage FROM work_usage WHERE owner=? AND id=? AND revision<?')
+  const priorUsage = db.prepare('SELECT revision,usage FROM work_usage WHERE owner=? AND id=? AND revision<? ORDER BY revision')
   function accounting({owner,id,input,usage,status,revision,createdAt,updatedAt}) {
     if (!input.plan || status==='queued' || status==='running') return
-    const elapsed = usage?.elapsedMs === undefined ? '未知' : usage.elapsedMs+' ms'
-    const line = '本版 · '+spend(usage)+' · 执行耗时 '+elapsed
-    if (revision===1) return line
-    const prior = priorUsage.all(owner,id,revision).map(r=>JSON.parse(r.usage))
+    const detail = (v,u) => 'v'+v+' · '+spend(u)+' · 执行耗时 '+(u?.elapsedMs === undefined ? '未知' : u.elapsedMs+' ms')
+    const wall = '首次确认后总耗时 '+(updatedAt-createdAt)+' ms'
+    if (revision===1) return detail(revision,usage)+' · '+wall
+    const history = new Map(priorUsage.all(owner,id,revision).map(r=>[r.revision,JSON.parse(r.usage)]))
+    const prior = Array.from({length:revision-1},(_,i)=>history.get(i+1))
     const steps = [...prior,usage].flatMap(u=>u?.steps?.length ? u.steps : [{}])
-    if (prior.length<revision-1) steps.push({})
     const known = steps.filter(s=>s.usage)
     const total = {steps}
     if (known.length) {
       total.input = known.reduce((n,s)=>n+s.usage.input,0)
       total.output = known.reduce((n,s)=>n+s.usage.output,0)
     }
-    return line+'\n全单（含接单） · '+spend(total)+' · 首次确认后总耗时 '+(updatedAt-createdAt)+' ms'
+    return [...prior,usage].map((u,i)=>detail(i+1,u)).join('\n')+
+      '\n全单（含接单） · '+spend(total)+' · '+wall
   }
 
   function evaluate(job,revision,status,note) {
     if (!job || job.revision !== revision || !canEvaluate(job))
       throw new UserError('只能验收当前版本且尚未核对的回执。')
     if (!['accepted','rejected'].includes(status)) throw new UserError('请选择通过或退回。')
-    queue.evaluate(job.owner,job.id,revision,status,field(note,'验收说明',2000))
+    queue.evaluate(job.owner,job.id,revision,status,requiredText(note,'验收说明'))
     return {ok:true,id:job.id,revision,reply:ref(job) + (status === 'accepted' ? ' 已通过。' : ' 已退回，未重新派工。')}
   }
 
@@ -172,12 +178,12 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
     // A slash command replaces the brief. A conversational change is a
     // delta in the sender's words. It cannot replace the confirmed plan.
     const delta = job && op==='follow' ? '\n\n本人变更（冲突处以本次要求为准）\n'+body : ''
-    const text = field(delta ? job.input.text+delta : body,'任务')
+    const text = requiredText(delta ? job.input.text+delta : body,'任务')
     if (job?.input.plan) {
       const {intake,followup,...prior} = job.input.plan
       if (prior.reference && !text.includes(prior.reference))
         throw new UserError('完整新要求须保留确认过的参考路径。换参考源请重新提议。')
-      plan = {...prior,criteria:delta ? field(prior.criteria+delta,'验收标准',2000) : text}
+      plan = {...prior,criteria:delta ? prior.criteria+delta : text}
     }
     if (plan && op==='follow' && metrics?.steps?.[0])
       plan = {...plan,followup:reportedStep(metrics.steps[0])}
@@ -208,7 +214,7 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
     const input = text.trim()
     if (op !== 'read' && !remember.run(digest(role,event)).changes) return skipped
     if (op === 'propose') {
-      const original = field(text,'原要求')
+      const original = requiredText(text,'原要求')
       const proposal = nativePlan(plan)
       if (platform==='discord' && proposal.artifact && plan.channelFile===true) proposal.channelFile=true
       if (metrics?.steps?.[0]) proposal.intake = reportedStep(metrics.steps[0])
@@ -221,7 +227,8 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
         proposal.artifact && '文件 · '+proposal.artifact+'（在新目录中开发，'+
           (proposal.channelFile ? '确认后在本频道交付附件，频道成员可见' : '私聊交付附件')+'）',
         '验收 · '+proposal.criteria,
-        '每版最多派发 '+proposal.limit+' 次。一次派发可能有多次模型请求。',
+        proposal.limit ? '每版最多派发 '+proposal.limit+' 次。一次派发可能有多次模型请求。' :
+          '复核发现可修正的问题就返修再审，不预设次数。你可以随时叫停。',
         '在这里告诉我是否按这个方案开始就行。'].filter(Boolean).join('\n')}
     }
     // An outgoing query can be delayed by another reply. Re-read only that
@@ -230,13 +237,15 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
     const [cmd,arg,body=''] = natural ? [followCommands.get(action),id] :
       input.match(/^(\S+)(?:\s+(\S+))?(?:\s+(.+))?$/su).slice(1)
     if (op==='read' && cmd!=='/进度' && cmd!=='/结果') return {ok:false}
-    if (natural && canDevelop!==true) throw new UserError('当前无开发权限，原任务未变。')
+    if (natural && (action==='confirm' || action==='revise') && canDevelop!==true) throw new UserError('当前无开发权限，原任务未变。')
     if (cmd==='/进度' && (natural || !arg)) {
-      const lines = progress.all({project,role,agent:natural ? agent : ''}).filter(row=>!natural || !id || row.id===id).map(({id}) => {
+      const rows = progress.all({project,role,agent:natural ? agent : ''}).filter(row=>!natural || !id || row.id===id)
+      const target = natural && id && rows[0]
+      const lines = rows.map(({id}) => {
         const job = queue.get(project,id)
         return [ref(job) + ' ' + statusText(job) + ' · ' + job.title,accounting(job)].filter(Boolean).join('\n')
       })
-      return {ok:true,reply:lines.join('\n') || '这里还没有你的委托。'}
+      return {ok:true,...(target && {id:target.id,revision:target.revision}),reply:lines.join('\n') || '这里还没有你的委托。'}
     }
     if (cmd === '/确认' || cmd === '/放弃') {
       const item = proposals.get(arg?.replace(/^#/,''))

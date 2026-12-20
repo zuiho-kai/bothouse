@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -22,7 +23,7 @@ type nextPlan struct {
 	Reviewer    string    `json:"reviewer,omitempty"`
 	Criteria    string    `json:"criteria,omitempty"`
 	Artifact    string    `json:"artifact,omitempty"`
-	Limit       int       `json:"limit"`
+	Limit       int       `json:"limit"` // 0 means review and repair without a preset dispatch count.
 	Intake      *nextStep `json:"intake,omitempty"`
 }
 
@@ -51,10 +52,6 @@ func beginNextIntake(e *Engine, p Platform, m *Message, agent Agent, sessions *S
 	if !ok {
 		return nil, ""
 	}
-	workers, ok := agent.(nextWorkers)
-	if !ok {
-		return nil, ""
-	}
 	raw := *m
 	raw.Content = strings.TrimSpace(userTextOf(m))
 	text := raw.Content
@@ -76,12 +73,15 @@ func beginNextIntake(e *Engine, p Platform, m *Message, agent Agent, sessions *S
 		return nil, ""
 	}
 	in := &nextIntake{text: text, quoted: receiptID != "", settled: make(chan struct{}), order: nativeOrder{e: e, platform: p, source: source, msg: raw, cmd: "后台", route: messageRoute{agent: agent, sessions: sessions}}}
-	if !in.order.allowed() || !in.order.canDevelop() {
-		return nil, ""
+	// Reading an existing receipt does not require a development worker.
+	if workers, ok := agent.(nextWorkers); ok && in.order.allowed() && in.order.canDevelop() {
+		in.names = workers.NextWorkerNames()
 	}
-	in.names = workers.NextWorkerNames()
 	if len(in.names) == 0 {
-		return nil, ""
+		in.order.cmd = "next"
+		if !in.order.allowed() {
+			return nil, ""
+		}
 	}
 	token := rand.Text()
 	orders := &e.relaySessions.orders
@@ -101,7 +101,7 @@ func beginNextIntake(e *Engine, p Platform, m *Message, agent Agent, sessions *S
 		}
 		orders.mu.Unlock()
 	}
-	if in.quoted && len(in.targets) != 1 {
+	if (in.quoted && len(in.targets) != 1) || (len(in.names) == 0 && len(in.targets) == 0) {
 		endNextIntake(e, token)
 		return nil, ""
 	}
@@ -161,7 +161,7 @@ func (in *nextIntake) request(op string) NextRequest {
 func (in *nextIntake) instruction(token string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "[Next %s] Use only this ticket and the current person's own words. Existing schedules, recurring work, event triggers and reminders use the normal scheduling tools, NEVER a development proposal. No action on quotes, examples, negation, hypotheticals or ambiguous intent. Ask in plain language if unclear. Never ask for codes or slash commands. After a successful Next tool call reply NO_REPLY. ", token)
-	if !in.quoted {
+	if !in.quoted && len(in.names) != 0 {
 		fmt.Fprintf(&b, "For a new one-off development, background job or independent code review use propose_work before working. Copy the user's absolute reference path into reference for review. CLI identifiers: %s. Default %s. ", strings.Join(in.names, ", "), in.order.route.agent.Name())
 	}
 	if len(in.targets) > 0 {
@@ -176,13 +176,14 @@ func (in *nextIntake) instruction(token string) string {
 
 func proposeNextWork(_ context.Context, call TapCall) (string, error) {
 	var args struct {
-		Reference string `json:"reference"`
-		Ticket    string `json:"ticket"`
-		Lead      string `json:"lead"`
-		Reviewer  string `json:"reviewer"`
-		Artifact  string `json:"artifact"`
-		Criteria  string `json:"criteria"`
-		Repair    bool   `json:"repair"`
+		Reference    string `json:"reference"`
+		Ticket       string `json:"ticket"`
+		Lead         string `json:"lead"`
+		Reviewer     string `json:"reviewer"`
+		Artifact     string `json:"artifact"`
+		Criteria     string `json:"criteria"`
+		Repair       bool   `json:"repair"`
+		RepairRounds *int   `json:"repairRounds"`
 	}
 	d := json.NewDecoder(strings.NewReader(string(call.Args)))
 	d.DisallowUnknownFields()
@@ -210,11 +211,20 @@ func proposeNextWork(_ context.Context, call TapCall) (string, error) {
 			}
 			plan.Reference = ref
 		}
-		plan.Limit = 2
-		if args.Repair {
-			plan.Limit = 4
+		switch {
+		case args.RepairRounds != nil:
+			// The queue stores an exact JS integer. Each round includes a recheck.
+			n := *args.RepairRounds
+			if n < 0 || n >= math.MaxInt/2 || int64(n) >= (1<<53-1)/2 {
+				return "", errors.New("invalid number of repair rounds")
+			}
+			plan.Limit = 2 * (1 + n)
+		case args.Repair:
+			plan.Limit = 0
+		default:
+			plan.Limit = 2
 		}
-	} else if args.Repair {
+	} else if args.Repair || args.RepairRounds != nil {
 		return "", errors.New("repair requires independent review")
 	}
 	if plan.Artifact != "" && (!filepath.IsLocal(plan.Artifact) || strings.HasPrefix(plan.Artifact, ".") || strings.ContainsAny(plan.Artifact, "\"/\\\x00\t\r\n")) {
@@ -261,7 +271,7 @@ func nextPreview(e *Engine, turn *interactiveTurn, event Event) string {
 	if _, exhausted := QuotaExhaustedReset(event); exhausted || turn.state.isStopped() || event.Error != nil || event.Metadata[MetaResultIsError] == true || event.Metadata[MetaStopBlockedReply] == true {
 		return ""
 	}
-	if !o.allowed() || !o.canDevelop() {
+	if !o.allowed() || (in.plan != nil && !o.canDevelop()) {
 		return "NO_REPLY"
 	}
 	step := nextStep{Agent: o.route.agent.Name(), Role: "intake", Elapsed: time.Since(turn.turnStart).Milliseconds()}
@@ -272,7 +282,7 @@ func nextPreview(e *Engine, turn *interactiveTurn, event Event) string {
 	if in.action != "" {
 		req.Op, req.Action, req.ID, req.Revision = "follow", in.action, in.target.ID, in.target.Revision
 		req.Metrics.Steps[0].Role = "followup"
-		req.CanDevelop = true
+		req.CanDevelop = len(in.names) > 0 && o.canDevelop()
 		if e.matchBannedWord(in.text) != "" || workspaceTurnRefused(e, o.msg.SessionKey, turnTriggerOf(&o.msg), false) != "" {
 			return "当前无法处理这次变更。"
 		}
