@@ -59,11 +59,15 @@ func TestNextRelayLastReply(t *testing.T) {
 }
 
 func TestNextRelayStopWithBufferedCommentaryOnly(t *testing.T) {
-	ctx := context.WithValue(context.Background(), nativeOrderKey{}, &nativeOrder{})
+	order := &nativeOrder{step: &nextStep{}}
+	ctx := context.WithValue(context.Background(), nativeOrderKey{}, order)
 	events := make(chan Event, 2)
 	events <- Event{Type: EventText, Content: "checking"}
-	events <- Event{Type: EventResult, Metadata: map[string]any{MetaLastReply: ""}}
-	_, got, received := relayTakeBuffered(ctx, events, nil, "", false)
+	events <- Event{Type: EventResult, UsageKnown: true, InputTokens: 11, CacheReadInputTokens: 25, CacheCreationInputTokens: 4, OutputTokens: 7, ReasoningOutputTokens: 3, Metadata: map[string]any{MetaLastReply: "", MetaTurnCostUSD: 0.04}}
+	_, got, received := relayTakeBuffered(ctx, order, events, nil, "", false)
+	if order.step.Usage["input"] != 40 || order.step.Usage["output"] != 7 || order.step.Usage["reasoning"] != 3 || order.step.Cost == nil || *order.step.Cost != 0.04 {
+		t.Fatalf("missing buffered usage: %+v", order.step)
+	}
 	if !received || got != "(empty response)" {
 		t.Fatalf("buffered result = %q, received = %t", got, received)
 	}

@@ -503,6 +503,7 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 		var attemptPrompt string
 		usageMessage := queuedToMessage(queued)
 		original := queuedToMessage(rawQueued)
+		original.historyImages = rawQueued.historyImages
 		original.nativeOrigin, original.ChannelID = rawQueued.nativeOrigin, rawQueued.channelID
 		intake, ticket := beginNextIntake(e, queued.platform, &original, queuedAgent, sessions, sessionKey)
 		e.runTurnWithCapacityRetry(state, session, sessions, sessionKey, queued.messageID, time.Now(), stopTyping, queued.replyCtx, nil, &usageMessage,

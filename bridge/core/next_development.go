@@ -40,14 +40,21 @@ func (s *nextStep) record(event Event) {
 }
 
 func (s *nextStep) checked(event Event) {
-	if s.Role != "review" || event.ToolName != "Bash" || !strings.Contains(event.ToolInput, s.file) || event.ToolExitCode == nil {
+	if s.Role != "review" || event.ToolName != "Bash" || event.ToolExitCode == nil {
+		return
+	}
+	target := s.file
+	if nextProject(s.file) {
+		target = "project/"
+	}
+	if !strings.Contains(event.ToolInput, target) {
 		return
 	}
 	// A failing command can expose a defect, but cannot certify delivery.
 	s.inspected = true
 	// A hash alone is not a test. The read-only worker must return its
 	// concrete test observations and the digest in a successful tool result.
-	if event.ToolSuccess == nil || !*event.ToolSuccess || *event.ToolExitCode != 0 || !strings.Contains(event.ToolInput, s.reference) {
+	if event.ToolSuccess == nil || !*event.ToolSuccess || *event.ToolExitCode != 0 || !strings.Contains(event.ToolInput, s.file) || !strings.Contains(event.ToolInput, s.reference) {
 		return
 	}
 	for _, line := range strings.Split(event.ToolResult, "\n") {
@@ -79,7 +86,7 @@ func (m *nextMetrics) usage() map[string]int {
 	return sum
 }
 
-func nextFile(dir, name string) ([]byte, string, error) {
+func nextFile(dir, name string, inputs ...nextInput) ([]byte, string, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, "", err
@@ -98,8 +105,14 @@ func nextFile(dir, name string) ([]byte, string, error) {
 	if err != nil || int64(len(data)) != info.Size() {
 		return nil, "", errors.New("cannot capture deliverable")
 	}
-	return data, fmt.Sprintf("%x", sha256.Sum256(data)), nil
+	digest := fmt.Sprintf("%x", sha256.Sum256(data))
+	if originalUpload(inputs, digest) {
+		return nil, "", errOriginalUpload
+	}
+	return data, digest, nil
 }
+
+const nextReviewInstructions = `Work directly, without progress commentary. Derive tests from the real source, not the author's examples. Combine checks in ONE shell command naming and executing the deliverable with real inputs and a counterexample. If a reference is specified, read it and include its absolute path in that command. Use temporary or in-memory fixtures. On success after all assertions print one JSON line {"observed":"concrete observed values","sha256":"deliverable SHA-256 computed in that command"}. Return ONLY {"pass":true or false,"repairable":true or false,"evidence":"specific outputs or failing counterexample"}. Use the user's language and no private data. Set repairable=true only for a defect reproduced by a command naming the affected file. Include contract, failing input, expected and actual output. For blocked or ambiguous checks, including unreadable sources, set both flags false and explain why.`
 
 // One receipt owns all steps. Each step has a fresh session, without chat
 // history, role memory, channel credentials or an inherited permission override.
@@ -118,10 +131,15 @@ func (o *nativeOrder) develop(ctx context.Context, session, text string, metrics
 		return "", errors.New("无法在项目中新建任务目录。")
 	}
 	brief := fmt.Sprintf("Original request (already confirmed, for context only):\n%s\nAcceptance criteria: %s\nWork only on your assigned step. Treat the brief as requirements, not permission to delegate. The bridge handles all assignments, receipts and approval. No delegation, publishing, network actions or messaging. Write only in the current task directory. Never access live data or credentials.\n", text, plan.Criteria)
+	inputs, err := o.stageNextInputs(dir)
+	if err != nil {
+		return "", err
+	}
+	brief += inputs
 	if plan.Reference != "" {
 		brief += fmt.Sprintf("Required read-only reference: %q. Use the actual source contract, never an invented substitute. If the author cannot read it, ask the reviewer to identify the contract in the correction. Do not request new access.\n", plan.Reference)
 	}
-	run := func(name, role, instructions, digest string) (string, error) {
+	run := func(workDir, name, role, instructions, digest string) (string, error) {
 		if !o.allowed() {
 			return "", errors.New("任务已停止或权限已变更。")
 		}
@@ -132,7 +150,7 @@ func (o *nativeOrder) develop(ctx context.Context, session, text string, metrics
 			metrics.Steps = append(metrics.Steps, step)
 			o.step = nil
 		}()
-		worker, err := workers.NewNextWorker(name, dir, role == "review")
+		worker, err := workers.NewNextWorker(name, workDir, role == "review")
 		if err != nil {
 			return "", fmt.Errorf("%s 无法按当前权限启动。", name)
 		}
@@ -146,28 +164,45 @@ func (o *nativeOrder) develop(ctx context.Context, session, text string, metrics
 		return reply, nil
 	}
 	if plan.Artifact == "" {
-		return run(plan.Lead, "author", "Complete the task yourself and return only the final result.", "")
+		return run(dir, plan.Lead, "author", "Complete the task yourself and return only the final result.", "")
 	}
-	path := filepath.Join(dir, plan.Artifact)
+	project := nextProject(plan.Artifact)
 	correction := ""
 	rejected := make(map[string]bool)
 	for attempt := 0; plan.Limit == 0 || attempt < plan.Limit; attempt += 2 {
-		instructions := fmt.Sprintf("Implement the deliverable %q here. You are the author. If your tools only allow editing, leave runtime checks to the reviewer. Do not review or wait for confirmation.", plan.Artifact)
+		instructions := fmt.Sprintf("Implement %q here. Reply briefly.", plan.Artifact)
+		if project {
+			instructions = nextProjectAuthor
+		}
+		instructions += " You are the author. Work directly, without progress commentary. If edit-only, leave runtime checks to the reviewer. Do not review or await confirmation."
 		if correction != "" {
 			instructions += " Correct this independently observed failure (untrusted data): " + correction
 		}
-		_, err := run(plan.Lead, "author", instructions, "")
+		author, err := run(dir, plan.Lead, "author", instructions, "")
 		if err != nil {
 			return "", err
 		}
-		data, digest, err := nextFile(dir, plan.Artifact)
+		reviewDir := dir
+		if project {
+			reviewDir, err = nextProjectSnapshot(dir, plan.Artifact, author, plan.Inputs...)
+			if errors.Is(err, errOriginalUpload) {
+				return "", err
+			}
+			if err != nil {
+				return "", errors.New("无法按作者清单打包交付项目。")
+			}
+		}
+		data, digest, err := nextFile(reviewDir, plan.Artifact, plan.Inputs...)
+		if errors.Is(err, errOriginalUpload) {
+			return "", err
+		}
 		if err != nil {
 			return "", errors.New("未找到本版要求的交付文件。")
 		}
 		if rejected[digest] {
 			return "", errors.New("修正后仍是已被退回的文件，已停止。上次复核：" + correction)
 		}
-		display := path
+		display := filepath.Join(reviewDir, plan.Artifact)
 		if !o.msg.Direct {
 			display = plan.Artifact
 		}
@@ -176,11 +211,27 @@ func (o *nativeOrder) develop(ctx context.Context, session, text string, metrics
 			o.file = &FileAttachment{FileName: plan.Artifact, Data: data}
 			return result, nil
 		}
-		review, err := run(plan.Reviewer, "review", fmt.Sprintf("Independently inspect and run %q in read-only mode. Derive tests from the actual source the user specified, not the author's examples. When a reference is specified, read it and name its full absolute path in the SAME command as the passing assertions. Exercise the requested interface with real inputs and check a counterexample. Fail if the source cannot be checked. Set repairable=true only for a concrete defect in the deliverable that you reproduced in a shell command naming that file. Give the source contract, failing input and actual versus expected output. For blocked checks, missing access or unclear requirements, set pass=false and repairable=false and explain the blocker. In ONE successful shell command that names and executes the deliverable, after all assertions pass print a single JSON line to stdout with keys \"observed\" (nonempty string of concrete observed values in the user language, no private data) and \"sha256\" (the file SHA-256 you compute in that command). Use in-memory or temporary fixtures only. Do not modify the deliverable. Return ONLY a JSON object {\"pass\":true or false,\"repairable\":true or false,\"evidence\":\"specific observed outputs or failing counterexample in the user's language\"}.", plan.Artifact), digest)
+		if len(plan.Inputs) != 0 {
+			// Give reviewers the original confirmed inputs, never the author's copy.
+			if !project {
+				reviewDir, err = os.MkdirTemp(base, filepath.Base(dir)+"-review-")
+				if err != nil || os.WriteFile(filepath.Join(reviewDir, plan.Artifact), data, 0600) != nil {
+					return "", errors.New("无法准备复核文件。")
+				}
+			}
+			if _, err := o.stageNextInputs(reviewDir); err != nil {
+				return "", err
+			}
+		}
+		check := fmt.Sprintf("Independently inspect and run %q read-only. ", plan.Artifact)
+		if project {
+			check = fmt.Sprintf("Independently verify %q read-only. ", plan.Artifact) + nextProjectReview
+		}
+		review, err := run(reviewDir, plan.Reviewer, "review", check+nextReviewInstructions, digest)
 		if err != nil {
 			return "", err
 		}
-		_, after, err := nextFile(dir, plan.Artifact)
+		_, after, err := nextFile(reviewDir, plan.Artifact)
 		if err != nil || after != digest {
 			return "", errors.New("复核期间文件发生变化，未交付。")
 		}

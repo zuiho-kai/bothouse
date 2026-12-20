@@ -230,10 +230,14 @@ func finishNextTurn(e *Engine, state *interactiveState, event *Event) {
 
 func nextUsage(event *Event) map[string]int {
 	if event != nil && event.UsageKnown {
-		return map[string]int{
+		usage := map[string]int{
 			"input":  event.InputTokens + event.CacheReadInputTokens + event.CacheCreationInputTokens,
 			"output": event.OutputTokens, "cached": event.CacheReadInputTokens, "written": event.CacheCreationInputTokens,
 		}
+		if event.ReasoningOutputTokens > 0 {
+			usage["reasoning"] = event.ReasoningOutputTokens
+		}
+		return usage
 	}
 	return nil
 }
