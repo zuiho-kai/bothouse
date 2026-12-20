@@ -15,13 +15,13 @@ BotHouse reads chat, Bits cheers, and subscription gifts from one Twitch channel
    http://localhost:17563/twitch/callback
    ~~~
 
-2. In BotHouse, open **Connected apps → Twitch → Add**. Choose an existing role and enter the app’s Client ID. For a Confidential app, paste its **Client Secret** into BotHouse. Public apps can leave that field blank. Click **Sign in with Twitch**, then **Authorize on Twitch**. To switch browsers, click **Copy authorization link** and paste it into the address bar on the computer running the bridge. Keep the setup page open. Sign in as the account that should read chat and allow the `user:read:chat` permission.
+2. In BotHouse, open **Livestreams** and select **Connect room** under **Twitch**. Choose an existing role and enter the app’s Client ID. For a Confidential app, paste its **Client Secret** into BotHouse. Public apps can leave that field blank. Click **Sign in with Twitch**, then **Authorize on Twitch**. To switch browsers, click **Copy authorization link** and paste it into the address bar on the computer running the bridge. Keep the setup page open. Sign in as the account that should read chat and allow the `user:read:chat` permission.
 3. Enter a channel login or URL. Leave it empty to keep a saved channel or use the signed-in account’s channel for a new connection. Under **Allowed viewers**, enter comma-separated Twitch logins or numeric user IDs. Enter `all` for the full audience or `broadcaster` for the channel owner only. Leave the field blank to keep the saved list for the same channel. A new connection defaults to the broadcaster.
 4. Click **Test connection** and review the account and channel. The test opens temporary EventSub subscriptions and sends no chat message. Save and restart when prompted.
 
 BotHouse saves the Client Secret to the local secret store when you save the connection. The Twitch entry in `config.toml` holds its reference. Leave the Client Secret field blank to reuse a secret saved for the selected app.
 
-Before restarting, set `public_model`, `public_model_port` and `public_pet_port` in the room's `[projects.platforms.options]` in `config.toml`. Set `public_pet` if the stage uses a pet other than `main`. With the stage running, look for `platform ready` with `platform=twitch` in the bridge log and verify a pet reply from an allowed account. See the [shared room guide](livestream.md) for queue settings and viewer access.
+Before restarting, configure the [public reply model and pet stage](livestream.md#deliver-public-replies-to-a-pet-stage). Look for `platform ready` with `platform=twitch` in the bridge log, then check that a message from an allowed account produces a public pet reply.
 
 ## Command-line setup
 

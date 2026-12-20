@@ -21,6 +21,7 @@ import SetupWizard from '@/pages/Setup/SetupWizard';
 import RoleList from '@/pages/Roles/RoleList';
 import DevicesRedirect from '@/pages/Devices/DevicesRedirect';
 import AppList from '@/pages/Apps/AppList';
+import LivestreamDashboard from '@/pages/Livestreams/LivestreamDashboard';
 import WikiGalaxyPage from '@/pages/Wiki/WikiGalaxyPage';
 import PluginHubPage from '@/pages/Plugins/PluginHubPage';
 import NotFound from '@/pages/NotFound';
@@ -113,6 +114,7 @@ export default function App() {
         <Route path="devices" element={<DevicesRedirect />} />
         <Route path="wiki-galaxy" element={<WikiGalaxyPage />} />
         <Route path="apps" element={<AppList />} />
+        <Route path="livestreams" element={<LivestreamDashboard />} />
         {/* 闸门设置 (#217): 装好以后改谁在什么时候接话，不用重装 */}
         <Route path="gate" element={<GateSettingsPage />} />
         <Route path="features" element={<FeaturesPage />} />

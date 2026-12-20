@@ -120,6 +120,7 @@
     "inbox": "Inbox",
     "roles": "Team & roles",
     "devices": "Devices and companions",
+    "livestreams": "Livestreams",
     "apps": "Chat platforms",
     "plugins": "Desktop pet & plugins",
     "projects": "Projects",
@@ -1173,6 +1174,24 @@
       "release": "To ship",
       "on_hold": "On hold",
       "done": "Done today"
+    }
+  },
+  "livestreams": {
+    "subtitle": "Manage the agents and chat rooms connected to each livestream platform.",
+    "connectRoom": "Connect room",
+    "configure": "Configure",
+    "agent": "Agent",
+    "room": "Livestream room",
+    "empty": "No rooms configured yet.",
+    "unavailable": "This platform is unavailable in this build.",
+    "reconnecting": "Reconnecting to the dashboard…",
+    "roomMissing": "Room ID missing",
+    "disabled": "Disabled",
+    "configured": "Configured",
+    "roomKind": {
+      "youtube_video": "Single broadcast",
+      "youtube_channel": "Follow channel",
+      "twitch_channel": "Twitch broadcaster"
     }
   }
 }

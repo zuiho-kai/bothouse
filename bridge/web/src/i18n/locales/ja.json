@@ -121,6 +121,7 @@
     "imageGen": "画像生成",
     "dashboard": "ダッシュボード",
     "inbox": "受信箱",
+    "livestreams": "ライブ配信",
     "apps": "接続アプリ",
     "projects": "プロジェクト",
     "providers": "プロバイダー",
@@ -1011,5 +1012,23 @@
     "allFeatures": "All features",
     "more": "More",
     "addRoleHint": "Bring in another AI and put it to work in your chats"
+  },
+  "livestreams": {
+    "subtitle": "配信プラットフォームごとにエージェントとチャットルームを管理します。",
+    "connectRoom": "ルームを接続",
+    "configure": "設定",
+    "agent": "エージェント",
+    "room": "配信ルーム",
+    "empty": "ルームはまだ設定されていません。",
+    "unavailable": "このビルドではこのプラットフォームを利用できません。",
+    "reconnecting": "ダッシュボードに再接続しています…",
+    "roomMissing": "ルーム ID がありません",
+    "disabled": "無効",
+    "configured": "設定済み",
+    "roomKind": {
+      "youtube_video": "単一の配信",
+      "youtube_channel": "チャンネルをフォロー",
+      "twitch_channel": "Twitch 配信者"
+    }
   }
 }
