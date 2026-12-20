@@ -44,7 +44,8 @@ type codexSession struct {
 	// before it, Codex drops sandbox_workspace_write overrides when exec gets --sandbox.
 	fenceArgs        []string
 	extraEnv         []string
-	promptPreamble   string
+	systemPrompt     string
+	appendedPrompt   string
 	instructionsFile string // replaces built-in base instructions (-c model_instructions_file); "" = built-in
 	events           chan core.Event
 	threadID         atomic.Value // stores string — Codex thread_id
@@ -120,7 +121,8 @@ func newCodexSession(ctx context.Context, cliBin string, cliExtraArgs []string, 
 		cmd:            cliBin,
 		cliExtraArgs:   cliExtraArgs,
 		extraEnv:       extraEnv,
-		promptPreamble: buildCodexPromptPreamble(systemPrompt, appendPrompt),
+		systemPrompt:   systemPrompt,
+		appendedPrompt: appendPrompt,
 		events:         make(chan core.Event, 64),
 		ctx:            sessionCtx,
 		cancel:         cancel,
@@ -169,8 +171,9 @@ func (cs *codexSession) send(prompt string, messageID string, images []core.Imag
 	}
 
 	isResume := cs.CurrentSessionID() != ""
-	if !isResume {
-		prompt = prependCodexPromptPreamble(prompt, cs.promptPreamble)
+	// The isolated worker has no chat model controls. Send just the confirmed brief.
+	if !isResume && !cs.nextWorker {
+		prompt = prependCodexPromptPreamble(prompt, buildCodexPromptPreamble(cs.systemPrompt, cs.appendedPrompt))
 	}
 	args := cs.buildExecArgs(prompt, imagePaths)
 	if len(cs.cliExtraArgs) > 0 {
@@ -377,7 +380,7 @@ func (cs *codexSession) readLoop(cmd *exec.Cmd, stdout io.ReadCloser, stderrBuf 
 	}
 	waitErr := cmd.Wait()
 	cs.StopSubTasks()
-	if tid := cs.CurrentSessionID(); tid != "" {
+	if tid := cs.CurrentSessionID(); tid != "" && !cs.nextWorker {
 		patchSessionSource(tid, getenvFromList(cs.extraEnv, "CODEX_HOME"))
 	}
 	if cs.ctx.Err() != nil {
@@ -468,7 +471,11 @@ func (cs *codexSession) handleEvent(raw map[string]any) {
 		cs.handleItemCompleted(raw)
 
 	case "turn.completed":
-		cs.refreshContextUsageFromRollout()
+		// --ephemeral never writes a rollout. Keep the stream usage below
+		// without walking the account's session tree on every retry.
+		if !cs.nextWorker {
+			cs.refreshContextUsageFromRollout()
+		}
 		last := cs.flushPendingAsText()
 		evt := core.Event{Type: core.EventResult, SessionID: cs.CurrentSessionID(), Done: true,
 			Metadata: map[string]any{core.MetaLastReply: last}}
@@ -920,6 +927,11 @@ func (cs *codexSession) GetWorkDir() string {
 }
 
 func (cs *codexSession) GetModel() string {
+	// A Next job runs with --ephemeral --ignore-user-config. Only the
+	// explicit exec settings apply, not a separate app-server's config.
+	if cs.nextWorker {
+		return strings.TrimSpace(cs.model)
+	}
 	if model := cs.rolloutModel(); model != "" {
 		return model
 	}
@@ -931,7 +943,7 @@ func (cs *codexSession) GetModel() string {
 }
 
 func (cs *codexSession) GetReasoningEffort() string {
-	if effort := strings.TrimSpace(cs.effort); effort != "" {
+	if effort := strings.TrimSpace(cs.effort); effort != "" || cs.nextWorker {
 		return effort
 	}
 	_, effort := cs.runtimeConfig()

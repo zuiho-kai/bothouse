@@ -2,6 +2,8 @@ package codex
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -11,7 +13,7 @@ import (
 )
 
 func TestNextWorker(t *testing.T) {
-	original, err := New(map[string]any{"mode": "yolo", "model": "api-model", "backend": "app_server", "codex_home": t.TempDir(), "cmd": []any{"codex", "--dangerously-bypass-approvals-and-sandbox"}, "env": map[string]any{"ISOLATED_ROLE": "yes"}})
+	original, err := New(map[string]any{"mode": "yolo", "model": "api-model", "reasoning_effort": "high", "backend": "app_server", "codex_home": t.TempDir(), "cmd": []any{"codex", "--dangerously-bypass-approvals-and-sandbox"}, "env": map[string]any{"ISOLATED_ROLE": "yes"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +34,10 @@ func TestNextWorker(t *testing.T) {
 		}
 		cs := session.(*codexSession)
 		args := strings.Join(append(cs.cliExtraArgs, cs.buildExecArgs("", nil)...), " ")
-		if cs.workDir != dir || cs.model != "api-model" || !slices.Contains(cs.extraEnv, "ISOLATED_ROLE=yes") || !slices.Contains(cs.extraEnv, "CODEX_HOME="+a.codexHome) || !strings.Contains(args, "--sandbox "+want) || strings.Contains(args, "dangerously") || strings.Contains(args, "mcp_servers.") {
+		if cs.GetModel() != "api-model" || cs.GetReasoningEffort() != "high" || !strings.Contains(args, `--model api-model -c model_reasoning_effort="high"`) {
+			t.Fatal("worker lost explicit model settings", args)
+		}
+		if cs.workDir != dir || !slices.Contains(cs.extraEnv, "ISOLATED_ROLE=yes") || !slices.Contains(cs.extraEnv, "CODEX_HOME="+a.codexHome) || !strings.Contains(args, "--sandbox "+want) || strings.Contains(args, "dangerously") || strings.Contains(args, "mcp_servers.") {
 			t.Fatal("worker did not keep isolated workspace, identity and sandbox", args)
 		}
 		cs.handleItemCompleted(map[string]any{"item": map[string]any{
@@ -71,5 +76,38 @@ func TestNextMissingExitIsNotZero(t *testing.T) {
 	cs.handleItemCompleted(map[string]any{"item": map[string]any{"type": "command_execution", "status": "failed"}})
 	if ev := <-cs.events; ev.ToolExitCode != nil || *ev.ToolSuccess {
 		t.Fatal("missing exit became success")
+	}
+}
+
+func TestNextWorkerSkipsPersistentSessionProbes(t *testing.T) {
+	agent, err := New(map[string]any{"next_worker": true, "work_dir": t.TempDir(), "codex_home": t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := agent.StartSession(context.Background(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	cs := session.(*codexSession)
+	// An implicit worker model must not trigger an app-server config/read.
+	cs.cmd = filepath.Join(t.TempDir(), "missing-codex")
+	if cs.GetModel() != "" || cs.GetReasoningEffort() != "" || cs.runtimeCfgFetchErr != nil {
+		t.Error("worker consulted a user configuration ignored by exec")
+	}
+
+	// Ephemeral jobs get their bill from the event, never a saved chat.
+	cs.threadID.Store("worker")
+	cs.sessionFile = filepath.Join(t.TempDir(), "chat.jsonl")
+	line := `{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":999},"model_context_window":258400}}}`
+	if err := os.WriteFile(cs.sessionFile, []byte(line+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cs.handleEvent(map[string]any{"type": "turn.completed", "usage": map[string]any{"input_tokens": 40, "cached_input_tokens": 25, "output_tokens": 7}})
+	if cs.GetContextUsage() != nil {
+		t.Error("ephemeral worker read a saved chat")
+	}
+	if ev := <-cs.events; !ev.UsageKnown || ev.InputTokens != 15 || ev.CacheReadInputTokens != 25 || ev.OutputTokens != 7 {
+		t.Fatalf("worker lost turn usage: %+v", ev)
 	}
 }
