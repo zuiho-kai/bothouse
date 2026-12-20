@@ -128,6 +128,12 @@ func (m *ManagementServer) handleTimerRoutes(w http.ResponseWriter, r *http.Requ
 		}
 		mgmtJSON(w, http.StatusOK, list)
 	case http.MethodPut:
+		// The legacy management wrapper accepts unauthenticated requests
+		// when no token is configured. It cannot authorize an owner change.
+		if strings.TrimSpace(m.token) == "" {
+			mgmtError(w, http.StatusForbidden, "timer route changes require management authentication")
+			return
+		}
 		list, err := decodeTimerRoutes(r.Body)
 		if err != nil {
 			mgmtError(w, http.StatusBadRequest, err.Error())

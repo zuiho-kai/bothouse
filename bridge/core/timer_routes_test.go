@@ -13,14 +13,14 @@ import (
 // Do not start a bot or fire timers in this permissions and persistence check.
 func TestTimerRoutesApplyOnlyToNewIndependentPrompts(t *testing.T) {
 	dir := t.TempDir()
-	setup := func() (*APIServer, http.Handler) {
+	setup := func(token string) (*APIServer, http.Handler) {
 		store, err := NewTimerStore(dir)
 		if err != nil {
 			t.Fatal(err)
 		}
 		ts := NewTimerScheduler(store)
 		t.Cleanup(ts.Stop)
-		m := NewManagementServer(0, "test-token", nil)
+		m := NewManagementServer(0, token, nil)
 		m.SetTimerScheduler(ts)
 		for _, role := range []string{"original", "worker"} {
 			e := NewEngine(role, &stubModelModeAgent{model: "selected"}, nil, "", LangEnglish)
@@ -31,7 +31,7 @@ func TestTimerRoutesApplyOnlyToNewIndependentPrompts(t *testing.T) {
 		}
 		return &APIServer{timer: ts}, m.buildHandler(http.NewServeMux())
 	}
-	api, h := setup()
+	api, h := setup("test-token")
 	request := func(method, body string, auth bool, want int) string {
 		t.Helper()
 		r := httptest.NewRequest(method, "/api/v1/timer/routes", strings.NewReader(body))
@@ -72,7 +72,11 @@ func TestTimerRoutesApplyOnlyToNewIndependentPrompts(t *testing.T) {
 	request("PUT", strings.Replace(rules, "selected", "unavailable", 1), true, 400)
 	request("PUT", strings.Replace(rules, "test:room", "test:no-context", 1), true, 400)
 	api.timer.Stop()
-	api, h = setup()
+	api, h = setup("")
+	request("PUT", rules, false, http.StatusForbidden)
+	request("PUT", `{"routes":[]}`, true, http.StatusForbidden)
+	api.timer.Stop()
+	api, h = setup("test-token")
 	if !strings.Contains(request("GET", "", true, 200), rule) {
 		t.Fatal("route did not survive restart")
 	}
