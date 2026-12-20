@@ -973,7 +973,15 @@ func (cs *CronScheduler) RunJobNow(id string) error {
 	if !job.IsShellJob() {
 		var why string
 		if job.Executor != "" {
-			worker, err := newCronExecutor(engine, job, engine.agent, job.SessionKey)
+			p, platformName, key := engine.sessionKeyPlatform(job.SessionKey)
+			if p == nil {
+				return fmt.Errorf("platform %q not found for session %q", platformName, key)
+			}
+			route, err := cronJobRoute(engine, job, p, key)
+			if err != nil {
+				return err
+			}
+			worker, err := newCronExecutor(engine, job, route.agent, key)
 			if err != nil {
 				return err
 			}

@@ -136,6 +136,23 @@ func scheduledWaitStopped(stop <-chan struct{}) bool {
 	}
 }
 
+// Manual admission and execution must agree on the provider and permissions.
+// An explicit work directory takes priority over the channel's normal route.
+func cronJobRoute(e *Engine, job *CronJob, p Platform, key string) (messageRoute, error) {
+	if job.WorkDir != "" {
+		agent, sessions, err := e.getOrCreateWorkspaceAgent(job.WorkDir)
+		if err == nil {
+			return messageRoute{agent: agent, sessions: sessions, workspace: job.WorkDir}, nil
+		}
+		if job.Executor != "" {
+			return messageRoute{}, fmt.Errorf("cron executor workspace: %w", err)
+		}
+		slog.Warn("cron: workspace agent creation failed, using channel route",
+			"work_dir", job.WorkDir, "session_key", key, "error", err)
+	}
+	return sessionRoute(e, p, key), nil
+}
+
 // ExecuteCronJob runs a cron job by injecting a synthetic message into the engine.
 // It finds the platform that owns the session key, reconstructs a reply context,
 // and processes the message as if the user sent it.
@@ -303,24 +320,11 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 		boardLabel:   "⏰ " + boardJobDesc(job.Description, job.Prompt, job.Exec), // maomao fork: channel task board
 	}
 
-	// Priority: job.WorkDir (explicit) > channel folder > workspace binding > the role's own.
-	route := sessionRoute(e, targetPlatform, sessionKey)
-	agent, sessions, workspaceDir := route.agent, route.sessions, route.workspace
-
-	if job.WorkDir != "" {
-		wsAgent, wsSessions, err := e.getOrCreateWorkspaceAgent(job.WorkDir)
-		if err == nil {
-			agent = wsAgent
-			sessions = wsSessions
-			workspaceDir = job.WorkDir
-		} else {
-			if job.Executor != "" {
-				return fmt.Errorf("cron executor workspace: %w", err)
-			}
-			slog.Warn("cron: workspace agent creation failed, using global",
-				"work_dir", job.WorkDir, "session_key", sessionKey, "error", err)
-		}
+	route, err := cronJobRoute(e, job, targetPlatform, sessionKey)
+	if err != nil {
+		return err
 	}
+	agent, sessions, workspaceDir := route.agent, route.sessions, route.workspace
 
 	model := job.Model
 	if job.Executor != "" {

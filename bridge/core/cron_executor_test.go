@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -30,7 +31,7 @@ type cronBlockedAgent struct {
 }
 
 func (a *cronBlockedAgent) GetModel() string {
-	if p := a.GetActiveProvider(); p != nil {
+	if p := a.GetActiveProvider(); p != nil && p.Model != "" {
 		return p.Model
 	}
 	return a.model
@@ -180,5 +181,61 @@ func TestCronExecutorPermissionAndRestartIsolation(t *testing.T) {
 	restored := store.Get(job.ID)
 	if restored.Executor != "" || restored.Model != "previous" || scheduler.UsesNewSession(restored) || resumePinnedCron(e, entries[0]) == nil {
 		t.Fatal("rollback did not restore original schedule")
+	}
+}
+
+func TestCronExecutorManualQuotaUsesWorkspaceProvider(t *testing.T) {
+	for _, explicit := range []bool{false, true} {
+		t.Run(fmt.Sprintf("explicit=%v", explicit), func(t *testing.T) {
+			newOwner := func(provider string) *cronGrant {
+				g := &cronGrant{dir: t.TempDir()}
+				g.name, g.active = "codex", provider
+				g.providers = []ProviderConfig{{Name: provider, BaseURL: "https://" + provider + ".invalid"}}
+				return g
+			}
+			root, folder, other := newOwner("root"), newOwner("folder"), newOwner("other")
+			e := NewEngine("owner", root, []Platform{&cronCapPlatform{stubPlatformEngine{n: "test"}}}, "", LangEnglish)
+			t.Cleanup(func() { _ = e.Stop() })
+			e.dataDir = t.TempDir()
+			store, err := NewCronStore(e.dataDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cs := NewCronScheduler(store)
+			t.Cleanup(cs.Stop)
+			cs.RegisterEngine(e.name, e)
+			e.cronScheduler = cs
+			job := &CronJob{ID: "j", Project: e.name, SessionKey: "/path:test:room", Event: "member.join", Prompt: "check", Executor: "codex:selected", Mute: true}
+			key := channelFolderKey(folder.dir, nil)
+			e.bindSendWorkDir("test:room", key)
+			e.workspacePool = newWorkspacePool(DefaultWorkspaceIdleTimeout)
+			for k, g := range map[string]*cronGrant{key: folder, other.dir: other} {
+				ws := e.workspacePool.GetOrCreate(k)
+				ws.agent, ws.sessions = g, NewSessionManager("")
+			}
+			target := folder
+			if explicit {
+				job.WorkDir, target = other.dir, other
+			}
+			if err := store.Add(job); err != nil {
+				t.Fatal(err)
+			}
+			exhaust := func(g *cronGrant) {
+				e.recordQuotaProbeFor(e.quotaScopeFor(g, "selected"), "exhausted")
+				e.quotaUpdates.Wait()
+			}
+			exhaust(root)
+			if err := cs.RunJobNow(job.ID); err != nil {
+				t.Fatalf("root quota blocked workspace: %v", err)
+			}
+			cs.runs.Wait()
+			if root.attempts != 0 || target.attempts != 2 || target.worker.starts != 1 || target.granted != target.dir {
+				t.Fatal("admission and execution did not use the same workspace")
+			}
+			exhaust(target)
+			if err := cs.RunJobNow(job.ID); !errors.Is(err, ErrCronQuotaExhausted) {
+				t.Fatalf("workspace quota not enforced: %v", err)
+			}
+		})
 	}
 }
