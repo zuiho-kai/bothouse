@@ -224,7 +224,7 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
         '执行 · '+proposal.lead,proposal.reviewer && '独立复核 · '+proposal.reviewer,
         proposal.reference && '复核参考 · '+proposal.reference,
         proposal.artifact && '文件 · '+proposal.artifact+'（在新目录中开发，'+
-          (proposal.channelFile ? '确认后在本频道交付附件，频道成员可见' : '私聊交付附件')+'，最大 8 MiB）',
+          (proposal.channelFile ? '确认后在本频道交付附件，频道成员可见' : '私聊交付附件')+'）',
         '验收 · '+proposal.criteria,
         '每版最多派发 '+proposal.limit+' 次。一次派发可能有多次模型请求。',
         '在这里告诉我是否按这个方案开始就行。'].filter(Boolean).join('\n')}

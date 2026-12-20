@@ -83,7 +83,7 @@ func nextFile(dir, name string) ([]byte, string, error) {
 	}
 	defer root.Close()
 	info, err := root.Lstat(name)
-	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > 8<<20 {
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > DefaultMaxAttachmentSize {
 		return nil, "", errors.New("no regular deliverable")
 	}
 	f, err := root.Open(name)
@@ -91,7 +91,7 @@ func nextFile(dir, name string) ([]byte, string, error) {
 		return nil, "", err
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, (8<<20)+1))
+	data, err := io.ReadAll(io.LimitReader(f, info.Size()+1))
 	if err != nil || int64(len(data)) != info.Size() {
 		return nil, "", errors.New("cannot capture deliverable")
 	}

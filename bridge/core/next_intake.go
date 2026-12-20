@@ -67,11 +67,10 @@ func beginNextIntake(e *Engine, p Platform, m *Message, agent Agent, sessions *S
 		if !ok {
 			return nil, ""
 		}
-		text, receiptID, revision, ok = adapter.NextFollowupSource(m)
+		text, receiptID, revision, ok = adapter.NextFollowupSource(&raw)
 		if !ok || receiptID == "" {
 			return nil, ""
 		}
-		raw = *m // keep the adapter's exact origin for authorization
 	}
 	if text == "" || strings.HasPrefix(text, "/") || strings.HasPrefix(text, "!") {
 		return nil, ""
