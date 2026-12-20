@@ -80,7 +80,7 @@ type progressPlatform struct {
 }
 
 type Platform struct {
-	nextReceipts               sync.Map // latest confirmed Next receipt by bot, channel and sender
+	nextReceipts               sync.Map // confirmed Next receipts by bot, guild, channel, sender and message ID
 	workspaceShelves           *workspaceShelfStore
 	legacyGathered             sync.Map                          // guild ID → its 「空闲工作区」 channels were moved once this run (workspaces.go)
 	turnSent                   turnSentLog                       // maomao fork: see turn_sent.go
@@ -1403,8 +1403,8 @@ func (p *Platform) Reply(ctx context.Context, rctx any, content string) error {
 			return errors.New("discord: invalid Next reply")
 		}
 		if file := core.NextAttachment(ctx); file != nil {
-			if stage != "final" || rc.next.guild != "" {
-				return errors.New("discord: attachment requires original private delivery")
+			if stage != "final" {
+				return errors.New("discord: attachment requires original final delivery")
 			}
 			// Keep the verified bytes and the verdict in a single send. Never
 			// reconstruct an attachment from a path in model-generated text.
@@ -1422,6 +1422,9 @@ func (p *Platform) Reply(ctx context.Context, rctx any, content string) error {
 			}
 			if err := checkTaskReceipt(sent, rc.channelID); err != nil {
 				return err
+			}
+			if len(sent.Attachments) != 1 || sent.Attachments[0] == nil || sent.Attachments[0].Size != len(file.Data) {
+				return errors.New("discord: final attachment not confirmed")
 			}
 			p.rememberNextReceipt(ctx, rc, sent.ID)
 			p.noteTurnSent(rc, sent)

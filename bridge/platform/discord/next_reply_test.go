@@ -224,8 +224,10 @@ func TestNextFollowupSource(t *testing.T) {
 		return got
 	}
 	const job = "0123abcd123456789abcdef012345678"
-	key := [4]string{"401", "", "100", "1"}
-	p.nextReceipts.Store(key, nextReceipt{"500", job, 2})
+	remember := func(r nextReceipt) {
+		p.nextReceipts.Store([5]string{"401", "", "100", "1", r.message}, r)
+	}
+	remember(nextReceipt{"500", job, 2})
 	ref := &discordgo.Message{ID: "500", ChannelID: "100", Author: &discordgo.User{ID: "401", Bot: true}, Content: "#0123abcd v2 待验收\n/取消 #0123abcd"}
 	source, ok := p.self.(interface {
 		NextFollowupSource(*core.Message) (string, string, int, bool)
@@ -251,13 +253,50 @@ func TestNextFollowupSource(t *testing.T) {
 		t.Fatal("follow-up survived permission revocation")
 	}
 	p.SetAllowFrom("1")
-	p.nextReceipts.Store(key, nextReceipt{"502", "abcdef01", 0})
+	remember(nextReceipt{"501", job, 3})
+	remember(nextReceipt{"502", "abcdef01", 0})
 	ref.ID = "500"
-	if p.NextReplyAllowed(receive("15", "1", "Continue", ref)) {
-		t.Fatal("a newer receipt replaced this one")
+	if _, id, rev, ok := source.NextFollowupSource(receive("15", "1", "Continue", ref)); !ok || id != job || rev != 2 {
+		t.Fatal("the queue must receive the original revision for its stale-version check")
 	}
 	ref.ID = "502"
 	if _, id, rev, ok := source.NextFollowupSource(receive("16", "1", "Continue", ref)); !ok || id != "abcdef01" || rev != 0 {
 		t.Fatal("used quoted text instead of the confirmed proposal identity")
+	}
+}
+
+func TestNextGuildReceiptReply(t *testing.T) {
+	p, _ := newAuxTestPlatform(t, nil)
+	p.setIdentity("401", "401")
+	p.botRoleIDs.Store("200", "501")
+	p.channelNameCache.Store("100", "test")
+	p.ReloadOptions(map[string]any{"allow_from": "1,2", "allow_guilds": "200", "share_session_in_channel": true})
+	remember := func(r nextReceipt) {
+		p.nextReceipts.Store([5]string{"401", "200", "100", "1", r.message}, r)
+	}
+	remember(nextReceipt{"500", "0123abcd", 2})
+	remember(nextReceipt{"501", "abcdef01", 1})
+	remember(nextReceipt{"502", "fedcba98", 0})
+	remember(nextReceipt{"504", "cafebabe", 0})
+	var got *core.Message
+	p.handler = func(_ core.Platform, m *core.Message) { got = m }
+	for _, tc := range []struct{ event, user, receipt, body, want string }{
+		{"10", "1", "502", "按这个做", "fedcba98"},
+		{"11", "1", "500", "Use TSV instead.", "0123abcd"},
+		{"12", "1", "501", "<@401> 这版通过", "abcdef01"},
+		{"13", "2", "500", "通过", ""},
+		{"14", "1", "500", "<@402> 通过", ""},
+		{"15", "1", "500", "@everyone 通过", ""},
+		{"16", "1", "503", "通过", ""},
+		{"17", "1", "504", "Go ahead", "cafebabe"},
+	} {
+		got = nil
+		ref := &discordgo.Message{ID: tc.receipt, ChannelID: "100", GuildID: "200", Author: &discordgo.User{ID: "401", Bot: true}, Content: "untrusted quote"}
+		m := &discordgo.Message{ID: tc.event, ChannelID: "100", GuildID: "200", Author: &discordgo.User{ID: tc.user}, Timestamp: time.Now(), Content: tc.body, Type: discordgo.MessageTypeReply, MessageReference: ref.Reference(), ReferencedMessage: ref}
+		p.handleMessageCreate(nil, &discordgo.MessageCreate{Message: m})
+		text, id, _, ok := p.NextFollowupSource(got)
+		if ok != (tc.want != "") || id != tc.want || ok && (text != strings.TrimPrefix(tc.body, "<@401> ") || strings.Contains(got.Content, "untrusted quote")) {
+			t.Errorf("event %s: got %q %q %v", tc.event, text, id, ok)
+		}
 	}
 }

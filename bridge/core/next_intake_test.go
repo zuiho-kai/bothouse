@@ -13,6 +13,7 @@ func TestNextProposalCannotChangeScope(t *testing.T) {
 	defer e.Stop()
 	in := &nextIntake{names: []string{"a", "b"}}
 	in.order.msg.SessionKey = "here"
+	in.order.msg.Platform = "discord"
 	e.relaySessions.orders.intakes = map[string]*nextIntake{"live": in}
 	try := func(key, params string) bool {
 		_, err := proposeNextWork(context.Background(), TapCall{Engine: e, Caller: TapResult{SessionKey: key}, Args: json.RawMessage(params)})
@@ -22,7 +23,8 @@ func TestNextProposalCannotChangeScope(t *testing.T) {
 	if try("other", proposal) || try("here", `{"ticket":"live","lead":"a","reviewer":"a","artifact":"x","criteria":"x"}`) ||
 		try("here", `{"ticket":"live","lead":"a","artifact":"../file","criteria":"x"}`) ||
 		try("here", `{"ticket":"live","lead":"a","text":"different brief","criteria":"x"}`) ||
-		!try("here", proposal) || try("here", proposal) || in.plan.Lead != "b" || in.plan.Reviewer != "a" || in.plan.Limit != 4 {
+		try("here", `{"ticket":"live","lead":"a","artifact":"x","criteria":"x","channelFile":true}`) ||
+		!try("here", proposal) || !in.plan.ChannelFile || try("here", proposal) || in.plan.Lead != "b" || in.plan.Reviewer != "a" || in.plan.Limit != 4 {
 		t.Fatal("invalid proposal accepted or distinct roles lost")
 	}
 	endNextIntake(e, "live")

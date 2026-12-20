@@ -15,14 +15,15 @@ import (
 // A proposal can only describe the current, authenticated human message.
 // No project, destination, command, file contents or replacement brief in the tool.
 type nextPlan struct {
-	Followup  *nextStep `json:"followup,omitempty"`
-	Reference string    `json:"reference,omitempty"`
-	Lead      string    `json:"lead"`
-	Reviewer  string    `json:"reviewer,omitempty"`
-	Criteria  string    `json:"criteria,omitempty"`
-	Artifact  string    `json:"artifact,omitempty"`
-	Limit     int       `json:"limit"`
-	Intake    *nextStep `json:"intake,omitempty"`
+	ChannelFile bool      `json:"channelFile,omitempty"`
+	Followup    *nextStep `json:"followup,omitempty"`
+	Reference   string    `json:"reference,omitempty"`
+	Lead        string    `json:"lead"`
+	Reviewer    string    `json:"reviewer,omitempty"`
+	Criteria    string    `json:"criteria,omitempty"`
+	Artifact    string    `json:"artifact,omitempty"`
+	Limit       int       `json:"limit"`
+	Intake      *nextStep `json:"intake,omitempty"`
 }
 
 type nextWorkers interface {
@@ -220,6 +221,9 @@ func proposeNextWork(_ context.Context, call TapCall) (string, error) {
 	if plan.Artifact != "" && (!filepath.IsLocal(plan.Artifact) || strings.HasPrefix(plan.Artifact, ".") || strings.ContainsAny(plan.Artifact, "\"/\\\x00\t\r\n")) {
 		return "", errors.New("expected one plain filename")
 	}
+	// Only a new proposal can authorize a visible attachment. The model
+	// cannot set this flag, and old revisions keep their original scope.
+	plan.ChannelFile = plan.Artifact != "" && in.order.msg.Platform == "discord" && !in.order.msg.Direct
 	in.plan = plan
 	return "Proposal recorded for this turn. No work started. Reply NO_REPLY.", nil
 }
@@ -321,7 +325,7 @@ func followNextWork(_ context.Context, call TapCall) (string, error) {
 	if in == nil || in.order.msg.SessionKey != call.Caller.SessionKey || in.plan != nil || in.action != "" || len(in.targets) == 0 {
 		return "", errors.New("no matching open human turn")
 	}
-	if args.Action != "progress" {
+	if args.Action != "progress" || args.Slot != 0 {
 		if args.Slot < 1 || args.Slot > len(in.targets) {
 			return "", errors.New("select the unambiguous slot for this turn")
 		}

@@ -563,7 +563,7 @@ test('proposals are private, temporary and consumed only by the original sender 
   assert.equal(offer.ok,true)
   assert.equal(offer.run,false)
   assert.match(offer.reply,/claude.*codex/s)
-  for (const phrase of ['export.py','CSV，保留中文','2 次','10 分钟内','是否按这个方案开始']) assert.ok(offer.reply.includes(phrase))
+  for (const phrase of ['export.py','CSV，保留中文','2 次','是否按这个方案开始']) assert.ok(offer.reply.includes(phrase))
   assert.doesNotMatch(offer.reply,/\/(确认|放弃)/)
   const yes = confirm(offer.reply)
   const [target] = call(context).targets
@@ -573,18 +573,20 @@ test('proposals are private, temporary and consumed only by the original sender 
   assert.equal(call(command('read',yes,{op:'read'})).ok,false)
   assert.equal(call({op:'ping'}).stats.total,0)
   const newer = confirm(presentOffer(call,proposal('2')).reply)
+  assert.equal(call(context).targets.length,2)
+  assert.equal(call(command('drop first',yes.replace('确认','放弃'))).run,false)
   assert.equal(call(command('superseded',yes)).run,false)
   assert.equal(call(command('decline',newer.replace('确认','放弃'))).run,false)
   assert.equal(call(command('too late',newer)).run,false)
   const expiring = confirm(presentOffer(call,proposal('3')).reply)
   const pendingTarget = call(context).targets[0]
   now = 600000
-  assert.deepEqual(call(context).targets,[])
-  assert.equal(call(follow('late','confirm',pendingTarget)).run,false)
+  assert.deepEqual(call(context).targets,[pendingTarget])
+  assert.equal(call(follow('late','confirm',pendingTarget)).run,true)
   assert.equal(call(command('expired',expiring)).run,false)
   const pending = confirm(presentOffer(call,proposal('4')).reply)
   assert.equal(createNativeQueue(db)(command('restart',pending)).run,false)
-  assert.equal(call({op:'ping'}).stats.total,0)
+  assert.equal(call({op:'ping'}).stats.total,1)
 })
 
 test('review requires distinct agents, a file, acceptance criteria and a bounded number of attempts', () => {
@@ -679,6 +681,7 @@ test('follow-ups use only this participant’s current target, original words an
   assert.equal(call(action('claim',revised)).run,true)
   call(action('finish',revised,{status:'done',result:'仅本人可见'}))
   assert.ok(!JSON.stringify(call(context)).includes('仅本人可见'))
+  call(action('received',revised,{kind:'query'}))
   assert.equal(call(follow('unseen','accept',revised)).id,undefined)
   call(action('received',revised))
   const query = follow('5','result',revised)
@@ -689,4 +692,28 @@ test('follow-ups use only this participant’s current target, original words an
   assert.match(call(reject).reply,/已退回/)
   assert.equal(call(context).targets[0].status,'rejected')
   assert.equal(call({op:'revisions',project,id:revised.id}).rows[0].verdict.note,reject.text)
+})
+
+test('only a new channel attachment proposal carries public delivery across revisions', () => {
+  using db = new DatabaseSync(':memory:')
+  const call = createNativeQueue(db)
+  for (const channelFile of [false,true]) {
+    const offer = presentOffer(call,proposal('ask'+channelFile,{...reviewPlan,channelFile}))
+    assert.match(offer.reply,channelFile ? /本频道交付附件，频道成员可见/ : /私聊交付附件/)
+    const first = call(follow('start'+channelFile,'confirm',{id:offer.id,revision:0}))
+    assert.equal(first.plan.channelFile,channelFile || undefined)
+    const update = call(follow('change'+channelFile,'revise',first,'换成逐行输出'))
+    assert.equal(update.plan.channelFile,first.plan.channelFile)
+  }
+})
+
+test('older orders remain addressable and a focused progress query does not dump unrelated work', () => {
+  using db = new DatabaseSync(':memory:')
+  const call = createNativeQueue(db)
+  const first = call(command('first','/后台 original'))
+  for (let n=0;n<11;n++) call(command('other'+n,'/后台 unrelated'))
+  assert.ok(call(context).targets.some(t=>t.id===first.id))
+  const reply=call(follow('query','progress',first)).reply
+  assert.match(reply,/original/)
+  assert.doesNotMatch(reply,/unrelated/)
 })
