@@ -172,7 +172,7 @@ export default function Header() {
         </>
       )}
 
-      {!hasPageTools && <button type="button" onClick={handleRefresh} className={iconBtn} aria-label={t('common.refresh')} title={t('common.refresh')}>
+      {!hasPageTools && pathname !== '/livestreams' && <button type="button" onClick={handleRefresh} className={iconBtn} aria-label={t('common.refresh')} title={t('common.refresh')}>
         <RefreshCw size={16} className={spinning ? 'animate-spin motion-reduce:animate-none' : ''} />
       </button>}
 

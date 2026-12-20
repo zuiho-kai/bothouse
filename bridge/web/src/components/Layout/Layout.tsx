@@ -40,13 +40,14 @@ function subHeaderFor(pathname: string, imageGenReady: boolean, t: TFunction): {
       ],
     };
   }
-  if (under('/system', '/features', '/apps', '/providers', '/models', '/plugins', '/skills', '/image-gen', '/gate', '/isolation')) {
+  if (under('/system', '/features', '/apps', '/livestreams', '/providers', '/models', '/plugins', '/skills', '/image-gen', '/gate', '/isolation')) {
     return {
       title: t('desktop.settings'),
       tabs: [
         { label: t('nav.system'), to: '/system' },
         { label: t('nav.features'), to: '/features' },
         { label: t('nav.apps'), to: '/apps' },
+        { label: t('nav.livestreams'), to: '/livestreams' },
         { label: t('nav.models'), to: '/models' },
         { label: t('nav.providers'), to: '/providers' },
         { label: t('nav.plugins'), to: '/plugins' },

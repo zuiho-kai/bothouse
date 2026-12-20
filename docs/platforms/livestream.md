@@ -1,5 +1,22 @@
 # Livestream chat with the desktop pet
 
+## Livestream dashboard
+
+Open **Livestreams** from the management panel's page launcher or **Chat platforms**. YouTube and Twitch each list the associated agent, room and configuration status. The dashboard updates while open and reconnects automatically if the bridge connection drops. **Connect room** opens the platform's setup. **Configure** opens the form with that row's role selected.
+
+### Deliver public replies to a pet stage
+
+Connection setup stores the platform authorization and its room. In the same platform options in **config.toml**, set the isolated inference model and the pet stage port. Use the pet server's actual local port and the ID of the pet selected for the stage.
+
+~~~toml
+public_model = "local-chat"
+public_model_port = 8080
+public_pet_port = 18453
+public_pet = "main"
+~~~
+
+Start the public stage on the pet, then restart the bridge to apply saved connections. The role identifies which project owns the connection. Viewer messages go to the local model running public chat. The pet stage still requires the operator to select a pet and start the show.
+
 ## Local preview
 
 Use a dedicated, stateless local inference server with no tools, retrieval, private memory, or upstream forwarding. It must support `POST /v1/chat/completions`, `tool_choice=none` and non-streaming assistant text. Choose its model name and port explicitly. The bridge connects only to `127.0.0.1` without proxies, redirects or model credentials. A loopback address alone cannot guarantee how a server processes data.
@@ -35,7 +52,7 @@ The first page establishes a cursor and skips recent history. Each subsequent re
 
 ## Existing room adapters
 
-Keep `NewRoom(source, options)` and the platform lifecycle. Set `Options.Model` using `public_model`, `public_model_port` and optional `public_topic` in `ParseOptions`. Supply `Options.Broadcast` as a dedicated public text sink. `Start` requires both and ignores the engine message handler. Adapters remain responsible for verified viewer IDs and paid event kinds. The local preview uses the same queue and model path.
+Use `NewRoom(source, options)` for a fixed room or `NewFollowingRoom` for successive broadcasts. Set `Options.Model` using `public_model`, `public_model_port` and optional `public_topic` in `ParseOptions`. Supply `Options.Broadcast` as a dedicated public text sink. `Start` requires both and ignores the engine message handler. Adapters remain responsible for verified viewer IDs and paid event kinds. The local preview uses the same queue and model path.
 
 ## Viewer access and queue settings
 

@@ -122,6 +122,7 @@
     "inbox": "收件匣",
     "roles": "團隊與角色",
     "devices": "裝置與桌面夥伴",
+    "livestreams": "直播",
     "apps": "聊天平台",
     "plugins": "桌寵與外掛",
     "projects": "角色",
@@ -1030,6 +1031,24 @@
       "release": "待上線",
       "on_hold": "擱置",
       "done": "今天完成"
+    }
+  },
+  "livestreams": {
+    "subtitle": "管理各直播平台連接的代理程式和聊天室。",
+    "connectRoom": "連接直播間",
+    "configure": "設定",
+    "agent": "代理程式",
+    "room": "直播間",
+    "empty": "尚未設定直播間。",
+    "unavailable": "目前的組建未提供此平台。",
+    "reconnecting": "正在重新連線至直播面板…",
+    "roomMissing": "缺少直播間 ID",
+    "disabled": "已停用",
+    "configured": "已設定",
+    "roomKind": {
+      "youtube_video": "單場直播",
+      "youtube_channel": "追蹤頻道",
+      "twitch_channel": "Twitch 主播"
     }
   }
 }

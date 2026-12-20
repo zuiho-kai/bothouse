@@ -6,9 +6,10 @@ import { restartSystem } from '@/api/status';
 import { Button, Card, Input, LoadingState } from '@/components/ui';
 import { isZhLang, wizardTexts } from './texts';
 
-export default function YouTubeSetup({ lang, projects, onBack }: {
+export default function YouTubeSetup({ lang, projects, initialProject, onBack }: {
   lang: string;
   projects: { name: string; label: string }[] | null;
+  initialProject?: string;
   onBack: () => void;
 }) {
   const T = wizardTexts(lang);
@@ -21,7 +22,8 @@ export default function YouTubeSetup({ lang, projects, onBack }: {
   const [result, setResult] = useState<WizardResult>();
   const [error, setError] = useState('');
   const [restartRequested, setRestartRequested] = useState(false);
-  const project = chosenProject || (projects?.length === 1 ? projects[0].name : '');
+  const defaultProject = projects?.find(({ name }) => name === initialProject)?.name ?? (projects?.length === 1 ? projects[0].name : '');
+  const project = chosenProject || defaultProject;
   const status = result?.youtube;
   const broadcastTitle = [status?.title, status?.channel].filter(Boolean).join(' · ');
 

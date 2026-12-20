@@ -1,6 +1,16 @@
 import api from './client';
 
 /** One row of the 接入应用 page: a chat app (or DSH itself) and how this household uses it. */
+export interface LivestreamRoom {
+  project: string;
+  display_name?: string;
+  agent: string;
+  kind: 'youtube_video' | 'youtube_channel' | 'twitch_channel';
+  id: string;
+  login?: string;
+  disabled: boolean;
+}
+
 export interface PlatformModule {
   name: 'qq' | 'discord' | 'feishu' | 'dsh' | 'twitch' | 'youtube';
   label: string;
@@ -10,6 +20,7 @@ export interface PlatformModule {
   disabled?: string[];
   /** Setup wizard add-platform entry, e.g. /setup?add=1&platform=qq */
   add_path: string;
+  livestream_rooms?: LivestreamRoom[];
 }
 
 export interface PlatformModules {

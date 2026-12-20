@@ -851,12 +851,13 @@ func runMain() {
 			fresh, err := config.LoadForSetup(configPath)
 			if err != nil {
 				slog.Warn("modules: reload config", "error", err)
-				return nil
+				fresh = cfg
 			}
 			rows := map[string]core.PlatformModule{}
 			for name, st := range config.ModuleStates(fresh) {
 				rows[name] = core.PlatformModule{Enabled: st.Enabled, Disabled: st.Disabled}
 			}
+			addLivestreamModuleRooms(rows, fresh.Projects)
 			return rows
 		})
 		// 插件 (#150 第 b 项): what config.toml allows for installs. Read from the startup config
