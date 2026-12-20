@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestNextInputsStayPrivateAndBoundToTheOriginalFiles(t *testing.T) {
@@ -51,5 +52,60 @@ func TestNextInputsStayPrivateAndBoundToTheOriginalFiles(t *testing.T) {
 	}
 	if _, err := o.stageNextInputs(t.TempDir()); err == nil {
 		t.Fatal("used a changed source")
+	}
+}
+
+type uploadHistoryPlatform struct{ historyPlatform }
+
+func (*uploadHistoryPlatform) NextWorkOwner(*Message) bool { return true }
+func (*uploadHistoryPlatform) NextReplyAllowed(m *Message) bool {
+	return len(m.Images) == 1 && m.Images[0].FileName == "input.png"
+}
+
+func TestNextIntakeExcludesHistoryImages(t *testing.T) {
+	old := backfillDownload
+	backfillDownload = func(string) ([]byte, error) { return []byte("history"), nil }
+	t.Cleanup(func() { backfillDownload = old })
+	p := &uploadHistoryPlatform{}
+	p.n = "discord"
+	p.history = []ChannelHistoryMessage{{ID: "101", Time: time.Now(), Attachments: []ChannelHistoryAttachment{{FileName: "old.png", URL: "https://example.invalid/old.png", ContentType: "image/png"}}}}
+	a := &receiptWorker{}
+	e := NewEngine("test", a, []Platform{p}, "", LangEnglish)
+	defer e.Stop()
+	e.next = offlineNext{}
+	m := Message{nativeOrigin: true, Platform: p.Name(), Mentioned: true, SessionKey: "discord:room", ChannelID: "room", UserID: "me", MessageID: "102", Content: "Use this input", Images: []ImageAttachment{{FileName: "input.png", Data: []byte("own")}}}
+	e.withHeardContext(p, &m, e.sessions.GetOrCreateActive(m.SessionKey), m.SessionKey)
+	if len(m.Images) != 2 {
+		t.Fatal("chat did not receive the history image")
+	}
+	in, ticket := beginNextIntake(e, p, &m, a, e.sessions, m.SessionKey)
+	defer endNextIntake(e, ticket)
+	if in == nil || !in.order.allowed() {
+		t.Fatal("history image blocked original attachment")
+	}
+	if len(m.Images) != 2 {
+		t.Fatal("intake changed the chat images")
+	}
+}
+
+func TestNextOriginalUploadCannotBeDelivered(t *testing.T) {
+	dir := t.TempDir()
+	o := &nativeOrder{e: &Engine{dataDir: t.TempDir()}, msg: Message{Files: []FileAttachment{{FileName: "source.csv", Data: []byte("original")}}}}
+	inputs, err := o.captureNextInputs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "project"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{"original", "edited"} {
+		if err := os.WriteFile(filepath.Join(dir, "project", "output.csv"), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+		_, _, singleErr := nextFile(filepath.Join(dir, "project"), "output.csv", inputs...)
+		_, zipErr := nextProjectSnapshot(dir, "release.zip", `{"files":["output.csv"]}`, inputs...)
+		if (singleErr == nil) != (text == "edited") || (zipErr == nil) != (text == "edited") {
+			t.Errorf("delivery of %q: single=%v zip=%v", text, singleErr, zipErr)
+		}
 	}
 }

@@ -399,6 +399,7 @@ func WithMissedAttachments(content string, missed ...string) string {
 const MentionOnlyPrompt = "（用户 @ 了你，在等你回复：看上面的频道消息判断要你做什么；看不出来就问）"
 
 type Message struct {
+	historyImages   int  // number of channel images prepended before this message's own images
 	nativeOrigin    bool // registered platform callback, never replay, webhook or local API
 	panelTarget     *bridgeSessionTarget
 	authorization   *AuthorizationTurn

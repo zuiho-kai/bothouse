@@ -442,9 +442,10 @@ type workspaceInitFlow struct {
 // The message is NOT sent to agent stdin at queue time; the event loop
 // sends it after the current turn completes to avoid mid-turn interference.
 type queuedMessage struct {
-	nativeOrigin bool
-	channelID    string
-	human        bool // a person sent it (Message.steersWork, trigger user); a batch only when every part is
+	historyImages int
+	nativeOrigin  bool
+	channelID     string
+	human         bool // a person sent it (Message.steersWork, trigger user); a batch only when every part is
 	// eventEmitted: its message event is already on the stream from admission (#3160), so the
 	// dequeue write and a batch that folds it in do not write it again.
 	eventEmitted  bool
@@ -2107,6 +2108,7 @@ func (e *Engine) enqueueForBusySession(p Platform, msg *Message, interactiveKey 
 		return queueRejected // handled: queue-full reply sent
 	}
 	q := queuedMessage{
+		historyImages:       msg.historyImages,
 		nativeOrigin:        msg.nativeOrigin && !msg.Guest && !msg.Recalled && msg.inputTurn == nil && msg.authorization == nil,
 		channelID:           msg.ChannelID,
 		human:               msg.steersWork() && turnTriggerOf(msg) == TurnTriggerUser,

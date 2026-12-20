@@ -86,7 +86,7 @@ func (m *nextMetrics) usage() map[string]int {
 	return sum
 }
 
-func nextFile(dir, name string) ([]byte, string, error) {
+func nextFile(dir, name string, inputs ...nextInput) ([]byte, string, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, "", err
@@ -105,7 +105,11 @@ func nextFile(dir, name string) ([]byte, string, error) {
 	if err != nil || int64(len(data)) != info.Size() {
 		return nil, "", errors.New("cannot capture deliverable")
 	}
-	return data, fmt.Sprintf("%x", sha256.Sum256(data)), nil
+	digest := fmt.Sprintf("%x", sha256.Sum256(data))
+	if originalUpload(inputs, digest) {
+		return nil, "", errOriginalUpload
+	}
+	return data, digest, nil
 }
 
 const nextReviewInstructions = `Work directly, without progress commentary. Derive tests from the real source, not the author's examples. Combine checks in ONE shell command naming and executing the deliverable with real inputs and a counterexample. If a reference is specified, read it and include its absolute path in that command. Use temporary or in-memory fixtures. On success after all assertions print one JSON line {"observed":"concrete observed values","sha256":"deliverable SHA-256 computed in that command"}. Return ONLY {"pass":true or false,"repairable":true or false,"evidence":"specific outputs or failing counterexample"}. Use the user's language and no private data. Set repairable=true only for a defect reproduced by a command naming the affected file. Include contract, failing input, expected and actual output. For blocked or ambiguous checks, including unreadable sources, set both flags false and explain why.`
@@ -180,12 +184,18 @@ func (o *nativeOrder) develop(ctx context.Context, session, text string, metrics
 		}
 		reviewDir := dir
 		if project {
-			reviewDir, err = nextProjectSnapshot(dir, plan.Artifact, author)
+			reviewDir, err = nextProjectSnapshot(dir, plan.Artifact, author, plan.Inputs...)
+			if errors.Is(err, errOriginalUpload) {
+				return "", err
+			}
 			if err != nil {
 				return "", errors.New("无法按作者清单打包交付项目。")
 			}
 		}
-		data, digest, err := nextFile(reviewDir, plan.Artifact)
+		data, digest, err := nextFile(reviewDir, plan.Artifact, plan.Inputs...)
+		if errors.Is(err, errOriginalUpload) {
+			return "", err
+		}
 		if err != nil {
 			return "", errors.New("未找到本版要求的交付文件。")
 		}

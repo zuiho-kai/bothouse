@@ -3,8 +3,10 @@ package core
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -21,7 +23,7 @@ const nextProjectReview = `Inspect all packaged files for completeness and priva
 
 // Build both the review tree and ZIP from the same bytes in a fresh directory.
 // Never walk the author workspace or accept an author-supplied archive.
-func nextProjectSnapshot(dir, artifact, reply string) (string, error) {
+func nextProjectSnapshot(dir, artifact, reply string, inputs ...nextInput) (string, error) {
 	var manifest struct {
 		Files []string `json:"files"`
 	}
@@ -47,6 +49,9 @@ func nextProjectSnapshot(dir, artifact, reply string) (string, error) {
 		data, mode, err := nextProjectFile(root, name, left)
 		if err != nil {
 			return "", err
+		}
+		if len(inputs) > 0 && originalUpload(inputs, fmt.Sprintf("%x", sha256.Sum256(data))) {
+			return "", errOriginalUpload
 		}
 		left -= int64(len(data))
 		path := filepath.Join(review, "project", name)

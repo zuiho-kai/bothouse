@@ -17,6 +17,17 @@ type nextInput struct {
 	SHA256 string `json:"sha256"`
 }
 
+var errOriginalUpload = errors.New("交付内容包含未修改的输入原件，已停止发送。")
+
+func originalUpload(inputs []nextInput, digest string) bool {
+	for _, input := range inputs {
+		if input.SHA256 == digest {
+			return true
+		}
+	}
+	return false
+}
+
 func (o *nativeOrder) captureNextInputs() ([]nextInput, error) {
 	m := &o.msg
 	if len(m.Files)+len(m.Images) == 0 {

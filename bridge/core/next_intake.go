@@ -54,6 +54,7 @@ func beginNextIntake(e *Engine, p Platform, m *Message, agent Agent, sessions *S
 		return nil, ""
 	}
 	raw := *m
+	raw.Images = m.Images[m.historyImages:]
 	raw.Content = strings.TrimSpace(userTextOf(m))
 	text := raw.Content
 	var receiptID string
