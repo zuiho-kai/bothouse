@@ -542,30 +542,47 @@ test('a failed batch admission leaves all its messages available for retry', () 
 
 const reviewPlan = {lead:'claude',reviewer:'codex',artifact:'export.py',criteria:'CSV，保留中文',limit:2}
 const proposal = (event, plan=reviewPlan) => command(event,'先做日程导出，再独立检查。',{op:'propose',plan})
-const confirm = reply => reply.match(/\/确认 [a-f0-9]{8}/u)[0]
+const confirm = reply => '/确认 '+reply.match(/提议 #([a-f0-9]{8})/u)[1]
+const context = {op:'context',...address}
+function presentOffer(call,req) {
+  const offer=call(req)
+  if (offer.id) call({...context,op:'presented',id:offer.id})
+  return offer
+}
+const follow = (event,action,{id,revision}={},text=action) =>
+  command(event,text,{op:'follow',action,id,revision,canDevelop:true})
 
 test('proposals are private, temporary and consumed only by the original sender in the same conversation', () => {
   using db = new DatabaseSync(':memory:')
   let now = 0
   const call = createNativeQueue(db,()=>now)
   const offer = call(proposal('1'))
+  assert.deepEqual(call(context).targets,[])
+  assert.equal(call(command('unseen',confirm(offer.reply))).run,false)
+  call({...context,op:'presented',id:offer.id})
   assert.equal(offer.ok,true)
   assert.equal(offer.run,false)
   assert.match(offer.reply,/claude.*codex/s)
-  for (const phrase of ['export.py','CSV，保留中文','2 次','/放弃']) assert.ok(offer.reply.includes(phrase))
+  for (const phrase of ['export.py','CSV，保留中文','2 次','10 分钟内','是否按这个方案开始']) assert.ok(offer.reply.includes(phrase))
+  assert.doesNotMatch(offer.reply,/\/(确认|放弃)/)
   const yes = confirm(offer.reply)
+  const [target] = call(context).targets
+  assert.deepEqual(target,{id:yes.slice(-8),revision:0,status:'proposed',title:proposal('1').text})
   for (const route of [{user:'other'},{session:'other'},{platform:'other'},{project:'other'},{agent:'other'}])
     assert.equal(call(command('wrong'+JSON.stringify(route),yes,route)).run,false)
   assert.equal(call(command('read',yes,{op:'read'})).ok,false)
   assert.equal(call({op:'ping'}).stats.total,0)
-  const newer = confirm(call(proposal('2')).reply)
+  const newer = confirm(presentOffer(call,proposal('2')).reply)
   assert.equal(call(command('superseded',yes)).run,false)
   assert.equal(call(command('decline',newer.replace('确认','放弃'))).run,false)
   assert.equal(call(command('too late',newer)).run,false)
-  const expiring = confirm(call(proposal('3')).reply)
+  const expiring = confirm(presentOffer(call,proposal('3')).reply)
+  const pendingTarget = call(context).targets[0]
   now = 600000
+  assert.deepEqual(call(context).targets,[])
+  assert.equal(call(follow('late','confirm',pendingTarget)).run,false)
   assert.equal(call(command('expired',expiring)).run,false)
-  const pending = confirm(call(proposal('4')).reply)
+  const pending = confirm(presentOffer(call,proposal('4')).reply)
   assert.equal(createNativeQueue(db)(command('restart',pending)).run,false)
   assert.equal(call({op:'ping'}).stats.total,0)
 })
@@ -576,7 +593,7 @@ test('review requires distinct agents, a file, acceptance criteria and a bounded
   for (const change of [{reviewer:reviewPlan.lead},{artifact:''},{artifact:'../other'},{criteria:' '},{limit:3},{limit:1}])
     assert.equal(call(proposal(JSON.stringify(change),{...reviewPlan,...change})).ok,false)
   const plan = {lead:'codex',criteria:'原样列出两项',limit:1}
-  const yes = confirm(call(proposal('solo',plan)).reply)
+  const yes = confirm(presentOffer(call,proposal('solo',plan)).reply)
   const first = call(command('go',yes))
   assert.deepEqual(first.plan,plan)
   assert.equal(call(command('go',yes)).run,false)
@@ -593,7 +610,7 @@ test('a revised native brief keeps the roles and file, reports one current resul
   const intake = {agent:'codex',role:'intake',elapsedMs:500,usage:{input:12,output:5},costUsd:0.02}
   const offer = proposal('1')
   offer.metrics = {elapsedMs:500,steps:[intake]}
-  const first = call(command('2',confirm(call(offer).reply)))
+  const first = call(command('2',confirm(presentOffer(call,offer).reply)))
   assert.equal(first.text,offer.text)
   assert.deepEqual(first.plan,{...reviewPlan,intake})
   assert.deepEqual(call(action('claim',first)).plan,first.plan)
@@ -625,4 +642,51 @@ test('a revised native brief keeps the roles and file, reports one current resul
   assert.deepEqual(rows[1].usage,{...intake.usage,...offer.metrics})
   assert.equal(rows[1].result,'')
   assert.match(call(command('6','/验收 '+ref+' v2 通过 复核通过')).reply,/已通过/)
+})
+
+test('follow-ups use only this participant’s current target, original words and confirmed permissions', () => {
+  using db = new DatabaseSync(':memory:')
+  const call = createNativeQueue(db)
+  const old = call(command('0','/后台 旧任务'))
+  const plan = {...reviewPlan,reference:'/project/queue.mjs'}
+  const text = '按 /project/queue.mjs 的表结构导出回执。'
+  presentOffer(call,{...proposal('1',plan),text})
+  const [target,previous] = call(context).targets
+  assert.equal(previous.id,old.id)
+  for (const route of [{user:'other'},{session:'other'},{platform:'other'},{project:'other'},{agent:'other'}]) {
+    assert.deepEqual(call({...context,...route}).targets,[])
+    assert.equal(call({...follow('denied','confirm',target),...route}).run,false)
+    assert.doesNotMatch(call({...follow('peek','progress'),...route}).reply,/旧任务/)
+  }
+  assert.equal(call({...follow('revoked','confirm',target),canDevelop:false}).run,false)
+  const metrics = {steps:[{role:'follow',agent,elapsedMs:100,costUsd:0.01}]}
+  const yes = {...follow('2','confirm',target,'按这个来'),metrics}
+  const first = call(yes)
+  assert.equal(first.text,text)
+  assert.deepEqual(first.plan.followup,metrics.steps[0])
+  assert.equal(call(yes).run,false)
+  assert.equal(call(action('claim',first)).run,true)
+  const change = {...follow('3','revise',first,'改为 JSON Lines'),metrics}
+  assert.equal(call({...change,op:'read'}).ok,false)
+  assert.equal(call({...change,event:'short',id:first.id.slice(0,8)}).run,false)
+  const revised = call(change)
+  assert.equal(revised.revision,2)
+  assert.ok(revised.text.startsWith(text))
+  assert.ok(revised.text.endsWith(change.text))
+  assert.match(revised.plan.criteria,/CSV，保留中文.*JSON Lines/s)
+  assert.deepEqual(revised.plan,{...plan,criteria:revised.plan.criteria,followup:metrics.steps[0]})
+  assert.equal(call(follow('4','cancel',first)).id,undefined)
+  assert.equal(call(action('claim',revised)).run,true)
+  call(action('finish',revised,{status:'done',result:'仅本人可见'}))
+  assert.ok(!JSON.stringify(call(context)).includes('仅本人可见'))
+  assert.equal(call(follow('unseen','accept',revised)).id,undefined)
+  call(action('received',revised))
+  const query = follow('5','result',revised)
+  assert.match(call(query).reply,/仅本人可见/)
+  assert.match(call({...query,op:'read'}).reply,/仅本人可见/)
+  assert.equal(call(follow('6','accept',first)).id,undefined)
+  const reject = follow('7','reject',revised,'不通过，漏了一列')
+  assert.match(call(reject).reply,/已退回/)
+  assert.equal(call(context).targets[0].status,'rejected')
+  assert.equal(call({op:'revisions',project,id:revised.id}).rows[0].verdict.note,reject.text)
 })

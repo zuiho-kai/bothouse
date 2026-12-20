@@ -206,3 +206,58 @@ func TestNextReplyNonce(t *testing.T) {
 		seen[nonces[i]] = true
 	}
 }
+
+func TestNextFollowupSource(t *testing.T) {
+	p, _ := newAuxTestPlatform(t, nil)
+	p.setIdentity("401", "401")
+	p.SetAllowFrom("1,2")
+	p.channelNameCache.Store("100", "test")
+	var got *core.Message
+	p.handler = func(_ core.Platform, m *core.Message) { got = m }
+	receive := func(id, user, text string, ref *discordgo.Message) *core.Message {
+		got = nil
+		m := &discordgo.Message{ID: id, ChannelID: "100", Author: &discordgo.User{ID: user}, Timestamp: time.Now(), Content: text}
+		if ref != nil {
+			m.Type, m.MessageReference, m.ReferencedMessage = discordgo.MessageTypeReply, ref.Reference(), ref
+		}
+		p.handleMessageCreate(nil, &discordgo.MessageCreate{Message: m})
+		return got
+	}
+	const job = "0123abcd123456789abcdef012345678"
+	key := [4]string{"401", "", "100", "1"}
+	p.nextReceipts.Store(key, nextReceipt{"500", job, 2})
+	ref := &discordgo.Message{ID: "500", ChannelID: "100", Author: &discordgo.User{ID: "401", Bot: true}, Content: "#0123abcd v2 待验收\n/取消 #0123abcd"}
+	source, ok := p.self.(interface {
+		NextFollowupSource(*core.Message) (string, string, int, bool)
+	})
+	if !ok {
+		t.Fatal("Discord has no verified receipt follow-up source")
+	}
+	reply := receive("11", "1", "Keep the columns in source order.", ref)
+	text, id, rev, ok := source.NextFollowupSource(reply)
+	if !ok || text != "Keep the columns in source order." || id != job || rev != 2 ||
+		reply.Reference == nil || reply.Reference.Text != "#0123abcd v2" || strings.Contains(reply.Content, "/取消") {
+		t.Fatalf("incorrect reply or quote isolation: %q %s v%d %v", text, id, rev, ok)
+	}
+	if p.NextReplyAllowed(receive("12", "2", "Continue", ref)) || p.NextReplyAllowed(receive("13", "1", "/取消 #0123abcd", ref)) {
+		t.Fatal("receipt enabled someone else's reply or a command")
+	}
+	ref.ID = "501"
+	if p.NextReplyAllowed(receive("14", "1", "Continue", ref)) {
+		t.Fatal("ordinary bot text impersonated a receipt")
+	}
+	p.SetAllowFrom("2")
+	if _, _, _, ok := source.NextFollowupSource(reply); ok {
+		t.Fatal("follow-up survived permission revocation")
+	}
+	p.SetAllowFrom("1")
+	p.nextReceipts.Store(key, nextReceipt{"502", "abcdef01", 0})
+	ref.ID = "500"
+	if p.NextReplyAllowed(receive("15", "1", "Continue", ref)) {
+		t.Fatal("a newer receipt replaced this one")
+	}
+	ref.ID = "502"
+	if _, id, rev, ok := source.NextFollowupSource(receive("16", "1", "Continue", ref)); !ok || id != "abcdef01" || rev != 0 {
+		t.Fatal("used quoted text instead of the confirmed proposal identity")
+	}
+}

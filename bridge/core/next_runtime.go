@@ -11,7 +11,15 @@ type NextRuntime interface {
 	Call(NextRequest) (NextReply, error)
 }
 
+type nextTarget struct {
+	ID       string `json:"id"`
+	Revision int    `json:"revision"`
+	Status   string `json:"status"`
+	Title    string `json:"title"`
+}
+
 type NextRequest struct {
+	Action     string         `json:"action,omitempty"`
 	CanDevelop bool           `json:"canDevelop,omitempty"`
 	Plan       *nextPlan      `json:"plan,omitempty"`
 	Metrics    *nextMetrics   `json:"metrics,omitempty"`
@@ -36,6 +44,7 @@ type NextRequest struct {
 }
 
 type NextReply struct {
+	Targets   []nextTarget    `json:"targets,omitempty"`
 	Plan      *nextPlan       `json:"plan,omitempty"`
 	replayed  bool            // local only: the first dispatch returned no usable reply
 	OK        bool            `json:"ok"`
@@ -78,4 +87,13 @@ type nextAttachmentKey struct{}
 func NextAttachment(ctx context.Context) *FileAttachment {
 	file, _ := ctx.Value(nextAttachmentKey{}).(*FileAttachment)
 	return file
+}
+
+// NextReceipt binds a Discord reply to the actual queue object. Content, titles
+// and display identifiers are never parsed to decide which work may be changed.
+type nextReceiptKey struct{}
+
+func NextReceipt(ctx context.Context) (string, int) {
+	t, _ := ctx.Value(nextReceiptKey{}).(nextTarget)
+	return t.ID, t.Revision
 }

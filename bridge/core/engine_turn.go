@@ -455,10 +455,8 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 		}
 		// The public-progress run is minted per attempt (beginAttempt): a capacity
 		// retry's earlier attempt closed its run when its event loop ended.
-		intake, ticket := beginNextIntake(e, p, msg, agent, interactiveKey)
-		if intake != nil {
-			defer endNextIntake(e, ticket)
-		}
+		intake, ticket := beginNextIntake(e, p, msg, agent, sessions, interactiveKey)
+
 		var attemptPrompt string
 		files := msg.Files
 		preTurnMerged, heldText := false, ""
@@ -545,6 +543,9 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 				msg.capacityHeld = true
 				e.deferForCapacity(p, nextRetryMessage(origMsg, state.nextRun), agent, sessions, interactiveKey, workspaceDir, wait, probeCapacity)
 			})
+		if intake != nil {
+			endNextIntake(e, ticket)
+		}
 		// Failed local turns can leave queued ordinary messages for the outer
 		// drain. Release only this turn's outbound guard before handing them off.
 		if msg.inputTurn != nil {

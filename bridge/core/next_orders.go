@@ -91,12 +91,15 @@ func (o *nativeOrder) reply(text string, final bool) bool {
 	if text == "" || o.e.waitOutgoing(o.platform) != nil || !o.allowed() {
 		return false
 	}
+	if final && !o.waitForFollowup() {
+		return false
+	}
 	if o.query != nil {
 		current, err := o.e.next.Call(*o.query)
 		if err != nil || current.Reply != text {
 			return false // never replace an obsolete query with a second automatic result
 		}
-	} else if final || (o.id != "" && o.stop == nil) {
+	} else if final || (o.id != "" && o.revision > 0 && o.stop == nil) {
 		req := o.request("current")
 		if !final {
 			req.Kind = "revision"
@@ -114,12 +117,20 @@ func (o *nativeOrder) reply(text string, final bool) bool {
 		stage = "final"
 	}
 	ctx := WithNextDelivery(o.e.ctx, o.msg.MessageID, stage)
+	if o.id != "" {
+		ctx = context.WithValue(ctx, nextReceiptKey{}, nextTarget{ID: o.id, Revision: o.revision})
+	}
 	if final && o.msg.Direct && o.file != nil {
 		ctx = context.WithValue(ctx, nextAttachmentKey{}, o.file)
 	}
 	if err := o.platform.Reply(ctx, o.msg.ReplyCtx, text); err != nil {
 		slog.Warn("next: reply not confirmed", "project", o.e.name, "revision", o.revision)
 		return false
+	}
+	if final || (o.query != nil && o.id != "") {
+		if _, err := o.e.next.Call(o.request("received")); err != nil {
+			slog.Warn("next: receipt mark unavailable", "project", o.e.name)
+		}
 	}
 	return true
 }
@@ -179,6 +190,19 @@ func handleNativeOrder(e *Engine, p Platform, m *Message, route messageRoute) bo
 		o.respond(why, false)
 		return true
 	}
+	req := NextRequest{Op: "command", Project: e.name, Platform: m.Platform, Session: m.SessionKey,
+		User: m.UserID, Event: m.MessageID, Agent: route.agent.Name(), Text: m.Content}
+	if cmd == "改口" {
+		req.CanDevelop = o.canDevelop()
+	}
+	o.submit(req)
+	return true
+}
+
+// Both command and model-selected actions enter the same admission, cancellation,
+// acknowledgement and execution path. The original message never changes.
+func (o *nativeOrder) submit(req NextRequest) {
+	e, m, cmd := o.e, &o.msg, o.cmd
 	// Serialize queue mutation and cancellation only. No model or network wait
 	// under this lock. Two different people in one channel have distinct owners.
 	orders := &e.relaySessions.orders
@@ -186,12 +210,7 @@ func handleNativeOrder(e *Engine, p Platform, m *Message, route messageRoute) bo
 	if nextAdmissionHeld(e, cmd) {
 		orders.mu.Unlock()
 		o.respond("正在切换服务，未接收新任务或改口。请稍后重发。", false)
-		return true
-	}
-	req := NextRequest{Op: "command", Project: e.name, Platform: m.Platform, Session: m.SessionKey,
-		User: m.UserID, Event: m.MessageID, Agent: route.agent.Name(), Text: m.Content}
-	if cmd == "改口" {
-		req.CanDevelop = o.canDevelop()
+		return
 	}
 	answer, err := e.next.Call(req)
 	if err == nil && answer.ID != "" {
@@ -212,15 +231,15 @@ func handleNativeOrder(e *Engine, p Platform, m *Message, route messageRoute) bo
 	}
 	orders.mu.Unlock()
 	if err != nil {
-		o.respond("任务队列未确认，请用 /进度 核对。", false)
-		return true
+		o.respond("任务队列未确认，请稍后问我进度。", false)
+		return
 	}
 	if answer.Reply == "" {
-		return true
+		return
 	}
 	// This command is independent of any earlier turn still running in the
 	// same channel. Do not mark the active turn or advance the channel cursor.
-	if e.turnJournalStore() != nil {
+	if req.Op == "command" && e.turnJournalStore() != nil {
 		appendAnswered(e, m.SessionKey, []string{m.MessageID})
 	}
 	if cmd == "进度" || cmd == "结果" {
@@ -228,7 +247,6 @@ func handleNativeOrder(e *Engine, p Platform, m *Message, route messageRoute) bo
 		o.query = &req
 	}
 	o.respond(answer.Reply, answer.Run)
-	return true
 }
 
 func (o *nativeOrder) release() {
@@ -256,7 +274,7 @@ func (o *nativeOrder) execute() {
 	}
 	claim, err := o.e.next.Call(o.request("claim"))
 	if err != nil {
-		o.reply("领取未确认，请在 /进度 中核对。", false)
+		o.reply("领取未确认，请稍后问我进度。", false)
 		return
 	}
 	if !claim.Run {
@@ -290,9 +308,11 @@ func (o *nativeOrder) execute() {
 		start := time.Now()
 		o.plan = claim.Plan
 		metrics := &nextMetrics{}
-		if claim.Plan.Intake != nil {
-			metrics.Steps = append(metrics.Steps, *claim.Plan.Intake)
-			metrics.Elapsed = claim.Plan.Intake.Elapsed
+		for _, step := range []*nextStep{claim.Plan.Intake, claim.Plan.Followup} {
+			if step != nil {
+				metrics.Steps = append(metrics.Steps, *step)
+				metrics.Elapsed += step.Elapsed
+			}
 		}
 		result, runErr = o.develop(ctx, session, claim.Text, metrics)
 		metrics.Elapsed += time.Since(start).Milliseconds()
@@ -310,6 +330,9 @@ func (o *nativeOrder) execute() {
 	} else {
 		finish.Status, finish.Result = "done", result
 	}
+	// Let an in-flight change supersede this version before it becomes terminal.
+	// Always submit finish so a superseded attempt can still report its usage.
+	o.waitForFollowup()
 	reply, err := o.e.next.Call(finish)
 	if err == nil && reply.replayed && reply.Reply == "" && o.allowed() {
 		// Only this execution owns delivery. A retried finish returns no

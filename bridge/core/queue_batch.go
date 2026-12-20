@@ -65,6 +65,9 @@ func takeQueuedTurnLocked(e *Engine, state *interactiveState) (queuedMessage, bo
 		return queuedMessage{}, false
 	}
 	q := mergeQueuedParts(accepted, group)
+	if len(accepted) > 1 {
+		q.nativeOrigin = false
+	} // no single person can authorize a combined prompt
 	q.nextTicket = ticket
 	return q, true
 }

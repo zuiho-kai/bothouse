@@ -1,6 +1,7 @@
 package discord
 
 import (
+	"context"
 	"strings"
 
 	"github.com/bwmarrin/discordgo"
@@ -12,11 +13,28 @@ import (
 type nextOrigin struct {
 	platform               *Platform
 	bot, guild, user, text string
+	followup               string
+	receipt                nextReceipt
+}
+
+type nextReceipt struct {
+	message, id string
+	revision    int
+}
+
+// Only a confirmed delivery with a single queue target can be followed up.
+// Never recover a job ID from the bot's prose, quoted text or progress lists.
+func (p *Platform) rememberNextReceipt(ctx context.Context, rc replyContext, message string) {
+	id, revision := core.NextReceipt(ctx)
+	if id == "" {
+		return
+	}
+	src := rc.next
+	p.nextReceipts.Store([4]string{src.bot, src.guild, rc.channelID, src.user}, nextReceipt{message, id, revision})
 }
 
 func (p *Platform) nextCommandOrigin(m *discordgo.MessageCreate, raw, role string) *nextOrigin {
-	text := strings.TrimSpace(m.Content)
-	if text == "" || m.Type != discordgo.MessageTypeDefault || m.MessageReference != nil || m.ReferencedMessage != nil ||
+	if strings.TrimSpace(m.Content) == "" ||
 		m.WebhookID != "" || len(m.Attachments) > 0 || strings.TrimSpace(m.ID) == "" || m.ChannelID == "" || m.Author.ID == "" {
 		return nil
 	}
@@ -27,7 +45,41 @@ func (p *Platform) nextCommandOrigin(m *discordgo.MessageCreate, raw, role strin
 	if m.GuildID != "" && (m.MentionEveryone || !hasExplicitDiscordBotMention(raw, bot, role) || otherMentionRe.MatchString(stripDiscordMentionWithRole(raw, bot, role))) {
 		return nil
 	}
-	return &nextOrigin{p, bot, m.GuildID, m.Author.ID, text}
+	src := &nextOrigin{platform: p, bot: bot, guild: m.GuildID, user: m.Author.ID}
+	if m.Type == discordgo.MessageTypeDefault && m.MessageReference == nil && m.ReferencedMessage == nil {
+		return src
+	}
+	ref, link := m.ReferencedMessage, m.MessageReference
+	if m.Type != discordgo.MessageTypeReply || ref == nil || link == nil || ref.ID != link.MessageID ||
+		ref.ChannelID != m.ChannelID || ref.Author == nil || !ref.Author.Bot || ref.Author.ID != bot || ref.WebhookID != "" {
+		return nil
+	}
+	text := strings.TrimSpace(raw)
+	if m.GuildID != "" {
+		text = stripDiscordMentionWithRole(raw, bot, role)
+	}
+	if text == "" || strings.HasPrefix(text, "/") || strings.HasPrefix(text, "!") {
+		return nil
+	}
+	value, ok := p.nextReceipts.Load([4]string{bot, m.GuildID, m.ChannelID, m.Author.ID})
+	if !ok || value.(nextReceipt).message != ref.ID {
+		return nil
+	}
+	src.receipt, src.followup = value.(nextReceipt), text
+	return src
+}
+
+// NextFollowupSource returns only this person's new text and the trusted
+// receipt identity. The queue still checks ownership and current revision.
+func (p *Platform) NextFollowupSource(msg *core.Message) (text, id string, revision int, ok bool) {
+	if !p.NextReplyAllowed(msg) || msg.Reference == nil {
+		return "", "", 0, false
+	}
+	src := msg.ReplyCtx.(replyContext).next
+	if src.followup == "" || msg.Reference.ID != src.receipt.message || msg.Reference.ChannelID != msg.ChannelID {
+		return "", "", 0, false
+	}
+	return src.followup, src.receipt.id, src.receipt.revision, true
 }
 
 // NextReplyAllowed rechecks the sender and exact return address against live

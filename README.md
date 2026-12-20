@@ -91,24 +91,21 @@ This repo is built exactly this way: 104 releases and over two thousand merged P
 
 <a id="next-mac"></a>
 
-### Review a project in the Next Mac bundle
+### Ask for software in Discord (Next Mac bundle)
 
-In a verified Discord owner DM with an edit-enabled Claude Code or Codex role, ask for a single-file tool in your own words. Name the author, file and independent reviewer. Request one correction and recheck if needed. Check the criteria and step limit, then send `/确认 CODE` or `/放弃 CODE` within ten minutes. Each revision gets a fresh project subdirectory. The DM receives one final attachment up to 8 MiB. Use `/改口 #ID FULL_NEW_BRIEF` to keep the roles and filename. Check elapsed processing time, reported usage and any missing charges with `/结果 #ID`. After a revision the receipt also shows elapsed time since confirmation and reported usage and costs across versions. Check the absolute source path in the proposal and keep it in the revised request.
+DM an edit-enabled Claude Code or Codex role from your verified owner account. Send plain text when the foreground chat is idle. Use the same account, conversation and role to follow up on your five most recent tasks. In a server channel, only configured admins can do this. Mention just that role each time. Replies are visible to the channel. Only DMs get file attachments.
 
-The [Mac bundle](.github/workflows/next-mac.yml) keeps your roles, channels, CLI sessions and schedules. Sign in to the management panel and open **Tasks & schedules → Next project tasks** (`/tasks`). Select a project. **In progress** lists queued and running tasks. Under **Needs review**, compare the current request with the result and check any reported usage. Earlier revisions are read-only. Add a note to accept or return the current revision. A returned task stays idle until you revise it.
+> Have Claude Code write receipt.mjs, a single-file tool that exports elapsed time and cost per BotHouse revision for a given project and task. Mark missing charges as unknown. Have Codex run it independently. If it fails, allow one fix and a second review.
 
-Send a new plain-text message in Discord or a `cloud_web` room that supports delivery receipts. In a group, @mention only the target role on each message. Use the same account and conversation. Everyone in that channel can see the reply. Replace the example ID and version with the ones on your receipt.
+Include the absolute path to any read-only reference source. Check the proposed roles, file, source path, acceptance criteria and step limit. Within ten minutes, say “Go ahead with that plan” or “Drop the proposal.” Work starts only after confirmation.
 
-| Action | Message |
-| --- | --- |
-| Start a task | `/后台 Add travel 36 and lunch 24` |
-| Find your task IDs and progress | `/进度` |
-| Replace the full request | `/改口 #a1b2c3d4 Add travel 36, lunch 24 and supplies 80` |
-| Get the current result | `/结果 #a1b2c3d4` |
-| Review the current revision | `/验收 #a1b2c3d4 v2 通过 All three items total 140`. To return it, use `退回` in place of `通过` and describe the gap. |
-| Cancel unfinished work | `/取消 #a1b2c3d4` |
+- **During development**, ask “How’s the receipt tool going?” or say “Switch to one JSON line per revision. Keep the rest.” Each revision gets a fresh directory. To stop, say “Cancel the receipt tool.”
+- **After delivery**, download and run the attachment from the original DM (up to 8 MiB). If you change the request mid-run, only the latest file should arrive, once. Ask “Show me the result, elapsed time, usage and cost.” After a change, the receipt also shows time since first confirmation and reported usage and costs across revisions. Missing charges remain unknown.
+- **After checking the file**, say “I ran it and got one line per revision. I accept this version” or “Return this version. It shows missing charges as zero.” A return leaves the task idle. Ask explicitly to rerun it, for example “Mark missing charges as unknown and redo it.”
 
-Channel and role permissions apply. List senders in `allow_from`. With `*` alone, only the verified Discord application owner can use these commands in a DM. The Next queue saves explicit requests, results and review notes. For ordinary chat and scheduled work it saves only run metadata. Existing session and logging rules still apply.
+To change a schedule, just say “Move my daily reminder to 9 am.” The existing scheduling tools handle it.
+
+The [Mac bundle](.github/workflows/next-mac.yml) keeps your roles, channels, CLI sessions and schedules. In the management panel, open **Tasks & schedules → Next project tasks** and select a project to track progress, review the current revision or read earlier versions. Existing commands and permissions still apply in Discord and `cloud_web` rooms with delivery receipts. List senders in `allow_from`. With `*` alone, only the verified Discord application owner can use these commands in a DM. The Next queue saves explicit requests, results and review notes. For ordinary chat and scheduled work it saves only run metadata. Existing session and logging rules still apply.
 
 <a id="memory"></a>
 

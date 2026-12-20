@@ -7,6 +7,10 @@ import { canEvaluate, statusText } from '../work/service.mjs'
 import { createNativeClock } from './clock.mjs'
 
 const titles = new Map([['chat','对话'], ['cron','定时任务'], ['shell','定时命令']])
+const followCommands = new Map([
+  ['confirm','/确认'], ['discard','/放弃'], ['progress','/进度'], ['result','/结果'],
+  ['revise','/改口'], ['cancel','/取消'], ['accept','/验收'], ['reject','/验收']
+])
 const digest = (...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('hex')
 const present = value => typeof value === 'string' && !!value.trim()
 const ref = job => '#' + job.id.slice(0,8) + ' v' + job.revision
@@ -60,6 +64,7 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
   const queue = createQueue(db, now)
   const clock = createNativeClock(now)
   const proposals = new Map()
+  const received = db.prepare('SELECT delivered FROM work_jobs WHERE owner=? AND id=?')
   db.exec(`
     CREATE TABLE IF NOT EXISTS native_commands (event TEXT PRIMARY KEY) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS native_chat_aliases (event TEXT PRIMARY KEY, job TEXT NOT NULL) WITHOUT ROWID;
@@ -111,8 +116,14 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
     UNION ALL
     SELECT id,updatedAt,rowid AS seq FROM work_jobs INDEXED BY work_running WHERE owner=$project AND status='running'
   ) ORDER BY updatedAt DESC,seq DESC LIMIT $limit OFFSET $offset`)
-  const progress = db.prepare(`SELECT id FROM work_jobs WHERE owner=? AND role=? AND kind='model'
-    ORDER BY updatedAt DESC,rowid DESC LIMIT 10`)
+  // Only titles and state go to the intake model. Keep results, verdict
+  // notes and complete briefs out of the conversation's target list.
+  const progress = db.prepare(`SELECT j.id,j.revision,j.title,
+      coalesce(json_extract(v.verdict,'$.status'),j.status) AS status
+    FROM work_jobs j LEFT JOIN work_verdicts v USING(owner,id,revision)
+    WHERE j.owner=$project AND j.role=$role AND j.kind='model' AND j.device='native'
+      AND ($agent='' OR j.model=$agent)
+    ORDER BY j.updatedAt DESC,j.rowid DESC LIMIT $limit`)
   // Frequent scheduled runs must not displace pending reviews or the
   // decisions the reviewer just submitted. Keep the overall list bounded.
   const recent = db.prepare(`
@@ -159,84 +170,108 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
       throw new UserError('只能验收当前版本且尚未核对的回执。')
     if (!['accepted','rejected'].includes(status)) throw new UserError('请选择通过或退回。')
     queue.evaluate(job.owner,job.id,revision,status,field(note,'验收说明',2000))
-    return {ok:true,id:job.id,revision,reply:ref(job) + (status === 'accepted' ? ' 已通过。' : ' 已退回，请用 /改口 提交完整新要求。')}
+    return {ok:true,id:job.id,revision,reply:ref(job) + (status === 'accepted' ? ' 已通过。' : ' 已退回，未重新派工。')}
   }
 
-  function order(project,role,agent,body,job,plan) {
-    const text = field(body,'任务')
+  function order({project,agent,op,metrics},role,body,job,plan) {
+    // A slash command replaces the brief. A conversational change is a
+    // delta in the sender's words. It cannot replace the confirmed plan.
+    const delta = job && op==='follow' ? '\n\n本人变更（冲突处以本次要求为准）\n'+body : ''
+    const text = field(delta ? job.input.text+delta : body,'任务')
     if (job?.input.plan) {
-      // A revision replaces the whole brief. Do not carry over obsolete criteria
-      // or count the original intake request twice.
-      const {intake,...prior} = job.input.plan
+      const {intake,followup,...prior} = job.input.plan
       if (prior.reference && !text.includes(prior.reference))
         throw new UserError('完整新要求须保留确认过的参考路径。换参考源请重新提议。')
-      plan = {...prior,criteria:text}
+      plan = {...prior,criteria:delta ? field(prior.criteria+delta,'验收标准',2000) : text}
     }
-    const request = {input:{text,...(plan && {plan})},title:receiptPreview(text)}
+    if (plan && op==='follow' && metrics?.steps?.[0])
+      plan = {...plan,followup:reportedStep(metrics.steps[0])}
+    const title = receiptPreview(delta ? body+' · '+job.title : text)
+    const request = {input:{text,...(plan && {plan})},title}
     const task = job ? queue.revise(project,job.id,request) : queue.create(project,{
       ...request,id:randomUUID().replaceAll('-',''),role,model:agent,device:'native',kind:'model',source:{}
     })
     return {ok:true,run:true,id:task.id,revision:task.revision,...task.input,reply:ref(task) + ' 已排队。'}
   }
 
-  function command({op,project,platform,session,user,event,agent,text,plan,metrics,canDevelop}) {
-    if (![platform,session,user,event,agent,text].every(present)) throw new UserError('无法核对这条委托的来源。')
+  function command(request) {
+    const {op,project,platform,session,user,event,agent,text,plan,metrics,canDevelop,action,id,revision=0} = request
+    if (![platform,session,user,agent].every(present)) throw new UserError('无法核对这条委托的来源。')
     const role = digest(project,platform,session,user)
+    if (op === 'presented') {
+      const item = proposals.get(role)
+      if (item && item.code===id && item.agent===agent) item.presented=true
+      return ok
+    }
+    if (op === 'context') {
+      const targets = progress.all({project,role,agent,limit:5}).map(({title,...row})=>({...row,title:receiptPreview(title)}))
+      const item = proposals.get(role)
+      if (item?.presented && item.agent===agent && item.expires>now())
+        targets.unshift({id:item.code,revision:0,status:'proposed',title:receiptPreview(item.text)})
+      return {ok:true,targets}
+    }
+    if (![event,text].every(present)) throw new UserError('无法核对这条委托的来源。')
     const input = text.trim()
+    if (op !== 'read' && !remember.run(digest(role,event)).changes) return skipped
     if (op === 'propose') {
       const at = now()
       for (const [key,item] of proposals) if (item.expires<=at) proposals.delete(key)
-      if (proposals.get(role)?.event === event) return skipped
       proposals.delete(role)
       const original = field(text,'原要求')
       const proposal = nativePlan(plan)
       if (metrics?.steps?.[0]) proposal.intake = reportedStep(metrics.steps[0])
       const code = randomUUID().slice(0,8)
-      proposals.set(role,{event,agent,code,plan:proposal,text:original,expires:at+600000})
-      return {...skipped,reply:['待你确认，尚未派工。','原要求 · '+receiptPreview(original),
+      proposals.set(role,{agent,code,plan:proposal,text:original,expires:at+600000})
+      return {...skipped,id:code,reply:['提议 #'+code+' 待你确认，尚未派工。','原要求 · '+receiptPreview(original),
         '执行 · '+proposal.lead,proposal.reviewer && '独立复核 · '+proposal.reviewer,
         proposal.reference && '复核参考 · '+proposal.reference,
         proposal.artifact && '文件 · '+proposal.artifact+'（在新目录中开发，私聊交付附件，最大 8 MiB）','验收 · '+proposal.criteria,
         '每版最多派发 '+proposal.limit+' 次。一次派发可能有多次模型请求。',
-        '10 分钟内在这里回复 /确认 '+code+' 或 /放弃 '+code+'。'].filter(Boolean).join('\n')}
+        '10 分钟内在这里告诉我是否按这个方案开始就行。'].filter(Boolean).join('\n')}
     }
     // An outgoing query can be delayed by another reply. Re-read only that
     // person's view, without recording or performing a second command.
-    if (op === 'read') {
-      if (input !== '/进度' && !/^\/结果(?:\s|$)/u.test(input)) return {ok:false}
-    } else if (!remember.run(digest(role,event)).changes) return skipped
-    if (input === '/进度') {
-      const lines = progress.all(project,role).map(({id}) => {
+    const natural = op==='follow' || (op==='read' && action!==undefined)
+    const [cmd,arg,body=''] = natural ? [followCommands.get(action),id] :
+      input.match(/^(\S+)(?:\s+(\S+))?(?:\s+(.+))?$/su).slice(1)
+    if (op==='read' && cmd!=='/进度' && cmd!=='/结果') return {ok:false}
+    if (natural && canDevelop!==true) throw new UserError('当前无开发权限，原任务未变。')
+    if (cmd==='/进度' && (natural || !arg)) {
+      const lines = progress.all({project,role,agent:natural ? agent : '',limit:10}).map(({id}) => {
         const job = queue.get(project,id)
         return [ref(job) + ' ' + statusText(job) + ' · ' + job.title,accounting(job)].filter(Boolean).join('\n')
       })
       return {ok:true,reply:lines.join('\n') || '这里还没有你的委托。'}
     }
-    const [,cmd,arg,body=''] = input.match(/^(\S+)(?:\s+(\S+))?(?:\s+(.+))?$/su)
     if (cmd === '/确认' || cmd === '/放弃') {
       const item = proposals.get(role)
-      if (!item || item.code!==arg || body || item.agent!==agent || item.expires<=now())
-        throw new UserError('没有匹配的待确认提议，请核对原对话和最新编号。')
+      if (!item?.presented || item.code!==arg?.replace(/^#/,'') || (natural && revision!==0) || body || item.agent!==agent || item.expires<=now())
+        throw new UserError('提议已过期或与当前对话不匹配，请重新提交要求。')
       proposals.delete(role)
       if (cmd === '/放弃') return {...skipped,reply:'已放弃提议，未派工。'}
-      return order(project,role,item.agent,item.text,null,item.plan)
+      return order(request,role,item.text,null,item.plan)
     }
-    if (cmd === '/后台') return order(project,role,agent,arg === agent ? body : input.slice(cmd.length))
-    const number = arg?.replace(/^#/,'')
-    const job = number?.length >= 8 && queue.findByPrefix(project,number)
-    if (!job || job.role !== role || job.kind !== 'model')
-      throw new UserError('请从当前对话的 /进度 复制任务编号。')
-    if (cmd === '/结果' && !body) return {ok:true,reply:result(job,accounting)}
+    if (cmd === '/后台') return order(request,role,arg === agent ? body : input.slice(cmd.length))
+    const number = natural ? arg : arg?.replace(/^#/,'')
+    const job = natural ? present(number) && queue.get(project,number) :
+      number?.length >= 8 && queue.findByPrefix(project,number)
+    if (!job || job.role !== role || job.kind !== 'model' || job.device !== 'native' ||
+        (natural && (job.model !== agent || job.revision !== revision)))
+      throw new UserError(natural ? '任务不明确或版本已变化，请核对当前进度。' : '请从当前对话的 /进度 复制任务编号。')
+    if (cmd === '/结果' && !body) return {ok:true,id:job.id,revision:job.revision,reply:result(job,accounting)}
     if (cmd === '/改口') {
       if (job.input.plan && !canDevelop) throw new UserError('当前无开发权限，原任务未变。')
       if (job.model !== agent) throw new UserError('执行者已更换，请重新提交委托。')
-      return order(project,role,agent,body,job)
+      return order(request,role,natural ? input : body,job)
     }
     if (cmd === '/取消' && !body) {
       if (!queue.cancel(project,job.id)) throw new UserError('该版本已经结束。')
       return {ok:true,id:job.id,revision:job.revision,reply:ref(job) + ' 已取消。'}
     }
     if (cmd === '/验收') {
+      if (natural && received.get(project,id)?.delivered!==revision)
+        throw new UserError('尚未确认这版已送达，请先查看结果。')
+      if (natural) return evaluate(job,revision,action==='accept' ? 'accepted' : 'rejected',input)
       const match = body.match(/^v([1-9]\d*)\s+(通过|退回)\s+(.+)$/su)
       if (!match) throw new UserError('请用 /验收 #编号 v版本 通过或退回 说明。')
       return evaluate(job,Number(match[1]),match[2] === '通过' ? 'accepted' : 'rejected',match[3])
@@ -305,8 +340,8 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
       }
       return reply
     }
-    if (op === 'propose') return command(request)
-    if (op === 'command' || op === 'read') {
+    if (op === 'propose' || op === 'context' || op === 'presented') return command(request)
+    if (op === 'command' || op === 'follow' || op === 'read') {
       // Remember a rejected command too. A redelivered early verdict must not
       // accept a result that only became available after the original request.
       try { return command(request) }
@@ -342,6 +377,10 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
     if (op === 'start') return job.device === 'native' && titles.has(job.kind) && queue.claimVersion(project,id,revision)
       ? {ok:true,id,revision,run:true} : skipped
     const explicit = job.kind === 'model'
+    if (op === 'received' && explicit && job.status==='done') {
+      queue.markDelivered({owner:project,id,revision})
+      return ok
+    }
     if (op === 'claim') return explicit && queue.claimVersion(project,id,revision)
       ? {ok:true,run:true,...job.input} : skipped
     if (op === 'current') return {ok:true,run:explicit &&
@@ -370,7 +409,7 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
     // A command and its deduplication key must commit together, even on a revision.
     const batch = Array.isArray(request)
     if (batch && !request.every(item => item?.op === 'open')) return []
-    const atomic = batch || request?.op === 'command' || request?.op === 'open' ||
+    const atomic = batch || request?.op === 'command' || request?.op === 'follow' || request?.op === 'open' ||
       (request?.op === 'enqueue' && request.events !== undefined)
     if (atomic) db.exec('BEGIN IMMEDIATE')
     try {
