@@ -123,7 +123,7 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
     FROM work_jobs j LEFT JOIN work_verdicts v USING(owner,id,revision)
     WHERE j.owner=$project AND j.role=$role AND j.kind='model' AND j.device='native'
       AND ($agent='' OR j.model=$agent)
-    ORDER BY j.updatedAt DESC,j.rowid DESC LIMIT $limit`)
+    ORDER BY j.updatedAt DESC,j.rowid DESC`)
   // Frequent scheduled runs must not displace pending reviews or the
   // decisions the reviewer just submitted. Keep the overall list bounded.
   const recent = db.prepare(`
@@ -199,14 +199,13 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
     if (![platform,session,user,agent].every(present)) throw new UserError('无法核对这条委托的来源。')
     const role = digest(project,platform,session,user)
     if (op === 'presented') {
-      const item = proposals.get(role)
-      if (item && item.code===id && item.agent===agent) item.presented=true
+      const item = proposals.get(id)
+      if (item?.role===role && item.agent===agent) item.presented=true
       return ok
     }
     if (op === 'context') {
-      const targets = progress.all({project,role,agent,limit:5}).map(({title,...row})=>({...row,title:receiptPreview(title)}))
-      const item = proposals.get(role)
-      if (item?.presented && item.agent===agent && item.expires>now())
+      const targets = progress.all({project,role,agent}).map(({title,...row})=>({...row,title:receiptPreview(title)}))
+      for (const item of proposals.values()) if (item.role===role && item.presented && item.agent===agent)
         targets.unshift({id:item.code,revision:0,status:'proposed',title:receiptPreview(item.text)})
       return {ok:true,targets}
     }
@@ -214,20 +213,21 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
     const input = text.trim()
     if (op !== 'read' && !remember.run(digest(role,event)).changes) return skipped
     if (op === 'propose') {
-      const at = now()
-      for (const [key,item] of proposals) if (item.expires<=at) proposals.delete(key)
-      proposals.delete(role)
       const original = field(text,'原要求')
       const proposal = nativePlan(plan)
+      if (platform==='discord' && proposal.artifact && plan.channelFile===true) proposal.channelFile=true
       if (metrics?.steps?.[0]) proposal.intake = reportedStep(metrics.steps[0])
-      const code = randomUUID().slice(0,8)
-      proposals.set(role,{agent,code,plan:proposal,text:original,expires:at+600000})
+      let code
+      do { code = randomUUID().slice(0,8) } while (proposals.has(code))
+      proposals.set(code,{role,agent,code,plan:proposal,text:original})
       return {...skipped,id:code,reply:['提议 #'+code+' 待你确认，尚未派工。','原要求 · '+receiptPreview(original),
         '执行 · '+proposal.lead,proposal.reviewer && '独立复核 · '+proposal.reviewer,
         proposal.reference && '复核参考 · '+proposal.reference,
-        proposal.artifact && '文件 · '+proposal.artifact+'（在新目录中开发，私聊交付附件，最大 8 MiB）','验收 · '+proposal.criteria,
+        proposal.artifact && '文件 · '+proposal.artifact+'（在新目录中开发，'+
+          (proposal.channelFile ? '确认后在本频道交付附件，频道成员可见' : '私聊交付附件')+'，最大 8 MiB）',
+        '验收 · '+proposal.criteria,
         '每版最多派发 '+proposal.limit+' 次。一次派发可能有多次模型请求。',
-        '10 分钟内在这里告诉我是否按这个方案开始就行。'].filter(Boolean).join('\n')}
+        '在这里告诉我是否按这个方案开始就行。'].filter(Boolean).join('\n')}
     }
     // An outgoing query can be delayed by another reply. Re-read only that
     // person's view, without recording or performing a second command.
@@ -237,17 +237,17 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
     if (op==='read' && cmd!=='/进度' && cmd!=='/结果') return {ok:false}
     if (natural && canDevelop!==true) throw new UserError('当前无开发权限，原任务未变。')
     if (cmd==='/进度' && (natural || !arg)) {
-      const lines = progress.all({project,role,agent:natural ? agent : '',limit:10}).map(({id}) => {
+      const lines = progress.all({project,role,agent:natural ? agent : ''}).filter(row=>!natural || !id || row.id===id).map(({id}) => {
         const job = queue.get(project,id)
         return [ref(job) + ' ' + statusText(job) + ' · ' + job.title,accounting(job)].filter(Boolean).join('\n')
       })
       return {ok:true,reply:lines.join('\n') || '这里还没有你的委托。'}
     }
     if (cmd === '/确认' || cmd === '/放弃') {
-      const item = proposals.get(role)
-      if (!item?.presented || item.code!==arg?.replace(/^#/,'') || (natural && revision!==0) || body || item.agent!==agent || item.expires<=now())
-        throw new UserError('提议已过期或与当前对话不匹配，请重新提交要求。')
-      proposals.delete(role)
+      const item = proposals.get(arg?.replace(/^#/,''))
+      if (!item?.presented || item.role!==role || (natural && revision!==0) || body || item.agent!==agent)
+        throw new UserError('未找到当前对话中的这份待确认提议，请核对分工。')
+      proposals.delete(item.code)
       if (cmd === '/放弃') return {...skipped,reply:'已放弃提议，未派工。'}
       return order(request,role,item.text,null,item.plan)
     }
@@ -378,6 +378,8 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
       ? {ok:true,id,revision,run:true} : skipped
     const explicit = job.kind === 'model'
     if (op === 'received' && explicit && job.status==='done') {
+      // A text-only query cannot prove that a file reached Discord.
+      if (kind==='query' && job.input.plan?.artifact) return skipped
       queue.markDelivered({owner:project,id,revision})
       return ok
     }

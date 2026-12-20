@@ -30,7 +30,7 @@ func (p *Platform) rememberNextReceipt(ctx context.Context, rc replyContext, mes
 		return
 	}
 	src := rc.next
-	p.nextReceipts.Store([4]string{src.bot, src.guild, rc.channelID, src.user}, nextReceipt{message, id, revision})
+	p.nextReceipts.Store([5]string{src.bot, src.guild, rc.channelID, src.user, message}, nextReceipt{message, id, revision})
 }
 
 func (p *Platform) nextCommandOrigin(m *discordgo.MessageCreate, raw, role string) *nextOrigin {
@@ -42,15 +42,18 @@ func (p *Platform) nextCommandOrigin(m *discordgo.MessageCreate, raw, role strin
 	if bot == "" {
 		return nil
 	}
-	if m.GuildID != "" && (m.MentionEveryone || !hasExplicitDiscordBotMention(raw, bot, role) || otherMentionRe.MatchString(stripDiscordMentionWithRole(raw, bot, role))) {
+	if m.GuildID != "" && (m.MentionEveryone || otherMentionRe.MatchString(stripDiscordMentionWithRole(raw, bot, role))) {
 		return nil
 	}
 	src := &nextOrigin{platform: p, bot: bot, guild: m.GuildID, user: m.Author.ID}
 	if m.Type == discordgo.MessageTypeDefault && m.MessageReference == nil && m.ReferencedMessage == nil {
+		if m.GuildID != "" && !hasExplicitDiscordBotMention(raw, bot, role) {
+			return nil
+		}
 		return src
 	}
 	ref, link := m.ReferencedMessage, m.MessageReference
-	if m.Type != discordgo.MessageTypeReply || ref == nil || link == nil || ref.ID != link.MessageID ||
+	if m.Type != discordgo.MessageTypeReply || ref == nil || link == nil || ref.ID == "" || ref.ID != link.MessageID ||
 		ref.ChannelID != m.ChannelID || ref.Author == nil || !ref.Author.Bot || ref.Author.ID != bot || ref.WebhookID != "" {
 		return nil
 	}
@@ -61,8 +64,8 @@ func (p *Platform) nextCommandOrigin(m *discordgo.MessageCreate, raw, role strin
 	if text == "" || strings.HasPrefix(text, "/") || strings.HasPrefix(text, "!") {
 		return nil
 	}
-	value, ok := p.nextReceipts.Load([4]string{bot, m.GuildID, m.ChannelID, m.Author.ID})
-	if !ok || value.(nextReceipt).message != ref.ID {
+	value, ok := p.nextReceipts.Load([5]string{bot, m.GuildID, m.ChannelID, m.Author.ID, ref.ID})
+	if !ok {
 		return nil
 	}
 	src.receipt, src.followup = value.(nextReceipt), text

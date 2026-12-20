@@ -120,7 +120,7 @@ func (o *nativeOrder) reply(text string, final bool) bool {
 	if o.id != "" {
 		ctx = context.WithValue(ctx, nextReceiptKey{}, nextTarget{ID: o.id, Revision: o.revision})
 	}
-	if final && o.msg.Direct && o.file != nil {
+	if final && o.file != nil && (o.msg.Direct || (o.plan != nil && o.plan.ChannelFile && o.msg.Platform == "discord")) {
 		ctx = context.WithValue(ctx, nextAttachmentKey{}, o.file)
 	}
 	if err := o.platform.Reply(ctx, o.msg.ReplyCtx, text); err != nil {
@@ -128,7 +128,11 @@ func (o *nativeOrder) reply(text string, final bool) bool {
 		return false
 	}
 	if final || (o.query != nil && o.id != "") {
-		if _, err := o.e.next.Call(o.request("received")); err != nil {
+		req := o.request("received")
+		if !final {
+			req.Kind = "query"
+		}
+		if _, err := o.e.next.Call(req); err != nil {
 			slog.Warn("next: receipt mark unavailable", "project", o.e.name)
 		}
 	}

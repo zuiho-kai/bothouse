@@ -93,14 +93,16 @@ This repo is built exactly this way: 104 releases and over two thousand merged P
 
 ### Ask for software in Discord (Next Mac bundle)
 
-DM an edit-enabled Claude Code or Codex role from your verified owner account. Send plain text when the foreground chat is idle. Use the same account, conversation and role to follow up on your five most recent tasks. In a server channel, only configured admins can do this. Mention just that role each time. Replies are visible to the channel. Only DMs get file attachments.
+In a Discord server channel, mention only one Claude Code or Codex role with @. You can reply to its task message without mentioning it again. Your account must be on its allowlist and explicitly configured as a BotHouse admin. The role needs edit access in that channel. Send your request in plain text when the foreground chat is idle. Use the same account, conversation and role to follow up on your tasks.
+
+**Everyone who can view the channel can see the replies and final attachment.** For private delivery, start in a DM with an edit-enabled role from your verified owner account.
 
 > Have Claude Code write receipt.mjs, a single-file tool that exports elapsed time and cost per BotHouse revision for a given project and task. Mark missing charges as unknown. Have Codex run it independently. If it fails, allow one fix and a second review.
 
-Include the absolute path to any read-only reference source. Check the proposed roles, file, source path, acceptance criteria and step limit. Within ten minutes, say “Go ahead with that plan” or “Drop the proposal.” Work starts only after confirmation.
+Include the absolute path to any read-only reference source. In a channel, use only paths you can share publicly. Check the proposed roles, file, source path, acceptance criteria and step limit. In a server channel, the proposal warns that the attachment will be visible in that channel. Say “Go ahead with that plan” or “Drop the proposal.” Work starts only after confirmation.
 
 - **During development**, ask “How’s the receipt tool going?” or say “Switch to one JSON line per revision. Keep the rest.” Each revision gets a fresh directory. To stop, say “Cancel the receipt tool.”
-- **After delivery**, download and run the attachment from the original DM (up to 8 MiB). If you change the request mid-run, only the latest file should arrive, once. Ask “Show me the result, elapsed time, usage and cost.” After a change, the receipt also shows time since first confirmation and reported usage and costs across revisions. Missing charges remain unknown.
+- **After delivery**, download and run the attachment from the original channel or DM (up to 8 MiB). If you change the request mid-run, only the latest file should arrive, once. Ask “Show me the result, elapsed time, usage and cost.” After a change, the receipt also shows time since first confirmation and reported usage and costs across revisions. Missing charges remain unknown.
 - **After checking the file**, say “I ran it and got one line per revision. I accept this version” or “Return this version. It shows missing charges as zero.” A return leaves the task idle. Ask explicitly to rerun it, for example “Mark missing charges as unknown and redo it.”
 
 To change a schedule, just say “Move my daily reminder to 9 am.” The existing scheduling tools handle it.

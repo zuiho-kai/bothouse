@@ -156,7 +156,11 @@ func (o *nativeOrder) develop(ctx context.Context, session, text string, metrics
 		if err != nil {
 			return "", errors.New("未找到本版要求的交付文件。")
 		}
-		result := fmt.Sprintf("%s · %s\nSHA-256 %s", plan.Lead, path, digest)
+		display := path
+		if !o.msg.Direct {
+			display = plan.Artifact
+		}
+		result := fmt.Sprintf("%s · %s\nSHA-256 %s", plan.Lead, display, digest)
 		if plan.Reviewer == "" {
 			o.file = &FileAttachment{FileName: plan.Artifact, Data: data}
 			return result, nil
