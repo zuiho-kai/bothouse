@@ -72,6 +72,11 @@ func (p *Platform) nextCommandOrigin(m *discordgo.MessageCreate, raw, role strin
 	return src
 }
 
+// An authenticated reply needs its own turn even when the chat is busy.
+func (rc replyContext) NextReceiptReply() bool {
+	return rc.next != nil && rc.next.followup != ""
+}
+
 // NextFollowupSource returns only this person's new text and the trusted
 // receipt identity. The queue still checks ownership and current revision.
 func (p *Platform) NextFollowupSource(msg *core.Message) (text, id string, revision int, ok bool) {

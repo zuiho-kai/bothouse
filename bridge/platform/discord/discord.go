@@ -1536,9 +1536,7 @@ func (p *Platform) sendChannelReply(ctx context.Context, rc replyContext, conten
 			if err := checkTaskReceipt(sent, rc.msgChannelID); err != nil {
 				return err
 			}
-			if i == 0 {
-				p.rememberNextReceipt(ctx, rc, sent.ID)
-			}
+			p.rememberNextReceipt(ctx, rc, sent.ID)
 		}
 		p.noteTurnSent(rc, sent)
 	}

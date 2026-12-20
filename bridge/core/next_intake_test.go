@@ -20,7 +20,7 @@ func TestNextProposalCannotChangeScope(t *testing.T) {
 		return err == nil
 	}
 	proposal := `{"ticket":"live","lead":"b","reviewer":"a","artifact":"tool.py","criteria":"verify output","repair":true}`
-	if try("other", proposal) || try("here", `{"ticket":"live","lead":"a","reviewer":"a","artifact":"x","criteria":"x"}`) ||
+	if try("other", proposal) || try("here", `{"ticket":"live","lead":"a","reviewer":"unknown","artifact":"x","criteria":"x"}`) ||
 		try("here", `{"ticket":"live","lead":"a","artifact":"../file","criteria":"x"}`) ||
 		try("here", `{"ticket":"live","lead":"a","text":"different brief","criteria":"x"}`) ||
 		try("here", `{"ticket":"live","lead":"a","artifact":"x","criteria":"x","channelFile":true}`) ||
@@ -69,5 +69,51 @@ func TestNextReviewRejectsBareHashAndWrongFile(t *testing.T) {
 	}
 	if _, _, err := nextFile(dir, "tool.py"); err == nil {
 		t.Fatal("symlink attachment")
+	}
+}
+
+type receiptPlatform struct{ stubPlatformEngine }
+
+func (*receiptPlatform) NextWorkOwner(*Message) bool { return true }
+func (*receiptPlatform) NextReplyAllowed(m *Message) bool {
+	return m.Content == "[replying to bot: receipt]\nGo ahead"
+}
+func (p *receiptPlatform) NextFollowupSource(m *Message) (string, string, int, bool) {
+	return "Go ahead", m.Reference.ID, 0, p.NextReplyAllowed(m)
+}
+
+type receiptWorker struct{ stubAgent }
+
+func (*receiptWorker) NextWorkerNames() []string                           { return []string{"stub"} }
+func (a *receiptWorker) NewNextWorker(string, string, bool) (Agent, error) { return a, nil }
+
+func TestNextReplyUsesOriginalBeforeGroupContext(t *testing.T) {
+	p := &receiptPlatform{stubPlatformEngine{n: "discord"}}
+	a := &receiptWorker{}
+	e := NewEngine("test", a, []Platform{p}, "", LangEnglish)
+	defer e.Stop()
+	e.next = nativeTestQueue(t)
+	req := NextRequest{Project: e.name, Platform: p.Name(), Session: "discord:room", User: "person", Agent: a.Name(), Event: "1",
+		Op: "propose", Text: "build a tool", Plan: &nextPlan{Lead: a.Name(), Criteria: "run it", Limit: 1}}
+	r, err := e.next.Call(req)
+	if err != nil || r.ID == "" {
+		t.Fatalf("proposal: %+v %v", r, err)
+	}
+	req.Op, req.ID = "presented", r.ID
+	if _, err = e.next.Call(req); err != nil {
+		t.Fatal(err)
+	}
+	m := Message{nativeOrigin: true, Platform: req.Platform, Mentioned: true, SessionKey: req.Session, UserID: req.User, MessageID: "2",
+		Reference: &MessageReference{ID: r.ID}, Content: "[replying to bot: receipt]\nGo ahead"}
+	keepUserText(&m)
+	m.Content = "[Message IDs: current=2]\n" + m.Content
+	in, ticket := beginNextIntake(e, p, &m, a, e.sessions, req.Session)
+	defer endNextIntake(e, ticket)
+	if in == nil || !in.quoted || !in.order.allowed() || in.text != "Go ahead" || len(in.targets) != 1 || in.targets[0].ID != r.ID {
+		t.Fatal("group context blocked a verified reply or entered the instruction")
+	}
+	m.userText += " changed"
+	if bad, _ := beginNextIntake(e, p, &m, a, e.sessions, req.Session); bad != nil {
+		t.Fatal("altered original accepted")
 	}
 }

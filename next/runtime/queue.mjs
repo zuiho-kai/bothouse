@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { field, UserError } from '../input.mjs'
-import { assignment } from '../hive/workflow.mjs'
 import { createQueue } from '../work/queue.mjs'
 import { receiptPreview, receiptText, reportedUsage } from '../work/receipt.mjs'
 import { canEvaluate, statusText } from '../work/service.mjs'
@@ -22,13 +21,9 @@ function nativePlan({lead,reviewer,criteria,limit,artifact,reference} = {}) {
     throw new UserError('请核对执行人和派发次数上限。')
   if ((reviewer || artifact) && (!present(artifact) || /[/\\\r\n]/.test(artifact) || ['.','..'].includes(artifact)))
     throw new UserError('请指定要交付的单个文件名。')
-  const file = artifact ? {artifact} : {}
-  if (!reviewer) return {lead,criteria:field(criteria,'验收标准',2000),limit,...file}
-  // The bridge has resolved the two executors against this project's permissions.
-  const members = [lead,reviewer]
-  const {workflow} = assignment({mode:'review',members,workflow:{lead,criteria,limit}},
-    new Map(members.map(id=>[id,{kind:'model'}])))
-  return {...workflow,reviewer,...file,...(reference && {reference})}
+  // Native roles are separate sessions. Their CLI names need not be unique.
+  const plan = {lead,criteria:field(criteria,'验收标准',2000),limit,...(artifact && {artifact})}
+  return reviewer ? {...plan,reviewer,...(reference && {reference})} : plan
 }
 
 function reportedStep({agent,role,elapsedMs,usage,costUsd,checks}) {
@@ -221,10 +216,10 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
       do { code = randomUUID().slice(0,8) } while (proposals.has(code))
       proposals.set(code,{role,agent,code,plan:proposal,text:original})
       return {...skipped,id:code,reply:['提议 #'+code+' 待你确认，尚未派工。','原要求 · '+receiptPreview(original),
-        '执行 · '+proposal.lead,proposal.reviewer && '独立复核 · '+proposal.reviewer,
+        '执行 · '+proposal.lead,proposal.reviewer && '独立复核 · '+proposal.reviewer+'（新会话，只读）',
         proposal.reference && '复核参考 · '+proposal.reference,
         proposal.artifact && '文件 · '+proposal.artifact+'（在新目录中开发，'+
-          (proposal.channelFile ? '确认后在本频道交付附件，频道成员可见' : '私聊交付附件')+'，最大 8 MiB）',
+          (proposal.channelFile ? '确认后在本频道交付附件，频道成员可见' : '私聊交付附件')+'）',
         '验收 · '+proposal.criteria,
         '每版最多派发 '+proposal.limit+' 次。一次派发可能有多次模型请求。',
         '在这里告诉我是否按这个方案开始就行。'].filter(Boolean).join('\n')}

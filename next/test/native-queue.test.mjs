@@ -589,10 +589,20 @@ test('proposals are private, temporary and consumed only by the original sender 
   assert.equal(call({op:'ping'}).stats.total,1)
 })
 
-test('review requires distinct agents, a file, acceptance criteria and a bounded number of attempts', () => {
+test('native author and reviewer can use separate sessions of one CLI', () => {
   using db = new DatabaseSync(':memory:')
   const call = createNativeQueue(db)
-  for (const change of [{reviewer:reviewPlan.lead},{artifact:''},{artifact:'../other'},{criteria:' '},{limit:3},{limit:1}])
+  const plan = {...reviewPlan,lead:'codex'}
+  const offer = presentOffer(call,proposal('offer',plan))
+  assert.match(offer.reply,/独立复核 · codex（新会话，只读）/)
+  const task = call(follow('yes','confirm',call(context).targets[0]))
+  assert.deepEqual(task.plan,plan)
+})
+
+test('review requires a file, acceptance criteria and a bounded number of attempts', () => {
+  using db = new DatabaseSync(':memory:')
+  const call = createNativeQueue(db)
+  for (const change of [{artifact:''},{artifact:'../other'},{criteria:' '},{limit:3},{limit:1}])
     assert.equal(call(proposal(JSON.stringify(change),{...reviewPlan,...change})).ok,false)
   const plan = {lead:'codex',criteria:'原样列出两项',limit:1}
   const yes = confirm(presentOffer(call,proposal('solo',plan)).reply)
