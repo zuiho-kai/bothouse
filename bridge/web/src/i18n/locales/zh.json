@@ -315,6 +315,8 @@
     }
   },
   "sessions": {
+    "statRoles": "{{count}} 个角色有会话",
+    "statChannels": "{{count}} 个频道（含系统消息，不算会话）",
     "historyReadOnly": "这段会话已转为只读。要继续发送，请打开当前活动会话。",
     "unsentDraft": "未发送的草稿",
     "openActiveSession": "在新标签页打开当前活动会话",
@@ -748,7 +750,7 @@
     "logLevel": "日志级别",
     "appearance": "外观",
     "theme": "主题",
-    "themeHint": "默认是暖橙浅色。只保存在这个浏览器里，不用点保存。",
+    "themeHint": "默认是暖橙浅色。浅色和深色的主题色是紫色，只有暖橙浅色用橙色。只保存在这个浏览器里，不用点保存。",
     "avatarStyle": "角色头像",
     "avatarStyleHint": "网页面板和 DSH 插件一起换，点了就保存。",
     "avatarStyleBrand": "各家原图标",
@@ -767,6 +769,11 @@
     "noPresets": "暂无预设",
     "noPresetsHint": "无法加载服务商预设列表，请检查网络连接。",
     "presetsUpdateFailed": "远程预设更新失败，当前显示内置列表。",
+    "presetGroupOfficial": "模型官方",
+    "presetGroupOfficialHint": "模型公司自己的接口，账号和计费都在官网。",
+    "presetGroupRelay": "中转站",
+    "presetGroupRelayHint": "第三方转发的接口，一个 Key 用多家模型；计费和稳定性看各家。",
+    "registerLink": "没有账号？去注册 ↗",
     "register": "注册",
     "addPreset": "添加",
     "added": "已添加",
@@ -782,10 +789,13 @@
       "modelsHint": "用户可通过 /model 切换的模型列表。点击 ✓ 设为默认。",
       "agentTypes": "适用 Agent 类型",
       "agentTypesHint": "留空表示适用所有 Agent 类型",
+      "thinking": "思考模式",
+      "thinkingEnabled": "开启",
+      "thinkingDisabled": "关闭",
       "thinkingDefault": "默认（自动）",
       "perAgentHint": "不同 Agent 可能使用不同的 Base URL / 模型，可按 Agent 类型分别配置。",
       "defaultConfig": "默认",
-      "baseUrl": "Base URL",
+      "baseUrl": "接口地址（Base URL）",
       "codexWireApi": "Wire API"
     },
     "ccSwitch": {
@@ -871,6 +881,8 @@
     }
   },
   "usage": {
+    "quotaWhere": "额度不在这一页：每个角色还剩多少额度，显示在「团队与角色」的角色卡上。角色要先登录它的 CLI，而且服务商会报告额度，卡上才有数字；现在写「当前接入没有可用的额度数据」，多半是还没登录。",
+    "quotaWhereLink": "去团队与角色",
     "firstUse": "还没有用量记录。和角色聊一句，收到回复后刷新这里。",
     "title": "用量",
     "subtitle": "每一天的消耗，每一小时的节奏。",
@@ -946,7 +958,7 @@
     "hint": "地址可能拼错了，或者这个页面已经挪走。",
     "home": "回首页"
   },
-  "platformName": { "dsh": "聊天频道", "cloud_web": "自建平台", "feishu": "飞书", "weixin": "微信", "wecom": "企业微信", "qq": "QQ", "qqbot": "QQ 机器人" },
+  "platformName": { "dsh": "聊天频道", "cloud_web": "本机频道（cloud_web）", "feishu": "飞书", "weixin": "微信", "wecom": "企业微信", "qq": "QQ", "qqbot": "QQ 机器人" },
   "dsh": {
     "channels": "频道",
     "readError": "DSH 读取失败",

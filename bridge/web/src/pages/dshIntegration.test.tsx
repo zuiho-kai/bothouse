@@ -43,7 +43,7 @@ describe('DSH API to pages', () => {
   it('displays real members and channels without counting them as projects', async () => {
     setup(); let el = await render('/'); expect(el.textContent).toContain('Alice'); expect(el.textContent).toContain('hello from DSH'); expect(el.textContent).toContain('dashboard.projects0');
     act(() => root.unmount()); el.remove(); el = await render('/roles'); expect(el.textContent).toContain('Alice'); expect(el.textContent).toContain('gpt-test');
-    act(() => root.unmount()); el.remove(); el = await render('/sessions'); expect(el.textContent).toContain('#general'); expect(el.textContent).toContain('hello from DSH'); expect(el.textContent).toContain('0 projects.title');
+    act(() => root.unmount()); el.remove(); el = await render('/sessions'); expect(el.textContent).toContain('#general'); expect(el.textContent).toContain('hello from DSH'); expect(el.textContent).toContain('sessions.statRoles'); expect(el.querySelector('[data-testid="sessions-channel-count"]')).toBeTruthy();
   });
   it('counts running DSH once even when empty and already listed', async () => {
     setup({ running: true, status: 'running', members: [], channels: [] });
@@ -106,7 +106,7 @@ describe('DSH API to pages', () => {
   });
   it('shows request rejection and preserves bridge source', async () => {
     setup(new Error('network failed')); (responses['/status'] as { connected_platforms: string[] }).connected_platforms = ['discord'];
-    const el = await render('/apps'); expect(el.textContent).toContain('network failed'); expect(el.textContent).toContain('discord');
+    const el = await render('/apps'); expect(el.textContent).toContain('network failed'); expect(el.textContent).toContain('Discord');
   });
   it('keeps configured or unreadable DSH on projects, but routes a confirmed fresh install', async () => {
     setup(); let el = await render('/projects'); expect(el.textContent).not.toContain('SETUP PAGE'); expect(el.querySelector('[data-testid="roles-add"]')).toBeTruthy(); expect(el.textContent).toContain('暂无角色'); expect(el.textContent).toContain('DSH 已接入');

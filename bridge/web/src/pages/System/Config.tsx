@@ -145,6 +145,8 @@ export default function SystemConfig() {
             <Button variant="secondary" onClick={handleReload} loading={reloading}>
               <RefreshCw size={16} /> {t('system.reload')}
             </Button>
+            {/* Restart stops every role, so it sits apart from the harmless reload, behind a divider. */}
+            <span aria-hidden className="mx-2 h-6 w-px self-center bg-hairline" data-testid="system-restart-divider" />
             <Button variant="danger" onClick={handleRestart}>
               <RotateCcw size={16} /> {t('system.restart')}
             </Button>
@@ -209,6 +211,7 @@ export default function SystemConfig() {
       <GlobalSettings hideHeader hideAppearance />
 
       {/* Raw config stays collapsed by default: it is a diagnostic view, not a daily action. */}
+      <div id="settings-raw">
       <Card>
         <button
           type="button"
@@ -239,6 +242,7 @@ export default function SystemConfig() {
           </div>
         )}
       </Card>
+      </div>
     </div>
   );
 }

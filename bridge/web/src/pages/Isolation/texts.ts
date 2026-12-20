@@ -33,6 +33,7 @@ export interface IsolationTexts {
   boundaryCovers: string;
   boundaryLimits: string;
   rulesFileLabel: string;
+  rulesFileSummary: string;
 }
 
 const zh: IsolationTexts = {
@@ -70,6 +71,7 @@ const zh: IsolationTexts = {
   boundaryCovers: '被屏蔽的角色不能通过 Bothouse 接收这个频道的消息，也不能从会话、记忆、任务板或知识库查看相关内容。共享工作区在服务这个频道期间也受限制。',
   boundaryLimits: '隔离不会删除之前已同步到其他系统的内容。角色如果有权直接读取本机文件，仍可能看到记录。需要隔离文件时，请使用独立的系统账号或容器。',
   rulesFileLabel: '规则文件',
+  rulesFileSummary: '排查用：规则存在哪个文件',
 };
 
 const en: IsolationTexts = {
@@ -107,6 +109,7 @@ const en: IsolationTexts = {
   boundaryCovers: 'Covered: bridge turn admission & queue drain, /api/v1/history, sessions list/show, ctx (.scope sidecars), speaker/correction logs, team summary & lead handoff, task forum inbound, gate routing & memory push, reflection/scoring, board visibility, lead recall/chanlog/handoff/forward, peek, and wiki export/ingest/profiles.',
   boundaryLimits: 'Limits: this is application-layer isolation. Agents running under the same OS user with unrestricted shell/file tools can still read files directly on disk unless separated by OS accounts (e.g. bothouse guard) or containers. Artifacts written to external stores before enabling isolation are not scrubbed automatically.',
   rulesFileLabel: 'Rules file',
+  rulesFileSummary: 'For troubleshooting: where the rules are stored',
 };
 
 const ja: IsolationTexts = {
@@ -144,6 +147,7 @@ const ja: IsolationTexts = {
   boundaryCovers: '対象：ブリッジのターン受付・キュー、/api/v1/history、sessions、ctx（.scope）、発言・訂正記録、チーム概要とハンドオフ、タスクフォーラム、gate ルーティング・記憶プッシュ、省察・採点、タスクボード、lead 検索・ログ、peek、wiki 出力・取込。',
   boundaryLimits: '制約：これはアプリケーション層の隔離です。同一 OS ユーザー下でシェル／ファイル読取権限を持つ Agent はディスクを直接読めるため、強固な隔離には OS アカウント分離（bothouse guard 等）やコンテナ分離を併用してください。',
   rulesFileLabel: 'ルールファイル',
+  rulesFileSummary: 'トラブル対応用：ルールの保存先',
 };
 
 const all: Record<string, IsolationTexts> = { zh, en, ja };

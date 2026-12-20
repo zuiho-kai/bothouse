@@ -10,7 +10,7 @@ import { cn } from '@/lib/utils';
 // wizard and the management pages' provider forms.
 // vendor: the wizard's vendor id — the list is read from that vendor's own base when base_url is empty.
 export function ModelInput({
-  label, value, onChange, baseUrl, apiKey, vendor, placeholder, testid, onKeyDown, className, fetchText,
+  label, value, onChange, baseUrl, apiKey, vendor, placeholder, testid, onKeyDown, className, fetchText, noFetch,
 }: {
   label?: string;
   value: string;
@@ -24,6 +24,8 @@ export function ModelInput({
   className?: string;
   /** 同一表单里有两个本组件时，用来区分两个「获取」按钮各自填哪个框（#15）。 */
   fetchText?: string;
+  /** 同一表单下方已有「可用模型」的获取按钮时不再显示本按钮，一个表单只留一处获取（#15）。 */
+  noFetch?: boolean;
 }) {
   const { t } = useTranslation();
   const [models, setModels] = useState<string[]>([]);
@@ -78,12 +80,12 @@ export function ModelInput({
     <div className={cn('space-y-1.5', className)} ref={box}>
       <div className="flex items-center justify-between gap-2">
         {label ? <label className="block text-sm font-medium text-ink-soft">{label}</label> : <span />}
-        <button type="button" onClick={fetchModels} disabled={fetching} data-testid={tid('fetch')}
+        {!noFetch && <button type="button" onClick={fetchModels} disabled={fetching} data-testid={tid('fetch')}
           aria-disabled={missing ? true : undefined} title={missing || undefined}
           className="inline-flex h-6 items-center gap-1 rounded-control border border-hairline px-2 text-xs text-ink-soft hover:border-hairline-strong disabled:opacity-60 aria-disabled:opacity-50 aria-disabled:cursor-not-allowed">
           {fetching ? <Loader2 size={12} className="animate-spin" /> : <Download size={12} />}
           {fetching ? t('modelInput.fetching', '正在获取...') : fetchText || t('modelInput.fetch', '获取模型列表')}
-        </button>
+        </button>}
       </div>
       <div className="relative flex gap-1">
         <input value={value} placeholder={placeholder} data-testid={testid} onKeyDown={onKeyDown}

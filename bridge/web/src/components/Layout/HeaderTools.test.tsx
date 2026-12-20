@@ -43,11 +43,11 @@ describe('top bar page tools', () => {
     expect(header.textContent).toContain(title);
   });
 
-  it('shows the primary navigation and launcher from the small tablet breakpoint', async () => {
+  it('shows the labelled primary navigation and launcher from the tablet breakpoint (N7: no icon-only form)', async () => {
     const header = await renderHeader('/sessions');
-    expect(header.querySelector('nav')?.classList.contains('sm:flex')).toBe(true);
-    expect(header.querySelector('[data-testid=launcher-button]')?.parentElement?.classList.contains('sm:block')).toBe(true);
-    expect(header.querySelector('[data-testid=header-page-title]')?.classList.contains('sm:hidden')).toBe(true);
+    expect(header.querySelector('nav')?.classList.contains('md:flex')).toBe(true);
+    expect(header.querySelector('[data-testid=launcher-button]')?.parentElement?.classList.contains('md:block')).toBe(true);
+    expect(header.querySelector('[data-testid=header-page-title]')?.classList.contains('md:hidden')).toBe(true);
   });
 
   it('drops the add shortcut and refresh icon on the roles page', async () => {

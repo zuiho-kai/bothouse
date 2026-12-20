@@ -205,8 +205,13 @@ export default function SessionList() {
               </span>
             )}
             <span className="tabular-nums">
-              {totals.projects} {t('projects.title')}
+              {t('sessions.statRoles', { count: totals.projects, defaultValue: '{{count}} 个角色有会话' })}
             </span>
+            {dshChannels.length > 0 && (
+              <span className="tabular-nums" data-testid="sessions-channel-count">
+                {t('sessions.statChannels', { count: dshChannels.length, defaultValue: '{{count}} 个频道（含系统消息，不算会话）' })}
+              </span>
+            )}
           </p>
         </div>
       </header>

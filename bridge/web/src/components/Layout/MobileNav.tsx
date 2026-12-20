@@ -34,7 +34,7 @@ export default function MobileNav() {
     <>
       <nav
         aria-label="bothouse"
-        className="ui-safe-bottom fixed inset-x-0 bottom-0 z-30 border-t border-hairline bg-canvas/90 backdrop-blur-md sm:hidden"
+        className="ui-safe-bottom fixed inset-x-0 bottom-0 z-30 border-t border-hairline bg-canvas/90 backdrop-blur-md md:hidden"
         data-testid="mobile-tabbar"
       >
         <div className="flex h-16">
@@ -61,12 +61,12 @@ export default function MobileNav() {
 
       {presence.mounted && (
         <>
-          <button type="button" aria-label="Close" className="bh-motion-overlay fixed inset-0 z-40 bg-black/40 backdrop-blur-[2px] sm:hidden" data-state={presence.state} onClick={() => setOpen(false)} data-testid="mobile-menu-backdrop" />
+          <button type="button" aria-label="Close" className="bh-motion-overlay fixed inset-0 z-40 bg-black/40 backdrop-blur-[2px] md:hidden" data-state={presence.state} onClick={() => setOpen(false)} data-testid="mobile-menu-backdrop" />
           <div
             role="dialog"
             aria-label={t('shell.allFeatures')}
             data-state={presence.state}
-            className="bh-motion-sheet ui-safe-bottom fixed inset-x-0 bottom-0 z-50 max-h-[85vh] overflow-y-auto rounded-t-[24px] border-t border-hairline bg-surface px-4 pb-4 pt-2 shadow-ui-3 sm:hidden"
+            className="bh-motion-sheet ui-safe-bottom fixed inset-x-0 bottom-0 z-50 max-h-[85vh] overflow-y-auto rounded-t-[24px] border-t border-hairline bg-surface px-4 pb-4 pt-2 shadow-ui-3 md:hidden"
           >
             <div className="mx-auto mb-2 h-1 w-10 rounded-pill bg-hairline-strong" aria-hidden />
             <div className="mb-3 flex items-center justify-between">

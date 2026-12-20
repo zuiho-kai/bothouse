@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Bell, Cpu, Globe, MessageSquare, Palette, ArrowUpRight } from 'lucide-react';
+import { Bell, Cpu, Globe, MessageSquare, Palette, ArrowUpRight, Power, SlidersHorizontal, FileCode } from 'lucide-react';
 import { Card, Switch } from '@/components/ui';
 import ThemeSettingCard from '@/components/Theme/ThemeSettingCard';
 import { getFeatures, setFeature, type FeatureState } from '@/api/features';
@@ -27,6 +27,9 @@ const NOTIFICATION_KEYS = [
 
 const COPY = {
   zh: {
+    instantGroup: '头像与开机启动',
+    batchGroup: '回复、限流与日志',
+    rawGroup: '原始配置',
     entriesLabel: '设置常用入口',
     appearance: '外观',
     language: '语言',
@@ -48,6 +51,9 @@ const COPY = {
     cronNotifyDesc: '开启后，定时任务开跑时会在频道发「开始执行」提醒。',
   },
   en: {
+    instantGroup: 'Avatars and startup',
+    batchGroup: 'Replies, limits and logs',
+    rawGroup: 'Raw config',
     entriesLabel: 'Settings shortcuts',
     appearance: 'Appearance',
     language: 'Language',
@@ -69,6 +75,9 @@ const COPY = {
     cronNotifyDesc: 'Send a start notice in chat when a scheduled task begins.',
   },
   ja: {
+    instantGroup: 'アバターと自動起動',
+    batchGroup: '返信・制限・ログ',
+    rawGroup: '生の設定',
     entriesLabel: '設定ショートカット',
     appearance: '外観',
     language: '言語',
@@ -162,7 +171,7 @@ export default function SettingsHomeCards({ isEmbed }: { isEmbed: boolean }) {
 
   return (
     <div className="space-y-4">
-      <nav aria-label={C.entriesLabel} className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5" data-testid="settings-home-entries">
+      <nav aria-label={C.entriesLabel} className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5" data-testid="settings-home-entries">
         <button type="button" onClick={() => jumpTo('settings-appearance')} className={entryCls} data-testid="settings-entry-appearance">
           <Palette size={16} className="shrink-0 text-accent" />
           <span className="text-sm font-medium text-ink">{C.appearance}</span>
@@ -174,6 +183,19 @@ export default function SettingsHomeCards({ isEmbed }: { isEmbed: boolean }) {
         <button type="button" onClick={() => jumpTo('settings-notifications')} className={entryCls} data-testid="settings-entry-notifications">
           <Bell size={16} className="shrink-0 text-accent" />
           <span className="text-sm font-medium text-ink">{C.notifications}</span>
+        </button>
+        {/* 页面下半部分（折叠组和原始配置）也能从这里跳到（ux13）。 */}
+        <button type="button" onClick={() => jumpTo('settings-instant')} className={entryCls} data-testid="settings-entry-instant">
+          <Power size={16} className="shrink-0 text-accent" />
+          <span className="text-sm font-medium text-ink">{C.instantGroup}</span>
+        </button>
+        <button type="button" onClick={() => jumpTo('settings-batch')} className={entryCls} data-testid="settings-entry-batch">
+          <SlidersHorizontal size={16} className="shrink-0 text-accent" />
+          <span className="text-sm font-medium text-ink">{C.batchGroup}</span>
+        </button>
+        <button type="button" onClick={() => jumpTo('settings-raw')} className={entryCls} data-testid="settings-entry-raw">
+          <FileCode size={16} className="shrink-0 text-accent" />
+          <span className="text-sm font-medium text-ink">{C.rawGroup}</span>
         </button>
         <Link to={`/providers${q}`} className={entryCls} data-testid="settings-entry-models">
           <Cpu size={16} className="shrink-0 text-accent" />

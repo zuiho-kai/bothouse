@@ -8,13 +8,13 @@ import { wizardTexts } from './texts';
 import type { WizardRequest } from '@/api/wizard';
 
 // #812: QQ as a wizard platform, reached from the panel's "add platform" with ?platform=qq
-const sent = vi.hoisted(() => ({ reqs: [] as WizardRequest[], error: '', qqFail: false, reuse: false }));
+const sent = vi.hoisted(() => ({ reqs: [] as WizardRequest[], error: '', qqFail: false, reuse: false, qqConfigured: false }));
 vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {}, removeItem: () => {} });
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'zh', changeLanguage: vi.fn() } }) }));
 vi.mock('@/components/library', () => ({ useLibrary: () => ({ lib: { personas: [] }, reload: vi.fn() }), PersonaLibrary: () => null }));
 vi.mock('@/api/wizard', async (original) => ({
   ...await original<object>(),
-  getSetupState: async () => ({ projects: ['juzi'], project_display_names: ['Juzi'], setup: { platform: 'discord' }, configured_platforms: { discord: true } }),
+  getSetupState: async () => ({ projects: ['juzi'], project_display_names: ['Juzi'], setup: { platform: 'discord' }, configured_platforms: { discord: true, qq: sent.qqConfigured } }),
   getCLIs: async () => ({ clis: ['codex', 'claudecode'].map(agent_type => ({ agent_type, label: agent_type, supported: true, login: 'logged_in' })) }),
   getMatrix: async () => ({ vendors: [], matrix: [] }), getExistingBots: async () => ({ bots: [] }),
   getSetupPersona: async () => ({ path: '/existing/GEMINI.md', exists: true, content: '# My existing role' }),
@@ -31,7 +31,7 @@ vi.mock('@/api/wizard', async (original) => ({
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let root: ReturnType<typeof createRoot> | undefined;
 let container: HTMLDivElement;
-afterEach(() => { act(() => root?.unmount()); container?.remove(); sent.reqs = []; sent.error = ''; sent.qqFail = false; sent.reuse = false; });
+afterEach(() => { act(() => root?.unmount()); container?.remove(); sent.reqs = []; sent.error = ''; sent.qqFail = false; sent.reuse = false; sent.qqConfigured = false; });
 const T = wizardTexts('zh');
 const $ = <E extends Element = HTMLElement>(s: string) => container.querySelector<E>(s);
 const click = async (s: string) => { const el = $<HTMLButtonElement>(s); expect(el).not.toBeNull(); await act(async () => el!.click()); };
@@ -185,7 +185,19 @@ it('sends the preselected CLI for a new QQ role even when no card was touched', 
   expect(sent.reqs[sent.reqs.length - 1].roles[0].agent_type).toBe('codex');
 });
 
+it('offers no clear-token control on a fresh QQ setup and says what the test button needs', async () => {
+  container = document.createElement('div'); document.body.append(container); root = createRoot(container);
+  await act(async () => root!.render(<MemoryRouter initialEntries={['/setup?platform=qq']}><SetupWizard /></MemoryRouter>));
+  await act(async () => button(T.next).click());
+  expect($('[data-testid="qq-clear-token"]')).toBeNull();
+  expect($('[data-testid="qq-test-needs"]')?.textContent).toContain(T.qqWSURL);
+  await input('[data-testid="qq-allow-from"]', '12345');
+  await input('[data-testid="qq-ws-url"]', 'ws://127.0.0.1:3001');
+  expect($('[data-testid="qq-test-needs"]')).toBeNull();
+});
+
 it('clears the saved token only through the explicit control', async () => {
+  sent.qqConfigured = true;
   container = document.createElement('div'); document.body.append(container); root = createRoot(container);
   await act(async () => root!.render(<MemoryRouter initialEntries={['/setup?platform=qq']}><SetupWizard /></MemoryRouter>));
   await act(async () => button(T.next).click());

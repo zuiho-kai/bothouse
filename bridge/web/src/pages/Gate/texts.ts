@@ -39,6 +39,7 @@ export interface GateTexts {
   restartNeeded: string
   reloadError: string
   serviceTitle: string
+  serviceAddr: string
   statusRunning: string
   statusStarting: string
   statusOff: string
@@ -103,6 +104,7 @@ const zh: GateTexts = {
   restartNeeded: '这几项要重启才生效：',
   reloadError: '配置写好了，但热加载报错（重启一次就好）：',
   serviceTitle: '接话服务',
+  serviceAddr: '服务地址（排查用）',
   statusRunning: '在跑',
   statusStarting: '正在启动',
   statusOff: '没在跑',
@@ -167,6 +169,7 @@ const en: GateTexts = {
   restartNeeded: 'These need a restart to take effect:',
   reloadError: 'Config written, but the live reload failed (one restart fixes it):',
   serviceTitle: 'Gate service',
+  serviceAddr: 'Service address (for troubleshooting)',
   statusRunning: 'Running',
   statusStarting: 'Starting',
   statusOff: 'Not running',
@@ -231,6 +234,7 @@ const ja: GateTexts = {
   restartNeeded: '再起動で効く項目：',
   reloadError: '設定は書けましたが、ホットリロードでエラー（再起動一回で直ります）：',
   serviceTitle: 'ゲートサービス',
+  serviceAddr: 'サービスのアドレス（調査用）',
   statusRunning: '稼働中',
   statusStarting: '起動中',
   statusOff: '停止中',

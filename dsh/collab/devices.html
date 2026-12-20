@@ -293,11 +293,6 @@
 
   /* Invite Drawer */
   #inviteBox {
-    background: var(--card-bg);
-    border: 1px solid var(--amber-ring);
-    border-radius: 13px;
-    padding: 12px 16px;
-    box-shadow: var(--shadow-card);
     display: flex;
     flex-direction: column;
     gap: 8px;
@@ -912,29 +907,15 @@
     <header class="page-header-bar">
       <div class="ph-left">
         <h1 class="ph-title">设备与外接端</h1>
-        <span class="ph-desc">手机扫码、跨电脑直连，以及桌面宠物和圆屏硬件的统一入口（入群申请已归并至收件箱）</span>
+        <span class="ph-desc">按你要做的事选一块：让手机连我、连另一台电脑、邀请朋友。桌宠和外接硬件在最下面。</span>
       </div>
       <div class="ph-right">
         <span class="pill-tag pill-muted" id="lanPill" hidden></span>
-        <div>
-          <button type="button" class="tb-btn" id="newInvite" disabled aria-describedby="inviteErr"><span id="newInviteLabel">生成好友一次性邀请链接</span></button>
-          <p class="err" id="inviteErr" role="status">正在检查邀请功能…</p>
-          <button type="button" class="btn-xs" id="installInvite" hidden>安装直连组件</button>
-        </div>
       </div>
     </header>
 
     <div class="dev-canvas">
       <div id="joins" hidden></div>
-
-      <div id="inviteBox" hidden>
-        <p>将一次性链接发给朋友，对方打开发起申请后可在「收件箱」或对话输入栏上方直接批准。链接 10 分钟内有效。</p>
-        <div class="invite-row">
-          <input id="inviteUrl" readonly>
-          <button type="button" class="btn-xs primary" id="copyInvite">复制链接</button>
-          <button type="button" class="btn-xs" id="closeInvite">收起</button>
-        </div>
-      </div>
 
       <div class="dev-top-grid">
         <!-- Left Bento Card: Host Pairing (Phone QR + 6-Digit Code) -->
@@ -1054,6 +1035,26 @@
           </div>
         </section>
       </div>
+
+      <!-- N4: the third scene, 邀请朋友, gets its own card; its install button lives here, not in the page header -->
+      <section class="bento-card" id="inviteCard">
+        <div class="bc-head">
+          <div>
+            <h2 class="bc-title">邀请朋友</h2>
+            <p class="bc-sub">生成一次性链接发给朋友；对方打开后发起申请，你在「收件箱」或对话输入栏上方批准。链接 10 分钟内有效。</p>
+          </div>
+          <button type="button" class="tb-btn" id="newInvite" disabled aria-describedby="inviteErr"><span id="newInviteLabel">生成邀请链接</span></button>
+        </div>
+        <p class="err" id="inviteErr" role="status">正在检查邀请功能…</p>
+        <div><button type="button" class="btn-xs" id="installInvite" hidden>安装直连组件</button></div>
+        <div id="inviteBox" hidden>
+          <div class="invite-row">
+            <input id="inviteUrl" readonly>
+            <button type="button" class="btn-xs primary" id="copyInvite">复制链接</button>
+            <button type="button" class="btn-xs" id="closeInvite">收起</button>
+          </div>
+        </div>
+      </section>
 
       <!-- Merged Peripherals Section (Former Management Panel /devices + Local CLI Environment) -->
       <div class="periph-sec-bar">
@@ -1437,7 +1438,7 @@ $('newInvite').onclick = async () => {
     $('inviteBox').hidden = false;
     $('inviteUrl').select?.();
   } catch (e) { $('inviteErr').textContent = e.message; setActive(null); }
-  finally { btn.disabled = false; lbl.textContent = '生成好友一次性邀请链接'; }
+  finally { btn.disabled = false; lbl.textContent = '生成邀请链接'; }
 };
 $('copyInvite').onclick = () => copyText($('inviteUrl').value, $('copyInvite'), '复制链接');
 $('closeInvite').onclick = () => { setActive(null); $('inviteBox').hidden = true; $('copyInvite').textContent = '复制链接'; };

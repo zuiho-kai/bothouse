@@ -333,6 +333,16 @@ describe('plugin page backend integration', () => {
       role: { ...bridge, status: 'working', busy_count: 1, sessions: [{ session_key: 'room2', status: 'working', busy: true }] } }));
     expect(find('busy-badge-bridge:deep').textContent).toContain('1 处在忙');
   });
+  it('does not show the reconnect banner while the first connection is still opening', async () => {
+    vi.mocked(listRoles).mockResolvedValue({ roles: [{ name: 'deep' }] } as never);
+    vi.useFakeTimers();
+    try {
+      await act(async () => { root.render(<MemoryRouter><PluginHubPage /></MemoryRouter>); });
+      expect(find('roles-api-error-alert')).toBeNull();
+      await act(async () => { vi.advanceTimersByTime(8000); });
+      expect(find('roles-api-error-alert')?.textContent).toContain('当前显示最后已知状态');
+    } finally { vi.useRealTimers(); }
+  });
   it('resubscribes when the browser closes the stream for good, so the reconnect banner can clear', async () => {
     vi.useFakeTimers();
     try {
