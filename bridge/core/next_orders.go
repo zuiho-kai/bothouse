@@ -127,7 +127,7 @@ func (o *nativeOrder) reply(text string, final bool) bool {
 		slog.Warn("next: reply not confirmed", "project", o.e.name, "revision", o.revision)
 		return false
 	}
-	if final || (o.query != nil && o.id != "") {
+	if final || (o.query != nil && o.cmd == "结果" && o.id != "") {
 		req := o.request("received")
 		if !final {
 			req.Kind = "query"

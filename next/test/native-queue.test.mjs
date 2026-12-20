@@ -132,8 +132,8 @@ test('restart retains commands and decisions, interrupts orphaned work and never
   assert.equal(reissued.revision,3)
   call(action('claim',reissued))
   call(action('finish',reissued,{status:'done',result:'茶，咖啡，可乐'}))
-  const accept = action('verdict',reissued,{status:'accepted',text:'三个饮品都在'})
-  for (const patch of [{revision:1},{project:'other'},{id:running.id.slice(0,8)},{text:' '},{text:'a'.repeat(2001)}]) {
+  const accept = action('verdict',reissued,{status:'accepted',text:'三个饮品都在'.repeat(401)})
+  for (const patch of [{revision:1},{project:'other'},{id:running.id.slice(0,8)},{text:' '},{text:null}]) {
     const declined = call({...accept,...patch})
     assert.equal(declined.ok,false)
     assert.ok(declined.reply)
@@ -141,6 +141,7 @@ test('restart retains commands and decisions, interrupts orphaned work and never
   assert.equal(call(accept).ok,true)
   call = createNativeQueue(db)
   assert.equal(call({...accept,status:'rejected'}).ok,false)
+  assert.equal(call({op:'revisions',project,id:reissued.id}).rows[0].verdict.note,accept.text)
   assert.match(call(command('e','/结果 #'+running.id)).reply,/已通过[\s\S]+三个饮品都在/u)
 })
 
@@ -552,6 +553,23 @@ function presentOffer(call,req) {
 const follow = (event,action,{id,revision}={},text=action) =>
   command(event,text,{op:'follow',action,id,revision,canDevelop:true})
 
+test('native requests keep the agreed review policy and the full conversation across revisions', () => {
+  using db = new DatabaseSync(':memory:')
+  const call = createNativeQueue(db)
+  for (const limit of [0,6]) {
+    const criteria = '核对原始文件。'.repeat(350)
+    const text = '请保留全部列。'.repeat(520)
+    const offer = presentOffer(call,{...proposal('offer'+limit,{...reviewPlan,limit,criteria}),text})
+    assert.match(offer.reply,limit ? /最多派发 6 次/ : /不预设次数/)
+    const first = call(follow('yes'+limit,'confirm',{id:offer.id,revision:0}))
+    const change = '再按时间排序。'.repeat(90)
+    const second = call(follow('change'+limit,'revise',first,change))
+    assert.equal(second.plan.limit,limit)
+    assert.ok(second.plan.criteria.startsWith(criteria) && second.plan.criteria.endsWith(change))
+    assert.ok(second.text.startsWith(text) && second.text.endsWith(change))
+  }
+})
+
 test('proposals are private, temporary and consumed only by the original sender in the same conversation', () => {
   using db = new DatabaseSync(':memory:')
   let now = 0
@@ -643,6 +661,7 @@ test('a revised native brief keeps the roles and file, reports one current resul
   const receipt = call(finish)
   assert.equal(call(finish).reply,undefined)
   assert.match(receipt.reply,/新版/)
+  assert.match(receipt.reply,/v1 · 输入 12，输出 5 Token.*0\.02.*500 ms\nv2 · 输入 110，输出 8 Token.*1300 ms/)
   assert.match(receipt.reply,/全单.*输入 122，输出 13 Token.*部分用量未知.*0\.03.*其余未知.*首次确认后总耗时/)
   assert.equal(call(command('4','/结果 '+ref)).reply,receipt.reply)
   for (const text of [receipt.reply,call(command('5','/进度')).reply]) {
@@ -698,7 +717,7 @@ test('follow-ups use only this participant’s current target, original words an
   assert.match(call(query).reply,/仅本人可见/)
   assert.match(call({...query,op:'read'}).reply,/仅本人可见/)
   assert.equal(call(follow('6','accept',first)).id,undefined)
-  const reject = follow('7','reject',revised,'不通过，漏了一列')
+  const reject = {...follow('7','reject',revised,'不通过，漏了一列'),canDevelop:false}
   assert.match(call(reject).reply,/已退回/)
   assert.equal(call(context).targets[0].status,'rejected')
   assert.equal(call({op:'revisions',project,id:revised.id}).rows[0].verdict.note,reject.text)
@@ -723,7 +742,10 @@ test('older orders remain addressable and a focused progress query does not dump
   const first = call(command('first','/后台 original'))
   for (let n=0;n<11;n++) call(command('other'+n,'/后台 unrelated'))
   assert.ok(call(context).targets.some(t=>t.id===first.id))
-  const reply=call(follow('query','progress',first)).reply
+  const {reply,id,revision}=call({...follow('query','progress',first),canDevelop:false})
+  assert.equal(id,first.id)
+  assert.equal(revision,first.revision)
+  assert.equal(call(follow('all','progress')).id,undefined)
   assert.match(reply,/original/)
   assert.doesNotMatch(reply,/unrelated/)
 })

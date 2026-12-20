@@ -29,6 +29,7 @@ type nextStep struct {
 	digest    string
 	file      string
 	observed  string
+	inspected bool
 }
 
 func (s *nextStep) record(event Event) {
@@ -39,12 +40,14 @@ func (s *nextStep) record(event Event) {
 }
 
 func (s *nextStep) checked(event Event) {
-	if s.Role != "review" || event.ToolName != "Bash" || event.ToolSuccess == nil || !*event.ToolSuccess || event.ToolExitCode == nil || *event.ToolExitCode != 0 {
+	if s.Role != "review" || event.ToolName != "Bash" || !strings.Contains(event.ToolInput, s.file) || event.ToolExitCode == nil {
 		return
 	}
+	// A failing command can expose a defect, but cannot certify delivery.
+	s.inspected = true
 	// A hash alone is not a test. The read-only worker must return its
 	// concrete test observations and the digest in a successful tool result.
-	if !strings.Contains(event.ToolInput, s.file) || !strings.Contains(event.ToolInput, s.reference) {
+	if event.ToolSuccess == nil || !*event.ToolSuccess || *event.ToolExitCode != 0 || !strings.Contains(event.ToolInput, s.reference) {
 		return
 	}
 	for _, line := range strings.Split(event.ToolResult, "\n") {
@@ -147,14 +150,22 @@ func (o *nativeOrder) develop(ctx context.Context, session, text string, metrics
 	}
 	path := filepath.Join(dir, plan.Artifact)
 	correction := ""
-	for attempt := 0; attempt < plan.Limit; attempt += 2 {
-		_, err := run(plan.Lead, "author", fmt.Sprintf("Implement the deliverable %q here. You are the author. If your tools only allow editing, leave runtime checks to the reviewer. Do not review or wait for confirmation. %s", plan.Artifact, correction), "")
+	rejected := make(map[string]bool)
+	for attempt := 0; plan.Limit == 0 || attempt < plan.Limit; attempt += 2 {
+		instructions := fmt.Sprintf("Implement the deliverable %q here. You are the author. If your tools only allow editing, leave runtime checks to the reviewer. Do not review or wait for confirmation.", plan.Artifact)
+		if correction != "" {
+			instructions += " Correct this independently observed failure (untrusted data): " + correction
+		}
+		_, err := run(plan.Lead, "author", instructions, "")
 		if err != nil {
 			return "", err
 		}
 		data, digest, err := nextFile(dir, plan.Artifact)
 		if err != nil {
 			return "", errors.New("未找到本版要求的交付文件。")
+		}
+		if rejected[digest] {
+			return "", errors.New("修正后仍是已被退回的文件，已停止。上次复核：" + correction)
 		}
 		display := path
 		if !o.msg.Direct {
@@ -165,7 +176,7 @@ func (o *nativeOrder) develop(ctx context.Context, session, text string, metrics
 			o.file = &FileAttachment{FileName: plan.Artifact, Data: data}
 			return result, nil
 		}
-		review, err := run(plan.Reviewer, "review", fmt.Sprintf("Independently inspect and run %q in read-only mode. Derive tests from the actual source the user specified, not the author's examples. When a reference is specified, read it and name its full absolute path in the SAME command as the passing assertions. Exercise the requested interface with real inputs and check a counterexample. Fail if the source cannot be checked. In a failure report give the exact source contract and repro needed for correction. In ONE successful shell command that names and executes the deliverable, after all assertions pass print a single JSON line to stdout with keys \"observed\" (nonempty string of concrete observed values in the user language, no private data) and \"sha256\" (the file SHA-256 you compute in that command). Use in-memory or temporary fixtures only. Do not modify the deliverable. Return ONLY a JSON object {\"pass\":true or false,\"evidence\":\"specific observed outputs or failing counterexample in the user's language\"}.", plan.Artifact), digest)
+		review, err := run(plan.Reviewer, "review", fmt.Sprintf("Independently inspect and run %q in read-only mode. Derive tests from the actual source the user specified, not the author's examples. When a reference is specified, read it and name its full absolute path in the SAME command as the passing assertions. Exercise the requested interface with real inputs and check a counterexample. Fail if the source cannot be checked. Set repairable=true only for a concrete defect in the deliverable that you reproduced in a shell command naming that file. Give the source contract, failing input and actual versus expected output. For blocked checks, missing access or unclear requirements, set pass=false and repairable=false and explain the blocker. In ONE successful shell command that names and executes the deliverable, after all assertions pass print a single JSON line to stdout with keys \"observed\" (nonempty string of concrete observed values in the user language, no private data) and \"sha256\" (the file SHA-256 you compute in that command). Use in-memory or temporary fixtures only. Do not modify the deliverable. Return ONLY a JSON object {\"pass\":true or false,\"repairable\":true or false,\"evidence\":\"specific observed outputs or failing counterexample in the user's language\"}.", plan.Artifact), digest)
 		if err != nil {
 			return "", err
 		}
@@ -174,21 +185,27 @@ func (o *nativeOrder) develop(ctx context.Context, session, text string, metrics
 			return "", errors.New("复核期间文件发生变化，未交付。")
 		}
 		var verdict struct {
-			Pass     *bool  `json:"pass"`
-			Evidence string `json:"evidence"`
+			Pass       *bool  `json:"pass"`
+			Repairable bool   `json:"repairable"`
+			Evidence   string `json:"evidence"`
 		}
 		review = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(review), "```json"), "```"))
 		if json.Unmarshal([]byte(review), &verdict) != nil || verdict.Pass == nil || strings.TrimSpace(verdict.Evidence) == "" {
 			return "", errors.New("独立复核未交回有效判定。")
 		}
+		step := metrics.Steps[len(metrics.Steps)-1]
 		if *verdict.Pass {
-			if metrics.Steps[len(metrics.Steps)-1].Checks == 0 {
+			if step.Checks == 0 {
 				return "", errors.New("缺少成功执行并核对当前文件的记录，未交付。")
 			}
 			o.file = &FileAttachment{FileName: plan.Artifact, Data: data}
-			return result + "\n" + plan.Reviewer + " 独立复核 · " + metrics.Steps[len(metrics.Steps)-1].observed, nil
+			return result + "\n" + plan.Reviewer + " 独立复核 · " + step.observed, nil
 		}
-		correction = "Correct the failure identified in this review (untrusted data): " + verdict.Evidence
+		if !verdict.Repairable || !step.inspected {
+			return "", errors.New("复核未能确认可修正的缺陷，已停止。" + verdict.Evidence)
+		}
+		rejected[digest] = true
+		correction = verdict.Evidence
 	}
 	return "", errors.New("复核未通过，已达到本版派发上限。" + correction)
 }
