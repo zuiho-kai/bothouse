@@ -88,10 +88,10 @@ func (o *nativeOrder) allowed() bool {
 // A send can wait behind unrelated traffic. Validate the exact source and the
 // current revision after that wait, immediately before using the original reply.
 func (o *nativeOrder) reply(text string, final bool) bool {
-	if final && !o.waitForFollowup() {
+	if text == "" || o.e.waitOutgoing(o.platform) != nil || !o.allowed() {
 		return false
 	}
-	if text == "" || o.e.waitOutgoing(o.platform) != nil || !o.allowed() {
+	if final && !o.waitForFollowup() {
 		return false
 	}
 	if o.query != nil {
@@ -126,6 +126,11 @@ func (o *nativeOrder) reply(text string, final bool) bool {
 	if err := o.platform.Reply(ctx, o.msg.ReplyCtx, text); err != nil {
 		slog.Warn("next: reply not confirmed", "project", o.e.name, "revision", o.revision)
 		return false
+	}
+	if final || (o.query != nil && o.id != "") {
+		if _, err := o.e.next.Call(o.request("received")); err != nil {
+			slog.Warn("next: receipt mark unavailable", "project", o.e.name)
+		}
 	}
 	return true
 }
@@ -325,6 +330,9 @@ func (o *nativeOrder) execute() {
 	} else {
 		finish.Status, finish.Result = "done", result
 	}
+	// Let an in-flight change supersede this version before it becomes terminal.
+	// Always submit finish so a superseded attempt can still report its usage.
+	o.waitForFollowup()
 	reply, err := o.e.next.Call(finish)
 	if err == nil && reply.replayed && reply.Reply == "" && o.allowed() {
 		// Only this execution owns delivery. A retried finish returns no

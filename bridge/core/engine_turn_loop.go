@@ -502,6 +502,9 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 		e.armTurnSpendCap(state, session, sessionKey, queued.turnTrigger, queued.timerJobID, queued.cronJobID, queued.msgSessionKey)
 		var attemptPrompt string
 		usageMessage := queuedToMessage(queued)
+		original := queuedToMessage(rawQueued)
+		original.nativeOrigin, original.ChannelID = rawQueued.nativeOrigin, rawQueued.channelID
+		intake, ticket := beginNextIntake(e, queued.platform, &original, queuedAgent, sessions, sessionKey)
 		e.runTurnWithCapacityRetry(state, session, sessions, sessionKey, queued.messageID, time.Now(), stopTyping, queued.replyCtx, nil, &usageMessage,
 			func() { // per attempt, like the direct turn: a capacity retry needs a live run
 				state.mu.Lock()
@@ -521,6 +524,9 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 				}
 				err := e.recordTurnAgent(queued.authorization, queuedAgent)
 				if err == nil {
+					if intake != nil {
+						attemptPrompt = intake.instruction(ticket) + attemptPrompt
+					}
 					err = as.Send(attemptPrompt, queued.messageID, sniffImageMimes(queued.images), queued.files)
 				}
 				session.SettleHandoff(err == nil) // maomao fork: put an undelivered handoff back
@@ -536,6 +542,9 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 			func(wait time.Duration) {
 				e.deferForCapacity(queued.platform, nextRetryMessage(queuedToMessage(rawQueued), state.nextRun), state.agent, sessions, sessionKey, state.workspaceDir, wait, false)
 			})
+		if intake != nil {
+			endNextIntake(e, ticket)
+		}
 		if journalOwned {
 			e.journalTurnEnd(journalID, state.endedOutcome())
 		}

@@ -93,11 +93,13 @@ func beginNextIntake(e *Engine, p Platform, m *Message, agent Agent, sessions *S
 	orders.mu.Unlock()
 	contextReply, err := e.next.Call(in.request("context"))
 	if err == nil {
+		orders.mu.Lock()
 		for _, target := range contextReply.Targets {
 			if !in.quoted || (target.ID == receiptID && target.Revision == revision) {
 				in.targets = append(in.targets, target)
 			}
 		}
+		orders.mu.Unlock()
 	}
 	if in.quoted && len(in.targets) != 1 {
 		endNextIntake(e, token)
@@ -275,12 +277,21 @@ func nextPreview(e *Engine, turn *interactiveTurn, event Event) string {
 		return "NO_REPLY"
 	}
 	r, err := e.next.Call(req)
-	if err != nil && r.Reply == "" {
+	if err != nil {
+		if r.Reply != "" {
+			return r.Reply
+		}
 		return "未能登记提议，尚未派工。"
 	}
 	if r.ID != "" && r.Reply != "" {
 		o.id = r.ID
-		o.respond(r.Reply, false)
+		if o.reply(r.Reply, false) {
+			req := in.request("presented")
+			req.ID = r.ID
+			if _, err := e.next.Call(req); err != nil {
+				return "未能登记确认，请重新提出要求。"
+			}
+		}
 	}
 	return "NO_REPLY"
 }

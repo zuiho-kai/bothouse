@@ -544,6 +544,11 @@ const reviewPlan = {lead:'claude',reviewer:'codex',artifact:'export.py',criteria
 const proposal = (event, plan=reviewPlan) => command(event,'先做日程导出，再独立检查。',{op:'propose',plan})
 const confirm = reply => '/确认 '+reply.match(/提议 #([a-f0-9]{8})/u)[1]
 const context = {op:'context',...address}
+function presentOffer(call,req) {
+  const offer=call(req)
+  if (offer.id) call({...context,op:'presented',id:offer.id})
+  return offer
+}
 const follow = (event,action,{id,revision}={},text=action) =>
   command(event,text,{op:'follow',action,id,revision,canDevelop:true})
 
@@ -552,6 +557,9 @@ test('proposals are private, temporary and consumed only by the original sender 
   let now = 0
   const call = createNativeQueue(db,()=>now)
   const offer = call(proposal('1'))
+  assert.deepEqual(call(context).targets,[])
+  assert.equal(call(command('unseen',confirm(offer.reply))).run,false)
+  call({...context,op:'presented',id:offer.id})
   assert.equal(offer.ok,true)
   assert.equal(offer.run,false)
   assert.match(offer.reply,/claude.*codex/s)
@@ -564,17 +572,17 @@ test('proposals are private, temporary and consumed only by the original sender 
     assert.equal(call(command('wrong'+JSON.stringify(route),yes,route)).run,false)
   assert.equal(call(command('read',yes,{op:'read'})).ok,false)
   assert.equal(call({op:'ping'}).stats.total,0)
-  const newer = confirm(call(proposal('2')).reply)
+  const newer = confirm(presentOffer(call,proposal('2')).reply)
   assert.equal(call(command('superseded',yes)).run,false)
   assert.equal(call(command('decline',newer.replace('确认','放弃'))).run,false)
   assert.equal(call(command('too late',newer)).run,false)
-  const expiring = confirm(call(proposal('3')).reply)
+  const expiring = confirm(presentOffer(call,proposal('3')).reply)
   const pendingTarget = call(context).targets[0]
   now = 600000
   assert.deepEqual(call(context).targets,[])
   assert.equal(call(follow('late','confirm',pendingTarget)).run,false)
   assert.equal(call(command('expired',expiring)).run,false)
-  const pending = confirm(call(proposal('4')).reply)
+  const pending = confirm(presentOffer(call,proposal('4')).reply)
   assert.equal(createNativeQueue(db)(command('restart',pending)).run,false)
   assert.equal(call({op:'ping'}).stats.total,0)
 })
@@ -585,7 +593,7 @@ test('review requires distinct agents, a file, acceptance criteria and a bounded
   for (const change of [{reviewer:reviewPlan.lead},{artifact:''},{artifact:'../other'},{criteria:' '},{limit:3},{limit:1}])
     assert.equal(call(proposal(JSON.stringify(change),{...reviewPlan,...change})).ok,false)
   const plan = {lead:'codex',criteria:'原样列出两项',limit:1}
-  const yes = confirm(call(proposal('solo',plan)).reply)
+  const yes = confirm(presentOffer(call,proposal('solo',plan)).reply)
   const first = call(command('go',yes))
   assert.deepEqual(first.plan,plan)
   assert.equal(call(command('go',yes)).run,false)
@@ -602,7 +610,7 @@ test('a revised native brief keeps the roles and file, reports one current resul
   const intake = {agent:'codex',role:'intake',elapsedMs:500,usage:{input:12,output:5},costUsd:0.02}
   const offer = proposal('1')
   offer.metrics = {elapsedMs:500,steps:[intake]}
-  const first = call(command('2',confirm(call(offer).reply)))
+  const first = call(command('2',confirm(presentOffer(call,offer).reply)))
   assert.equal(first.text,offer.text)
   assert.deepEqual(first.plan,{...reviewPlan,intake})
   assert.deepEqual(call(action('claim',first)).plan,first.plan)
@@ -642,7 +650,7 @@ test('follow-ups use only this participant’s current target, original words an
   const old = call(command('0','/后台 旧任务'))
   const plan = {...reviewPlan,reference:'/project/queue.mjs'}
   const text = '按 /project/queue.mjs 的表结构导出回执。'
-  call({...proposal('1',plan),text})
+  presentOffer(call,{...proposal('1',plan),text})
   const [target,previous] = call(context).targets
   assert.equal(previous.id,old.id)
   for (const route of [{user:'other'},{session:'other'},{platform:'other'},{project:'other'},{agent:'other'}]) {
@@ -671,6 +679,8 @@ test('follow-ups use only this participant’s current target, original words an
   assert.equal(call(action('claim',revised)).run,true)
   call(action('finish',revised,{status:'done',result:'仅本人可见'}))
   assert.ok(!JSON.stringify(call(context)).includes('仅本人可见'))
+  assert.equal(call(follow('unseen','accept',revised)).id,undefined)
+  call(action('received',revised))
   const query = follow('5','result',revised)
   assert.match(call(query).reply,/仅本人可见/)
   assert.match(call({...query,op:'read'}).reply,/仅本人可见/)

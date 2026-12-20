@@ -77,7 +77,7 @@ func TestNextDrainOrders(t *testing.T) {
 	close(p.release)
 	waitTeamRelay(t, drained)
 	calls := q.snapshot()
-	if len(calls) != 4 || calls[2].Op != "finish" || calls[2].Result != "41" || calls[3].Op != "current" || len(p.getSent()) != 4 {
+	if len(calls) != 5 || calls[2].Op != "finish" || calls[2].Result != "41" || calls[3].Op != "current" || calls[4].Op != "received" || len(p.getSent()) != 4 {
 		t.Fatalf("unexpected calls or delivery: %+v, %v", calls, p.getSent())
 	}
 }

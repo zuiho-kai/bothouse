@@ -833,6 +833,12 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 			"dropped", droppedStale,
 		)
 	}
+	// A queued human turn needs its own short-lived Next ticket. End this
+	// event loop first and let the normal drain open the next turn.
+	if e.next != nil && len(turn.state.pendingMessages) > 0 && turn.state.pendingMessages[0].nativeOrigin {
+		turn.state.mu.Unlock()
+		return turnFlowNext
+	}
 	// maomao fork: during a capacity cooldown or a session recycle, leave the
 	// queue to the drain loop, which defers it or restarts the process cleanly.
 	// #2481: while draining for a restart the drain loop holds the queue for the next process.

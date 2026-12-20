@@ -64,6 +64,7 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
   const queue = createQueue(db, now)
   const clock = createNativeClock(now)
   const proposals = new Map()
+  const received = db.prepare('SELECT delivered FROM work_jobs WHERE owner=? AND id=?')
   db.exec(`
     CREATE TABLE IF NOT EXISTS native_commands (event TEXT PRIMARY KEY) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS native_chat_aliases (event TEXT PRIMARY KEY, job TEXT NOT NULL) WITHOUT ROWID;
@@ -197,10 +198,15 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
     const {op,project,platform,session,user,event,agent,text,plan,metrics,canDevelop,action,id,revision=0} = request
     if (![platform,session,user,agent].every(present)) throw new UserError('无法核对这条委托的来源。')
     const role = digest(project,platform,session,user)
+    if (op === 'presented') {
+      const item = proposals.get(role)
+      if (item && item.code===id && item.agent===agent) item.presented=true
+      return ok
+    }
     if (op === 'context') {
       const targets = progress.all({project,role,agent,limit:5}).map(({title,...row})=>({...row,title:receiptPreview(title)}))
       const item = proposals.get(role)
-      if (item && item.agent===agent && item.expires>now())
+      if (item?.presented && item.agent===agent && item.expires>now())
         targets.unshift({id:item.code,revision:0,status:'proposed',title:receiptPreview(item.text)})
       return {ok:true,targets}
     }
@@ -239,7 +245,7 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
     }
     if (cmd === '/确认' || cmd === '/放弃') {
       const item = proposals.get(role)
-      if (!item || item.code!==arg || (natural && revision!==0) || body || item.agent!==agent || item.expires<=now())
+      if (!item?.presented || item.code!==arg?.replace(/^#/,'') || (natural && revision!==0) || body || item.agent!==agent || item.expires<=now())
         throw new UserError('提议已过期或与当前对话不匹配，请重新提交要求。')
       proposals.delete(role)
       if (cmd === '/放弃') return {...skipped,reply:'已放弃提议，未派工。'}
@@ -263,6 +269,8 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
       return {ok:true,id:job.id,revision:job.revision,reply:ref(job) + ' 已取消。'}
     }
     if (cmd === '/验收') {
+      if (natural && received.get(project,id)?.delivered!==revision)
+        throw new UserError('尚未确认这版已送达，请先查看结果。')
       if (natural) return evaluate(job,revision,action==='accept' ? 'accepted' : 'rejected',input)
       const match = body.match(/^v([1-9]\d*)\s+(通过|退回)\s+(.+)$/su)
       if (!match) throw new UserError('请用 /验收 #编号 v版本 通过或退回 说明。')
@@ -332,7 +340,7 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
       }
       return reply
     }
-    if (op === 'propose' || op === 'context') return command(request)
+    if (op === 'propose' || op === 'context' || op === 'presented') return command(request)
     if (op === 'command' || op === 'follow' || op === 'read') {
       // Remember a rejected command too. A redelivered early verdict must not
       // accept a result that only became available after the original request.
@@ -369,6 +377,10 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
     if (op === 'start') return job.device === 'native' && titles.has(job.kind) && queue.claimVersion(project,id,revision)
       ? {ok:true,id,revision,run:true} : skipped
     const explicit = job.kind === 'model'
+    if (op === 'received' && explicit && job.status==='done') {
+      queue.markDelivered({owner:project,id,revision})
+      return ok
+    }
     if (op === 'claim') return explicit && queue.claimVersion(project,id,revision)
       ? {ok:true,run:true,...job.input} : skipped
     if (op === 'current') return {ok:true,run:explicit &&
