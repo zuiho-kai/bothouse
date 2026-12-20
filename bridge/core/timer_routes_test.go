@@ -66,6 +66,14 @@ func TestTimerRoutesApplyOnlyToNewIndependentPrompts(t *testing.T) {
 	rules := `{"routes":[` + rule + `,` + strings.Replace(rule, `"old"`, `""`, 1) + `]}`
 	request("PUT", rules, false, 401)
 	request("PUT", rules, true, 200)
+	if got := request("PUT", `{"routes":[],"unexpected":true}`, true, 400); !strings.Contains(got, "unexpected") {
+		t.Fatalf("missing unknown field in error: %s", got)
+	}
+	if got := request("PUT", `{"routes":null}`, true, 400); !strings.Contains(got, "expected a routes array") {
+		t.Fatalf("missing array validation error: %s", got)
+	}
+	request("PUT", `{"routes":[]} {}`, true, 400)
+	request("PUT", `{"routes":[]} !`, true, 400)
 	request("PUT", strings.Replace(rules, "worker", "missing", 1), true, 400)
 	request("PUT", strings.Replace(rules, `"old"`, `""`, 1), true, 400)
 	request("PUT", strings.Replace(rules, `"model":"old",`, "", 1), true, 400)
