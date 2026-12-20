@@ -201,6 +201,18 @@ func (o *nativeOrder) develop(ctx context.Context, session, text string, metrics
 			o.file = &FileAttachment{FileName: plan.Artifact, Data: data}
 			return result, nil
 		}
+		if len(plan.Inputs) != 0 {
+			// Give reviewers the original confirmed inputs, never the author's copy.
+			if !project {
+				reviewDir, err = os.MkdirTemp(base, filepath.Base(dir)+"-review-")
+				if err != nil || os.WriteFile(filepath.Join(reviewDir, plan.Artifact), data, 0600) != nil {
+					return "", errors.New("无法准备复核文件。")
+				}
+			}
+			if _, err := o.stageNextInputs(reviewDir); err != nil {
+				return "", err
+			}
+		}
 		check := fmt.Sprintf("Independently inspect and run %q read-only. ", plan.Artifact)
 		if project {
 			check = fmt.Sprintf("Independently verify %q read-only. ", plan.Artifact) + nextProjectReview
