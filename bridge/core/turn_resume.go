@@ -554,13 +554,18 @@ func (e *Engine) deliverTurnResume(en TurnJournalEntry) {
 	}
 	if en.CronPin != nil {
 		// Never attach an isolated CLI session to the role's main chat.
-		if err := resumePinnedCron(e, en); err != nil {
-			slog.Warn("cron executor: resume failed", "turn", en.TurnID, "error", err)
-			if err := j.Delete(en.TurnID); err != nil {
-				slog.Warn("cron executor: could not retire obsolete run", "error", err)
+		for {
+			err := resumePinnedCron(e, en)
+			if errors.Is(err, errCronPinObsolete) {
+				if err := j.Delete(en.TurnID); err != nil {
+					slog.Warn("cron executor: could not retire obsolete run", "error", err)
+				}
+				return
+			}
+			if err == nil || !retry("定时任务尚未启动", err) {
+				return
 			}
 		}
-		return
 	}
 	resumable := turnResumesSession(en) && e.restoreResumeSession(en)
 	prompt := buildTurnResumePrompt(en, !resumable)

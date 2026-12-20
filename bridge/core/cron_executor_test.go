@@ -14,10 +14,12 @@ import (
 // account is needed to exercise a restart and a failed session start.
 type cronGrant struct {
 	namedStubWorkspaceOptionAgent
-	dir      string
-	granted  string
-	readOnly bool
-	worker   *cronBlockedAgent
+	dir       string
+	granted   string
+	readOnly  bool
+	worker    *cronBlockedAgent
+	attempts  int
+	onAttempt func(int)
 }
 
 type cronBlockedAgent struct {
@@ -25,6 +27,13 @@ type cronBlockedAgent struct {
 	starts    int
 	sessionID string
 	env       []string
+}
+
+func (a *cronBlockedAgent) GetModel() string {
+	if p := a.GetActiveProvider(); p != nil {
+		return p.Model
+	}
+	return a.model
 }
 
 func (a *cronBlockedAgent) SetSessionEnv(env []string) { a.env = env }
@@ -41,10 +50,33 @@ func (g *cronGrant) NewNextWorker(name, dir string, readOnly bool) (Agent, error
 	if name != "codex" {
 		return nil, fmt.Errorf("unsupported CLI")
 	}
+	g.attempts++
+	if g.onAttempt != nil {
+		g.onAttempt(g.attempts)
+	}
 	g.granted, g.readOnly = dir, readOnly
 	g.worker = &cronBlockedAgent{}
 	g.worker.name = name
+	if name == g.name {
+		g.worker.providers, g.worker.active = g.providers, g.active
+	}
 	return g.worker, nil
+}
+
+func TestCronExecutorProviderModelStaysLocal(t *testing.T) {
+	owner := &cronGrant{dir: t.TempDir()}
+	owner.name, owner.active = "codex", "account"
+	owner.providers = []ProviderConfig{{Name: "account", Model: "old"}}
+	e := NewEngine("owner", owner, nil, "", LangEnglish)
+	t.Cleanup(func() { _ = e.Stop() })
+	worker, err := newCronExecutor(e, &CronJob{Executor: "codex:selected"}, owner, "test:owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer worker.Stop()
+	if modelOf(worker) != "selected" || owner.GetActiveProvider().Model != "old" || owner.worker.GetActiveProvider().Model != "selected" {
+		t.Fatal("worker must override the provider without changing its owner")
+	}
 }
 
 func TestCronExecutorPermissionAndRestartIsolation(t *testing.T) {
@@ -55,7 +87,7 @@ func TestCronExecutorPermissionAndRestartIsolation(t *testing.T) {
 	}
 	scheduler := NewCronScheduler(store)
 	t.Cleanup(scheduler.Stop)
-	job := &CronJob{ID: "j", Project: "owner", SessionKey: "test:owner", Event: "member.join", Prompt: "check", Model: "previous", Enabled: true, SessionMode: "reuse", Mute: true}
+	job := &CronJob{ID: "j", Project: "owner", SessionKey: "test:owner", Event: "member.join", Prompt: "check", Model: "previous", Enabled: true, SessionMode: "reuse", Description: "probe: check"}
 	if err := store.Add(job); err != nil {
 		t.Fatal(err)
 	}
@@ -112,8 +144,26 @@ func TestCronExecutorPermissionAndRestartIsolation(t *testing.T) {
 	if err := os.WriteFile(mark, []byte("0"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := resumePinnedCron(e, entries[0]); err != nil {
-		t.Fatal(err)
+	// The worker cannot start while quota cools. Delivery retries, then
+	// stops as soon as a replacement journal entry takes ownership.
+	owner.attempts = 0
+	owner.onAttempt = func(n int) {
+		e.capMu.Lock()
+		defer e.capMu.Unlock()
+		if n == 1 {
+			e.quotaUntil = time.Now().Add(time.Hour)
+		} else {
+			e.quotaUntil = time.Time{}
+		}
+	}
+	e.turnResumeHooks = turnResumeHooks{
+		ready:      func(TurnJournalEntry) error { return nil },
+		reap:       func(TurnJournalEntry) error { return nil },
+		retryDelay: 10 * time.Millisecond, retryFor: 2 * time.Second,
+	}
+	e.deliverTurnResume(entries[0])
+	if owner.attempts != 2 || store.Get(job.ID).FailStreak != 1 || len(e.turnJournalStore().List()) != 0 {
+		t.Fatalf("resume attempts=%d, failures=%d, pending=%d", owner.attempts, store.Get(job.ID).FailStreak, len(e.turnJournalStore().List()))
 	}
 	if owner.worker.starts != 1 || owner.worker.model != "selected" || owner.granted != dir || !owner.readOnly || owner.worker.sessionID != "" || store.Get(job.ID).LastError == "" {
 		t.Fatal("wrong model, grant, session or failure result on resume")

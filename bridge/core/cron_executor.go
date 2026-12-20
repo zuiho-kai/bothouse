@@ -1,6 +1,8 @@
 package core
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -50,6 +52,15 @@ func newCronExecutor(e *Engine, job *CronJob, owner Agent, key string) (Agent, e
 	if err != nil {
 		return nil, fmt.Errorf("cron executor: %w", err)
 	}
+	// Both adapters prefer the active provider's model over SetModel.
+	// Update the private worker's copy, never the owning role's provider.
+	if ps, ok := agent.(ProviderSwitcher); ok {
+		if active := ps.GetActiveProvider(); active != nil && active.Model != "" {
+			if providers, found := SetProviderModel(ps.ListProviders(), active.Name, model); found {
+				ps.SetProviders(providers)
+			}
+		}
+	}
 	switcher, ok := agent.(ModelSwitcher)
 	if ok {
 		switcher.SetModel(model)
@@ -61,17 +72,24 @@ func newCronExecutor(e *Engine, job *CronJob, owner Agent, key string) (Agent, e
 	return agent, nil
 }
 
+var errCronPinObsolete = errors.New("original schedule unavailable or changed")
+
 // Recheck the schedule after a restart. A removed, reassigned or retargeted
 // job must never be replayed via the role's ordinary conversation.
 func resumePinnedCron(e *Engine, en TurnJournalEntry) error {
 	pin := en.CronPin
-	if e.cronScheduler == nil || en.Project != e.name {
+	if e.cronScheduler == nil {
 		return fmt.Errorf("cron scheduler unavailable")
 	}
 	job := e.cronScheduler.store.Get(pin.JobID)
-	if job == nil || !job.Enabled || job.Project != e.name || job.SessionKey != pin.Target ||
-		job.Executor != pin.Executor || job.Mute != pin.Mute || job.IsShellJob() && !job.Poll {
-		return fmt.Errorf("original schedule unavailable or changed")
+	if job == nil || !job.Enabled || en.Project != e.name || job.Project != e.name || job.SessionKey != pin.Target ||
+		job.Executor != pin.Executor || job.IsShellJob() && !job.Poll {
+		return errCronPinObsolete
+	}
+	// Pin the effective mute before the resumed prompt replaces the original.
+	job.Mute = job.Mute || isTestJob(job.Description, job.Prompt)
+	if job.Mute != pin.Mute {
+		return errCronPinObsolete
 	}
 	// The event or poll already fired. Its output is part of the journaled prompt.
 	job.Exec, job.Poll = "", false
@@ -81,6 +99,5 @@ func resumePinnedCron(e *Engine, en TurnJournalEntry) error {
 	}
 	job.resumeCron = &en
 	job.runID = "resume-" + en.TurnID
-	e.cronScheduler.runJob(job, false)
-	return nil
+	return e.cronScheduler.runJobWithWait(context.Background(), job, false)
 }

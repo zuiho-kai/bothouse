@@ -938,7 +938,7 @@ func (cs *CronScheduler) runTick(id string, seq cron.EntryID, at time.Time) {
 	defer cs.runs.Done()
 	if job != nil {
 		job.scheduledAt = at
-		cs.runJobWithWait(wait.ctx, job, false)
+		_ = cs.runJobWithWait(wait.ctx, job, false)
 	}
 }
 
@@ -999,15 +999,15 @@ func (cs *CronScheduler) RunJobNow(id string) error {
 }
 
 func (cs *CronScheduler) runJob(job *CronJob, manual bool) {
-	cs.runJobWithWait(context.Background(), job, manual)
+	_ = cs.runJobWithWait(context.Background(), job, manual)
 }
 
-func (cs *CronScheduler) runJobWithWait(schedule context.Context, job *CronJob, manual bool) {
+func (cs *CronScheduler) runJobWithWait(schedule context.Context, job *CronJob, manual bool) error {
 	if job == nil || schedule.Err() != nil {
-		return
+		return nil
 	}
 	if !manual && !job.Enabled {
-		return
+		return nil
 	}
 
 	cs.mu.RLock()
@@ -1015,11 +1015,14 @@ func (cs *CronScheduler) runJobWithWait(schedule context.Context, job *CronJob, 
 	cs.mu.RUnlock()
 
 	if !ok {
+		if job.resumeCron != nil {
+			return ErrCronProjectNotFound
+		}
 		slog.Error("cron: project not found", "job", job.ID, "project", job.Project, "manual", manual)
 		err := fmt.Errorf("project %q not found", job.Project)
 		cs.store.MarkRun(job.ID, err)
 		cs.notifyFailure(job, err)
-		return
+		return nil
 	}
 	// Pinned jobs check their actual CLI's quota in ExecuteCronJob. Never
 	// delegate them to the owner's stand-in.
@@ -1027,13 +1030,13 @@ func (cs *CronScheduler) runJobWithWait(schedule context.Context, job *CronJob, 
 		if wait := engine.capacityWait(engine.admissionQuotaScope(engine.agent, job.SessionKey)); wait > 0 {
 			if job.OwnerOnly {
 				slog.Info("cron: skipping owner-only job during provider cooldown", "id", job.ID, "project", job.Project, "cooling_for", wait)
-				return
+				return nil
 			}
 			peer := cooldownStandIn(engine, job.SessionKey)
 			if peer == nil {
 				slog.Info("cron: skipping job during provider cooldown", "id", job.ID, "project", job.Project, "cooling_for", wait)
 				notifyCooldownSkip(engine, true, job.ID, job.SessionKey, cooldownJobName(job.Description, job.Prompt), wait)
-				return
+				return nil
 			}
 			// #2650: a teammate runs this one; the job stays the owner's. Only
 			// this run's copy gets the stand-in's roles/<project> paths (its
@@ -1083,10 +1086,18 @@ func (cs *CronScheduler) runJobWithWait(schedule context.Context, job *CronJob, 
 	select {
 	case err = <-done:
 		if schedule.Err() != nil && errors.Is(err, context.Canceled) {
-			return
+			return nil
 		}
 		if errors.Is(err, errScheduledDuplicate) || errors.Is(err, errScheduledCompleted) {
-			return
+			return nil
+		}
+		// The entry is replaced at journalTurnBegin, before session start.
+		// Retry only pre-dispatch failures. Never retry a timed-out worker
+		// which may still have side effects, or count a retry as a new run.
+		if en := job.resumeCron; en != nil && err != nil {
+			if _, pending := engine.turnJournalStore().Get(en.TurnID); pending {
+				return err
+			}
 		}
 	case <-timeoutC:
 		cancel() // revoke any pending reservation before stopping this turn
@@ -1094,7 +1105,7 @@ func (cs *CronScheduler) runJobWithWait(schedule context.Context, job *CronJob, 
 		engine.StopScheduledTurn(runID)
 	case <-cs.stopCh:
 		slog.Info("cron: scheduler stopped before job finished; result not recorded", "id", job.ID, "manual", manual)
-		return
+		return nil
 	}
 
 	streak, at := cs.store.markRun(job.ID, err)
@@ -1112,6 +1123,7 @@ func (cs *CronScheduler) runJobWithWait(schedule context.Context, job *CronJob, 
 		runLog("cron: job completed", "id", job.ID, "manual", manual)
 		cs.clearFailureNotice(job.ID)
 	}
+	return nil
 }
 
 // mutePlatform wraps a Platform and discards all outgoing messages.
@@ -1395,7 +1407,7 @@ func (cs *CronScheduler) clearFailureNotice(jobID string) {
 // engine, or any engine whose platform can reach the session when the project
 // is missing.
 func (cs *CronScheduler) notifyFailure(job *CronJob, err error) {
-	if job.SessionKey == "" || (job.Executor != "" && job.Mute) {
+	if job.SessionKey == "" || (job.Executor != "" && (job.Mute || isTestJob(job.Description, job.Prompt))) {
 		return
 	}
 	name := job.Description

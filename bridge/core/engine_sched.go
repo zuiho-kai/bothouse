@@ -327,7 +327,7 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 		pin := &cronPin{JobID: job.ID, Executor: job.Executor, Target: job.SessionKey, Dir: roleWorkDir(agent), Mute: job.Mute}
 		if en := job.resumeCron; en != nil {
 			if en.CronPin.Dir != pin.Dir {
-				return fmt.Errorf("cron executor workspace changed")
+				return fmt.Errorf("%w: cron executor workspace changed", errCronPinObsolete)
 			}
 			msg.resumedFrom, msg.resumeNoProgress = en.TurnID, en.NoProgressCount
 			if !en.Held {
