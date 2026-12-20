@@ -22,7 +22,7 @@ func init() {
 			"lead":         map[string]string{"type": "string", "description": "Author CLI identifier from this turn"},
 			"reviewer":     map[string]string{"type": "string", "description": "Reviewer CLI identifier. The bridge starts a fresh read-only session, which may use the same CLI as the author. Honor requested roles."},
 			"criteria":     map[string]string{"type": "string", "description": "Testable delivery conditions from this request"},
-			"artifact":     map[string]string{"type": "string", "description": "Filename for code, no path. Required for review."},
+			"artifact":     map[string]string{"type": "string", "description": "One filename, no path. Required for review. For a multi-file project, use a .zip filename. The bridge packages the project files. For a single file, keep its original extension."},
 			"repair":       map[string]string{"type": "boolean", "description": "Propose correction and recheck for actionable failures until verified, stopped or blocked."},
 			"repairRounds": map[string]any{"type": "integer", "minimum": 0, "description": "Only when the person explicitly specifies a maximum number of corrections, excluding the initial implementation. Zero means review without correction. Otherwise omit this field. Never invent a count."},
 		}},
