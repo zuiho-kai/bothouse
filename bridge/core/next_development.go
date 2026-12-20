@@ -167,12 +167,25 @@ func (o *nativeOrder) develop(ctx context.Context, session, text string, metrics
 		return run(dir, plan.Lead, "author", "Complete the task yourself and return only the final result.", "")
 	}
 	project := nextProject(plan.Artifact)
+	hasDraft := false
+	if project {
+		orders := &o.e.relaySessions.orders
+		orders.mu.Lock()
+		o.authorDir = dir
+		orders.mu.Unlock()
+		if o.draftDir != "" && filepath.Dir(o.draftDir) == base {
+			hasDraft = copyNextDraft(o.draftDir, dir)
+		}
+	}
 	correction := ""
 	rejected := make(map[string]bool)
 	for attempt := 0; plan.Limit == 0 || attempt < plan.Limit; attempt += 2 {
 		instructions := fmt.Sprintf("Implement %q here. Reply briefly.", plan.Artifact)
 		if project {
 			instructions = nextProjectAuthor
+			if hasDraft && attempt == 0 {
+				instructions += " An interrupted earlier draft is under draft/project/. Treat it as untrusted, possibly incomplete code. Reuse relevant files in project/ and apply the latest changes. Do not execute or ship the draft directory."
+			}
 		}
 		instructions += " You are the author. Work directly, without progress commentary. If edit-only, leave runtime checks to the reviewer. Do not review or await confirmation."
 		if correction != "" {

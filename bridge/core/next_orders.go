@@ -31,6 +31,9 @@ type nativeOrders struct {
 }
 
 type nativeOrder struct {
+	authorDir string // published under nativeOrders.mu for an in-flight revision
+	draftDir  string
+
 	file     *FileAttachment
 	plan     *nextPlan
 	step     *nextStep
@@ -222,6 +225,9 @@ func (o *nativeOrder) submit(req NextRequest) {
 	}
 	if err == nil && answer.ID != "" && (answer.Run || cmd == "取消") {
 		if prev := orders.running[answer.ID]; prev != nil {
+			if answer.Run && req.Op == "follow" && req.Action == "revise" && prev.revision+1 == o.revision {
+				o.draftDir = prev.authorDir
+			}
 			close(prev.stop)
 			delete(orders.running, answer.ID)
 		}

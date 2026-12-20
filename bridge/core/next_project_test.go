@@ -107,3 +107,38 @@ func TestNextProjectShipsOnlyReviewedOutputs(t *testing.T) {
 		t.Fatal("symlink to inputs")
 	}
 }
+
+func TestNextProjectRevisionDraft(t *testing.T) {
+	old, dir := t.TempDir(), t.TempDir()
+	for _, name := range []string{"project/lib/tool.py", "project/.env", "project/.cache/view", "inputs/source.py", "private"} {
+		path := filepath.Join(old, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Link(filepath.Join(old, "private"), filepath.Join(old, "project", "linked.py")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../inputs", filepath.Join(old, "project", "borrowed")); err != nil {
+		t.Skip(err)
+	}
+	if !copyNextDraft(old, dir) {
+		t.Fatal("revision discarded the author's project")
+	}
+	want := "project/lib/tool.py"
+	got, err := os.ReadFile(filepath.Join(dir, "draft", want))
+	if err != nil || string(got) != want {
+		t.Fatalf("lost editable draft: %v", err)
+	}
+	for _, path := range []string{"project", "draft/.env", "draft/project/.env", "draft/project/.cache", "draft/project/linked.py", "draft/project/borrowed", "draft/inputs", "draft/private"} {
+		if _, err := os.Lstat(filepath.Join(dir, path)); !os.IsNotExist(err) {
+			t.Fatalf("unexpected prior file %q", path)
+		}
+	}
+	if _, err := nextProjectSnapshot(dir, "bundle.zip", `{"files":["lib/tool.py"]}`); err == nil {
+		t.Fatal("prior output auto-shipped")
+	}
+}
