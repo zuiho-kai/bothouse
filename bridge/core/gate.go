@@ -511,8 +511,10 @@ func (e *Engine) applyGate(p Platform, msg *Message, session *Session, interacti
 
 	g.mu.Lock()
 	holdKey := g.holdKey(interactiveKey, msg, busy)
-	if msg.burstDone {
-		msg.burstDone = false // its burst window has passed (releaseHeldMessage): judge it now
+	// Each task reply carries its own authenticated text and target. Combining
+	// it with another message would invalidate that source before intake.
+	if msg.burstDone || (e.next != nil && msg.nativeOrigin && nextReceiptReply(msg.ReplyCtx)) {
+		msg.burstDone = false
 	} else if h := g.held[holdKey]; h != nil {
 		// Same burst: fold this message into the held one and wait a bit longer.
 		// Each part is kept as it was for the gate (issue #184: "@sub do X" then "@lead watch it"
