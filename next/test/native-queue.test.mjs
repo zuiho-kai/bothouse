@@ -654,7 +654,7 @@ test('a revised native brief keeps the roles and file, reports one current resul
   const old = action('finish',first,{status:'done',result:'过期稿',usage:intake.usage,metrics:offer.metrics})
   assert.equal(call(old).reply,undefined)
   assert.equal(call(old).reply,undefined)
-  const usage = {input:110,output:8,cached:80,written:4}
+  const usage = {input:110,output:8,cached:80,written:4,reasoning:3}
   const steps = [{agent:'claude',role:'author',elapsedMs:700,usage,costUsd:0.01},
     {agent:'codex',role:'reviewer',elapsedMs:500,checks:3}]
   const finish = action('finish',revised,{status:'done',result:'新版',usage,metrics:{steps,elapsedMs:1300}})
@@ -748,4 +748,20 @@ test('older orders remain addressable and a focused progress query does not dump
   assert.equal(call(follow('all','progress')).id,undefined)
   assert.match(reply,/original/)
   assert.doesNotMatch(reply,/unrelated/)
+})
+
+test('only confirmed input references follow a revision and remain out of public results', () => {
+  using db = new DatabaseSync(':memory:')
+  const call = createNativeQueue(db)
+  const input = {key:'private-key',name:'sample.json',sha256:'private-digest'}
+  const offer = presentOffer(call,proposal('input',{...reviewPlan,inputs:[{...input,data:'private-contents'}]}))
+  assert.match(offer.reply,/sample\.json/)
+  assert.doesNotMatch(offer.reply,/private-/)
+  const [target] = call(context).targets
+  assert.equal(call({...follow('other','confirm',target),user:'other'}).run,false)
+  const first = call(follow('same','confirm',target))
+  assert.deepEqual(call(action('claim',first)).plan.inputs,[input])
+  const latest = call({...follow('new','revise',first,'按日期排序'),plan:{inputs:[]}})
+  assert.deepEqual(call(action('claim',latest)).plan.inputs,[input])
+  assert.doesNotMatch(JSON.stringify(call({op:'list',project})),/sample\.json|private-/)
 })

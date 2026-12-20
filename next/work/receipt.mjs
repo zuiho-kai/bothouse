@@ -16,5 +16,7 @@ export function reportedUsage(raw) {
   const {input,output,cached=0,written=0}=raw
   if (![input,output,cached,written].every(n=>Number.isSafeInteger(n) && n>=0) ||
       cached+written>input || !Number.isSafeInteger(input+output)) return
-  return {input,output,...(cached && {cached}),...(written && {written})}
+  const {reasoning} = raw
+  return {input,output,...(cached && {cached}),...(written && {written}),
+    ...(Number.isSafeInteger(reasoning) && reasoning>0 && reasoning<=output && {reasoning})}
 }

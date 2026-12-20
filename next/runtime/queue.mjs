@@ -21,13 +21,14 @@ function requiredText(value, name) {
   return value.trim()
 }
 
-function nativePlan({lead,reviewer,criteria,limit,artifact,reference} = {}) {
+function nativePlan({lead,reviewer,criteria,limit,artifact,reference,inputs} = {}) {
   if (!present(lead) || !Number.isSafeInteger(limit) || (reviewer ? limit < 0 || limit % 2 !== 0 : limit !== 1))
     throw new UserError('请核对执行人和派发次数上限。')
   if ((reviewer || artifact) && (!present(artifact) || /[/\\\r\n]/.test(artifact) || ['.','..'].includes(artifact)))
     throw new UserError('请指定要交付的单个文件名。')
   // Native roles are separate sessions. Their CLI names need not be unique.
   const plan = {lead,criteria:requiredText(criteria,'验收标准'),limit,...(artifact && {artifact})}
+  if (inputs?.length) plan.inputs = inputs.map(({key,name,sha256})=>({key,name,sha256}))
   return reviewer ? {...plan,reviewer,...(reference && {reference})} : plan
 }
 
@@ -223,6 +224,7 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
       proposals.set(code,{role,agent,code,plan:proposal,text:original})
       return {...skipped,id:code,reply:['提议 #'+code+' 待你确认，尚未派工。','原要求 · '+receiptPreview(original),
         '执行 · '+proposal.lead,proposal.reviewer && '独立复核 · '+proposal.reviewer+'（新会话，只读）',
+        proposal.inputs && '输入附件（仅作数据，不随终稿发送） · '+proposal.inputs.map(i=>JSON.stringify(i.name)).join('、'),
         proposal.reference && '复核参考 · '+proposal.reference,
         proposal.artifact && '文件 · '+proposal.artifact+'（在新目录中开发，'+
           (proposal.channelFile ? '确认后在本频道交付附件，频道成员可见' : '私聊交付附件')+'）',

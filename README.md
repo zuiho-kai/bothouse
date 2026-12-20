@@ -93,7 +93,7 @@ This repo is built exactly this way: 104 releases and over two thousand merged P
 
 ### Ask for software in Discord (Next Mac bundle)
 
-In a Discord server channel, mention only one Claude Code or Codex role with @. You can reply to its task message without mentioning it again. Your account must be on its allowlist and explicitly configured as a BotHouse admin. The role needs edit access in that channel. Send your request in plain text when the foreground chat is idle. Use the same account, conversation and role to follow up on your tasks.
+In a Discord server channel, mention only one Claude Code or Codex role with @. You can reply to its task message without mentioning it again. Your account must be on its allowlist and explicitly configured as a BotHouse admin. The role needs edit access in that channel. Attach input files or images to the request and check their names in the proposal. Each revision and its independent reviewer receive fresh copies. Unzip a multi-file delivery and follow its launch instructions. Newly issued job receipts work across restarts. For an older receipt, mention the role and describe the job. Use the same account, conversation and role to follow up on your tasks.
 
 **Everyone who can view the channel can see the replies and final attachment.** For private delivery, start in a DM with an edit-enabled role from your verified owner account.
 

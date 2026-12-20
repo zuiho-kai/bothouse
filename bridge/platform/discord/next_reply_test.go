@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -298,5 +299,70 @@ func TestNextGuildReceiptReply(t *testing.T) {
 		if got.ReplyCtx.(replyContext).NextReceiptReply() != (tc.want != "") || ok != (tc.want != "") || id != tc.want || ok && (text != strings.TrimPrefix(tc.body, "<@401> ") || strings.Contains(got.Content, "untrusted quote")) {
 			t.Errorf("event %s: got %q %q %v", tc.event, text, id, ok)
 		}
+	}
+}
+
+func TestNextReceiptReplyAfterRestart(t *testing.T) {
+	dir := t.TempDir()
+	open := func(project, bot string) *Platform {
+		platform, err := New(map[string]any{
+			"token": "fixture", "cc_data_dir": dir, "cc_project": project,
+			"allow_from": "1,2", "allow_guilds": "200,201", "share_session_in_channel": true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := platform.(*progressPlatform).Platform
+		p.setIdentity(bot, bot)
+		p.botRoleIDs.Store("200", "501")
+		p.channelNameCache.Store("100", "test")
+		return p
+	}
+	before := open("a", "401")
+	receipts := []nextReceipt{{"500", "0123abcd", 0}, {"501", "abcdef01", 2}, {"502", "abcdef01", 3}}
+	for _, r := range receipts {
+		before.nextReceipts.Store([5]string{"401", "200", "100", "1", r.message}, r)
+	}
+	after := open("a", "401")
+	var got *core.Message
+	after.handler = func(_ core.Platform, m *core.Message) { got = m }
+	const followup = "Use TSV instead."
+	for _, want := range receipts {
+		ref := &discordgo.Message{
+			ID: want.message, ChannelID: "100", GuildID: "200",
+			Author: &discordgo.User{ID: "401", Bot: true}, Content: "#ffffffff v9",
+		}
+		m := &discordgo.Message{
+			ID: "9" + want.message, ChannelID: "100", GuildID: "200",
+			Author: &discordgo.User{ID: "1"}, Timestamp: time.Now(), Content: followup,
+			Type: discordgo.MessageTypeReply, MessageReference: ref.Reference(), ReferencedMessage: ref,
+		}
+		got = nil
+		after.handleMessageCreate(nil, &discordgo.MessageCreate{Message: m})
+		text, id, revision, ok := after.NextFollowupSource(got)
+		if !ok || text != followup || id != want.id || revision != want.revision {
+			t.Fatalf("receipt %s after restart: got %q %q v%d ok=%v", want.message, text, id, revision, ok)
+		}
+	}
+	after.SetAllowFrom("2")
+	if _, _, _, ok := after.NextFollowupSource(got); ok {
+		t.Fatal("restored receipt bypassed revoked access")
+	}
+	key := [5]string{"401", "200", "100", "1", "501"}
+	if _, ok := open("b", "401").nextReceipts.Load(key); ok {
+		t.Fatal("receipt crossed projects")
+	}
+	for i := range key {
+		other := key
+		other[i] += "9"
+		if _, ok := after.nextReceipts.Load(other); ok {
+			t.Errorf("receipt crossed identity field %d", i)
+		}
+	}
+	if err := os.WriteFile(after.nextReceipts.path(key), []byte(`{"id":"abcdef01"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := after.nextReceipts.Load(key); ok {
+		t.Fatal("missing revision became an actionable proposal")
 	}
 }

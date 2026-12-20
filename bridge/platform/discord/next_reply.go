@@ -2,6 +2,8 @@ package discord
 
 import (
 	"context"
+	"crypto/sha256"
+	"slices"
 	"strings"
 
 	"github.com/bwmarrin/discordgo"
@@ -15,6 +17,7 @@ type nextOrigin struct {
 	bot, guild, user, text string
 	followup               string
 	receipt                nextReceipt
+	inputs                 []nextUpload
 }
 
 type nextReceipt struct {
@@ -33,9 +36,27 @@ func (p *Platform) rememberNextReceipt(ctx context.Context, rc replyContext, mes
 	p.nextReceipts.Store([5]string{src.bot, src.guild, rc.channelID, src.user, message}, nextReceipt{message, id, revision})
 }
 
-func (p *Platform) nextCommandOrigin(m *discordgo.MessageCreate, raw, role string) *nextOrigin {
+// Do not retain potentially large attachment bodies in cached reply contexts.
+// A turn merged with unrelated channel history must not authorize extra inputs.
+type nextUpload struct {
+	name string
+	sum  [sha256.Size]byte
+}
+
+func nextUploads(files []core.FileAttachment, images []core.ImageAttachment) []nextUpload {
+	var uploads []nextUpload
+	for _, file := range files {
+		uploads = append(uploads, nextUpload{file.FileName, sha256.Sum256(file.Data)})
+	}
+	for _, image := range images {
+		uploads = append(uploads, nextUpload{image.FileName, sha256.Sum256(image.Data)})
+	}
+	return uploads
+}
+
+func (p *Platform) nextCommandOrigin(m *discordgo.MessageCreate, raw, role string, files []core.FileAttachment, images []core.ImageAttachment) *nextOrigin {
 	if strings.TrimSpace(m.Content) == "" ||
-		m.WebhookID != "" || len(m.Attachments) > 0 || strings.TrimSpace(m.ID) == "" || m.ChannelID == "" || m.Author.ID == "" {
+		m.WebhookID != "" || len(m.Attachments) != len(files)+len(images) || strings.TrimSpace(m.ID) == "" || m.ChannelID == "" || m.Author.ID == "" {
 		return nil
 	}
 	bot := p.selfID()
@@ -50,7 +71,17 @@ func (p *Platform) nextCommandOrigin(m *discordgo.MessageCreate, raw, role strin
 		if m.GuildID != "" && !hasExplicitDiscordBotMention(raw, bot, role) {
 			return nil
 		}
+		if len(m.Attachments) > 0 {
+			text := strings.TrimSpace(m.Content)
+			if strings.HasPrefix(text, "/") || strings.HasPrefix(text, "!") {
+				return nil
+			}
+			src.inputs = nextUploads(files, images)
+		}
 		return src
+	}
+	if len(m.Attachments) > 0 {
+		return nil
 	}
 	ref, link := m.ReferencedMessage, m.MessageReference
 	if m.Type != discordgo.MessageTypeReply || ref == nil || link == nil || ref.ID == "" || ref.ID != link.MessageID ||
@@ -68,7 +99,7 @@ func (p *Platform) nextCommandOrigin(m *discordgo.MessageCreate, raw, role strin
 	if !ok {
 		return nil
 	}
-	src.receipt, src.followup = value.(nextReceipt), text
+	src.receipt, src.followup = value, text
 	return src
 }
 
@@ -103,6 +134,9 @@ func (p *Platform) NextReplyAllowed(msg *core.Message) bool {
 	}
 	src := rc.next
 	if src.user != msg.UserID || src.text != strings.TrimSpace(msg.Content) || msg.Direct != (src.guild == "") || (!msg.Direct && !msg.Mentioned) {
+		return false
+	}
+	if !slices.Equal(src.inputs, nextUploads(msg.Files, msg.Images)) {
 		return false
 	}
 	session := p.makeSessionKey(msg.ChannelID, msg.UserID)
