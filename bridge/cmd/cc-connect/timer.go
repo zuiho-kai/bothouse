@@ -20,6 +20,11 @@ func runTimer(args []string) {
 	}
 
 	switch args[0] {
+	case "routes":
+		if err := runTimerRoutes(args[1:], os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	case "add":
 		runTimerAdd(args[1:])
 	case "list":
@@ -446,6 +451,7 @@ func printTimerUsage() {
 Commands:
   add       Create a one-shot timer
   list      List pending timers
+  routes    Get or replace independent timer routes (local admin)
   info <id> Show detailed info of a timer
   del <id>  Cancel a timer
 

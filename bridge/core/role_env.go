@@ -19,6 +19,12 @@ import (
 // tools, together with their PATH entry. When a team status directory is configured, BOARD_DIR follows
 // that authoritative source, which is also read by the native task board.
 func (e *Engine) roleSessionEnv(sessionKey string) []string {
+	return append(roleRuntimeEnv(e, sessionKey), liveSecretEnvOf(e)...)
+}
+
+// A temporary CLI needs the original role's routing, not the original
+// CLI's private provider overrides.
+func roleRuntimeEnv(e *Engine, sessionKey string) []string {
 	env := e.TeamRuntimeScope(sessionKey).environment()
 	var path []string
 	if e.dataDir != "" {
@@ -55,7 +61,7 @@ func (e *Engine) roleSessionEnv(sessionKey string) []string {
 	}
 	extra = append(extra, ExtraBinDirs()...)
 	env = append(env, "PATH="+AppendPathDirs(strings.Join(path, string(filepath.ListSeparator)), extra...))
-	return append(env, liveSecretEnvOf(e)...)
+	return env
 }
 
 // liveSecretEnv: *Engine -> *sync.Map of env name -> value that "bothouse secret ask --env" just

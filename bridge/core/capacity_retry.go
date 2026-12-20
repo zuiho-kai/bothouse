@@ -458,7 +458,7 @@ func (e *Engine) runTurnWithCapacityRetry(state *interactiveState, session *Sess
 		state.mu.Unlock()
 		if !failed {
 			// Keep any existing cooldown when the upstream stream ends incomplete.
-			if lastClass != errClassIncompleteStream {
+			if lastClass != errClassIncompleteStream && (caller == nil || caller.cronPin == nil) {
 				e.capacityReset()
 			}
 			// A probe only proves the model is back when the turn actually finished
@@ -475,6 +475,13 @@ func (e *Engine) runTurnWithCapacityRetry(state *interactiveState, session *Sess
 			break // the relay wants longer than a cooldown: cool down instead of holding the turn
 		}
 		slog.Warn("model at capacity, retrying turn", "session_key", key, "attempt", attempt+1)
+	}
+	if caller != nil && caller.cronPin != nil {
+		// A temporary worker must not switch or cool down the main chat's CLI.
+		deferOutcome(0)
+		caller.nextErr = fmt.Errorf("cron executor failed after retries")
+		e.boardEndHeld(key, BoardDoneFailed)
+		return
 	}
 	if probe {
 		// Still at capacity: keep the running cooldown as it is, so a probe

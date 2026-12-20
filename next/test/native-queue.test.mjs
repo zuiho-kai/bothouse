@@ -567,6 +567,15 @@ test('native requests keep the agreed review policy and the full conversation ac
     assert.equal(second.plan.limit,limit)
     assert.ok(second.plan.criteria.startsWith(criteria) && second.plan.criteria.endsWith(change))
     assert.ok(second.text.startsWith(text) && second.text.endsWith(change))
+    const third = call(follow('again'+limit,'revise',second,'再加一个合计。'))
+    const claimed = call(action('claim',third))
+    assert.equal(claimed.plan.criteria,third.plan.criteria)
+    assert.ok(claimed.plan.criteria.includes(change) && claimed.plan.criteria.endsWith('再加一个合计。'))
+    assert.equal(claimed.text,text,'worker received the same changes twice')
+    assert.equal(createQueue(db).get(project,third.id).input.text,third.text)
+    const replacement = '只保留日期。'.repeat(800)
+    const reset = call(command('reset'+limit,'/改口 #'+third.id+' '+replacement,{canDevelop:true}))
+    assert.equal(call(action('claim',reset)).text,replacement)
   }
 })
 

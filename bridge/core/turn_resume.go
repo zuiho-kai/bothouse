@@ -469,6 +469,9 @@ func (e *Engine) stopTurnResume(en TurnJournalEntry, text string) {
 }
 
 func (e *Engine) turnResumeNotify(en TurnJournalEntry, text string) error {
+	if en.CronPin != nil && en.CronPin.Mute {
+		return nil
+	}
 	if e.turnResumeHooks.notify != nil {
 		return e.turnResumeHooks.notify(en, text)
 	}
@@ -548,6 +551,21 @@ func (e *Engine) deliverTurnResume(en TurnJournalEntry) {
 		e.failAuthorizedTurn(en.Authorization)
 		slog.Warn("turn resume: authorization denied after orphan cleanup", "turn", en.TurnID, "error", err)
 		return
+	}
+	if en.CronPin != nil {
+		// Never attach an isolated CLI session to the role's main chat.
+		for {
+			err := resumePinnedCron(e, en)
+			if errors.Is(err, errCronPinObsolete) {
+				if err := j.Delete(en.TurnID); err != nil {
+					slog.Warn("cron executor: could not retire obsolete run", "error", err)
+				}
+				return
+			}
+			if err == nil || !retry("定时任务尚未启动", err) {
+				return
+			}
+		}
 	}
 	resumable := turnResumesSession(en) && e.restoreResumeSession(en)
 	prompt := buildTurnResumePrompt(en, !resumable)

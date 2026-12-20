@@ -996,7 +996,7 @@ func (e *Engine) onTurnText(turn *interactiveTurn, p Platform, rv richCardView, 
 		e.journalAgentProcess(turn.sessionKey, turn.state)   // #618 K4: codex exec pid starts inside Send
 		wasEmpty := turn.session.GetAgentSessionID() == ""
 		if turn.session.GetAgentSessionID() != event.SessionID {
-			turn.session.SetAgentSessionID(event.SessionID, e.agent.Name())
+			turn.session.SetAgentSessionID(event.SessionID, turn.replyAgent.Name())
 			if wasEmpty {
 				pendingName := turn.session.GetName()
 				if pendingName != "" && pendingName != "session" && pendingName != "default" {

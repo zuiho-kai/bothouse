@@ -27,8 +27,11 @@ import (
 var cronQuotaSkipLog sync.Map // project+job id -> true: its skip in this exhausted period is already logged
 
 func cronQuotaExhausted(e *Engine, job *CronJob) bool {
+	return cronScopeExhausted(e, job, e.admissionQuotaScope(e.agent, job.SessionKey))
+}
+
+func cronScopeExhausted(e *Engine, job *CronJob, scope quotaScope) bool {
 	logKey := e.name + "/" + job.ID
-	scope := e.admissionQuotaScope(e.agent, job.SessionKey)
 	if !quotaProbeExhausted(e, scope) {
 		cronQuotaSkipLog.Delete(logKey)
 		return false
@@ -67,7 +70,11 @@ func cronQuotaOut(e *Engine, sessionKey string) string {
 		return ""
 	}
 	scope := e.admissionQuotaScope(e.agent, sessionKey)
-	if wait := e.capacityWait(scope); wait > 0 {
+	return cronScopeOut(e, scope, e.capacityWait(scope))
+}
+
+func cronScopeOut(e *Engine, scope quotaScope, wait time.Duration) string {
+	if wait > 0 {
 		return "is cooling down until " + time.Now().Add(wait).Local().Format("01-02 15:04")
 	}
 	if quotaProbeExhausted(e, scope) {
@@ -129,6 +136,23 @@ func scheduledWaitStopped(stop <-chan struct{}) bool {
 	}
 }
 
+// Manual admission and execution must agree on the provider and permissions.
+// An explicit work directory takes priority over the channel's normal route.
+func cronJobRoute(e *Engine, job *CronJob, p Platform, key string) (messageRoute, error) {
+	if job.WorkDir != "" {
+		agent, sessions, err := e.getOrCreateWorkspaceAgent(job.WorkDir)
+		if err == nil {
+			return messageRoute{agent: agent, sessions: sessions, workspace: job.WorkDir}, nil
+		}
+		if job.Executor != "" {
+			return messageRoute{}, fmt.Errorf("cron executor workspace: %w", err)
+		}
+		slog.Warn("cron: workspace agent creation failed, using channel route",
+			"work_dir", job.WorkDir, "session_key", key, "error", err)
+	}
+	return sessionRoute(e, p, key), nil
+}
+
 // ExecuteCronJob runs a cron job by injecting a synthetic message into the engine.
 // It finds the platform that owns the session key, reconstructs a reply context,
 // and processes the message as if the user sent it.
@@ -137,7 +161,7 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 		return context.Canceled
 	}
 	// Same as the scheduler (cron.go): a shell job does not use the model (#1492).
-	if !job.IsShellJob() {
+	if !job.IsShellJob() && job.Executor == "" {
 		if until := e.quotaCoolingFor(e.admissionQuotaScope(e.agent, job.SessionKey)); !until.IsZero() {
 			slog.Info("quota cooldown: cron skipped", "project", e.name, "job", job.ID, "cooling_until", until)
 			return nil
@@ -172,7 +196,7 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 	// #1857: scheduled prompt jobs go through the proactive outbox — frequent ones share a per-chat
 	// budget and back off when nobody answers; #2313: they run first and are judged at the door.
 	var proactiveIDs []string
-	if ob := e.outbox(); !job.IsShellJob() && !job.IsEventJob() && ob != nil {
+	if ob := e.outbox(); job.resumeCron == nil && !job.IsShellJob() && !job.IsEventJob() && ob != nil {
 		if ok, why := ob.admit(job, proactiveChat(job.SessionKey)); !ok {
 			slog.Info("proactive: cron run skipped", "project", e.name, "job", job.ID, "desc", job.Description, "why", why)
 			return nil
@@ -181,12 +205,14 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 		job, proactiveIDs = ob.judgePrompt(job, proactiveChat(job.SessionKey)), []string{job.ID}
 	}
 	check := !job.Mute && isCheckJob(job.Description, job.Prompt)
-	e.emitEvent(HookEvent{
-		Event:      HookEventCronTriggered,
-		SessionKey: job.SessionKey,
-		Content:    job.Prompt,
-		Extra:      map[string]any{"job_id": job.ID, "job_description": job.Description},
-	})
+	if job.resumeCron == nil {
+		e.emitEvent(HookEvent{
+			Event:      HookEventCronTriggered,
+			SessionKey: job.SessionKey,
+			Content:    job.Prompt,
+			Extra:      map[string]any{"job_id": job.ID, "job_description": job.Description},
+		})
+	}
 
 	sessionKey := job.SessionKey
 	targetPlatform, platformName, resolvedKey := e.sessionKeyPlatform(sessionKey)
@@ -203,7 +229,9 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 	runSessionKey := sessionKey
 	var replyCtx any
 	var err error
-	if !job.Mute {
+	if job.resumeCron != nil {
+		runSessionKey = job.resumeCron.SessionKey
+	} else if !job.Mute {
 		if resolver, ok := targetPlatform.(CronReplyTargetResolver); ok {
 			resolvedSessionKey, resolvedReplyCtx, err := resolver.ResolveCronReplyTarget(sessionKey, cronRunTitle(job))
 			if err != nil {
@@ -239,7 +267,7 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 	}
 
 	var notify func()
-	if !job.Mute && !check && (e.cronScheduler == nil || !e.cronScheduler.IsSilent(job)) {
+	if job.resumeCron == nil && !job.Mute && !check && (e.cronScheduler == nil || !e.cronScheduler.IsSilent(job)) {
 		notify = scheduledStartNotice(e, targetPlatform, replyCtx, job.Description, job.Prompt, job.Exec)
 	}
 
@@ -261,7 +289,7 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 	}
 
 	content := job.Prompt
-	if check {
+	if check && job.resumeCron == nil {
 		content += e.i18n.TPrompt(MsgPromptCheckJob)
 	}
 	if strings.HasPrefix(content, "/") {
@@ -292,19 +320,36 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 		boardLabel:   "⏰ " + boardJobDesc(job.Description, job.Prompt, job.Exec), // maomao fork: channel task board
 	}
 
-	// Priority: job.WorkDir (explicit) > channel folder > workspace binding > the role's own.
-	route := sessionRoute(e, targetPlatform, sessionKey)
+	route, err := cronJobRoute(e, job, targetPlatform, sessionKey)
+	if err != nil {
+		return err
+	}
 	agent, sessions, workspaceDir := route.agent, route.sessions, route.workspace
 
-	if job.WorkDir != "" {
-		wsAgent, wsSessions, err := e.getOrCreateWorkspaceAgent(job.WorkDir)
-		if err == nil {
-			agent = wsAgent
-			sessions = wsSessions
-			workspaceDir = job.WorkDir
-		} else {
-			slog.Warn("cron: workspace agent creation failed, using global",
-				"work_dir", job.WorkDir, "session_key", sessionKey, "error", err)
+	model := job.Model
+	if job.Executor != "" {
+		pin := &cronPin{JobID: job.ID, Executor: job.Executor, Target: job.SessionKey, Dir: roleWorkDir(agent), Mute: job.Mute}
+		if en := job.resumeCron; en != nil {
+			if en.CronPin.Dir != pin.Dir {
+				return fmt.Errorf("%w: cron executor workspace changed", errCronPinObsolete)
+			}
+			msg.resumedFrom, msg.resumeNoProgress = en.TurnID, en.NoProgressCount
+			if !en.Held {
+				msg.resumeNoProgress++
+			}
+		}
+		agent, err = newCronExecutor(e, job, agent, sessionKey)
+		if err != nil {
+			return err
+		}
+		defer agent.Stop()
+		defer agentStartLocks.Delete(agent)
+		// The channel's pending model and permission overrides belong to the
+		// original CLI. The isolated worker has already mapped its access.
+		msg.cronPin, msg.ModeOverride, model = pin, "", modelOf(agent)
+		scope := e.admissionQuotaScope(agent)
+		if !e.quotaCoolingFor(scope).IsZero() || cronScopeExhausted(e, job, scope) {
+			return ErrCronQuotaExhausted
 		}
 	}
 
@@ -336,7 +381,7 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 		}
 		prevHistLen := session.HistoryLen()
 		e.noteScheduledTurn(job.scheduledRunID(), iKey)
-		e.setTurnModel(iKey, job.Model)
+		e.setTurnModel(iKey, model)
 		endProactive := e.startProactiveRun(proactiveIDs, sessionKey, runSessionKey, msg.SessionKey)
 		e.processInteractiveMessageWith(effectivePlatform, msg, session, agent, sessions, iKey, workspaceDir, runSessionKey)
 		endProactive()
@@ -366,7 +411,7 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 		// AddHistory("assistant",...) is called before any platform-specific rendering path.
 		// The turn-end snapshot, not the live session: a `session new --after-turn`
 		// queued in this turn clears the history before this line runs.
-		if !job.Mute && !turnAnswered(end, prevHistLen) {
+		if (!job.Mute || msg.cronPin != nil) && !turnAnswered(end, prevHistLen) {
 			return fmt.Errorf("cron job %q produced an empty response", job.ID)
 		}
 		return nil

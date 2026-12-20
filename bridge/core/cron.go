@@ -45,6 +45,7 @@ type CronJob struct {
 	// Model: the agent model a new_per_run run starts on, whatever model the chat is on (#2330:
 	// a judgment job followed the channel onto a model the spend cap had no price for). "" = as usual.
 	Model       string    `json:"model,omitempty"`
+	Executor    string    `json:"executor,omitempty"`     // optional isolated CLI:model; default restores Model and SessionMode
 	TimeoutMins *int      `json:"timeout_mins,omitempty"` // nil = default 30m wait; 0 = no limit; >0 = minutes
 	CreatedAt   time.Time `json:"created_at"`
 	LastRun     time.Time `json:"last_run,omitempty"`
@@ -53,6 +54,7 @@ type CronJob struct {
 	// wakes the job's own session to look into it (cron_fail_wake.go); later ones do not.
 	FailStreak int `json:"fail_streak,omitempty"`
 
+	resumeCron  *TurnJournalEntry
 	eventEnv    []string        // the firing event as CC_EVENT* variables, for an exec run (cron_event.go)
 	scheduledAt time.Time       // only on a Next clock dispatch; manual and event runs are independent
 	waitStop    <-chan struct{} // the scheduler stopped waiting for this invocation
@@ -105,7 +107,7 @@ func (j *CronJob) ExecutionTimeout() time.Duration {
 // UsesNewSessionPerRun reports whether each cron run should use a new engine session
 // instead of reusing the active session for the session_key.
 func (j *CronJob) UsesNewSessionPerRun() bool {
-	return NormalizeCronSessionMode(j.SessionMode) == "new_per_run"
+	return j.Executor != "" || NormalizeCronSessionMode(j.SessionMode) == "new_per_run"
 }
 
 // NormalizeCronSessionMode maps CLI/API aliases to canonical values ("", "reuse", "new_per_run").
@@ -136,6 +138,14 @@ func validateCronJob(j *CronJob) error {
 	// 400 instead of a job that silently never runs.
 	if strings.TrimSpace(j.SessionKey) == "" {
 		return fmt.Errorf("session_key is required")
+	}
+	if j.Executor != "" {
+		if j.IsShellJob() && !j.Poll {
+			return fmt.Errorf("executor requires a model turn")
+		}
+		if _, _, err := parseCronExecutor(j.Executor); err != nil {
+			return err
+		}
 	}
 	mode := NormalizeCronSessionMode(j.SessionMode)
 	if mode != "" && mode != "reuse" && mode != "new_per_run" {
@@ -545,6 +555,14 @@ func updateJobField(job *CronJob, field string, value any) error {
 			job.Mode = v
 			return nil
 		}
+	case "executor":
+		if v, ok := value.(string); ok {
+			job.Executor = strings.TrimSpace(v)
+			if job.Executor == "default" {
+				job.Executor = ""
+			}
+			return nil
+		}
 	case "model":
 		if v, ok := value.(string); ok {
 			job.Model = strings.TrimSpace(v)
@@ -653,7 +671,7 @@ func (cs *CronScheduler) IsSilent(job *CronJob) bool {
 // UsesNewSession returns whether the job should create a fresh session per run,
 // considering both the job-level setting and the global default.
 func (cs *CronScheduler) UsesNewSession(job *CronJob) bool {
-	if job.SessionMode != "" {
+	if job.Executor != "" || job.SessionMode != "" {
 		return job.UsesNewSessionPerRun()
 	}
 	return cs.defaultSessionMode == "new_per_run"
@@ -806,6 +824,17 @@ func (cs *CronScheduler) UpdateJob(id string, field string, value any) error {
 	if err != nil {
 		return err
 	}
+	if field == "executor" && edited.Executor != "" {
+		e := cs.engines[edited.Project]
+		if e == nil {
+			return fmt.Errorf("cron: unknown project %q", edited.Project)
+		}
+		worker, err := newCronExecutor(e, edited, e.agent, edited.SessionKey)
+		if err != nil {
+			return err
+		}
+		_ = worker.Stop()
+	}
 	if field == "cron_expr" || field == "enabled" || field == "event" {
 		if err := cs.scheduleLocked(edited); err != nil {
 			return fmt.Errorf("reschedule failed: %w", err)
@@ -909,7 +938,7 @@ func (cs *CronScheduler) runTick(id string, seq cron.EntryID, at time.Time) {
 	defer cs.runs.Done()
 	if job != nil {
 		job.scheduledAt = at
-		cs.runJobWithWait(wait.ctx, job, false)
+		_ = cs.runJobWithWait(wait.ctx, job, false)
 	}
 }
 
@@ -942,7 +971,27 @@ func (cs *CronScheduler) RunJobNow(id string) error {
 	// (cronQuotaTrial) stays with scheduled runs: an every-minute `cron exec`
 	// (outing tick) used to win it and fail.
 	if !job.IsShellJob() {
-		if why := cronQuotaOut(engine, job.SessionKey); why != "" {
+		var why string
+		if job.Executor != "" {
+			p, platformName, key := engine.sessionKeyPlatform(job.SessionKey)
+			if p == nil {
+				return fmt.Errorf("platform %q not found for session %q", platformName, key)
+			}
+			route, err := cronJobRoute(engine, job, p, key)
+			if err != nil {
+				return err
+			}
+			worker, err := newCronExecutor(engine, job, route.agent, key)
+			if err != nil {
+				return err
+			}
+			scope := engine.admissionQuotaScope(worker)
+			why = cronScopeOut(engine, scope, time.Until(engine.quotaCoolingFor(scope)))
+			_ = worker.Stop()
+		} else {
+			why = cronQuotaOut(engine, job.SessionKey)
+		}
+		if why != "" {
 			slog.Info("cron: manual run skipped, quota exhausted", "id", job.ID, "project", job.Project, "why", why)
 			return fmt.Errorf("%w: project %q %s; job %s not run, no failure recorded", ErrCronQuotaExhausted, job.Project, why, job.ID)
 		}
@@ -958,15 +1007,15 @@ func (cs *CronScheduler) RunJobNow(id string) error {
 }
 
 func (cs *CronScheduler) runJob(job *CronJob, manual bool) {
-	cs.runJobWithWait(context.Background(), job, manual)
+	_ = cs.runJobWithWait(context.Background(), job, manual)
 }
 
-func (cs *CronScheduler) runJobWithWait(schedule context.Context, job *CronJob, manual bool) {
+func (cs *CronScheduler) runJobWithWait(schedule context.Context, job *CronJob, manual bool) error {
 	if job == nil || schedule.Err() != nil {
-		return
+		return nil
 	}
 	if !manual && !job.Enabled {
-		return
+		return nil
 	}
 
 	cs.mu.RLock()
@@ -974,23 +1023,28 @@ func (cs *CronScheduler) runJobWithWait(schedule context.Context, job *CronJob, 
 	cs.mu.RUnlock()
 
 	if !ok {
+		if job.resumeCron != nil {
+			return ErrCronProjectNotFound
+		}
 		slog.Error("cron: project not found", "job", job.ID, "project", job.Project, "manual", manual)
 		err := fmt.Errorf("project %q not found", job.Project)
 		cs.store.MarkRun(job.ID, err)
 		cs.notifyFailure(job, err)
-		return
+		return nil
 	}
-	if !job.IsShellJob() {
+	// Pinned jobs check their actual CLI's quota in ExecuteCronJob. Never
+	// delegate them to the owner's stand-in.
+	if !job.IsShellJob() && job.Executor == "" {
 		if wait := engine.capacityWait(engine.admissionQuotaScope(engine.agent, job.SessionKey)); wait > 0 {
 			if job.OwnerOnly {
 				slog.Info("cron: skipping owner-only job during provider cooldown", "id", job.ID, "project", job.Project, "cooling_for", wait)
-				return
+				return nil
 			}
 			peer := cooldownStandIn(engine, job.SessionKey)
 			if peer == nil {
 				slog.Info("cron: skipping job during provider cooldown", "id", job.ID, "project", job.Project, "cooling_for", wait)
 				notifyCooldownSkip(engine, true, job.ID, job.SessionKey, cooldownJobName(job.Description, job.Prompt), wait)
-				return
+				return nil
 			}
 			// #2650: a teammate runs this one; the job stays the owner's. Only
 			// this run's copy gets the stand-in's roles/<project> paths (its
@@ -1010,7 +1064,11 @@ func (cs *CronScheduler) runJobWithWait(schedule context.Context, job *CronJob, 
 	if job.IsShellJob() {
 		runLog = slog.Debug
 	}
-	runLog("cron: executing job", "id", job.ID, "project", job.Project, "manual", manual, "prompt", truncateStr(job.Prompt, 60))
+	if job.Executor != "" {
+		runLog("cron: executing job", "id", job.ID, "project", job.Project, "manual", manual, "executor", job.Executor)
+	} else {
+		runLog("cron: executing job", "id", job.ID, "project", job.Project, "manual", manual, "prompt", truncateStr(job.Prompt, 60))
+	}
 
 	run := *job
 	wait, cancel := context.WithCancel(schedule)
@@ -1036,10 +1094,18 @@ func (cs *CronScheduler) runJobWithWait(schedule context.Context, job *CronJob, 
 	select {
 	case err = <-done:
 		if schedule.Err() != nil && errors.Is(err, context.Canceled) {
-			return
+			return nil
 		}
 		if errors.Is(err, errScheduledDuplicate) || errors.Is(err, errScheduledCompleted) {
-			return
+			return nil
+		}
+		// The entry is replaced at journalTurnBegin, before session start.
+		// Retry only pre-dispatch failures. Never retry a timed-out worker
+		// which may still have side effects, or count a retry as a new run.
+		if en := job.resumeCron; en != nil && err != nil {
+			if _, pending := engine.turnJournalStore().Get(en.TurnID); pending {
+				return err
+			}
 		}
 	case <-timeoutC:
 		cancel() // revoke any pending reservation before stopping this turn
@@ -1047,7 +1113,7 @@ func (cs *CronScheduler) runJobWithWait(schedule context.Context, job *CronJob, 
 		engine.StopScheduledTurn(runID)
 	case <-cs.stopCh:
 		slog.Info("cron: scheduler stopped before job finished; result not recorded", "id", job.ID, "manual", manual)
-		return
+		return nil
 	}
 
 	streak, at := cs.store.markRun(job.ID, err)
@@ -1058,11 +1124,14 @@ func (cs *CronScheduler) runJobWithWait(schedule context.Context, job *CronJob, 
 		cs.notifyFailure(job, err)
 		wake := *job
 		wake.LastRun = at
-		wakeOnCronFailure(engine, &wake, err, streak)
+		if job.Executor == "" {
+			wakeOnCronFailure(engine, &wake, err, streak)
+		}
 	} else {
 		runLog("cron: job completed", "id", job.ID, "manual", manual)
 		cs.clearFailureNotice(job.ID)
 	}
+	return nil
 }
 
 // mutePlatform wraps a Platform and discards all outgoing messages.
@@ -1346,7 +1415,7 @@ func (cs *CronScheduler) clearFailureNotice(jobID string) {
 // engine, or any engine whose platform can reach the session when the project
 // is missing.
 func (cs *CronScheduler) notifyFailure(job *CronJob, err error) {
-	if job.SessionKey == "" {
+	if job.SessionKey == "" || (job.Executor != "" && (job.Mute || isTestJob(job.Description, job.Prompt))) {
 		return
 	}
 	name := job.Description
@@ -1365,12 +1434,18 @@ func (cs *CronScheduler) notifyFailure(job *CronJob, err error) {
 		engines = append(engines, e)
 	}
 	for p, e := range cs.engines {
-		if p != job.Project {
+		if job.Executor == "" && p != job.Project {
 			engines = append(engines, e)
 		}
 	}
 	cs.mu.RUnlock()
 	for _, e := range engines {
+		if job.Executor != "" {
+			if err := e.SendToSessionWithOptions(job.SessionKey, text, nil, nil, SendOptions{Notice: true}); err != nil {
+				slog.Warn("cron: could not notify original target", "job", job.ID, "error", err)
+			}
+			return
+		}
 		if sendErr := e.sendCronFailureNotice(job.ID, job.SessionKey, text); sendErr == nil {
 			return
 		}
