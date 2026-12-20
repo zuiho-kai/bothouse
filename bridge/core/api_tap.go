@@ -211,7 +211,7 @@ func (s *APIServer) handleTap(w http.ResponseWriter, r *http.Request) {
 	}
 	call := TapCall{Caller: tapCaller(e, req.SessionKey), Tool: req.Tool, Args: req.Args, Engine: e, DataDir: s.dataDir}
 	argsForLog := string(req.Args)
-	if req.Tool == "propose_work" {
+	if req.Tool == "propose_work" || req.Tool == "follow_work" {
 		argsForLog = "[private proposal]"
 	}
 	slog.Info("bridge tool call", "project", call.Caller.Project, "session", call.Caller.SessionKey,

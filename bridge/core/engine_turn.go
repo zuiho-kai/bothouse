@@ -455,7 +455,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 		}
 		// The public-progress run is minted per attempt (beginAttempt): a capacity
 		// retry's earlier attempt closed its run when its event loop ended.
-		intake, ticket := beginNextIntake(e, p, msg, agent, interactiveKey)
+		intake, ticket := beginNextIntake(e, p, msg, agent, sessions, interactiveKey)
 		if intake != nil {
 			defer endNextIntake(e, ticket)
 		}

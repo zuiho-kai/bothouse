@@ -80,6 +80,7 @@ type progressPlatform struct {
 }
 
 type Platform struct {
+	nextReceipts               sync.Map // latest confirmed Next receipt by bot, channel and sender
 	workspaceShelves           *workspaceShelfStore
 	legacyGathered             sync.Map                          // guild ID → its 「空闲工作区」 channels were moved once this run (workspaces.go)
 	turnSent                   turnSentLog                       // maomao fork: see turn_sent.go
@@ -1024,11 +1025,29 @@ func (p *Platform) handleIncoming(s *discordgo.Session, m *discordgo.MessageCrea
 	otherCalled := !fromBot && callsOther(m, p.selfID(), botRoleID)
 	selfCalledByName := !fromBot && nameCalled(m.Content, p.botName, teamBotNames(p.selfID())...)
 
+	// Keep the receipt's prose and attachments out of the new instruction.
+	if cu == nil && !fromBot {
+		rctx.next = p.nextCommandOrigin(m, rawContent, botRoleID)
+		if src := rctx.next; src != nil && src.followup != "" {
+			label := fmt.Sprintf("#%.8s", src.receipt.id)
+			if src.receipt.revision > 0 {
+				label += fmt.Sprintf(" v%d", src.receipt.revision)
+			}
+			m.ReferencedMessage = &discordgo.Message{
+				ID: src.receipt.message, ChannelID: m.ChannelID, Author: m.ReferencedMessage.Author, Content: label,
+			}
+			m.Content = src.followup
+		}
+	}
+
 	// Prepend the replied-to message's content and images so the agent has context.
 	if m.ReferencedMessage != nil {
 		m.Content, images = applyReferencedMessage(m.ReferencedMessage, m.Content, images, downloadURL)
 	}
 
+	if rctx.next != nil {
+		rctx.next.text = strings.TrimSpace(m.Content)
+	}
 	msg := &core.Message{
 		SessionKey: sessionKey, ChannelKey: channelKey, Platform: "discord",
 		Reference: p.messageReference(m.ReferencedMessage),
@@ -1077,10 +1096,6 @@ func (p *Platform) handleIncoming(s *discordgo.Session, m *discordgo.MessageCrea
 	if cu != nil {
 		cu.msgs = append(cu.msgs, msg)
 		return
-	}
-	if origin := p.nextCommandOrigin(m, rawContent, botRoleID); origin != nil {
-		rctx.next = origin
-		msg.ReplyCtx = rctx
 	}
 	p.dispatchMessage(msg)
 }
@@ -1395,7 +1410,7 @@ func (p *Platform) Reply(ctx context.Context, rctx any, content string) error {
 			// reconstruct an attachment from a path in model-generated text.
 			parts := core.SplitMessageCodeFenceAware(content, maxDiscordLen-40)
 			if len(parts) > 1 {
-				content = parts[0] + "…（完整回执见 /结果）"
+				content = parts[0] + "…（可直接问我完整结果）"
 			}
 			sent, err := p.session.ChannelMessageSendComplex(rc.channelID, &discordgo.MessageSend{
 				Content: content, Reference: &discordgo.MessageReference{MessageID: event},
@@ -1408,6 +1423,7 @@ func (p *Platform) Reply(ctx context.Context, rctx any, content string) error {
 			if err := checkTaskReceipt(sent, rc.channelID); err != nil {
 				return err
 			}
+			p.rememberNextReceipt(ctx, rc, sent.ID)
 			p.noteTurnSent(rc, sent)
 			return nil
 		}
@@ -1516,6 +1532,9 @@ func (p *Platform) sendChannelReply(ctx context.Context, rc replyContext, conten
 		if rc.nextKey != "" {
 			if err := checkTaskReceipt(sent, rc.msgChannelID); err != nil {
 				return err
+			}
+			if i == 0 {
+				p.rememberNextReceipt(ctx, rc, sent.ID)
 			}
 		}
 		p.noteTurnSent(rc, sent)

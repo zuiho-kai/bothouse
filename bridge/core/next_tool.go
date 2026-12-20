@@ -4,8 +4,18 @@ package core
 
 func init() {
 	RegisterTapTool(TapTool{
+		Name:        "follow_work",
+		Description: "Interpret an explicit follow-up to a listed Next item from the current human turn. Never use for scheduled tasks. Do not approve on the person's behalf. Ask a question if ambiguous.",
+		InputSchema: map[string]any{"type": "object", "additionalProperties": false, "required": []string{"ticket", "action"}, "properties": map[string]any{
+			"ticket": map[string]string{"type": "string"},
+			"action": map[string]any{"type": "string", "enum": []string{"confirm", "discard", "progress", "result", "revise", "cancel", "accept", "reject"}, "description": "confirm or discard a proposal. progress lists tasks. result reads a receipt. revise applies the person's change or request to redo. cancel stops work. accept or reject records an explicit human verdict only."},
+			"slot":   map[string]string{"type": "integer", "description": "Current target slot, required except for progress."},
+		}},
+		Handle: followNextWork,
+	})
+	RegisterTapTool(TapTool{
 		Name:        "propose_work",
-		Description: "Propose work for the current Next ticket only. Never execute, delegate or approve. Single background task or one author and an independent reviewer. Use the user's original language for criteria. Set repair only when requested.",
+		Description: "Propose work for the current Next ticket only. Never execute, delegate or approve. Never for scheduling or reminders. Single one-off background task or one author and an independent reviewer. Use the user's original language for criteria. Set repair only when requested.",
 		InputSchema: map[string]any{"type": "object", "additionalProperties": false, "required": []string{"ticket", "lead", "criteria"}, "properties": map[string]any{
 			"reference": map[string]string{"type": "string", "description": "For independent tests against existing code, the exact absolute source path the person specified. Omit if none."},
 			"ticket":    map[string]string{"type": "string"},
