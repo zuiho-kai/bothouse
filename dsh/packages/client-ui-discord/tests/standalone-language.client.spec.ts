@@ -25,6 +25,7 @@ describe('standalone interface language', () => {
     const unmount = mount(root, 'zh-CN')
     try {
       await waitFor(() => expect(root.textContent).toBe(en.channelSettings))
+      expect(document.title).toBe('bothouse · ' + en.desktopChannels)
       const draft = root.querySelector('input')!
       draft.value = 'draft'
 
@@ -33,6 +34,7 @@ describe('standalone interface language', () => {
         window.dispatchEvent(new StorageEvent('storage', { key: 'cc_lang', newValue: 'zh-TW', storageArea: window.localStorage }))
       })
       expect(root.textContent).toBe(zh.channelSettings)
+      expect(document.title).toBe('bothouse · ' + zh.desktopChannels)
       expect(document.documentElement.lang).toBe('zh')
       expect(root.querySelector('input')).toBe(draft)
       expect(draft.value).toBe('draft')
