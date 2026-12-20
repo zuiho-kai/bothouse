@@ -89,7 +89,7 @@ func holdMessageForRestart(e *Engine, msg *Message, interactiveKey, workspaceDir
 		return true
 	}
 	en := TurnJournalEntry{SessionKey: msg.SessionKey, InteractiveKey: interactiveKey, WorkspaceDir: workspaceDir,
-		Platform: msg.Platform, Trigger: trigger, TimerJobID: msg.timerJobID, MessageID: msg.MessageID}
+		Platform: msg.Platform, Trigger: trigger, TimerJobID: msg.timerJobID, MessageID: msg.MessageID, CronPin: msg.cronPin}
 	if session != nil {
 		en.AgentSessionID = session.GetAgentSessionID()
 	}

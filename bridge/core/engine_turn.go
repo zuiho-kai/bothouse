@@ -120,21 +120,23 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	}
 	// All interactive ingress paths own the session lock here, including
 	// no-gate messages, scheduled jobs and capacity redelivery.
-	if err := e.applyPendingSwitchOnAgent(agent, interactiveKey, msg.SessionKey, ccSessionKey); err != nil {
-		msg.inputTurn.finish(inputTurnResult{err: err})
-		e.send(p, msg.ReplyCtx, e.i18n.Tf(MsgError, err.Error()))
-		return
-	}
-	// A relay/side session may have applied a switch while this conversation
-	// was idle. Recycle its old process only now, at its next owned turn.
-	if msg.inputTurn == nil {
-		target := e.admissionQuotaScope(agent, interactiveKey, msg.SessionKey, ccSessionKey)
-		e.interactiveMu.Lock()
-		old := e.interactiveStates[interactiveKey]
-		stale := old != nil && old.agentSession != nil && old.quotaScope != target
-		e.interactiveMu.Unlock()
-		if stale {
-			e.cleanupInteractiveState(interactiveKey, nil)
+	if msg.cronPin == nil {
+		if err := e.applyPendingSwitchOnAgent(agent, interactiveKey, msg.SessionKey, ccSessionKey); err != nil {
+			msg.inputTurn.finish(inputTurnResult{err: err})
+			e.send(p, msg.ReplyCtx, e.i18n.Tf(MsgError, err.Error()))
+			return
+		}
+		// A relay/side session may have applied a switch while this conversation
+		// was idle. Recycle its old process only now, at its next owned turn.
+		if msg.inputTurn == nil {
+			target := e.admissionQuotaScope(agent, interactiveKey, msg.SessionKey, ccSessionKey)
+			e.interactiveMu.Lock()
+			old := e.interactiveStates[interactiveKey]
+			stale := old != nil && old.agentSession != nil && old.quotaScope != target
+			e.interactiveMu.Unlock()
+			if stale {
+				e.cleanupInteractiveState(interactiveKey, nil)
+			}
 		}
 	}
 
@@ -396,6 +398,9 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	// 就会自动解除桥的冷却锁 重新看看能不能正常了」). The turn's own result decides:
 	// an answer clears the cooldown (recoverQuotaFor), a quota error records it again.
 	capWait := e.capacityWait(state.quotaScope)
+	if msg.cronPin != nil {
+		capWait = max(time.Until(e.quotaCoolingFor(state.quotaScope)), 0)
+	}
 	humanAsks := msg.inputTurn == nil && !msg.FromBot &&
 		!scheduledTurnUser(msg.UserID) && msg.UserID != "handoff" && !isScheduledSideKey(interactiveKey)
 	probeCapacity := capWait > 0 && humanAsks
@@ -966,7 +971,11 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 	}
 
 	// Prepare per-session env vars so the agent subprocess can call `cc-connect cron add` etc.
-	env := scheduledRunEnv(e.roleSessionEnv(ccKey), sessionKey)
+	env := roleRuntimeEnv(e, ccKey)
+	if agent.Name() == e.agent.Name() {
+		env = append(env, liveSecretEnvOf(e)...)
+	}
+	env = scheduledRunEnv(env, sessionKey)
 	handoffID := roleEnvValue(env, "CC_HANDOFF") // kept for an agent that takes no env too, so it is not restarted every turn (staleHandoffEnv)
 	agentEnv := append(env, "CC_AGENT="+agent.Name())
 	e.applySessionModel(agent, ccKey)

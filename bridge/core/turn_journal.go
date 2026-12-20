@@ -98,6 +98,7 @@ type TurnJournalEntry struct {
 	// #618 K4 (turn_resume.go). AgentType is Agent.Name() of the agent that
 	// ran the turn (picks how its leftover process is recognised and how the
 	// turn resumes); AgentSeenAt is when its process was recorded.
+	CronPin     *cronPin  `json:"cron_pin,omitempty"`
 	AgentType   string    `json:"agent_type,omitempty"`
 	AgentSeenAt time.Time `json:"agent_seen_at,omitempty"`
 	// TimerJobID names the timer job a timer/workspace turn came from, so a
@@ -288,6 +289,9 @@ func (j *TurnJournal) Begin(en TurnJournalEntry) (TurnJournalEntry, error) {
 
 // A pending turn is durable without replacing the currently running entry.
 func (j *TurnJournal) begin(en TurnJournalEntry, active bool) (TurnJournalEntry, error) {
+	if en.CronPin != nil {
+		en.AgentType, _, _ = strings.Cut(en.CronPin.Executor, ":")
+	}
 	if en.TurnID == "" {
 		en.TurnID = newTurnID()
 	}
@@ -450,6 +454,7 @@ func (j *TurnJournal) KeepBackground(key, work string, now time.Time) (bool, err
 		AgentPID:        src.AgentPID,
 		AgentPGID:       src.AgentPGID,
 		AgentType:       src.AgentType,
+		CronPin:         src.CronPin,
 		AgentSeenAt:     src.AgentSeenAt,
 		LastUserMessage: src.LastUserMessage,
 		StartedAt:       now,
@@ -664,6 +669,7 @@ func (e *Engine) journalTurnBegin(msg *Message, interactiveKey, workspaceDir str
 		Supersedes:      msg.journalSupersedes,
 		AgentType:       e.agentTypeName(),
 		TimerJobID:      msg.timerJobID,
+		CronPin:         msg.cronPin,
 		NoProgressCount: msg.resumeNoProgress,
 	}
 	en.InitiatorKind, en.InitiatorID = messageInitiator(msg)
@@ -822,7 +828,7 @@ func (e *Engine) journalTurnEnd(turnID string, out turnOutcome) {
 	final, prior := finalTurnOutcome(out, e.isStoppingForJournal())
 	en, had := j.Get(turnID)
 	keep := turnOutcomeKeepsEntry(final)
-	supervise := had && brokenForSupervisor(en, final)
+	supervise := had && en.CronPin == nil && brokenForSupervisor(en, final)
 	if supervise {
 		kept := final
 		kept.card = nil

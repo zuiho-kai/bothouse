@@ -70,7 +70,7 @@ func (e *Engine) settleTurnResult(turn *interactiveTurn, r *interactiveResult) b
 			e.journalSessionID(turn.sessionKey, currentID) // #618 K4
 			wasEmpty := turn.session.GetAgentSessionID() == ""
 			if turn.session.GetAgentSessionID() != currentID {
-				turn.session.SetAgentSessionID(currentID, e.agent.Name())
+				turn.session.SetAgentSessionID(currentID, turn.replyAgent.Name())
 				if wasEmpty {
 					pendingName := turn.session.GetName()
 					if pendingName != "" && pendingName != "session" && pendingName != "default" {
