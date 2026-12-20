@@ -201,8 +201,8 @@ func proposeNextWork(_ context.Context, call TapCall) (string, error) {
 		return "", errors.New("choose an available author and concrete acceptance criteria")
 	}
 	if plan.Reviewer != "" {
-		if !slices.Contains(in.names, plan.Reviewer) || plan.Reviewer == plan.Lead || plan.Artifact == "" {
-			return "", errors.New("review requires a different available worker and a deliverable filename")
+		if !slices.Contains(in.names, plan.Reviewer) || plan.Artifact == "" {
+			return "", errors.New("review requires an available reviewer and a deliverable filename")
 		}
 		if ref := args.Reference; ref != "" {
 			if !filepath.IsAbs(ref) || filepath.Clean(ref) != ref || ref == "/" || strings.ContainsAny(ref, "\x00\r\n") || !strings.Contains(in.order.msg.Content, ref) {

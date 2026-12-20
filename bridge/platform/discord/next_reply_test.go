@@ -295,7 +295,7 @@ func TestNextGuildReceiptReply(t *testing.T) {
 		m := &discordgo.Message{ID: tc.event, ChannelID: "100", GuildID: "200", Author: &discordgo.User{ID: tc.user}, Timestamp: time.Now(), Content: tc.body, Type: discordgo.MessageTypeReply, MessageReference: ref.Reference(), ReferencedMessage: ref}
 		p.handleMessageCreate(nil, &discordgo.MessageCreate{Message: m})
 		text, id, _, ok := p.NextFollowupSource(got)
-		if ok != (tc.want != "") || id != tc.want || ok && (text != strings.TrimPrefix(tc.body, "<@401> ") || strings.Contains(got.Content, "untrusted quote")) {
+		if got.ReplyCtx.(replyContext).NextReceiptReply() != (tc.want != "") || ok != (tc.want != "") || id != tc.want || ok && (text != strings.TrimPrefix(tc.body, "<@401> ") || strings.Contains(got.Content, "untrusted quote")) {
 			t.Errorf("event %s: got %q %q %v", tc.event, text, id, ok)
 		}
 	}

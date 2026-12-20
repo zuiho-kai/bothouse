@@ -20,7 +20,7 @@ func init() {
 			"reference": map[string]string{"type": "string", "description": "For independent tests against existing code, the exact absolute source path the person specified. Omit if none."},
 			"ticket":    map[string]string{"type": "string"},
 			"lead":      map[string]string{"type": "string", "description": "Author CLI identifier from this turn"},
-			"reviewer":  map[string]string{"type": "string", "description": "Distinct CLI identifier for independent review"},
+			"reviewer":  map[string]string{"type": "string", "description": "Reviewer CLI identifier. The bridge starts a fresh read-only session, which may use the same CLI as the author. Honor requested roles."},
 			"criteria":  map[string]string{"type": "string", "description": "Testable delivery conditions from this request"},
 			"artifact":  map[string]string{"type": "string", "description": "Filename for code, no path. Required for review."},
 			"repair":    map[string]string{"type": "boolean", "description": "Allow one correction and recheck"},

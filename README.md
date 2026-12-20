@@ -99,7 +99,7 @@ In a Discord server channel, mention only one Claude Code or Codex role with @. 
 
 > Have Claude Code write receipt.mjs, a single-file tool that exports elapsed time and cost per BotHouse revision for a given project and task. Mark missing charges as unknown. Have Codex run it independently. If it fails, allow one fix and a second review.
 
-Include the absolute path to any read-only reference source. In a channel, use only paths you can share publicly. Check the proposed roles, file, source path, acceptance criteria and step limit. In a server channel, the proposal warns that the attachment will be visible in that channel. Say “Go ahead with that plan” or “Drop the proposal.” Work starts only after confirmation.
+Both roles can use the same CLI. The reviewer starts in a separate read-only session. Include the absolute path to any read-only reference source. In a channel, use only paths you can share publicly. Check the proposed roles, file, source path, acceptance criteria and step limit. In a server channel, the proposal warns that the attachment will be visible in that channel. Say “Go ahead with that plan” or “Drop the proposal.” Work starts only after confirmation.
 
 - **During development**, ask “How’s the receipt tool going?” or say “Switch to one JSON line per revision. Keep the rest.” Each revision gets a fresh directory. To stop, say “Cancel the receipt tool.”
 - **After delivery**, download and run the attachment from the original channel or DM. If you change the request mid-run, only the latest file should arrive, once. Ask “Show me the result, elapsed time, usage and cost.” After a change, the receipt also shows time since first confirmation and reported usage and costs across revisions. Missing charges remain unknown.

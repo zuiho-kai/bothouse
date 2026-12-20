@@ -20,7 +20,7 @@ func TestNextProposalCannotChangeScope(t *testing.T) {
 		return err == nil
 	}
 	proposal := `{"ticket":"live","lead":"b","reviewer":"a","artifact":"tool.py","criteria":"verify output","repair":true}`
-	if try("other", proposal) || try("here", `{"ticket":"live","lead":"a","reviewer":"a","artifact":"x","criteria":"x"}`) ||
+	if try("other", proposal) || try("here", `{"ticket":"live","lead":"a","reviewer":"unknown","artifact":"x","criteria":"x"}`) ||
 		try("here", `{"ticket":"live","lead":"a","artifact":"../file","criteria":"x"}`) ||
 		try("here", `{"ticket":"live","lead":"a","text":"different brief","criteria":"x"}`) ||
 		try("here", `{"ticket":"live","lead":"a","artifact":"x","criteria":"x","channelFile":true}`) ||

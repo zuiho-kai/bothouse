@@ -369,7 +369,15 @@ func pendingChatReplay(pending []queuedMessage, msg *Message) bool {
 	return false
 }
 
+func nextReceiptReply(ctx any) bool {
+	rc, ok := ctx.(interface{ NextReceiptReply() bool })
+	return ok && rc.NextReceiptReply()
+}
+
 func batchableQueued(q *queuedMessage) bool {
+	if q.nativeOrigin && nextReceiptReply(q.replyCtx) {
+		return false
+	}
 	return q.nextTicket == nil && q.authorization == nil && !q.fromBot && !scheduledTurnUser(q.userID) && q.userID != "" &&
 		q.turnTrigger == "" && q.resumedFrom == "" && q.timerJobID == "" && q.resumeFallback == "" &&
 		q.modeOverride == "" && q.scheduledFrom == nil && !q.scheduledBackfilled && !q.nativeCommand
