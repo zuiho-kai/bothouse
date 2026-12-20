@@ -189,6 +189,9 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
       plan = {...plan,followup:reportedStep(metrics.steps[0])}
     const title = receiptPreview(delta ? body+' · '+job.title : text)
     const request = {input:{text,...(plan && {plan})},title}
+    // Keep the full history in both fields for receipts. Track where the
+    // identical changes begin without parsing words supplied by the sender.
+    if (plan && delta) request.input.originalLength = job.input.originalLength ?? job.input.text.length
     const task = job ? queue.revise(project,job.id,request) : queue.create(project,{
       ...request,id:randomUUID().replaceAll('-',''),role,model:agent,device:'native',kind:'model',source:{}
     })
@@ -387,8 +390,13 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
       queue.markDelivered({owner:project,id,revision})
       return ok
     }
-    if (op === 'claim') return explicit && queue.claimVersion(project,id,revision)
-      ? {ok:true,run:true,...job.input} : skipped
+    if (op === 'claim') {
+      if (!explicit || !queue.claimVersion(project,id,revision)) return skipped
+      // The worker gets the original request and all changes once, in the
+      // acceptance criteria. Older records have no offset and pass through.
+      const {originalLength,text,plan} = job.input
+      return {ok:true,run:true,text:text.slice(0,originalLength),...(plan && {plan})}
+    }
     if (op === 'current') return {ok:true,run:explicit &&
       (kind === 'revision' || (!job.verdict && ['done','failed'].includes(job.status)))}
     if (op !== 'finish') return {ok:false}
