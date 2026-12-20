@@ -92,6 +92,15 @@ func TestTimerRoutesApplyOnlyToNewIndependentPrompts(t *testing.T) {
 	if got := add(req); got.Project != "worker" || got.Model != "selected" {
 		t.Fatal("explicit default route ignored")
 	}
+	req.Delay, req.SessionMode = "5h", ""
+	if got := add(req); got.Project != "original" {
+		t.Fatal("inherited shared session moved")
+	}
+	api.timer.SetDefaultSessionMode("new_per_run")
+	req.Delay = "6h"
+	if got := add(req); got.Project != "worker" || got.Model != "selected" || !got.UsesNewSessionPerRun() {
+		t.Fatal("inherited independent session was not routed and saved as independent")
+	}
 	req.Delay = "3h"
 	req.SessionMode = "reuse"
 	if got := add(req); got.Project != "original" || got.Model != "" {

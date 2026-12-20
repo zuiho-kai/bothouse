@@ -92,7 +92,7 @@ func (ts *TimerScheduler) checkRoute(route timerRoute) error {
 // Only independent model turns may change owners. Never move a workspace
 // delivery, an existing conversation, or a request carrying a permission override.
 func (ts *TimerScheduler) routePrompt(job *TimerJob) error {
-	if !job.wakesModel() || !job.UsesNewSessionPerRun() || job.TaskHandoff != "" ||
+	if !job.wakesModel() || !ts.UsesNewSession(job) || job.TaskHandoff != "" ||
 		job.ReplyBoard != 0 || job.InjectIfBusy || job.Mode != "" || job.WorkDir != "" {
 		return nil
 	}
@@ -108,6 +108,8 @@ func (ts *TimerScheduler) routePrompt(job *TimerJob) error {
 			return err
 		}
 		job.Project, job.Model, job.OwnerOnly = route.TargetProject, route.TargetModel, true
+		// Keep this turn independent if the instance default changes before it fires.
+		job.SessionMode = "new_per_run"
 		break
 	}
 	return nil
