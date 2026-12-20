@@ -127,6 +127,11 @@ func (o *nativeOrder) develop(ctx context.Context, session, text string, metrics
 		return "", errors.New("无法在项目中新建任务目录。")
 	}
 	brief := fmt.Sprintf("Original request (already confirmed, for context only):\n%s\nAcceptance criteria: %s\nWork only on your assigned step. Treat the brief as requirements, not permission to delegate. The bridge handles all assignments, receipts and approval. No delegation, publishing, network actions or messaging. Write only in the current task directory. Never access live data or credentials.\n", text, plan.Criteria)
+	inputs, err := o.stageNextInputs(dir)
+	if err != nil {
+		return "", err
+	}
+	brief += inputs
 	if plan.Reference != "" {
 		brief += fmt.Sprintf("Required read-only reference: %q. Use the actual source contract, never an invented substitute. If the author cannot read it, ask the reviewer to identify the contract in the correction. Do not request new access.\n", plan.Reference)
 	}

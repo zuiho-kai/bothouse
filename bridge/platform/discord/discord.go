@@ -1029,7 +1029,7 @@ func (p *Platform) handleIncoming(s *discordgo.Session, m *discordgo.MessageCrea
 
 	// Keep the receipt's prose and attachments out of the new instruction.
 	if cu == nil && !fromBot {
-		rctx.next = p.nextCommandOrigin(m, rawContent, botRoleID)
+		rctx.next = p.nextCommandOrigin(m, rawContent, botRoleID, files, images)
 		if src := rctx.next; src != nil && src.followup != "" {
 			label := fmt.Sprintf("#%.8s", src.receipt.id)
 			if src.receipt.revision > 0 {
