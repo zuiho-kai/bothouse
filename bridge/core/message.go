@@ -641,6 +641,7 @@ type Event struct {
 	UsageKnown               bool // true when this result contains authoritative per-turn usage
 	InputTokens              int  // token usage from agent result events
 	OutputTokens             int
+	ReasoningOutputTokens    int            // included in OutputTokens
 	CacheCreationInputTokens int            // cache-write tokens (new content written to cache)
 	CacheReadInputTokens     int            // cache-read tokens (prior context retrieved from cache)
 	Metadata                 map[string]any // optional metadata from agent (e.g. compaction_continue)

@@ -335,7 +335,7 @@ func (e *Engine) handleTrackedRelay(ctx context.Context, fromProject, sourceSess
 			}
 			injectRelayReminder(agent, agentSession, content)
 		case <-stop:
-			textParts, response, resultReceived = relayTakeBuffered(ctx, events, textParts, response, resultReceived)
+			textParts, response, resultReceived = relayTakeBuffered(ctx, order, events, textParts, response, resultReceived)
 			agentSession.Close()
 			if resultReceived {
 				slog.Info("relay: watch stop after the result; recorded as done", "from", fromProject, "to", e.name)
@@ -380,12 +380,8 @@ func (e *Engine) handleTrackedRelay(ctx context.Context, fromProject, sourceSess
 				}
 			case EventResult:
 				if order != nil {
-					if compacted, _ := event.Metadata[MetaContextCompacted].(bool); compacted && !event.Done {
+					if !order.recordTerminal(event) {
 						continue
-					}
-					order.usage = nextUsage(&event)
-					if isolated {
-						order.step.record(event)
 					}
 					failed, _ := event.Metadata[MetaResultIsError].(bool)
 					if _, exhausted := QuotaExhaustedReset(event); exhausted || failed || event.Error != nil {
@@ -467,9 +463,23 @@ func relayResultText(ctx context.Context, event Event, textParts []string) strin
 	return strings.Join(textParts, "")
 }
 
+// A stop can race the terminal event of the superseded revision. Only
+// the active relay owns that step, never the asynchronous drain.
+func (o *nativeOrder) recordTerminal(event Event) bool {
+	if compacted, _ := event.Metadata[MetaContextCompacted].(bool); compacted && !event.Done {
+		return false
+	}
+	if o.step != nil {
+		o.step.record(event)
+	} else {
+		o.usage = nextUsage(&event)
+	}
+	return true
+}
+
 // relayTakeBuffered reads the events already waiting (without blocking), so a
 // stop keeps text and a result the worker produced just before it.
-func relayTakeBuffered(ctx context.Context, events <-chan Event, textParts []string, response string, resultReceived bool) ([]string, string, bool) {
+func relayTakeBuffered(ctx context.Context, order *nativeOrder, events <-chan Event, textParts []string, response string, resultReceived bool) ([]string, string, bool) {
 	for {
 		select {
 		case ev, ok := <-events:
@@ -482,6 +492,9 @@ func relayTakeBuffered(ctx context.Context, events <-chan Event, textParts []str
 					textParts = append(textParts, ev.Content)
 				}
 			case EventResult:
+				if order != nil && !order.recordTerminal(ev) {
+					continue
+				}
 				response, resultReceived = relayResultText(ctx, ev, textParts), true
 				if response == "" {
 					response = "(empty response)"
@@ -612,7 +625,7 @@ func (e *Engine) drainRelaySession(turnScope quotaScope, ctx context.Context, ag
 				}
 			}
 		case <-stop:
-			textParts, response, resultReceived = relayTakeBuffered(ctx, events, textParts, response, resultReceived)
+			textParts, response, resultReceived = relayTakeBuffered(ctx, nil, events, textParts, response, resultReceived)
 			agentSession.Close()
 			if resultReceived {
 				teamOutcome, completionErr = teamWorkCompleted, nil

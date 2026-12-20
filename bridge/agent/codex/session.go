@@ -483,10 +483,7 @@ func (cs *codexSession) handleEvent(raw map[string]any) {
 			b, _ := json.Marshal(usage)
 			var u codexSnakeTokenUsage
 			if json.Unmarshal(b, &u) == nil {
-				evt.InputTokens = max(0, u.InputTokens-u.CachedInputTokens)
-				evt.OutputTokens = u.OutputTokens
-				evt.CacheReadInputTokens = u.CachedInputTokens
-				evt.UsageKnown = true
+				codexTokenUsage(u).applyBilling(&evt)
 			}
 		}
 		select {

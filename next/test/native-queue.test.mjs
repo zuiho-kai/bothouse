@@ -654,7 +654,7 @@ test('a revised native brief keeps the roles and file, reports one current resul
   const old = action('finish',first,{status:'done',result:'过期稿',usage:intake.usage,metrics:offer.metrics})
   assert.equal(call(old).reply,undefined)
   assert.equal(call(old).reply,undefined)
-  const usage = {input:110,output:8,cached:80,written:4}
+  const usage = {input:110,output:8,cached:80,written:4,reasoning:3}
   const steps = [{agent:'claude',role:'author',elapsedMs:700,usage,costUsd:0.01},
     {agent:'codex',role:'reviewer',elapsedMs:500,checks:3}]
   const finish = action('finish',revised,{status:'done',result:'新版',usage,metrics:{steps,elapsedMs:1300}})

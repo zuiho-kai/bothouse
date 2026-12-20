@@ -103,11 +103,11 @@ func TestNextWorkerSkipsPersistentSessionProbes(t *testing.T) {
 	if err := os.WriteFile(cs.sessionFile, []byte(line+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	cs.handleEvent(map[string]any{"type": "turn.completed", "usage": map[string]any{"input_tokens": 40, "cached_input_tokens": 25, "output_tokens": 7}})
+	cs.handleEvent(map[string]any{"type": "turn.completed", "usage": map[string]any{"input_tokens": 40, "cached_input_tokens": 25, "cache_write_input_tokens": 4, "output_tokens": 7, "reasoning_output_tokens": 3}})
 	if cs.GetContextUsage() != nil {
 		t.Error("ephemeral worker read a saved chat")
 	}
-	if ev := <-cs.events; !ev.UsageKnown || ev.InputTokens != 15 || ev.CacheReadInputTokens != 25 || ev.OutputTokens != 7 {
+	if ev := <-cs.events; !ev.UsageKnown || ev.InputTokens != 11 || ev.CacheReadInputTokens != 25 || ev.CacheCreationInputTokens != 4 || ev.OutputTokens != 7 || ev.ReasoningOutputTokens != 3 {
 		t.Fatalf("worker lost turn usage: %+v", ev)
 	}
 }
