@@ -80,7 +80,7 @@ type progressPlatform struct {
 }
 
 type Platform struct {
-	nextReceipts               sync.Map // confirmed Next receipts by bot, guild, channel, sender and message ID
+	nextReceipts               nextReceiptStore
 	workspaceShelves           *workspaceShelfStore
 	legacyGathered             sync.Map                          // guild ID → its 「空闲工作区」 channels were moved once this run (workspaces.go)
 	turnSent                   turnSentLog                       // maomao fork: see turn_sent.go
@@ -293,6 +293,8 @@ func New(opts map[string]any) (core.Platform, error) {
 		base.meetingDataDir = dir
 		base.workspaceShelves = workspaceShelfStoreFor(dir)
 		project, _ := opts["cc_project"].(string)
+		base.nextReceipts.dir = filepath.Join(dir, "discord_next_receipts")
+		base.nextReceipts.project = project
 		base.turnSent.load(filepath.Join(dir, "discord_turn_sent_"+project+".json"))
 		base.cardViews.prefs = cardViewPrefsFor(dir) // shared by the bots of this data dir
 		base.cardViews.store = cardSourceStoreFor(dir)

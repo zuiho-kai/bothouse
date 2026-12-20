@@ -68,7 +68,7 @@ func (p *Platform) nextCommandOrigin(m *discordgo.MessageCreate, raw, role strin
 	if !ok {
 		return nil
 	}
-	src.receipt, src.followup = value.(nextReceipt), text
+	src.receipt, src.followup = value, text
 	return src
 }
 
