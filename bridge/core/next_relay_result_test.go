@@ -2,6 +2,8 @@ package core
 
 import (
 	"context"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 )
@@ -70,5 +72,31 @@ func TestNextRelayStopWithBufferedCommentaryOnly(t *testing.T) {
 	}
 	if !received || got != "(empty response)" {
 		t.Fatalf("buffered result = %q, received = %t", got, received)
+	}
+}
+
+func TestNextCommandResultLog(t *testing.T) {
+	synthetic, real, success, failure := 1, 42, true, false
+	for _, tc := range []struct {
+		agent        string
+		code         *int
+		ok           *bool
+		want, absent string
+	}{
+		{"claudecode", &synthetic, &failure, "tool_error=true", "exit="},
+		{"codex", &real, &failure, "exit=42", "tool_error="},
+		{"codex", nil, &success, "tool_error=false", "exit="},
+		{"codex", nil, nil, "outcome=unknown", "exit="},
+	} {
+		var buf strings.Builder
+		order := nativeOrder{step: &nextStep{Agent: tc.agent, Role: "review"}}
+		order.logCommandResult(slog.New(slog.NewTextHandler(&buf, nil)), Event{
+			ToolInput: "private-command", ToolResult: "private-output", ToolExitCode: tc.code, ToolSuccess: tc.ok,
+		})
+		line := buf.String()
+		if !strings.Contains(line, tc.want) || strings.Contains(line, tc.absent) ||
+			strings.Contains(line, "private-") || !strings.Contains(line, "trimmed_result_bytes=14") {
+			t.Errorf("%s want %s without %s or payload, got %q", tc.agent, tc.want, tc.absent, line)
+		}
 	}
 }
