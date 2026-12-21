@@ -3,6 +3,7 @@
 package core
 
 import (
+	"context"
 	"strings"
 	"testing"
 )
@@ -166,4 +167,52 @@ func TestTurnResume_QuietNoticeDoesNotHideRepeatedError(t *testing.T) {
 	if out := joined(&p.stubPlatformEngine); strings.Count(out, "tool_use ids") != 1 || strings.Contains(out, "♻️") || len(sent) != 2 || len(starts) != 2 {
 		t.Fatalf("outbound=%q sends=%q starts=%q; want one visible repeated error and no loop", out, sent, starts)
 	}
+}
+
+// The original message and prior context survive automatic recovery. Only
+// terminal failures or changes to permissions need their own message in Next.
+func TestNextResumeNotices(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		onStart error
+		script  []string
+		want    string
+	}{
+		{"unavailable", errNotFound, []string{"done"}, "reply:done"},
+		{"first result", nil, []string{"err", "done"}, "reply:done"},
+		{"repeated error", nil, []string{"err", "err"}, "tool_use ids"},
+		{"permissions", ErrSessionPermissionChanged, []string{"done"}, "权限设置已更改"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &stubPlatformEngine{n: "test"}
+			a := &nextResumeAgent{noticeResumeAgent: noticeResumeAgent{resumeAgent{script: tc.script}}, fail: tc.onStart}
+			e := NewEngine("test", a, []Platform{p}, "", LangChinese)
+			defer e.Stop()
+			e.next = &nativeTurnQueue{}
+			session := e.sessions.GetOrCreateActive("test:room")
+			session.SetAgentSessionID("old-sid", a.Name())
+			session.AddHistory("user", "earlier context")
+			e.handleMessage(p, &Message{SessionKey: "test:room", Platform: p.Name(), UserID: "u", MessageID: "1", Mentioned: true, Content: "continue", ReplyCtx: "ctx", resumeFallback: "original request"})
+			waitFor(t, "fallback reply", func() bool { return !session.Busy() && strings.Contains(joined(p), tc.want) })
+			if got := p.getSent(); tc.onStart != ErrSessionPermissionChanged && len(got) != 1 {
+				t.Fatalf("expected just the outcome, got %q", got)
+			}
+			sent, _, _ := a.snapshot()
+			if last := sent[len(sent)-1]; !strings.Contains(last, "original request") || !strings.Contains(last, "earlier context") {
+				t.Fatalf("missing request or handoff: %q", last)
+			}
+		})
+	}
+}
+
+type nextResumeAgent struct {
+	noticeResumeAgent
+	fail error
+}
+
+func (a *nextResumeAgent) StartSession(ctx context.Context, id string) (AgentSession, error) {
+	if id != "" && a.fail != nil {
+		return nil, a.fail
+	}
+	return a.noticeResumeAgent.StartSession(ctx, id)
 }

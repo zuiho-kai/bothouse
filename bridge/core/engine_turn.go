@@ -1148,14 +1148,17 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 			if err == nil {
 				slog.Info("fresh session started after resume fallback",
 					"session_key", sessionKey, "elapsed", startElapsed)
-				// maomao fork: never lose context silently.
-				notice := e.i18n.T(noticeKey)
-				if canHandoff {
-					notice += e.i18n.T(MsgSessionFallbackHandoff)
-				} else {
-					notice += e.i18n.T(MsgSessionFallbackHistory)
+				// Next keeps automatic recovery in the log. A permission
+				// change still affects what the user can ask the role to do.
+				if e.next == nil || noticeKey == MsgSessionPermissionChanged {
+					notice := e.i18n.T(noticeKey)
+					if canHandoff {
+						notice += e.i18n.T(MsgSessionFallbackHandoff)
+					} else {
+						notice += e.i18n.T(MsgSessionFallbackHistory)
+					}
+					go e.send(p, replyCtx, notice)
 				}
-				go e.send(p, replyCtx, notice)
 			}
 		}
 	}
