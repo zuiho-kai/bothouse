@@ -3,22 +3,25 @@
 package core
 
 func init() {
+	environment := map[string]any{"type": "string", "enum": []string{"offline", "session"}, "description": "Required for proposals, confirm and revise. Can implementation AND verification finish in a fresh directory using only provided inputs and named read-only references? Choose offline. If live access or changes to existing projects are needed, choose session and handle there with existing permissions."}
 	RegisterTapTool(TapTool{
 		Name:        "follow_work",
 		Description: "Interpret an explicit follow-up to a listed Next item from the current human turn. Never use for scheduled tasks. Do not approve on the person's behalf. Ask a question if ambiguous.",
 		InputSchema: map[string]any{"type": "object", "additionalProperties": false, "required": []string{"ticket", "action"}, "properties": map[string]any{
-			"ticket": map[string]string{"type": "string"},
-			"action": map[string]any{"type": "string", "enum": []string{"confirm", "discard", "progress", "result", "revise", "cancel", "accept", "reject"}, "description": "confirm or discard a proposal. progress lists tasks. result reads a receipt. revise applies the person's change or request to redo. cancel stops work. accept or reject records an explicit human verdict only."},
-			"slot":   map[string]string{"type": "integer", "description": "Current target slot. Omit only for general progress."},
+			"environment": environment,
+			"ticket":      map[string]string{"type": "string"},
+			"action":      map[string]any{"type": "string", "enum": []string{"confirm", "discard", "progress", "result", "revise", "cancel", "accept", "reject"}, "description": "confirm or discard a proposal. progress lists tasks. result reads a receipt. revise applies the person's change or request to redo. cancel stops work. accept or reject records an explicit human verdict only."},
+			"slot":        map[string]string{"type": "integer", "description": "Current target slot. Omit only for general progress."},
 		}},
 		Handle: followNextWork,
 	})
 	RegisterTapTool(TapTool{
 		Name:        "propose_work",
-		Description: "Start an explicitly requested standalone offline deliverable using the current Next ticket. The worker has a new directory, no network, live services or project session. Never use for existing repository work, PRs, issues, merges, deployment, scheduling, advice or plan requests. Handle those in the current session. Public file delivery requires the sender's consent. Use the sender's language. Only assign review and repair within the requested scope.",
-		InputSchema: map[string]any{"type": "object", "additionalProperties": false, "required": []string{"ticket", "lead", "criteria"}, "properties": map[string]any{
+		Description: "Start an explicitly requested standalone offline deliverable using the current Next ticket. The worker has a new directory, no network, live services or project session. Never use to access live repositories, merge changes, deploy, schedule, advise or discuss plans. Handle those in the current session. Public file delivery requires the sender's consent. Use the sender's language. Only assign review and repair within the requested scope.",
+		InputSchema: map[string]any{"type": "object", "additionalProperties": false, "required": []string{"ticket", "lead", "criteria", "environment"}, "properties": map[string]any{
 			"backgroundRequest": map[string]string{"type": "string", "description": "For text-only work, quote the exact words explicitly requesting background execution. Omit for files. Never infer from task length."},
 			"reference":         map[string]string{"type": "string", "description": "For independent tests against existing code, the exact absolute source path the person specified. Omit if none."},
+			"environment":       environment,
 			"ticket":            map[string]string{"type": "string"},
 			"lead":              map[string]string{"type": "string", "description": "Author CLI identifier from this turn"},
 			"reviewer":          map[string]string{"type": "string", "description": "Reviewer CLI identifier. The bridge starts a fresh read-only session, which may use the same CLI as the author. Honor requested roles."},

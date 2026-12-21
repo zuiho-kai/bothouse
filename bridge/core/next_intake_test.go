@@ -21,11 +21,11 @@ func TestNextProposalCannotChangeScope(t *testing.T) {
 		_, err := proposeNextWork(context.Background(), TapCall{Engine: e, Caller: TapResult{SessionKey: key}, Args: json.RawMessage(params)})
 		return err == nil
 	}
-	proposal := `{"ticket":"live","lead":"b","reviewer":"a","artifact":"tool.py","criteria":"verify output","repair":true}`
-	if try("other", proposal) || try("here", `{"ticket":"live","lead":"a","reviewer":"unknown","artifact":"x","criteria":"x"}`) ||
-		try("here", `{"ticket":"live","lead":"a","artifact":"../file","criteria":"x"}`) ||
-		try("here", `{"ticket":"live","lead":"a","text":"different brief","criteria":"x"}`) ||
-		try("here", `{"ticket":"live","lead":"a","artifact":"x","criteria":"x","channelFile":true}`) ||
+	proposal := `{"ticket":"live","environment":"offline","lead":"b","reviewer":"a","artifact":"tool.py","criteria":"verify output","repair":true}`
+	if try("other", proposal) || try("here", `{"ticket":"live","environment":"offline","lead":"a","reviewer":"unknown","artifact":"x","criteria":"x"}`) ||
+		try("here", `{"ticket":"live","environment":"offline","lead":"a","artifact":"../file","criteria":"x"}`) ||
+		try("here", `{"ticket":"live","environment":"offline","lead":"a","text":"different brief","criteria":"x"}`) ||
+		try("here", `{"ticket":"live","environment":"offline","lead":"a","artifact":"x","criteria":"x","channelFile":true}`) ||
 		!try("here", proposal) || !in.plan.ChannelFile || try("here", proposal) || in.plan.Lead != "b" || in.plan.Reviewer != "a" || in.plan.Limit != 0 {
 		t.Fatal("invalid proposal accepted or distinct roles lost")
 	}
@@ -52,7 +52,7 @@ func TestNextRepairRounds(t *testing.T) {
 		in := &nextIntake{names: []string{"a", "b"}}
 		in.order.msg.SessionKey = "here"
 		e.relaySessions.orders.intakes = map[string]*nextIntake{"live": in}
-		args := `{"ticket":"live","lead":"a","reviewer":"b","artifact":"tool.py","criteria":"check output",` + tc.fields + `}`
+		args := `{"ticket":"live","environment":"offline","lead":"a","reviewer":"b","artifact":"tool.py","criteria":"check output",` + tc.fields + `}`
 		_, err := proposeNextWork(context.Background(), TapCall{Engine: e, Caller: TapResult{SessionKey: "here"}, Args: json.RawMessage(args)})
 		if (err != nil) != (tc.limit < 0) || err == nil && in.plan.Limit != tc.limit {
 			t.Errorf("%s: got plan %+v, err %v, want limit %d", tc.fields, in.plan, err, tc.limit)
@@ -197,7 +197,7 @@ func TestNextDirectIntake(t *testing.T) {
 				t.Errorf("missing intake or original request: %q", prompt)
 			}
 			propose := func(fields string) error {
-				args := json.RawMessage(`{"ticket":"` + ticket + `","lead":"stub","criteria":"verify output"` + fields + `}`)
+				args := json.RawMessage(`{"ticket":"` + ticket + `","environment":"offline","lead":"stub","criteria":"verify output"` + fields + `}`)
 				_, err := proposeNextWork(e.ctx, TapCall{Engine: e, Caller: TapResult{SessionKey: m.SessionKey}, Args: args})
 				return err
 			}
@@ -248,12 +248,12 @@ func TestNextDirectIntake(t *testing.T) {
 func TestNextRepositoryCannotBeRepackagedAsOfflineWork(t *testing.T) {
 	e := NewEngine("qa", &stubAgent{}, nil, "", LangEnglish)
 	defer e.Stop()
-	for _, text := range []string{"查最新的pr跟issue，处理待合入的", "查看 issue #10", "在后台检查 PR #26 并合入", "Review https://github.com/example/demo/pull/17"} {
+	for _, text := range []string{"把远端已经审过的那条变更并到主干", "查最新的pr跟issue，处理待合入的", "查看 issue #10", "在后台检查 PR #26 并合入", "Review https://github.com/example/demo/pull/17"} {
 		for _, field := range []string{`"artifact":"report.md"`, `"backgroundRequest":"` + text + `"`} {
 			in := &nextIntake{text: text, names: []string{"stub"}}
 			in.order.msg.SessionKey = "here"
 			e.relaySessions.orders.intakes = map[string]*nextIntake{"live": in}
-			args := json.RawMessage(`{"ticket":"live","lead":"stub","criteria":"review",` + field + `}`)
+			args := json.RawMessage(`{"ticket":"live","environment":"session","lead":"stub","criteria":"review",` + field + `}`)
 			_, err := proposeNextWork(e.ctx, TapCall{Engine: e, Caller: TapResult{SessionKey: "here"}, Args: args})
 			if err == nil || in.plan != nil {
 				t.Errorf("offline admission for %q with %s", text, field)
@@ -268,12 +268,30 @@ func TestNextRepositoryFollowupStaysInSession(t *testing.T) {
 	in := &nextIntake{text: "再试一次", targets: []nextTarget{{Title: "检查 PR #42", Status: "done"}}}
 	in.order.msg.SessionKey = "here"
 	e.relaySessions.orders.intakes = map[string]*nextIntake{"live": in}
-	follow := func(action string) error {
-		args := json.RawMessage(`{"ticket":"live","slot":1,"action":"` + action + `"}`)
+	follow := func(action, env string) error {
+		args := json.RawMessage(`{"ticket":"live","slot":1,"environment":"` + env + `","action":"` + action + `"}`)
 		_, err := followNextWork(e.ctx, TapCall{Engine: e, Caller: TapResult{SessionKey: "here"}, Args: args})
 		return err
 	}
-	if follow("revise") == nil || in.action != "" || follow("result") != nil {
+	if follow("revise", "session") == nil || in.action != "" || follow("result", "") != nil {
 		t.Fatal("old repository receipts should be readable without relaunching offline work")
+	}
+	in.action = ""
+	in.targets[0].Title = "离线汇总 PR 清单"
+	if follow("revise", "offline") != nil || in.action != "revise" {
+		t.Fatal("a title mentioning a PR must not block an offline revision")
+	}
+}
+
+func TestNextOfflineReportWithRepositoryTerms(t *testing.T) {
+	e := NewEngine("qa", &stubAgent{}, nil, "", LangEnglish)
+	defer e.Stop()
+	in := &nextIntake{text: "把附件里的 PR 清单做成能离线运行的报表工具，别合入代码。", names: []string{"stub"}}
+	in.order.msg.SessionKey = "here"
+	e.relaySessions.orders.intakes = map[string]*nextIntake{"live": in}
+	args := json.RawMessage(`{"ticket":"live","environment":"offline","lead":"stub","criteria":"group by author","artifact":"report.py"}`)
+	_, err := proposeNextWork(e.ctx, TapCall{Engine: e, Caller: TapResult{SessionKey: "here"}, Args: args})
+	if err != nil || in.plan == nil {
+		t.Fatalf("offline report rejected: %v", err)
 	}
 }
