@@ -370,6 +370,12 @@ func (e *Engine) handleTrackedRelay(ctx context.Context, fromProject, sourceSess
 				if event.SessionID != "" {
 					saveRelaySessionID(event.SessionID, false)
 				}
+			case EventToolUse:
+				// Worker events are ephemeral. Log timing markers, never commands or output.
+				if isolated && event.ToolName == "Bash" {
+					slog.Info("next: command started", "order", order.id, "revision", order.revision,
+						"role", order.step.Role, "command_bytes", len(event.ToolInput))
+				}
 			// Tool results stay out of textParts: they are not the reply. When the
 			// final text is empty, the fallback and partial paths below would
 			// otherwise hand the "📤 **bash**" echoes back and relay visibility
@@ -377,6 +383,9 @@ func (e *Engine) handleTrackedRelay(ctx context.Context, fromProject, sourceSess
 			case EventToolResult:
 				if isolated {
 					order.step.checked(event)
+					if event.ToolName == "Bash" {
+						order.logCommandResult(slog.Default(), event)
+					}
 				}
 			case EventResult:
 				if order != nil {
@@ -645,4 +654,17 @@ func (e *Engine) drainRelaySession(turnScope quotaScope, ctx context.Context, ag
 			return
 		}
 	}
+}
+
+func (o *nativeOrder) logCommandResult(logger *slog.Logger, event Event) {
+	// Claude maps is_error to 0/1. Only a numeric Codex exit is a process code.
+	outcome := slog.String("outcome", "unknown")
+	if o.step.Agent == "codex" && event.ToolExitCode != nil {
+		outcome = slog.Int("exit", *event.ToolExitCode)
+	} else if event.ToolSuccess != nil {
+		outcome = slog.Bool("tool_error", !*event.ToolSuccess)
+	}
+	logger.Info("next: command result", "order", o.id, "revision", o.revision,
+		"role", o.step.Role, outcome, "command_bytes", len(event.ToolInput),
+		"trimmed_result_bytes", len(event.ToolResult), "checks", o.step.Checks)
 }
