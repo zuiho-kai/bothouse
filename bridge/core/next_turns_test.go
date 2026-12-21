@@ -236,3 +236,16 @@ func TestNextNativeStopDuringClaim(t *testing.T) {
 	waitFor(t, "next turn live", func() bool { return !session.Busy() && strings.Contains(joined(p), "reply:active") })
 	q.check(t, "chat/cancelled", "chat/done")
 }
+
+func TestNextCronAgentFailureNotEmptyAnswer(t *testing.T) {
+	e := NewEngine("role", &stubAgent{}, nil, "", LangEnglish)
+	defer e.Stop()
+	e.next = &nativeTurnQueue{}
+	msg := &Message{cronJobID: "test", turnTrigger: TurnTriggerCron}
+	state := &interactiveState{nextCaller: msg, nextRun: &NextRequest{Op: "finish", Project: e.name, ID: "test", Revision: 1}}
+	state.noteOutcome(outcomeBroken(outcomeReasonAgentError))
+	finishNextTurn(e, state, nil)
+	if err := scheduledTurnResult(e, msg, "test"); err == nil || !strings.Contains(err.Error(), "agent_error") {
+		t.Fatalf("model failure lost before history check: %v", err)
+	}
+}

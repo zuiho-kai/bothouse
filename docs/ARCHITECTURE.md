@@ -2,7 +2,7 @@
 
 ## Next Mac 整包
 
-[Next Mac 工作流](../.github/workflows/next-mac.yml)用 `nextmac` 构建应用，将 Next 的 JavaScript 打包为 `Resources/next/core.js`。网关进程用 macOS 的 JavaScriptCore 运行它，通过系统 SQLite 继续读写数据目录中的 `next/native.sqlite`。所有项目共用这套运行环境，按项目隔离记录。Next 不再启动 Node 子进程。
+[Next Mac 工作流](../.github/workflows/next-mac.yml)用 `nextmac` 构建应用，将 Next 的 JavaScript 打包为 `Resources/next/core.js`。网关进程用 macOS 的 JavaScriptCore 运行它，通过系统 SQLite 继续读写数据目录中的 `next/native.sqlite`。所有项目共用这套运行环境，按项目隔离记录。Next 不再启动 Node 子进程。Mac 安装流程使用带进程号和期限的 `run/next-clock-hold` 暂停旧进程的时钟。通过原时钟键和到期时间交接周期任务，保留原执行去重标识。
 
 ```mermaid
 flowchart TD

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -269,4 +271,70 @@ func TestNextClockRestoresPendingOneShot(t *testing.T) {
 			t.Fatal("cancelled pending timer fired")
 		}
 	})
+}
+
+func TestNextClockSwitch(t *testing.T) {
+	for _, mode := range []string{"cancel", "expire", "replace"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.Mkdir(filepath.Join(dir, "run"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Test(t, func(t *testing.T) {
+				old := newTestNextClock(t)
+				old.EnableMacHandover(dir)
+				start := time.Now()
+				due := start.Add(time.Second)
+				const key = "cron:hourly"
+				marker := clockHandover{PID: os.Getpid(), Until: start.Add(3 * time.Second).Unix()}
+				save := func() {
+					data, err := json.Marshal(marker)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err = os.WriteFile(old.handoverPath, data, 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				save()
+				calls := 0
+				next := func(at time.Time) time.Time { return at.Add(time.Hour) }
+				run := func(at time.Time) {
+					if !at.Equal(due) {
+						t.Errorf("wrong occurrence: %v", at)
+					}
+					calls++
+				}
+				if err := old.Set(key, due, next, run); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(1500 * time.Millisecond)
+				synctest.Wait()
+				if calls != 0 || !old.Next(key).Equal(due) {
+					t.Fatal("deadline claimed during handover")
+				}
+				switch mode {
+				case "cancel":
+					if err := os.Remove(old.handoverPath); err != nil {
+						t.Fatal(err)
+					}
+				case "replace":
+					old.Close()
+					marker.PID++
+					marker.Deferred = map[string]int64{clockKey(key): due.Unix()}
+					save()
+					fresh := newTestNextClock(t)
+					fresh.EnableMacHandover(dir)
+					if err := fresh.Set(key, next(due), next, run); err != nil {
+						t.Fatal(err)
+					}
+				}
+				time.Sleep(4 * time.Second)
+				synctest.Wait()
+				if calls != 1 {
+					t.Fatalf("fired %d times", calls)
+				}
+			})
+		})
+	}
 }

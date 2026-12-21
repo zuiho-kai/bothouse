@@ -23,9 +23,10 @@ IDENTITY = 'identifier "ai.bothouse.desktop" and certificate leaf = H"90C081464B
 # Leave the existing keeper's 30-second release window plus time to start.
 RESERVE = 40
 START_TIMEOUT = 90  # core.UpdateGuardTimeout
-# Long scheduled jobs may leave no safe space between minute ticks for
-# several cycles. Wait for a genuine idle interval without pausing any job.
-IDLE_TIMEOUT = 3600
+# Only the retiring worker pauses its clock. Never turn a normal timeout
+# into permission to interrupt work.
+IDLE_TIMEOUT = 120
+FORCE = os.environ.get("FORCE_SWITCH") == "true" and os.environ.get("MODE") == "install"
 
 
 class Refused(Exception):
@@ -121,6 +122,10 @@ def worker(allow_retiring=False):
 
 def check(phase, proof, commit=None):
     args = [sys.executable, "-IB", CHECK, phase, "--proof", proof]
+    if phase == "before" and os.environ.get("MODE") == "install":
+        args.append("--handover")
+        if FORCE:
+            args.append("--allow-busy")
     if commit:
         args.extend(["--expect-commit", commit])
     result = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30)
@@ -157,22 +162,26 @@ def shell_running(pid):
 
 def idle(directory):
     deadline = time.monotonic() + IDLE_TIMEOUT
+
+    def pause(seconds):
+        time.sleep(min(seconds, max(0, deadline - time.monotonic())))
+
     while time.monotonic() < deadline:
-        if shell_running(worker()):
-            time.sleep(1)
+        if not FORCE and shell_running(worker()):
+            pause(1)
             continue
         proof = directory / f"before-{time.time_ns()}.json"
         code, info = check("before", proof)
         require(code in (0, 3), "current service failed the preflight check")
         if code == 3:
-            time.sleep(5)
+            pause(5)
             continue
         due = info["next_run_at"]
-        if due and due - time.time() < RESERVE:
-            time.sleep(max(1, due - time.time() + 2))
+        if due and due - time.time() < RESERVE and not FORCE:
+            pause(max(1, due - time.time() + 2))
             continue
         return proof, info
-    raise Refused("no idle handover window, current service unchanged")
+    raise Refused("Still busy after 120s. Current service unchanged. Select force to interrupt pending work.")
 
 
 def healthy(proof, commit, runtime, previous=None, due=0, restore_from=None):
@@ -205,12 +214,12 @@ def healthy(proof, commit, runtime, previous=None, due=0, restore_from=None):
 
 def exchange(staged, proof, old, target, runtime):
     prior = worker()
-    require(not shell_running(prior), "shell started during preflight, current service unchanged")
+    require(FORCE or not shell_running(prior), "shell started during preflight, current service unchanged")
     swap(staged)
     try:
         # The keeper waits for Released before exec. Never launch a second daemon.
         command("/bin/launchctl", "kill", "SIGHUP", SERVICE)
-        healthy(proof, target, runtime, previous=prior, due=old["next_run_at"])
+        healthy(proof, target, runtime, previous=prior, due=0 if FORCE else old["next_run_at"])
     except BaseException:
         print("Handover failed. Restoring the previous signed application.", flush=True)
         swap(staged)
@@ -292,7 +301,20 @@ def main(root, sha, action="install"):
     # Cooperate with the existing Mac deploy lock. Never displace an active job.
     with (DATA / "run/bh-deploy.flock").open("a") as lock:
         fcntl.lockf(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        switch(root, sha, action, run)
+        if action == "rollback":
+            # A historical build may not know how to resume suspended deadlines.
+            return switch(root, sha, action, run)
+        hold = DATA / "run/next-clock-hold"
+        now = int(time.time())
+        lease = dict(pid=worker(), since=now, until=now + IDLE_TIMEOUT + START_TIMEOUT)
+        # The deploy lock is exclusive. Replace a stale lease from a killed installer.
+        tmp = hold.with_suffix(".new")
+        tmp.write_text(json.dumps(lease))
+        tmp.replace(hold)
+        try:
+            switch(root, sha, action, run)
+        finally:
+            hold.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

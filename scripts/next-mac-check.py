@@ -157,7 +157,7 @@ def epoch(value):
     return int(stamp.timestamp())
 
 
-def schedules(root, get, summary):
+def schedules(root, get, summary, hold):
     jobs = sorted(get('cron')['jobs'], key=lambda row: row['id'])
     require(len({j['id'] for j in jobs}) == len(jobs), 'duplicate_job')
     dynamic = {'system', 'next_run', 'last_run', 'last_error', 'fail_streak'}
@@ -169,6 +169,7 @@ def schedules(root, get, summary):
     stable = definitions(jobs)
     require(stable == definitions(read_json(root/'crons/jobs.json', [])), 'schedule_store_mismatch')
     clocks, no_slot = [], 0
+    now = int(time.time())
     for job in jobs:
         if not job['enabled'] or job.get('event'):
             continue
@@ -176,8 +177,13 @@ def schedules(root, get, summary):
             require(not job.get('next_run'), 'unexpected_calendar_slot')
             no_slot += 1
             continue
-        clocks.append((epoch(job.get('next_run')), epoch(job.get('last_run'))))
-    now = int(time.time())
+        due = epoch(job.get('next_run'))
+        if hold and hold['since'] <= due <= hold['until']:
+            # Use the same opaque key as NextClock. Only an unclaimed deadline
+            # still appears in next_run when the old clock is paused.
+            key = hashlib.sha256(('cron:' + job['id']).encode()).hexdigest()[:32]
+            hold['deferred'][key] = due
+        clocks.append((due, epoch(job.get('last_run'))))
     next_times = [due for due, _ in clocks if due > now]
     summary.update(schedules=len(jobs), enabled=sum(j['enabled'] for j in jobs),
                    commands=sum(bool(j['enabled'] and j.get('exec')) for j in jobs),
@@ -185,11 +191,11 @@ def schedules(root, get, summary):
                    clock_unscheduled=len(clocks) - len(next_times),
                    next_run_at=min(next_times, default=0))
     require(all(due for due, _ in clocks), 'clock_not_scheduled')
-    require(len(next_times) == len(clocks), 'clock_updating', 3)
+    require(all(due > now or (hold and due >= hold['since']) for due, _ in clocks), 'clock_updating', 3)
     return fingerprint(stable), clocks
 
 
-def collect(root, binary, summary, expected):
+def collect(root, binary, summary, expected, hold):
     raw = (root/'config.toml').read_bytes()
     config = tomllib.loads(raw.decode())
     projects = config['projects']
@@ -201,7 +207,7 @@ def collect(root, binary, summary, expected):
     require(len(projects) == status['projects_count'] and projects, 'project_mismatch')
     require(len({p['name'] for p in projects}) == len(projects), 'duplicate_project')
     runtime = project_state(projects, get, summary)
-    jobs, clocks = schedules(data, get, summary)
+    jobs, clocks = schedules(data, get, summary, hold)
     workspaces = in_flight(data, projects, summary)
     require(raw == (root/'config.toml').read_bytes(), 'config_in_flux', 3)
     return {'schema': 1, 'configuration': hashlib.sha256(raw).hexdigest(),
@@ -214,9 +220,11 @@ def compare(previous, current, clocks):
     for key in ('schema', 'configuration', 'roles', 'workspaces', 'isolation', 'schedules'):
         require(previous[key] == current[key], key + '_changed')
     require(len(previous['due']) == len(clocks), 'clock_count_changed')
+    now = int(time.time())
     for old, (due, last) in zip(previous['due'], clocks):
-        # When a deadline passed, the scheduler needs a corresponding run.
-        require(old == due or old <= last <= int(time.time()) < due, 'clock_run_unconfirmed')
+        # Deferred occurrences can be running before last_run is committed.
+        deferred = old in previous.get('deferred', []) and old <= now < due
+        require(deferred or old == due or old <= last <= now < due, 'clock_run_unconfirmed')
 
 
 def verify(args, summary):
@@ -230,9 +238,24 @@ def verify(args, summary):
         require(stat.S_ISREG(meta.st_mode) and meta.st_uid == os.getuid()
                 and not meta.st_mode & 0o077, 'private_proof_required', 4)
         previous = json.loads(proof.read_bytes())
-    current, clocks = collect(args.root, args.binary, summary, args.expect_commit)
+    hold = {}
+    if args.phase == 'before' and args.handover:
+        marker = args.root/'run/next-clock-hold'
+        hold = json.loads(marker.read_bytes())
+        require(hold['pid'] == int((args.root/'.config.toml.lock').read_text())
+                and hold['until'] > time.time(), 'handover_owner_changed')
+        hold['deferred'] = {}
+    current, clocks = collect(args.root, args.binary, summary, args.expect_commit, hold)
     if args.phase == 'before':
-        require(not summary['inFlight'] and not summary['queued'], 'in_flight', 3)
+        require(args.allow_busy or (not summary['inFlight'] and not summary['queued']), 'in_flight', 3)
+        if hold:
+            # Carry deadlines crossing a forced swap as well. Restoring a
+            # future time is identical to a normal registration.
+            current['deferred'] = [due for due in hold['deferred'].values()
+                                   if args.allow_busy or due <= time.time()]
+            tmp = marker.with_suffix('.new')
+            tmp.write_text(json.dumps(hold))
+            tmp.replace(marker)
         with proof.open('x', encoding='utf-8') as out:
             json.dump(current, out)
     else:
@@ -247,6 +270,8 @@ def main():
     parser.add_argument('--root', type=Path, default=Path.home()/'.bothouse')
     parser.add_argument('--binary', type=Path, default=Path('/Applications/Bothouse.app/Contents/MacOS/bothouse'))
     parser.add_argument('--expect-commit')
+    parser.add_argument('--allow-busy', action='store_true')
+    parser.add_argument('--handover', action='store_true')
     args = parser.parse_args()
     summary = {'phase': args.phase, 'ok': False}
     try:

@@ -24,6 +24,10 @@ on:
         type: choice
         options: [package, install, rollback]
         default: package
+      force:
+        description: 直接交接，允许中断在途任务，仍校验版本、签名和服务状态
+        type: boolean
+        default: false
       expected_sha:
         description: 需要核对的 main 完整提交号
         required: true
@@ -97,7 +101,6 @@ jobs:
       github.ref == 'refs/heads/main' && inputs.expected_sha == github.sha &&
       (inputs.mode == 'install' || inputs.mode == 'rollback')
     runs-on: [self-hosted, macOS, ARM64, bothouse-mac]
-    # A slow download must leave the full one-hour wait for an idle service.
     timeout-minutes: 120
     concurrency:
       group: bothouse-next-mac-switch
@@ -183,6 +186,8 @@ jobs:
           /usr/bin/codesign --force --keychain "$keychain" --sign "$cert" --identifier "$id" "$app"
           /usr/bin/codesign --verify --strict "-R=identifier \"$id\" and certificate leaf = H\"$cert\"" "$app"
       - name: Switch the single service and verify its runtime
+        env:
+          FORCE_SWITCH: ${{ inputs.force }}
         run: |
           export PATH="$HOME/.local/bin:$PATH"
           /bin/bash "$RELEASE_ROOT/scripts/next-mac-switch.sh" "$RELEASE_ROOT" "$GITHUB_SHA" "$MODE"
