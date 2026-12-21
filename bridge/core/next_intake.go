@@ -169,7 +169,16 @@ func (in *nextIntake) request(op string) NextRequest {
 	return NextRequest{Op: op, Project: o.e.name, Platform: o.msg.Platform, Session: o.msg.SessionKey, User: o.msg.UserID, Event: o.msg.MessageID, Agent: o.route.agent.Name(), Text: in.text}
 }
 
-const nextUseSession = "This worker can only do offline work. Use the current session's authorized tools for live operations. Do not retry with an invented artifact or ask for another confirmation."
+func nextOfflineEnvironment(environment string) error {
+	switch environment {
+	case "offline":
+		return nil
+	case "session":
+		return errors.New("Live operations need the current session's authorized tools. Do not retry with an invented artifact.")
+	default:
+		return errors.New("Retry the same tool with environment set to offline or session based on the access required. Do not ask the user to repeat the request.")
+	}
+}
 
 func (in *nextIntake) instruction(token string) string {
 	var b strings.Builder
@@ -216,8 +225,8 @@ func proposeNextWork(_ context.Context, call TapCall) (string, error) {
 	if in == nil || in.order.msg.SessionKey != call.Caller.SessionKey || in.plan != nil || in.action != "" || in.quoted {
 		return "", errors.New("no matching open human turn")
 	}
-	if args.Environment != "offline" {
-		return "", errors.New(nextUseSession)
+	if err := nextOfflineEnvironment(args.Environment); err != nil {
+		return "", err
 	}
 	plan := &nextPlan{Lead: args.Lead, Reviewer: args.Reviewer, Artifact: args.Artifact, Criteria: args.Criteria, Limit: 1}
 	if !slices.Contains(in.names, plan.Lead) || strings.TrimSpace(plan.Criteria) == "" {
@@ -381,8 +390,10 @@ func followNextWork(_ context.Context, call TapCall) (string, error) {
 			((args.Action == "accept" || args.Action == "reject") && target.Status != "done") {
 			return "", errors.New("action unavailable for this item")
 		}
-		if (args.Action == "revise" || args.Action == "confirm") && args.Environment != "offline" {
-			return "", errors.New(nextUseSession)
+		if args.Action == "revise" || args.Action == "confirm" {
+			if err := nextOfflineEnvironment(args.Environment); err != nil {
+				return "", err
+			}
 		}
 		in.target = target
 	}

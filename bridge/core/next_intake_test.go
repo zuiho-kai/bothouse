@@ -273,6 +273,9 @@ func TestNextRepositoryFollowupStaysInSession(t *testing.T) {
 		_, err := followNextWork(e.ctx, TapCall{Engine: e, Caller: TapResult{SessionKey: "here"}, Args: args})
 		return err
 	}
+	if err := follow("revise", ""); err == nil || !strings.Contains(err.Error(), "Retry the same tool") || in.action != "" {
+		t.Fatalf("missing environment must not divert a follow-up: %v", err)
+	}
 	if follow("revise", "session") == nil || in.action != "" || follow("result", "") != nil {
 		t.Fatal("old repository receipts should be readable without relaunching offline work")
 	}
