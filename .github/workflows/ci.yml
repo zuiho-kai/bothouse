@@ -2,9 +2,9 @@ name: CoNest checks
 
 on:
   push:
-    branches: [main, develop]
+    branches: [main, develop, jiuwen/dev]
   pull_request:
-    branches: [main, develop]
+    branches: [main, develop, jiuwen/dev]
   workflow_dispatch:
 
 permissions:
@@ -60,13 +60,13 @@ jobs:
         id: paths
         with:
           script: |
-            // #2478: a PR runs no test jobs, so it is mergeable as soon as this job is green. Every
-            // job runs on the push to develop/main after the merge, and bh-deploy waits for that
-            // run and will not install a commit whose checks failed. To test a PR branch before
-            // merging, start this workflow by hand on it (workflow_dispatch).
+            // #2478: shared test jobs run on pushes after merge (develop/main/jiuwen/dev).
+            // bh-deploy waits for the corresponding run. To run shared tests on a PR branch,
+            // start the workflow by hand (workflow_dispatch). The native JiuwenSwarm job
+            // has its own branch condition and also runs before merge.
             if (context.eventName === 'pull_request') {
               for (const key of ['go', 'dsh', 'docs_only']) core.setOutput(key, 'false');
-              core.info('pull_request: tests run after merge (push) and before deploy');
+              core.info('pull_request: shared tests run after merge (push) and before deploy');
               return;
             }
             // Read the single classifier from the immutable PR base. On initial
@@ -636,6 +636,31 @@ jobs:
             ${{ runner.temp }}/solo/model-requests.json
           if-no-files-found: ignore
 
+  # Native plugin regressions also run before merge on the dedicated JiuwenSwarm branch.
+  jiuwenswarm-native:
+    if: ${{ github.base_ref == 'jiuwen/dev' || github.ref_name == 'jiuwen/dev' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python: '3.12'
+          - os: windows-latest
+            python: '3.13'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Native persona plugin regressions
+        run: python -I -B -m unittest discover -s jiuwenswarm/plugin-pkg/tests -v
+
   # The JiuwenSwarm plugin installed alone, as an outside user does: pip install workswarm, the one install
   # command of jiuwenswarm/plugin-pkg/README.md in a scratch HOME, one chat (stub model). Two legs: the patch
   # goes in (persona and memory wiki section in the system prompt), and a target file the patch was not made
@@ -698,7 +723,7 @@ jobs:
       - run: npm test
 
   bridge:
-    needs: [changes, bridge-checks, bridge-go, bridge-windows, windows-e2e, dsh-collab-windows, dsh-plugin-solo, jiuwenswarm-plugin-solo, desktop-pet]
+    needs: [changes, bridge-checks, bridge-go, bridge-windows, windows-e2e, dsh-collab-windows, dsh-plugin-solo, jiuwenswarm-native, jiuwenswarm-plugin-solo, desktop-pet]
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.go == 'true' || needs.changes.outputs.dsh == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -711,15 +736,16 @@ jobs:
           WIN_E2E: ${{ needs.windows-e2e.result }}
           WIN_COLLAB: ${{ needs.dsh-collab-windows.result }}
           SOLO: ${{ needs.dsh-plugin-solo.result }}
+          JW_NATIVE: ${{ needs.jiuwenswarm-native.result }}
           JW_SOLO: ${{ needs.jiuwenswarm-plugin-solo.result }}
           PET: ${{ needs.desktop-pet.result }}
         run: |
-          echo "bridge-checks=$CHECKS bridge-go=$GO bridge-windows=$WIN windows-e2e=$WIN_E2E dsh-collab-windows=$WIN_COLLAB dsh-plugin-solo=$SOLO jiuwenswarm-plugin-solo=$JW_SOLO desktop-pet=$PET"
+          echo "bridge-checks=$CHECKS bridge-go=$GO bridge-windows=$WIN windows-e2e=$WIN_E2E dsh-collab-windows=$WIN_COLLAB dsh-plugin-solo=$SOLO jiuwenswarm-native=$JW_NATIVE jiuwenswarm-plugin-solo=$JW_SOLO desktop-pet=$PET"
           okish() { [ "$1" = success ] || [ "$1" = skipped ]; }
-          [ "$CHECKS" = success ] && okish "$GO" && okish "$WIN" && okish "$WIN_E2E" && okish "$WIN_COLLAB" && okish "$SOLO" && okish "$JW_SOLO" && okish "$PET"
+          [ "$CHECKS" = success ] && okish "$GO" && okish "$WIN" && okish "$WIN_E2E" && okish "$WIN_COLLAB" && okish "$SOLO" && okish "$JW_NATIVE" && okish "$JW_SOLO" && okish "$PET"
 
   bridge-fork:
-    needs: [changes, bridge-checks, bridge-go, desktop-pet]
+    needs: [changes, bridge-checks, bridge-go, jiuwenswarm-native, desktop-pet]
     if: ${{ always() && (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.go == 'true' || needs.changes.outputs.dsh == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -728,7 +754,8 @@ jobs:
       - env:
           CHECKS: ${{ needs.bridge-checks.result }}
           GO: ${{ needs.bridge-go.result }}
+          JW_NATIVE: ${{ needs.jiuwenswarm-native.result }}
           PET: ${{ needs.desktop-pet.result }}
         run: |
-          echo "bridge-checks=$CHECKS bridge-go=$GO desktop-pet=$PET"
-          [ "$CHECKS" = success ] && { [ "$GO" = success ] || [ "$GO" = skipped ]; } && { [ "$PET" = success ] || [ "$PET" = skipped ]; }
+          echo "bridge-checks=$CHECKS bridge-go=$GO jiuwenswarm-native=$JW_NATIVE desktop-pet=$PET"
+          [ "$CHECKS" = success ] && { [ "$GO" = success ] || [ "$GO" = skipped ]; } && { [ "$JW_NATIVE" = success ] || [ "$JW_NATIVE" = skipped ]; } && { [ "$PET" = success ] || [ "$PET" = skipped ]; }

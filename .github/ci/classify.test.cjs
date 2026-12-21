@@ -39,8 +39,19 @@ test('renames classify both the old and new path', () => {
   assert.equal(result.go, true);
   assert.equal(result.docs_only, false);
 });
-test('workflow uses one classifier and fails open when changes fails', () => {
+test('CI triggers for pushes and pull requests to jiuwen/dev', () => {
   const workflow = fs.readFileSync('.github/workflows/ci.yml', 'utf8');
+  for (const event of ['push', 'pull_request']) {
+    const branches = workflow.match(new RegExp(`^  ${event}:\\r?\\n    branches: \\[([^\\]]+)\\]`, 'm'));
+    assert.ok(branches, `${event}: missing branch list`);
+    const configured = branches[1].split(',').map(branch => branch.trim());
+    for (const branch of ['main', 'develop', 'jiuwen/dev']) {
+      assert.ok(configured.includes(branch), `${event}: missing ${branch}`);
+    }
+  }
+});
+test('workflow uses one classifier and fails open when changes fails', () => {
+  const workflow = fs.readFileSync('.github/workflows/ci.yml', 'utf8').replace(/\r\n/g, '\n');
   assert.match(workflow, /require\([^)]*classify\.cjs/);
   assert.doesNotMatch(workflow, /const classify = \(/);
   for (const job of ['bridge', 'bridge-fork']) {
