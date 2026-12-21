@@ -9,6 +9,10 @@
      it is; the extension then puts the role text in front of each message instead (extension/extension.py).
   3. on a machine where bothouse has no role that runs JiuwenSwarm, makes a default one (seed_role), so the first
      chat already carries a persona and a memory wiki. A bothouse role found later takes over (extension.py).
+
+For JiuwenSwarm 0.2.9+ with the native plugin manager, install plugin/bothouse through the host package API.
+The selected plugin Rail provides persona and wiki context without modifying JiuwenSwarm source or stopping
+its worker. The older 0.2.8 path remains available when the legacy extension manager exists.
 """
 import hashlib
 import importlib.metadata
@@ -217,13 +221,68 @@ def seed_role(base: Path) -> tuple[Path, Path | None, bool, str]:
     return persona, wiki, text != old, why
 
 
+def data_root() -> Path:
+    """Resolve the configured JiuwenSwarm data root on modern and older hosts."""
+    try:
+        from jiuwenswarm.common.paths import get_user_workspace_dir
+    except ImportError:
+        from jiuwenswarm.common.utils import get_user_workspace_dir
+
+    return get_user_workspace_dir()
+
+
+def report_role(role_file: Path | None, base: Path) -> None:
+    if role_file is not None and role_file.is_file():
+        print(f"人设和记忆来自 bothouse 的角色：{role_file}")
+        return
+    role, wiki, wrote, why = seed_role(base)
+    print(f"{'已建默认角色' if wrote else '默认角色之前建过'}「{SEED_NAME}」：人设 {role}（可以直接改），"
+          + (f"记忆 wiki {wiki}" if wiki else f"记忆 wiki 没建成（{why}），解决后重跑这条装命令"))
+
+
+def install_plugin(packages, root: Path) -> int:
+    """Import the native package, or reuse an identical existing local copy."""
+    sys.dont_write_bytecode = True
+    pkg = HERE / "plugin" / "bothouse"
+    package_id = "bothouse"
+    if packages.plugin_package_exists(package_id):
+        installed = packages.get_local_root("plugin_packages") / package_id
+        for path in pkg.rglob("*"):
+            if path.is_file() and path.suffix != ".pyc":
+                existing = installed / path.relative_to(pkg)
+                if not existing.is_file() or existing.read_bytes() != path.read_bytes():
+                    print("已存在内容不同的 bothouse 插件，请在九问插件中心备份并替换后重试。")
+                    return 1
+    else:
+        package_id = packages.import_plugin_package({"path": str(pkg)})["id"]
+    packages.install_plugin_package({"id": package_id})
+    print(f"插件已装：{package_id}（JiuwenSwarm 的插件中心「我的插件」里能看到）")
+    sys.path.insert(0, str(pkg / "rails"))
+    import bothouse_role_rail as rail
+
+    report_role(rail.bothouse_role_file(), root / "bothouse")
+    print("用法：对话里勾选插件「bothouse 人设与记忆」；"
+          "JiuwenMate 同事在「能力 → 插件」里装备它再发布。")
+    return 0
+
+
 def main() -> int:
     try:
         import jiuwenswarm
-        from jiuwenswarm.common.utils import get_root_dir
-    except ImportError:
+    except ModuleNotFoundError as exc:
+        if exc.name != "jiuwenswarm":
+            raise
         print(f"这个 Python（{sys.executable}）里没有 JiuwenSwarm：先 pip install workswarm，再重跑。")
         return 1
+    import importlib.util
+
+    if importlib.util.find_spec("jiuwenswarm.extensions.manager") is None:
+        from jiuwenswarm.server.runtime import extension_package_manager as packages
+
+        return install_plugin(packages, data_root())
+
+    from jiuwenswarm.common.utils import get_root_dir
+
     dest = get_root_dir() / "application_plugins" / "bothouse"
     dest.mkdir(parents=True, exist_ok=True)
     for f in sorted((HERE / "extension").iterdir()):
