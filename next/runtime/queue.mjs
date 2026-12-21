@@ -147,12 +147,12 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
     ) ORDER BY updatedAt DESC,seq DESC`)
 
   // Sum only reported tokens and costs. Attempts overlap on a revision,
-  // so measure wall time once, from confirmation until the current finish.
+  // so measure wall time once, from admission until the current finish.
   const priorUsage = db.prepare('SELECT revision,usage FROM work_usage WHERE owner=? AND id=? AND revision<? ORDER BY revision')
   function accounting({owner,id,input,usage,status,revision,createdAt,updatedAt}) {
     if (!input.plan || status==='queued' || status==='running') return
     const detail = (v,u) => 'v'+v+' · '+spend(u)+' · 执行耗时 '+(u?.elapsedMs === undefined ? '未知' : u.elapsedMs+' ms')
-    const wall = '首次确认后总耗时 '+(updatedAt-createdAt)+' ms'
+    const wall = '接单后总耗时 '+(updatedAt-createdAt)+' ms'
     if (revision===1) return detail(revision,usage)+' · '+wall
     const history = new Map(priorUsage.all(owner,id,revision).map(r=>[r.revision,JSON.parse(r.usage)]))
     const prior = Array.from({length:revision-1},(_,i)=>history.get(i+1))
@@ -165,6 +165,13 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
     }
     return [...prior,usage].map((u,i)=>detail(i+1,u)).join('\n')+
       '\n全单（含接单） · '+spend(total)+' · '+wall
+  }
+
+  // Discord binds replies to the receipt in metadata. Leave the ledger
+  // available to explicit queries, including after a lost completion reply.
+  function delivery(job) {
+    if (!job.input.plan) return result(job,accounting)
+    return job.error ? '未完成。'+job.error : job.result
   }
 
   function evaluate(job,revision,status,note) {
@@ -196,7 +203,9 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
     const task = job ? queue.revise(project,job.id,request) : queue.create(project,{
       ...request,id:randomUUID().replaceAll('-',''),role,model:agent,device:'native',kind:'model',source:{}
     })
-    return {ok:true,run:true,id:task.id,revision:task.revision,...task.input,reply:ref(task) + ' 已排队。'}
+    const reply = op==='command' ? ref(task)+' 已排队。' :
+      job ? '好，我按新要求继续。' : '收到，做好后我会在这里回复。'
+    return {ok:true,run:true,id:task.id,revision:task.revision,...task.input,reply}
   }
 
   function command(request) {
@@ -217,24 +226,22 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
     if (![event,text].every(present)) throw new UserError('无法核对这条委托的来源。')
     const input = text.trim()
     if (op !== 'read' && !remember.run(digest(role,event)).changes) return skipped
-    if (op === 'propose') {
+    if (op === 'propose' || op === 'start_work') {
       const original = requiredText(text,'原要求')
       const proposal = nativePlan(plan)
       if (platform==='discord' && proposal.artifact && plan.channelFile===true) proposal.channelFile=true
       if (metrics?.steps?.[0]) proposal.intake = reportedStep(metrics.steps[0])
+      if (op === 'start_work') {
+        if (!canDevelop || proposal.channelFile) throw new UserError('无法直接开始这项任务。')
+        return order(request,role,original,null,proposal)
+      }
       let code
       do { code = randomUUID().slice(0,8) } while (proposals.has(code))
       proposals.set(code,{role,agent,code,plan:proposal,text:original})
-      return {...skipped,id:code,reply:['提议 #'+code+' 待你确认，尚未派工。','原要求 · '+receiptPreview(original),
-        '执行 · '+proposal.lead,proposal.reviewer && '独立复核 · '+proposal.reviewer+'（新会话，只读）',
-        proposal.inputs && '输入附件（仅作数据，不随终稿发送） · '+proposal.inputs.map(i=>JSON.stringify(i.name)).join('、'),
-        proposal.reference && '复核参考 · '+proposal.reference,
-        proposal.artifact && '文件 · '+proposal.artifact+'（在新目录中开发，'+
-          (proposal.channelFile ? '确认后在本频道交付附件，频道成员可见' : '私聊交付附件')+'）',
-        '验收 · '+proposal.criteria,
-        proposal.limit ? '每版最多派发 '+proposal.limit+' 次。一次派发可能有多次模型请求。' :
-          '复核发现可修正的问题就返修再审，不预设次数。你可以随时叫停。',
-        '在这里告诉我是否按这个方案开始就行。'].filter(Boolean).join('\n')}
+      const question = proposal.channelFile
+        ? '可以把 '+proposal.artifact+' 发到本频道吗？频道成员都能看到附件。'
+        : '按这个方案开始吗？'
+      return {...skipped,id:code,reply:question}
     }
     // An outgoing query can be delayed by another reply. Re-read only that
     // person's view, without recording or performing a second command.
@@ -267,7 +274,8 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
     if (!job || job.role !== role || job.kind !== 'model' || job.device !== 'native' ||
         (natural && (job.model !== agent || job.revision !== revision)))
       throw new UserError(natural ? '任务不明确或版本已变化，请核对当前进度。' : '请从当前对话的 /进度 复制任务编号。')
-    if (cmd === '/结果' && !body) return {ok:true,id:job.id,revision:job.revision,reply:result(job,accounting)}
+    if (cmd === '/结果' && !body) return {ok:true,id:job.id,revision:job.revision,
+      reply:request.kind==='delivery' ? delivery(job) : result(job,accounting)}
     if (cmd === '/改口') {
       if (job.input.plan && !canDevelop) throw new UserError('当前无开发权限，原任务未变。')
       if (job.model !== agent) throw new UserError('执行者已更换，请重新提交委托。')
@@ -350,7 +358,7 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
       return reply
     }
     if (op === 'propose' || op === 'context' || op === 'presented') return command(request)
-    if (op === 'command' || op === 'follow' || op === 'read') {
+    if (op === 'command' || op === 'start_work' || op === 'follow' || op === 'read') {
       // Remember a rejected command too. A redelivered early verdict must not
       // accept a result that only became available after the original request.
       try { return command(request) }
@@ -418,14 +426,14 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
       result:answer ? receiptText(request.result,32000) : null,
       error:status === 'failed' ? problem : null,
     })
-    return explicit && saved && ['done','failed'].includes(status) ? {ok:true,reply:result({...saved,usage:measured},accounting)} : ok
+    return explicit && saved && ['done','failed'].includes(status) ? {ok:true,reply:delivery(saved)} : ok
   }
 
   return request => {
     // A command and its deduplication key must commit together, even on a revision.
     const batch = Array.isArray(request)
     if (batch && !request.every(item => item?.op === 'open')) return []
-    const atomic = batch || request?.op === 'command' || request?.op === 'follow' || request?.op === 'open' ||
+    const atomic = batch || request?.op === 'command' || request?.op === 'start_work' || request?.op === 'follow' || request?.op === 'open' ||
       (request?.op === 'enqueue' && request.events !== undefined)
     if (atomic) db.exec('BEGIN IMMEDIATE')
     try {

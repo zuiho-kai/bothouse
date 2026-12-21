@@ -172,8 +172,8 @@ func (e *Engine) freshNoticeBelongs(p Platform, sessionKey string) bool {
 
 // sendFreshNotice posts a ♻️ new-session notice where it belongs, and only logs it elsewhere.
 func (e *Engine) sendFreshNotice(p Platform, replyCtx any, sessionKey, notice string) {
-	if !e.freshNoticeBelongs(p, sessionKey) {
-		slog.Info("new-session notice kept out: role not called here", "project", e.name, "session", sessionKey, "notice", notice)
+	if e.next != nil || !e.freshNoticeBelongs(p, sessionKey) {
+		slog.Info("new-session notice kept out of chat", "project", e.name, "session", sessionKey, "notice", notice)
 		return
 	}
 	e.sendSystemNotice(p, replyCtx, notice)

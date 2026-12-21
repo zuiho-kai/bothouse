@@ -543,7 +543,7 @@ test('a failed batch admission leaves all its messages available for retry', () 
 
 const reviewPlan = {lead:'claude',reviewer:'codex',artifact:'export.py',criteria:'CSV，保留中文',limit:2}
 const proposal = (event, plan=reviewPlan) => command(event,'先做日程导出，再独立检查。',{op:'propose',plan})
-const confirm = reply => '/确认 '+reply.match(/提议 #([a-f0-9]{8})/u)[1]
+const confirm = offer => '/确认 #'+offer.id
 const context = {op:'context',...address}
 function presentOffer(call,req) {
   const offer=call(req)
@@ -560,7 +560,7 @@ test('native requests keep the agreed review policy and the full conversation ac
     const criteria = '核对原始文件。'.repeat(350)
     const text = '请保留全部列。'.repeat(520)
     const offer = presentOffer(call,{...proposal('offer'+limit,{...reviewPlan,limit,criteria}),text})
-    assert.match(offer.reply,limit ? /最多派发 6 次/ : /不预设次数/)
+    assert.doesNotMatch(offer.reply,/派发|验收|核对原始文件/)
     const first = call(follow('yes'+limit,'confirm',{id:offer.id,revision:0}))
     const change = '再按时间排序。'.repeat(90)
     const second = call(follow('change'+limit,'revise',first,change))
@@ -585,33 +585,32 @@ test('proposals are private, temporary and consumed only by the original sender 
   const call = createNativeQueue(db,()=>now)
   const offer = call(proposal('1'))
   assert.deepEqual(call(context).targets,[])
-  assert.equal(call(command('unseen',confirm(offer.reply))).run,false)
+  assert.equal(call(command('unseen',confirm(offer))).run,false)
   call({...context,op:'presented',id:offer.id})
   assert.equal(offer.ok,true)
   assert.equal(offer.run,false)
-  assert.match(offer.reply,/claude.*codex/s)
-  for (const phrase of ['export.py','CSV，保留中文','2 次','是否按这个方案开始']) assert.ok(offer.reply.includes(phrase))
+  assert.doesNotMatch(offer.reply,/提议 #|claude|codex|CSV|派发|模型请求/)
   assert.doesNotMatch(offer.reply,/\/(确认|放弃)/)
-  const yes = confirm(offer.reply)
+  const yes = confirm(offer)
   const [target] = call(context).targets
   assert.deepEqual(target,{id:yes.slice(-8),revision:0,status:'proposed',title:proposal('1').text})
   for (const route of [{user:'other'},{session:'other'},{platform:'other'},{project:'other'},{agent:'other'}])
     assert.equal(call(command('wrong'+JSON.stringify(route),yes,route)).run,false)
   assert.equal(call(command('read',yes,{op:'read'})).ok,false)
   assert.equal(call({op:'ping'}).stats.total,0)
-  const newer = confirm(presentOffer(call,proposal('2')).reply)
+  const newer = confirm(presentOffer(call,proposal('2')))
   assert.equal(call(context).targets.length,2)
   assert.equal(call(command('drop first',yes.replace('确认','放弃'))).run,false)
   assert.equal(call(command('superseded',yes)).run,false)
   assert.equal(call(command('decline',newer.replace('确认','放弃'))).run,false)
   assert.equal(call(command('too late',newer)).run,false)
-  const expiring = confirm(presentOffer(call,proposal('3')).reply)
+  const expiring = confirm(presentOffer(call,proposal('3')))
   const pendingTarget = call(context).targets[0]
   now = 600000
   assert.deepEqual(call(context).targets,[pendingTarget])
   assert.equal(call(follow('late','confirm',pendingTarget)).run,true)
   assert.equal(call(command('expired',expiring)).run,false)
-  const pending = confirm(presentOffer(call,proposal('4')).reply)
+  const pending = confirm(presentOffer(call,proposal('4')))
   assert.equal(createNativeQueue(db)(command('restart',pending)).run,false)
   assert.equal(call({op:'ping'}).stats.total,1)
 })
@@ -621,7 +620,7 @@ test('native author and reviewer can use separate sessions of one CLI', () => {
   const call = createNativeQueue(db)
   const plan = {...reviewPlan,lead:'codex'}
   const offer = presentOffer(call,proposal('offer',plan))
-  assert.match(offer.reply,/独立复核 · codex（新会话，只读）/)
+  assert.doesNotMatch(offer.reply,/codex/)
   const task = call(follow('yes','confirm',call(context).targets[0]))
   assert.deepEqual(task.plan,plan)
 })
@@ -632,7 +631,7 @@ test('review requires a file, acceptance criteria and a bounded number of attemp
   for (const change of [{artifact:''},{artifact:'../other'},{criteria:' '},{limit:3},{limit:1}])
     assert.equal(call(proposal(JSON.stringify(change),{...reviewPlan,...change})).ok,false)
   const plan = {lead:'codex',criteria:'原样列出两项',limit:1}
-  const yes = confirm(presentOffer(call,proposal('solo',plan)).reply)
+  const yes = confirm(presentOffer(call,proposal('solo',plan)))
   const first = call(command('go',yes))
   assert.deepEqual(first.plan,plan)
   assert.equal(call(command('go',yes)).run,false)
@@ -640,7 +639,7 @@ test('review requires a file, acceptance criteria and a bounded number of attemp
   assert.equal(call({op:'ping'}).stats.total,1)
   assert.deepEqual(call(action('claim',first)).plan,plan)
   const finished = call(action('finish',first,{status:'done',result:'两项'}))
-  assert.match(finished.reply,/未知/)
+  assert.equal(finished.reply,'两项')
 })
 
 test('a revised native brief keeps the roles and file, reports one current result and archives late usage separately', () => {
@@ -649,7 +648,7 @@ test('a revised native brief keeps the roles and file, reports one current resul
   const intake = {agent:'codex',role:'intake',elapsedMs:500,usage:{input:12,output:5},costUsd:0.02}
   const offer = proposal('1')
   offer.metrics = {elapsedMs:500,steps:[intake]}
-  const first = call(command('2',confirm(presentOffer(call,offer).reply)))
+  const first = call(command('2',confirm(presentOffer(call,offer))))
   assert.equal(first.text,offer.text)
   assert.deepEqual(first.plan,{...reviewPlan,intake})
   assert.deepEqual(call(action('claim',first)).plan,first.plan)
@@ -669,11 +668,12 @@ test('a revised native brief keeps the roles and file, reports one current resul
   const finish = action('finish',revised,{status:'done',result:'新版',usage,metrics:{steps,elapsedMs:1300}})
   const receipt = call(finish)
   assert.equal(call(finish).reply,undefined)
-  assert.match(receipt.reply,/新版/)
-  assert.match(receipt.reply,/v1 · 输入 12，输出 5 Token.*0\.02.*500 ms\nv2 · 输入 110，输出 8 Token.*1300 ms/)
-  assert.match(receipt.reply,/全单.*输入 122，输出 13 Token.*部分用量未知.*0\.03.*其余未知.*首次确认后总耗时/)
-  assert.equal(call(command('4','/结果 '+ref)).reply,receipt.reply)
-  for (const text of [receipt.reply,call(command('5','/进度')).reply]) {
+  assert.equal(receipt.reply,'新版')
+  assert.equal(call(command('lost','/结果 '+ref,{op:'read',kind:'delivery'})).reply,receipt.reply)
+  const detail = call(command('4','/结果 '+ref)).reply
+  assert.match(detail,/v1 · 输入 12，输出 5 Token.*0\.02.*500 ms\nv2 · 输入 110，输出 8 Token.*1300 ms/)
+  assert.match(detail,/全单.*输入 122，输出 13 Token.*部分用量未知.*0\.03.*其余未知.*接单后总耗时/)
+  for (const text of [detail,call(command('5','/进度')).reply]) {
     for (const fragment of ['110','8','1300','0.01','未知']) assert.ok(text.includes(fragment),text)
     assert.doesNotMatch(text,/过期稿|CSV/)
   }
@@ -737,7 +737,7 @@ test('only a new channel attachment proposal carries public delivery across revi
   const call = createNativeQueue(db)
   for (const channelFile of [false,true]) {
     const offer = presentOffer(call,proposal('ask'+channelFile,{...reviewPlan,channelFile}))
-    assert.match(offer.reply,channelFile ? /本频道交付附件，频道成员可见/ : /私聊交付附件/)
+    assert.match(offer.reply,channelFile ? /export\.py.*本频道.*频道成员/ : /开始吗/)
     const first = call(follow('start'+channelFile,'confirm',{id:offer.id,revision:0}))
     assert.equal(first.plan.channelFile,channelFile || undefined)
     const update = call(follow('change'+channelFile,'revise',first,'换成逐行输出'))
@@ -764,7 +764,7 @@ test('only confirmed input references follow a revision and remain out of public
   const call = createNativeQueue(db)
   const input = {key:'private-key',name:'sample.json',sha256:'private-digest'}
   const offer = presentOffer(call,proposal('input',{...reviewPlan,inputs:[{...input,data:'private-contents'}]}))
-  assert.match(offer.reply,/sample\.json/)
+  assert.doesNotMatch(offer.reply,/sample\.json/)
   assert.doesNotMatch(offer.reply,/private-/)
   const [target] = call(context).targets
   assert.equal(call({...follow('other','confirm',target),user:'other'}).run,false)
@@ -773,4 +773,21 @@ test('only confirmed input references follow a revision and remain out of public
   const latest = call({...follow('new','revise',first,'按日期排序'),plan:{inputs:[]}})
   assert.deepEqual(call(action('claim',latest)).plan.inputs,[input])
   assert.doesNotMatch(JSON.stringify(call({op:'list',project})),/sample\.json|private-/)
+})
+
+test('direct work enters the queue once, never as an outstanding proposal', () => {
+  using db = new DatabaseSync(':memory:')
+  const call = createNativeQueue(db)
+  const req = {...proposal('direct'),op:'start_work',canDevelop:true}
+  assert.equal(call({...req,event:'public',plan:{...reviewPlan,channelFile:true}}).run,false)
+  assert.equal(call({...req,event:'revoked',canDevelop:false}).run,false)
+  const task = call(req)
+  assert.equal(task.run,true)
+  assert.doesNotMatch(task.reply,/#|提议|确认|验收|派发/)
+  assert.equal(call(req).run,false)
+  assert.deepEqual(call(context).targets.map(t=>t.status),['queued'])
+  assert.deepEqual(call(action('claim',task)).plan,reviewPlan)
+  const failed = call(action('finish',task,{status:'failed',reason:'找不到指定的表。'}))
+  assert.equal(failed.reply,'未完成。找不到指定的表。')
+  assert.match(call(follow('read','result',task)).reply,/找不到指定的表.*用量未知/s)
 })
