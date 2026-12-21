@@ -45,6 +45,7 @@ function spend(usage) {
   const total = costs.reduce((sum,s)=>sum+s.costUsd,0)
   const cost = !costs.length ? '未知' : '已报 $'+Number(total.toFixed(8))+(costs.length<steps.length ? '，其余未知' : '')
   const tokens = usage?.input === undefined ? '用量未知' : '输入 '+usage.input+'，输出 '+usage.output+' Token'+
+    (usage.cached ? '（输入含缓存读取 '+usage.cached+'）' : '')+
     (steps.some(s=>!s.usage) ? '，部分用量未知' : '')
   return tokens+' · 费用 '+cost
 }
@@ -151,7 +152,15 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
   const priorUsage = db.prepare('SELECT revision,usage FROM work_usage WHERE owner=? AND id=? AND revision<? ORDER BY revision')
   function accounting({owner,id,input,usage,status,revision,createdAt,updatedAt}) {
     if (!input.plan || status==='queued' || status==='running') return
-    const detail = (v,u) => 'v'+v+' · '+spend(u)+' · 执行耗时 '+(u?.elapsedMs === undefined ? '未知' : u.elapsedMs+' ms')
+    const detail = (v,u) => {
+      // The bridge records foreground turns plus develop() in elapsedMs.
+      // Split at read time so existing receipts keep their original ledger.
+      const front = (u?.steps ?? []).filter(s=>s.role==='intake' || s.role==='followup')
+        .reduce((ms,s)=>ms+s.elapsedMs,0)
+      const work = u?.elapsedMs-front
+      return 'v'+v+' · '+spend(u)+' · 后台执行 '+(work>=0 ? work+' ms' : '未知')+
+        (front>0 ? ' · 前台处理 '+front+' ms' : '')
+    }
     const wall = '接单后总耗时 '+(updatedAt-createdAt)+' ms'
     if (revision===1) return detail(revision,usage)+' · '+wall
     const history = new Map(priorUsage.all(owner,id,revision).map(r=>[r.revision,JSON.parse(r.usage)]))
@@ -161,6 +170,7 @@ export function createNativeQueue(db, now = Date.now, {recover=true} = {}) {
     const total = {steps}
     if (known.length) {
       total.input = known.reduce((n,s)=>n+s.usage.input,0)
+      total.cached = known.reduce((n,s)=>n+(s.usage.cached ?? 0),0)
       total.output = known.reduce((n,s)=>n+s.usage.output,0)
     }
     return [...prior,usage].map((u,i)=>detail(i+1,u)).join('\n')+

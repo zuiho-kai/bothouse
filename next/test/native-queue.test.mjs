@@ -672,7 +672,7 @@ test('a revised native brief keeps the roles and file, reports one current resul
   assert.equal(call(command('lost','/结果 '+ref,{op:'read',kind:'delivery'})).reply,receipt.reply)
   const detail = call(command('4','/结果 '+ref)).reply
   assert.match(detail,/v1 · 输入 12，输出 5 Token.*0\.02.*500 ms\nv2 · 输入 110，输出 8 Token.*1300 ms/)
-  assert.match(detail,/全单.*输入 122，输出 13 Token.*部分用量未知.*0\.03.*其余未知.*接单后总耗时/)
+  assert.match(detail,/全单.*输入 122，输出 13 Token.*缓存读取 80.*部分用量未知.*0\.03.*其余未知.*接单后总耗时/)
   for (const text of [detail,call(command('5','/进度')).reply]) {
     for (const fragment of ['110','8','1300','0.01','未知']) assert.ok(text.includes(fragment),text)
     assert.doesNotMatch(text,/过期稿|CSV/)
@@ -790,4 +790,25 @@ test('direct work enters the queue once, never as an outstanding proposal', () =
   const failed = call(action('finish',task,{status:'failed',reason:'找不到指定的表。'}))
   assert.equal(failed.reply,'未完成。找不到指定的表。')
   assert.match(call(follow('read','result',task)).reply,/找不到指定的表.*用量未知/s)
+})
+
+test('execution excludes pre-queue intake and confirmation on old and new receipts', () => {
+  using db = new DatabaseSync(':memory:')
+  let now = 100
+  const call = createNativeQueue(db,()=>now)
+  const task = call({...proposal('direct'),op:'start_work',canDevelop:true})
+  call(action('claim',task))
+  now += 271000
+  // Replay an inclusive elapsed time with synthetic per-step timings.
+  const metrics = {elapsedMs:351000,steps:[
+    {role:'intake',elapsedMs:61000},{role:'followup',elapsedMs:20000},{role:'author',elapsedMs:270000}
+  ]}
+  const usage = {input:1500000,output:8000,cached:1200000}
+  call(action('finish',task,{status:'done',result:'完成',metrics,usage}))
+  for (const query of ['progress','result']) {
+    const {reply} = call(follow(query,query,task))
+    assert.match(reply,/输入 1500000，输出 8000 Token.*缓存读取 1200000.*费用 未知/)
+    assert.match(reply,/后台执行 270000 ms.*前台处理 81000 ms.*接单后总耗时 271000 ms/)
+  }
+  assert.deepEqual(call({op:'revisions',project,id:task.id}).rows[0].usage,{...usage,...metrics})
 })
