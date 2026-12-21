@@ -384,9 +384,14 @@ func (e *Engine) handleTrackedRelay(ctx context.Context, fromProject, sourceSess
 				if isolated {
 					order.step.checked(event)
 					if event.ToolName == "Bash" && event.ToolExitCode != nil {
+						// Only Codex reports a process exit code. Claude maps is_error to 0/1.
+						outcome := slog.Bool("tool_error", *event.ToolExitCode != 0)
+						if order.step.Agent == "codex" {
+							outcome = slog.Int("exit", *event.ToolExitCode)
+						}
 						slog.Info("next: command result", "order", order.id, "revision", order.revision,
-							"role", order.step.Role, "exit", *event.ToolExitCode, "command_bytes", len(event.ToolInput),
-							"output_bytes", len(event.ToolResult), "checks", order.step.Checks)
+							"role", order.step.Role, outcome, "command_bytes", len(event.ToolInput),
+							"trimmed_result_bytes", len(event.ToolResult), "checks", order.step.Checks)
 					}
 				}
 			case EventResult:
