@@ -75,6 +75,7 @@ class SwitchTest(unittest.TestCase):
         self.probe = dict(next_ready=True, next_runtime="in_process", next_clock=True)
         self.gated = False
         self.original = switch.command
+        self.real_check = switch.check
         patch = mock.patch.multiple(switch, BASE=self.base, APP=self.app, DATA=self.base,
                                     command=self.command, check=self.check, shell_running=lambda pid: False,
                                     START_TIMEOUT=.05, IDLE_TIMEOUT=.05)
@@ -312,6 +313,31 @@ class SwitchTest(unittest.TestCase):
         self.assertFalse(self.events)
         self.assertEqual((self.app / "commit").read_text(), OLD)
 
+    def test_force_hands_over_with_busy_shell(self):
+        with mock.patch.object(switch, "FORCE", True), mock.patch.object(switch, "shell_running", return_value=True):
+            switch.switch(self.root, SHA, "install", "1-1")
+        self.assertEqual(self.events, [SHA])
+
+    def test_force_passes_busy_flag_without_skipping_preflight(self):
+        result = subprocess.CompletedProcess([], 0, b'{}')
+        with mock.patch.dict(os.environ, MODE='install'), mock.patch.object(switch, 'FORCE', True), \
+                mock.patch.object(switch.subprocess, "run", return_value=result) as invoke:
+            self.real_check("before", self.root / "proof")
+            self.assertEqual(invoke.call_args.args[0][-2:], ["--handover", "--allow-busy"])
+            self.real_check("after", self.root / "proof", SHA)
+            self.assertNotIn("--allow-busy", invoke.call_args.args[0])
+
+    def test_lease_is_removed_after_refusal(self):
+        hold = self.base / "run/next-clock-hold"
+        def busy(*args):
+            self.assertEqual(json.loads(hold.read_bytes())["pid"], self.pid)
+            raise switch.Refused("busy")
+        with mock.patch.object(switch, "authorize", return_value="1-1"), mock.patch.object(switch, "switch", busy):
+            with self.assertRaisesRegex(switch.Refused, "busy"):
+                switch.main(self.root, SHA)
+        self.assertFalse(hold.exists())
+
+    @mock.patch.object(switch, "IDLE_TIMEOUT", 120)
     def test_wait_for_a_clock_tick_before_switching(self):
         first = dict(next_run_at=110)
         second = dict(next_run_at=170)

@@ -225,6 +225,10 @@ func finishNextTurn(e *Engine, state *interactiveState, event *Event) {
 	run.Usage = nextUsage(event)
 	if err := finishNativeRun(e, run); err != nil && caller != nil {
 		caller.nextErr = err
+	} else if caller != nil && caller.cronJobID != "" && caller.nextErr == nil && run.Reason == outcomeReasonAgentError {
+		// Do not let the history-length fallback label a failed model call
+		// as a successful call with empty output. Keep provider payloads private.
+		caller.nextErr = fmt.Errorf("cron job %q: agent execution failed (agent_error)", caller.cronJobID)
 	}
 }
 

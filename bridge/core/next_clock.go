@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"sync"
 	"time"
 )
@@ -20,6 +22,8 @@ type NextClock struct {
 	timer         *time.Timer
 	entries       map[string]*nextClockEntry
 	dirty, closed bool
+	handoverPath  string
+	deferred      map[string]int64
 }
 
 type nextClockEntry struct {
@@ -37,6 +41,36 @@ type clockReply struct {
 
 func NewNextClock(runtime NextRuntime) *NextClock {
 	return &NextClock{runtime: runtime, name: rand.Text(), entries: make(map[string]*nextClockEntry)}
+}
+
+// The installer pauses only the outgoing clock. An abandoned switch expires
+// even if the installer dies. The successor restores the original deadlines
+// for recurring jobs. Persisted one-shot timers already restore themselves.
+type clockHandover struct {
+	PID      int
+	Until    int64
+	Deferred map[string]int64
+}
+
+func (c *NextClock) handover() clockHandover {
+	if c.handoverPath != "" {
+		var h clockHandover
+		b, err := os.ReadFile(c.handoverPath)
+		if err == nil && json.Unmarshal(b, &h) == nil && h.Until > time.Now().Unix() {
+			return h
+		}
+	}
+	return clockHandover{}
+}
+
+// EnableMacHandover runs after the bundle probe and before registration.
+func (c *NextClock) EnableMacHandover(dataDir string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.handoverPath = filepath.Join(dataDir, "run", "next-clock-hold")
+	if h := c.handover(); h.PID != os.Getpid() {
+		c.deferred = h.Deferred
+	}
 }
 
 // A registration key may include a project or a channel. Neither is needed
@@ -122,6 +156,10 @@ func (c *NextClock) set(key string, at time.Time, next func(time.Time) time.Time
 	if c.closed || c.runtime == nil {
 		return errNextUnavailable
 	}
+	if due, ok := c.deferred[id]; ok && next != nil {
+		at = time.Unix(due, 0).In(at.Location())
+		delete(c.deferred, id)
+	}
 	entry := &nextClockEntry{at: at, next: next, run: run}
 	if pending {
 		// update arms the same timer for recovery when entries is non-empty.
@@ -171,6 +209,12 @@ func (c *NextClock) Next(key string) time.Time {
 func (c *NextClock) tick() {
 	c.mu.Lock()
 	if c.closed {
+		c.mu.Unlock()
+		return
+	}
+	if c.handover().PID == os.Getpid() {
+		// Leave every deadline unclaimed so a cancelled switch can resume.
+		c.arm(time.Second)
 		c.mu.Unlock()
 		return
 	}

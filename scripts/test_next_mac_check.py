@@ -94,11 +94,12 @@ allow_from="one,two"
     def save_jobs(self):
         (self.root/'crons/jobs.json').write_text(json.dumps(self.jobs))
 
-    def run_check(self, phase='before', code=0, expected=NEW):
+    def run_check(self, phase='before', code=0, expected=NEW, extra=()):
         cmd = [sys.executable, '-IB', CHECK, phase, '--proof', self.proof,
                '--root', self.root, '--binary', self.binary]
         if phase == 'after':
             cmd.extend(['--expect-commit', expected])
+        cmd.extend(extra)
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=8)
         self.assertEqual(result.returncode, code, result.stdout)
         self.assertEqual(result.stderr, '')
@@ -174,6 +175,25 @@ allow_from="one,two"
         self.run_check(code=3)
         stats.update(running=0)
         self.run_check()
+
+    def test_force_keeps_config_checks_and_carries_unclaimed_deadline(self):
+        self.role['busy'] = True
+        (self.root/'run').mkdir(exist_ok=True)
+        marker = self.root/'run/next-clock-hold'
+        now = int(time.time())
+        (self.root/'.config.toml.lock').write_text('123')
+        marker.write_text(json.dumps(dict(pid=123, since=now-10, until=now+60)))
+        self.job.update(next_run=iso(now-3))
+        self.run_check(code=3, extra=['--handover'])
+        self.data['status']['projects_count'] = 2
+        opts = ['--handover', '--allow-busy']
+        self.run_check(code=2, extra=opts)
+        self.data['status']['projects_count'] = 1
+        self.run_check(extra=opts)
+        self.assertEqual(list(json.loads(marker.read_text())['deferred'].values()), [now-3])
+        self.job.update(next_run=iso(now+600))
+        self.version(NEW)
+        self.run_check('after')
 
     def test_idle_workspace_must_keep_its_owner(self):
         team = self.root/'team_workspaces.json'

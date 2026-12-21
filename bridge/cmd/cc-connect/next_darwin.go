@@ -41,6 +41,7 @@ func nextInBundle(exe, dataDir string) (*core.EmbeddedNext, *core.NextClock, err
 		next.Close()
 		return nil, nil, fmt.Errorf("start Next clock: %w", err)
 	}
+	clock.EnableMacHandover(dataDir)
 	return next, clock, nil
 }
 
