@@ -370,6 +370,12 @@ func (e *Engine) handleTrackedRelay(ctx context.Context, fromProject, sourceSess
 				if event.SessionID != "" {
 					saveRelaySessionID(event.SessionID, false)
 				}
+			case EventToolUse:
+				// Worker events are ephemeral. Log timing markers, never commands or output.
+				if isolated && event.ToolName == "Bash" {
+					slog.Info("next: command started", "order", order.id, "revision", order.revision,
+						"role", order.step.Role, "command_bytes", len(event.ToolInput))
+				}
 			// Tool results stay out of textParts: they are not the reply. When the
 			// final text is empty, the fallback and partial paths below would
 			// otherwise hand the "📤 **bash**" echoes back and relay visibility
@@ -377,6 +383,11 @@ func (e *Engine) handleTrackedRelay(ctx context.Context, fromProject, sourceSess
 			case EventToolResult:
 				if isolated {
 					order.step.checked(event)
+					if event.ToolName == "Bash" && event.ToolExitCode != nil {
+						slog.Info("next: command result", "order", order.id, "revision", order.revision,
+							"role", order.step.Role, "exit", *event.ToolExitCode, "command_bytes", len(event.ToolInput),
+							"output_bytes", len(event.ToolResult), "checks", order.step.Checks)
+					}
 				}
 			case EventResult:
 				if order != nil {
