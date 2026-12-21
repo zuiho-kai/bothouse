@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestNextProposalCannotChangeScope(t *testing.T) {
@@ -144,5 +146,134 @@ func TestNextReplyUsesOriginalBeforeGroupContext(t *testing.T) {
 	m.userText += " changed"
 	if bad, _ := beginNextIntake(e, p, &m, a, e.sessions, req.Session); bad != nil {
 		t.Fatal("altered original accepted")
+	}
+}
+
+type directPlatform struct{ nextRelayPlatform }
+
+func (*directPlatform) NextWorkOwner(*Message) bool { return true }
+
+type directWorker struct {
+	receiptWorker
+	dir          string
+	chat, worker AgentSession
+}
+
+func (a *directWorker) GetWorkDir() string { return a.dir }
+func (a *directWorker) StartSession(context.Context, string) (AgentSession, error) {
+	return a.chat, nil
+}
+func (a *directWorker) NewNextWorker(string, string, bool) (Agent, error) {
+	return &resultAgent{session: a.worker}, nil
+}
+
+// Hold the foreground model at its tool call. Both the original turn and the
+// worker result go through the engine's normal event loop and private queue.
+func TestNextDirectIntake(t *testing.T) {
+	for _, tc := range []struct {
+		name, request, fields string
+	}{
+		{"repo", "看看最新的pr跟issue，能合入就合入，重点看42", ""},
+		{"background", "在后台算一下 36 + 24 + 80，直接告诉我结果", `, "backgroundRequest":"在后台"`},
+		{"blocked", "在后台统计文件总额", `, "backgroundRequest":"在后台"`},
+		{"channel", "写一个单文件计算器", `, "artifact":"calc.py"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &directPlatform{nextRelayPlatform{stubPlatformEngine{n: "discord"}}}
+			chat := newCapModeSession("hold:current session")
+			worker := newTeamRelaySession()
+			a := &directWorker{dir: t.TempDir(), chat: chat, worker: worker}
+			e := NewEngine("test", a, []Platform{p}, "", LangEnglish)
+			defer e.Stop()
+			e.next = nativeTestQueue(t)
+			m := Message{Platform: "discord", Mentioned: true, UserID: "me", SessionKey: "discord:room", ChannelID: "room", MessageID: "1", Content: tc.request, ReplyCtx: "ctx"}
+			e.sendFreshNotice(p, nil, m.SessionKey, "缓存已过期")
+			e.handlePlatformMessage(p, &m)
+			waitFor(t, "intake prompt", func() bool { return chat.sends() == 1 })
+			prompt := chat.sentPrompts()[0]
+			_, rest, ok := strings.Cut(prompt, "[Next ")
+			ticket, _, _ := strings.Cut(rest, "]")
+			if !ok || !strings.Contains(prompt, tc.request) {
+				t.Errorf("missing intake or original request: %q", prompt)
+			}
+			propose := func(fields string) error {
+				args := json.RawMessage(`{"ticket":"` + ticket + `","lead":"stub","criteria":"verify output"` + fields + `}`)
+				_, err := proposeNextWork(e.ctx, TapCall{Engine: e, Caller: TapResult{SessionKey: m.SessionKey}, Args: args})
+				return err
+			}
+			err := propose(tc.fields)
+			if tc.name == "repo" {
+				if err == nil || !strings.Contains(err.Error(), "current session") {
+					t.Error("repository work captured by offline worker")
+				}
+				if propose(`, "backgroundRequest":"在后台"`) == nil {
+					t.Error("invented background request")
+				}
+			} else if err != nil {
+				t.Error(err)
+			}
+			response := "【接】\n合计 140 元"
+			if tc.name == "blocked" {
+				response = "【接】\r\nBLOCKED: 缺少输入文件。"
+			}
+			worker.events <- Event{Type: EventResult, Content: response}
+			close(chat.release)
+			waitFor(t, "chat answered", func() bool { return !e.sessions.GetOrCreateActive(m.SessionKey).Busy() })
+			DrainNextOrders([]*Engine{e}, 3*time.Second)
+			got := p.getSent()
+			switch tc.name {
+			case "repo":
+				if len(got) != 1 || !strings.Contains(got[0], "reply:current session") {
+					t.Fatalf("foreground reply replaced: %q", got)
+				}
+			case "background":
+				if len(got) != 2 || strings.ContainsAny(got[0], "#确认") || got[1] != "合计 140 元" {
+					t.Fatalf("expected acknowledgement and answer: %q", got)
+				}
+			case "blocked":
+				list, err := e.next.Call(NextRequest{Op: "list", Project: e.name})
+				if err != nil || !strings.Contains(string(list.Rows), `"status":"failed"`) || len(got) != 2 || got[1] != "未完成。缺少输入文件。" {
+					t.Fatalf("blocked task counted as delivered: %v %q %s", err, got, list.Rows)
+				}
+			case "channel":
+				if len(got) != 1 || !strings.Contains(got[0], "calc.py") || !strings.Contains(got[0], "频道成员") || strings.Contains(got[0], "verify output") {
+					t.Fatalf("expected visibility question: %q", got)
+				}
+			}
+			t.Logf("delivered %q", got)
+		})
+	}
+}
+
+func TestNextRepositoryCannotBeRepackagedAsOfflineWork(t *testing.T) {
+	e := NewEngine("qa", &stubAgent{}, nil, "", LangEnglish)
+	defer e.Stop()
+	for _, text := range []string{"查最新的pr跟issue，处理待合入的", "查看 issue #10", "在后台检查 PR #26 并合入", "Review https://github.com/example/demo/pull/17"} {
+		for _, field := range []string{`"artifact":"report.md"`, `"backgroundRequest":"` + text + `"`} {
+			in := &nextIntake{text: text, names: []string{"stub"}}
+			in.order.msg.SessionKey = "here"
+			e.relaySessions.orders.intakes = map[string]*nextIntake{"live": in}
+			args := json.RawMessage(`{"ticket":"live","lead":"stub","criteria":"review",` + field + `}`)
+			_, err := proposeNextWork(e.ctx, TapCall{Engine: e, Caller: TapResult{SessionKey: "here"}, Args: args})
+			if err == nil || in.plan != nil {
+				t.Errorf("offline admission for %q with %s", text, field)
+			}
+		}
+	}
+}
+
+func TestNextRepositoryFollowupStaysInSession(t *testing.T) {
+	e := NewEngine("qa", &stubAgent{}, nil, "", LangEnglish)
+	defer e.Stop()
+	in := &nextIntake{text: "再试一次", targets: []nextTarget{{Title: "检查 PR #42", Status: "done"}}}
+	in.order.msg.SessionKey = "here"
+	e.relaySessions.orders.intakes = map[string]*nextIntake{"live": in}
+	follow := func(action string) error {
+		args := json.RawMessage(`{"ticket":"live","slot":1,"action":"` + action + `"}`)
+		_, err := followNextWork(e.ctx, TapCall{Engine: e, Caller: TapResult{SessionKey: "here"}, Args: args})
+		return err
+	}
+	if follow("revise") == nil || in.action != "" || follow("result") != nil {
+		t.Fatal("old repository receipts should be readable without relaunching offline work")
 	}
 }

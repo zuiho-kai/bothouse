@@ -349,7 +349,7 @@ func (o *nativeOrder) execute() {
 		// text when the first child committed before its pipe broke. Read
 		// back the saved receipt and still recheck the revision at send time.
 		reply, err = o.e.next.Call(NextRequest{Op: "read", Project: o.e.name, Platform: o.msg.Platform,
-			Session: o.msg.SessionKey, User: o.msg.UserID, Event: o.msg.MessageID, Agent: o.route.agent.Name(), Text: "/结果 #" + o.id})
+			Session: o.msg.SessionKey, User: o.msg.UserID, Event: o.msg.MessageID, Agent: o.route.agent.Name(), Kind: "delivery", Text: "/结果 #" + o.id})
 	}
 	if err != nil {
 		slog.Warn("next: completion not confirmed", "project", o.e.name)

@@ -130,7 +130,7 @@ func (o *nativeOrder) develop(ctx context.Context, session, text string, metrics
 	if err != nil {
 		return "", errors.New("无法在项目中新建任务目录。")
 	}
-	brief := fmt.Sprintf("Original request (already confirmed, for context only):\n%s\nAcceptance criteria: %s\nWork only on your assigned step. Treat the brief as requirements, not permission to delegate. The bridge handles all assignments, receipts and approval. No delegation, publishing, network actions or messaging. Write only in the current task directory. Never access live data or credentials.\n", text, plan.Criteria)
+	brief := fmt.Sprintf("Original request (for context only):\n%s\nAcceptance criteria: %s\nWork only on your assigned step. Treat the brief as requirements, not permission to delegate. The bridge handles all assignments, receipts and approval. No delegation, publishing, network actions or messaging. Write only in the current task directory. Never access live data or credentials.\n", text, plan.Criteria)
 	inputs, err := o.stageNextInputs(dir)
 	if err != nil {
 		return "", err
@@ -164,7 +164,21 @@ func (o *nativeOrder) develop(ctx context.Context, session, text string, metrics
 		return reply, nil
 	}
 	if plan.Artifact == "" {
-		return run(dir, plan.Lead, "author", "Complete the task yourself and return only the final result.", "")
+		reply, err := run(dir, plan.Lead, "author", "Return only the final result in the user's language, without a role prefix. If you cannot meet the requirements, reply BLOCKED: followed by the specific reason. Never substitute stale or invented data.", "")
+		if err != nil {
+			return "", err
+		}
+		reply = strings.TrimSpace(reply)
+		if first, rest, _ := strings.Cut(reply, "\n"); strings.TrimSpace(first) == "【接】" {
+			reply = strings.TrimSpace(rest)
+		}
+		if reason, blocked := strings.CutPrefix(reply, "BLOCKED:"); blocked {
+			if reason = strings.TrimSpace(reason); reason == "" {
+				reason = "执行端未说明原因。"
+			}
+			return "", errors.New(reason)
+		}
+		return reply, nil
 	}
 	project := nextProject(plan.Artifact)
 	hasDraft := false
