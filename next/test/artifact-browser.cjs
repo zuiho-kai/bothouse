@@ -50,6 +50,7 @@ async function workspace(t, capability='check', width=1280) {
   const artifact = dialog.getByRole('checkbox',{name:'核对交付文件'})
   const check = dialog.getByRole('checkbox',{name:'运行本机固定检查'})
   const goal = dialog.locator('textarea')
+  const chooseAuthor = () => dialog.getByLabel('初稿作者').selectOption({label:'Claude Code · 初稿电脑'})
   async function submit() {
     const request = page.waitForRequest(r=>r.url().endsWith('/api/hive') && r.postDataJSON().op==='create')
     await pick('创建并开始')
@@ -59,15 +60,17 @@ async function workspace(t, capability='check', width=1280) {
   await pick(/写作与审阅/)
   await goal.fill('请核对交付文件，运行本机固定检查。')
   await pick(/Claude Code.*初稿电脑/)
-  return { page, author, reviewer, pick, artifact, check, submit, goal }
+  return { page, author, reviewer, pick, artifact, check, submit, goal, chooseAuthor }
 }
 
 test('verification is opt-in for different paired computers and resets when mode or membership changes', async t => {
-  const { pick, artifact, check, submit, author } = await workspace(t)
+  const { pick, artifact, check, submit, author, chooseAuthor } = await workspace(t)
   await pick(/Codex.*初稿电脑/)
   assert.equal(await artifact.count(),0)
   await pick(/Codex.*初稿电脑/)
   await pick(/Codex.*审阅电脑/)
+  assert.equal(await artifact.count(),0)
+  await chooseAuthor()
   assert.equal(await artifact.isChecked(),false)
   assert.equal(await check.count(),0)
   await artifact.check()
@@ -84,6 +87,7 @@ test('verification is opt-in for different paired computers and resets when mode
   await pick(/独立提案/)
   assert.equal(await artifact.count(),0)
   await pick(/写作与审阅/)
+  await chooseAuthor()
   assert.equal(await artifact.isChecked(),false)
   const payload = await submit()
   assert.equal(payload.artifact,undefined)
@@ -92,8 +96,9 @@ test('verification is opt-in for different paired computers and resets when mode
 })
 
 test('capability changes during composition revoke the option without losing the brief', async t => {
-  const { page, pick, artifact, check, reviewer, goal, submit, author } = await workspace(t)
+  const { page, pick, artifact, check, reviewer, goal, submit, author, chooseAuthor } = await workspace(t)
   await pick(/Codex.*审阅电脑/)
+  await chooseAuthor()
   await artifact.check()
   await check.check()
   await reviewer.claim('hash')
@@ -116,8 +121,9 @@ test('capability changes during composition revoke the option without losing the
 })
 
 test('phone web review passes a separately approved fixed check and shows the two file receipts', async t => {
-  const { page, pick, artifact, check, submit, author, reviewer } = await workspace(t,'check',390)
+  const { page, pick, artifact, check, submit, author, reviewer, chooseAuthor } = await workspace(t,'check',390)
   await pick(/Codex.*审阅电脑/)
+  await chooseAuthor()
   await artifact.check()
   await check.check()
   assert.ok(await page.getByRole('dialog').evaluate(el=>el.scrollWidth===el.clientWidth))

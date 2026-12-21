@@ -1,8 +1,11 @@
+import { workflowStatus } from './workflow-view.mjs'
+import { textOnlyNotice } from './forms.mjs'
+
 const states = { busy:'工作中', waiting:'待决定', idle:'空闲', offline:'离线' }
 const modes = {
   chat:['群聊','点名后由成员回应'],
-  review:['写作与审阅','第一位起草，第二位独立审阅'],
-  proposals:['独立提案','各自提交方案，再汇总'],
+  review:['写作与审阅','指定作者，其余成员独立审阅'],
+  proposals:['独立提案','各自提交方案供比较'],
   split:['分工协作','按目标拆分任务'],
 }
 const icons = {
@@ -250,9 +253,9 @@ function groupCard(ctx,g) {
     tasks.find(t=>t.status==='running') || tasks.find(t=>t.status==='open')
   const users = node('span','hv-stack',...g.members.slice(0,4).map(id=>portrait(ctx,id)))
   if (g.members.length>4) users.append(node('small','','+'+(g.members.length-4)))
-  const label = g.paused ? '已暂停' : !tasks.length ? modes[g.mode][0] : !task ? '已完成'
+  const label = g.workflow ? workflowStatus(g) : g.paused ? '已暂停' : !tasks.length ? modes[g.mode][0] : !task ? '已完成'
     : ({waiting:'等你决定',failed:'执行失败',running:'正在做',open:task.assignee?'待执行':'等人认领'})[task.status]
-  const note = task?.blocker || task?.error || task?.update || task?.detail || task?.title || g.messages.at(-1)?.text || g.goal
+  const note = g.workflow?.verdict?.note || task?.blocker || task?.error || task?.update || task?.detail || task?.title || g.workflow?.criteria || g.messages.at(-1)?.text || g.goal
   const card = button('hv-group',()=>ctx.openGroup(g.id),
     node('span','hv-card-head',node('strong','',g.title),users))
   if (tasks.length) {
@@ -375,7 +378,12 @@ function showMember(ctx,id) {
   dialog.showModal()
 }
 
-function createGroup(ctx,initial='chat') {
+export function splitOriginal(root,text) {
+  const ctx=views.get(root)
+  if (ctx?.shell.isConnected) createGroup(ctx,'split',text)
+}
+
+function createGroup(ctx,initial='chat',original='') {
   const dialog = showDialog(ctx,'新建协作群')
   const form = node('form','hv-create')
   const modeList = node('div','hv-mode-list')
@@ -384,7 +392,8 @@ function createGroup(ctx,initial='chat') {
   const order = []
   const goal = node('textarea','hv-input')
   goal.rows = 3
-  goal.maxLength = 2000
+  goal.maxLength = 4096
+  goal.value = original
   const title = node('input','hv-input')
   title.placeholder = '可选，留空时根据目标命名'
   title.maxLength = 64
@@ -392,8 +401,9 @@ function createGroup(ctx,initial='chat') {
   workspace.placeholder = '留空使用执行端授权目录，也可以填相对子目录'
   const edit = node('input')
   edit.type = 'checkbox'
-  const permission = node('label','hv-edit',edit,node('span','','允许首位成员写入工作目录',
-    node('small','','仅限本次首位成员的写作任务，后续审阅只读。')))
+  const author = node('span','')
+  const permission = node('label','hv-edit',edit,node('span','',author,
+    node('small','','仅限这次初稿，审阅时只读。')))
   const artifact = node('input')
   artifact.type = 'checkbox'
   artifact.setAttribute('aria-label','核对交付文件')
@@ -407,15 +417,16 @@ function createGroup(ctx,initial='chat') {
       node('small','','请先同步文件。各机回传文件名、大小和 SHA-256，仅核对副本是否一致。'))),action)
   let writer, writerDevice
   function updatePermission() {
-    const first = ctx.people.get(order[0])
+    const first = ctx.people.get(lead.value)
     const device = first && ctx.hive.devices.find(d=>d.id===first.device)
     const allowed = mode==='review' && device?.editable===true
     if (!allowed || writer!==first?.id || writerDevice!==device?.id) edit.checked = false
     writer = first?.id
     writerDevice = device?.id
     permission.hidden = !allowed
+    if (allowed) author.textContent = '允许 '+first.name+' 在'+device.name+'写入工作目录'
     const members = order.map(id=>ctx.people.get(id))
-    const ready = mode==='review' && members.length>=2 && members.every(a=>a?.artifactReady)
+    const ready = mode==='review' && first && members.length>=2 && members.every(a=>a?.artifactReady)
       && new Set(members.map(a=>a.device)).size===members.length
     hint.hidden = mode==='chat' || ready
     proofs.hidden = !ready
@@ -435,6 +446,104 @@ function createGroup(ctx,initial='chat') {
   const connect = button('hv-link',()=>{dialog.close();ctx.navigate('engines')},icon('add'),'接入模型')
   const hint = node('p','hv-muted')
   const groupLabel = node('span','')
+  const lead = node('select','hv-input')
+  const role = node('span','')
+  const roleNote = node('small','')
+  const leadOnly = node('input')
+  leadOnly.type = 'checkbox'
+  leadOnly.onchange = update
+  const leadOnlyLabel = node('label','hv-edit',leadOnly,'仅负责汇总')
+  const capability = node('small','')
+  const assignment = node('div','hv-assignment',node('label','',role,lead),leadOnlyLabel,roleNote,capability)
+  const duties = new Map()
+  const responsibilities = node('div','hv-responsibilities')
+  const review = node('input')
+  review.type = 'checkbox'
+  review.setAttribute('aria-label','按目标验收')
+  const help = node('small','')
+  const reviewLabel = node('label','hv-edit',review,node('span','','按目标验收',help))
+  const criteria = node('textarea','hv-input')
+  criteria.required = true
+  criteria.rows = 2
+  criteria.maxLength = 2000
+  criteria.placeholder = '怎样才算完成？例如，打开导出的文件，逐行核对金额和总数。'
+  const limit = node('input','hv-input')
+  limit.required = true
+  limit.type = 'number'
+  limit.max = '1000'
+  const cost = node('small','')
+  const limits = node('div','hv-workflow-fields',node('label','','验收标准',criteria),
+    node('div','hv-limit',node('label','','最多执行次数',limit),cost))
+  const contract = node('div','hv-contract',reviewLabel)
+  if (original) {
+    review.checked = true
+    contract.append(limits)
+  }
+  review.onchange = () => {
+    error.textContent = ''
+    if (review.checked) {
+      contract.append(limits)
+      criteria.focus()
+    } else limits.remove()
+    configureRoles()
+  }
+  lead.onchange = () => {
+    artifact.checked = false
+    update()
+  }
+  const deviceName = person => ctx.hive.devices.find(d=>d.id===person.device)?.name || person.device
+  function memberName(id) {
+    const person = ctx.people.get(id)
+    return person.name+' · '+deviceName(person)
+  }
+  function configureRoles() {
+    const enabled = mode!=='chat' && order.length>=2
+    assignment.hidden = !enabled
+    responsibilities.replaceChildren()
+    contract.hidden = mode==='chat'
+    const external = order.some(id=>ctx.people.get(id).kind!=='model')
+    review.disabled = external
+    if (mode==='chat' || external) {
+      review.checked = false
+      limits.remove()
+    }
+    const chosen = lead.value || (original && review.checked ? 'user' : '')
+    role.textContent = mode==='review'?'初稿作者':'汇总者'
+    lead.replaceChildren(new Option('请选择'+role.textContent,''),...order.map(id=>new Option(memberName(id),id)))
+    if (mode!=='review' && review.checked) lead.append(new Option('我来核对，无需模型汇总','user'))
+    if ([...lead.options].some(o=>o.value===chosen)) lead.value = chosen
+    const manual = lead.value==='user'
+    leadOnlyLabel.hidden = mode!=='split' || manual
+    leadOnly.disabled = order.length<3
+    if (leadOnlyLabel.hidden || leadOnly.disabled || chosen!==lead.value) leadOnly.checked = false
+    submit.disabled = enabled && !lead.value
+    capability.textContent = textOnlyNotice(ctx.engines,order.map(id=>ctx.people.get(id).model))
+    capability.hidden = !capability.textContent
+    roleNote.textContent = !lead.value ? '请指定'+role.textContent+'，选择成员的先后顺序不决定分工。'
+      : mode==='review' ? '独立审阅 · '+order.filter(id=>id!==lead.value).map(memberName).join('、')
+      : manual ? '每人各交一份结果，由你对照验收。不会额外派发汇总任务。'
+      : mode==='split' && leadOnly.disabled ? '至少需要另外两位成员，汇总者才可以只做汇总。'
+        : leadOnly.checked ? '其他成员各提交一份结果，由汇总者合并。' : '每人先交一份结果，再由汇总者合并。'
+    if (enabled && mode==='split') for (const id of order) {
+      if (leadOnly.checked && id===lead.value) continue
+      if (!duties.has(id)) {
+        const brief = node('textarea','hv-input')
+        brief.rows = 2
+        brief.required = true
+        brief.maxLength = 1000
+        brief.placeholder = '这位成员要交付什么？'
+        duties.set(id,brief)
+      }
+      const person = ctx.people.get(id)
+      responsibilities.append(node('label','',person.name+' 的职责 · '+deviceName(person),duties.get(id)))
+    }
+    const calls = Math.max(2,order.length)+(mode==='review'||manual||leadOnly.checked?0:1)
+    if (!limit.value || limit.value===limit.min) limit.value = String(calls)
+    limit.min = String(calls)
+    help.textContent = external ? '仅支持本机或配对电脑上的模型，请移除外部成员。'
+      : enabled ? '首轮 '+calls+' 次。设定上限，收齐回执后由你验收。' : '设定执行上限，收齐回执后由你验收。'
+    cost.textContent = '首轮至少派发 '+calls+' 次。点名、失败和重试都计数。到上限后停止派发。命令行工具一次可请求模型多次。'
+  }
   let mode = initial
   function update() {
     const chat = mode==='chat'
@@ -450,28 +559,38 @@ function createGroup(ctx,initial='chat') {
       item.lastElementChild.textContent = index>=0 ? String(index+1) : ''
     }
     hint.textContent = ctx.hive.agents.filter(capable).length<2 ? '至少需要两位模型或外部成员。请先接入模型。' : '文件清单仅限群聊使用。'
+    configureRoles()
     updatePermission()
     goal.required = !chat
     goal.placeholder = chat ? '可选，写下想一起讨论的事情' : '希望大家完成什么？写清交付要求。'
     groupLabel.textContent = chat?'讨论目标':'工作目标'
     submit.textContent = chat?'创建群聊':'创建并开始'
-    caption.textContent = order.length+'/16 · '+(chat?'至少选一位':mode==='review'?'按选择顺序，第一位写，第二位审':'至少选两位')
+    caption.textContent = order.length+'/16 · '+(chat?'至少选一位':'至少选两位')
     for (const option of modeList.children) option.setAttribute('aria-pressed',String(option.dataset.mode===mode))
     error.textContent = ''
   }
   for (const [key,[name,detail]] of Object.entries(modes)) {
-    const option = button('hv-mode',()=>{mode=key;update()},icon(key),node('span','',node('b','',name),node('small','',detail)))
+    const option = button('hv-mode',()=>{
+      if (mode!==key) lead.value=''
+      mode=key
+      update()
+    },icon(key),node('span','',node('b','',name),node('small','',detail)))
     option.dataset.mode = key
     modeList.append(option)
   }
   for (const agent of ctx.hive.agents) {
     const option = button('hv-member',()=>{
       const i = order.indexOf(agent.id)
+      const previousLeadOnly = leadOnly.checked
+      const removedLead = i!==-1 && lead.value===agent.id
       if (i!==-1) order.splice(i,1)
+      else if (review.checked && agent.kind!=='model') {error.textContent = '外部成员不支持按目标验收。';return}
       else if (order.length<16) order.push(agent.id)
       else {error.textContent = '每个群最多选择 16 位成员。';return}
       artifact.checked = false
       update()
+      if (previousLeadOnly && !leadOnly.checked) error.textContent = '已取消“仅负责汇总”，请重新核对分工。'
+      else if (removedLead && order.length>=2 && mode!=='chat') error.textContent = '成员已移除，请重新核对'+role.textContent+'。'
     },portrait(ctx,agent.id),node('span','',node('strong','',agent.name),node('small','',
       [ctx.hive.devices.find(d=>d.id===agent.device)?.name,states[agent.status]].filter(Boolean).join(' · '))),node('b','hv-index'))
     option.dataset.id = agent.id
@@ -487,21 +606,25 @@ function createGroup(ctx,initial='chat') {
   update()
   const fields = node('div','hv-form-body',modeList,node('label','',groupLabel,goal),
     node('div','hv-members-heading',node('strong','','成员'),caption,connect),roster,hint,
-    proofs,node('label','','群名称',title),node('label','','工作目录',workspace),permission)
+    assignment,responsibilities,contract,proofs,node('label','','群名称',title),node('label','','工作目录',workspace),permission)
   const requestId = crypto.randomUUID()
   form.onsubmit = async event => {
     event.preventDefault()
     if (submit.disabled) return
     if (order.length<(mode==='chat'?1:2)) {
-      error.textContent = mode==='chat'?'请选择至少一位成员。':'请按分工顺序选择至少两位成员。'
+      error.textContent = mode==='chat'?'请选择至少一位成员。':'请选择至少两位成员。'
       return
     }
     if (mode!=='chat' && !goal.value.trim()) return goal.focus()
+    const roles = mode==='chat' ? {} : {lead:lead.value}
+    if (mode==='split') roles.duties = Object.fromEntries(order.filter(id=>!leadOnly.checked || id!==lead.value)
+      .map(id=>[id,duties.get(id).value.trim()]))
+    const plan = review.checked ? {workflow:{...roles,criteria:criteria.value.trim(),limit:limit.valueAsNumber}} : roles
     submit.disabled = true
     error.textContent = ''
     try {
       const group = await ctx.act({op:'create',requestId,title:title.value.trim(),goal:goal.value.trim(),
-        members:[...order],mode,workspace:workspace.value.trim(),...(edit.checked?{edit:true}:{}),
+        members:[...order],mode,...plan,workspace:workspace.value.trim(),...(edit.checked?{edit:true}:{}),
         ...(artifact.checked?{artifact:true}:{}),...(check.checked?{check:true}:{})})
       if (dialog.open) {dialog.close();ctx.openGroup(group.id)}
     } catch (e) {
@@ -768,7 +891,7 @@ export function renderHive(root,{ data, act, openGroup, openAgent, connect, navi
     ctx.sampledAt = performance.now()
   }
   const events = hive.events.toSorted((a,b)=>b.at-a.at)
-  Object.assign(ctx,{ owner:data.owner,act,openGroup,openAgent,connect,navigate,hive:{...hive,events},
+  Object.assign(ctx,{ owner:data.owner,engines:data.engines,act,openGroup,openAgent,connect,navigate,hive:{...hive,events},
     people:new Map(hive.agents.map(a=>[a.id,a])),groups:new Map(hive.groups.map(g=>[g.id,g])) })
   const key = JSON.stringify([hive.devices.map(d=>[d.id,d.name,d.online,d.latency,d.editable,Math.floor(d.lastSeen/60000)]),
     hive.agents.map(a=>[a.id,a.name,a.status,a.device,a.model,a.avatar,a.activity?.tool,a.activity?.mode,a.activity?.group]),
@@ -779,7 +902,7 @@ export function renderHive(root,{ data, act, openGroup, openAgent, connect, navi
   }
   const summary = JSON.stringify([key,hive.agents.map(a=>[a.artifactReady,a.activities.map(job=>[job.group,job.task,job.tool,job.mode])]),
     hive.sessions,hive.idleMinutes,
-    hive.groups.map(g=>[g.id,g.updatedAt,g.paused,g.tasks]),
+    hive.groups.map(g=>[g.id,g.updatedAt,g.paused,g.tasks,g.workflow]),
     events,Math.floor(Date.now()/60000)])
   if (summary!==ctx.summary) {
     ctx.summary = summary

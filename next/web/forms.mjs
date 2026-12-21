@@ -127,12 +127,19 @@ export function modelCost(state, names) {
   if (!names.length) return ''
   const other = names.map(name => state.engines?.models.find(m => m.name === name)).filter(m => !m?.local)
   if (!other.length) return '使用本机 CPU，不消耗账号额度。'
-  const part = names.length > other.length ? '其中 ' + other.length + ' 次调用' : ''
-  if (other.every(m => m?.provider === 'device'))
-    return part + '由已连接的电脑执行，可能消耗该电脑上的账号额度。'
-  if (other.every(m => m?.provider === 'cli' || m?.auth === 'cli'))
-    return part + '使用命令行工具，可能消耗已登录账号的额度。'
-  return part + '可能消耗账号额度或产生费用，具体以服务商为准。'
+  const part = names.length > other.length ? '其中 ' + other.length + ' 次派发' : ''
+  const device = m => m?.provider === 'device'
+  const cli = m => m?.provider === 'cli' || m?.auth === 'cli'
+  const notice = other.every(device) ? '由已连接的电脑执行，可能消耗该电脑上的账号额度。'
+    : other.every(cli) ? '使用命令行工具，可能消耗已登录账号的额度。'
+    : '可能消耗账号额度或产生费用，具体以服务商为准。'
+  return part + notice + (other.some(m => device(m) || cli(m)) ? '一次派发可能触发多次模型请求。' : '')
+}
+
+export function textOnlyNotice(engines, names) {
+  const textOnly = (engines?.models ?? []).filter(m => names.includes(m.name) &&
+    (m.local || m.provider === 'chat' || engines.providers?.some(p => p.id === m.provider)))
+  return textOnly.length ? textOnly.map(m => m.name).join('、') + ' 仅返回文本，无法操作本机文件或运行测试。' : ''
 }
 
 export function assignment(state, role, done, initial = {}) {
@@ -166,7 +173,9 @@ export function assignment(state, role, done, initial = {}) {
   const kindField = field('想做什么', 'select')
   const action = field('设备允许的动作', 'select')
   const checks = el('div')
-  fields.append(checks)
+  const capability = el('p')
+  capability.setAttribute('role', 'status')
+  fields.append(checks, capability)
   const text = field('内容', 'textarea', initial.text || '')
   const duties = el('div', undefined, 'duties')
   fields.append(duties)
@@ -198,20 +207,23 @@ export function assignment(state, role, done, initial = {}) {
       model: '所选模型会分别收到这段内容，不会附加聊天记录。',
       group: '为 2 至 4 个模型填写分工，留空表示不参与。最后由指定模型汇总结果和分歧。',
     }[k]
-    cost()
+    preview()
   }
-  function cost() {
+  function preview() {
     const k = kindField.value
-    const calls = k === 'group' ? [...assigned().map(([name]) => name), lead.value]
+    const members = k==='group' ? assigned().map(([name])=>name) : []
+    const calls = k === 'group' ? [...members, lead.value].filter(Boolean)
       : k === 'model' ? checked().map(name => device.value === 'local' ? name : device.value + '/' + name) : []
+    capability.textContent = textOnlyNotice(state.engines,calls)
+    capability.hidden = !capability.textContent
     price.textContent = modelCost(state, calls)
     price.hidden = !calls.length
-    $('#confirm').disabled = !k
-    $('#confirm').textContent = k === 'reminder' ? '设置提醒' : ['model','group'].includes(k) ? '开始 · ' + calls.length + ' 次调用' : '开始执行'
+    $('#confirm').disabled = !k || k==='group' && (!lead.value || members.length<2 || members.length>4)
+    $('#confirm').textContent = k === 'reminder' ? '设置提醒' : ['model','group'].includes(k) ? '开始 · ' + calls.length + ' 次派发' : '开始执行'
   }
-  duties.oninput = cost
-  lead.onchange = cost
-  checks.onchange = cost
+  duties.oninput = preview
+  lead.onchange = preview
+  checks.onchange = preview
   function changeDevice() {
     const d = state.devices.find(entry => entry.id === device.value)
     const kinds = [['','请选择任务类型'],['inventory','盘点工作目录']]
@@ -223,14 +235,13 @@ export function assignment(state, role, done, initial = {}) {
     if (kinds.some(([id]) => id === initial.kind)) kindField.value = initial.kind
     options(action, d.actions.map(a => [a,a]))
     if (d.actions.includes(initial.action)) action.value = initial.action
-    options(lead, state.chatModels.map(m => [m,m]))
+    options(lead, [['','请选择汇总者'],...state.chatModels.map(m => [m,m])])
     tasks.clear()
-    duties.replaceChildren(...state.chatModels.map((m, i) => {
+    duties.replaceChildren(...state.chatModels.map(m => {
       const label = el('label', m + ' 的分工')
       const input = el('input')
       input.maxLength = 250
-      input.value = ['提出可执行方案和取舍','独立核对约束，查找反例与验证办法'][i] || ''
-      input.placeholder = '留空跳过'
+      input.placeholder = '填写职责，留空跳过'
       tasks.set(m, input)
       label.append(input)
       return label

@@ -43,7 +43,7 @@ async function send(page, text, expected) {
   await editor(page).fill(text)
   await button(page, '发送').click()
   const reply = replies(page).last()
-  await reply.locator('p').filter({ hasText: expected }).waitFor()
+  await reply.locator(':scope > p, .body > p').filter({ hasText: expected }).waitFor()
   return reply
 }
 
@@ -71,6 +71,8 @@ test('15 queued tasks stay scrollable and can be opened and cancelled from a nar
   assert.equal(await tasks.count(), 15)
   for (const width of [1360, 960, 860, 390, 320]) {
     await page.setViewportSize({ width, height: width <= 390 ? 680 : 820 })
+    // The media query moves both desktop controls after the viewport changes.
+    await page.locator(width <= 760 ? '#mobileTools #openStage' : '#toolbar #openStage').waitFor({ state: 'attached' })
     assert.ok(await page.locator('#surface').evaluate(surface =>
       document.documentElement.scrollWidth <= innerWidth && surface.scrollWidth <= surface.clientWidth),
     'overflow at ' + width)
@@ -105,7 +107,8 @@ test('editing a queued member from the desk changes only the duty and keeps one 
   await dialog.getByLabel('内容', { exact:true }).fill(goal)
   await dialog.getByLabel('desk/draft 的分工').fill('只写时间')
   await dialog.getByLabel('desk/check 的分工').fill('只写地点')
-  await button(dialog,'开始 · 3 次调用').click()
+  await dialog.getByLabel('最后由谁汇总').selectOption('desk/draft')
+  await button(dialog,'开始 · 3 次派发').click()
   await dialog.waitFor({state:'hidden'})
   await navigate(page,'jobs')
   await button(page,/只写时间/).click()
@@ -302,8 +305,12 @@ test('an explicit page model choice can send unmodified text and can revert to l
   assert.equal(calls.length,1)
   assert.equal(calls[0].persona, undefined)
   await page.getByLabel('聊天模型', {exact:true}).selectOption('')
-  await send(page, '半小时后提醒我回电话', /提醒你「回电话」/)
-  await send(page, '改成一分钟后提醒我开窗', /第 2 版.*开窗/)
+  const proposal = await send(page, '半小时后提醒我回电话', /尚未设置提醒/)
+  await button(proposal,'确认设置提醒').click()
+  await replies(page).last().getByText(/提醒你「回电话」/).waitFor()
+  const edit = await send(page, '改成一分钟后提醒我开窗', /原任务未修改/)
+  await button(edit,'确认修改').click()
+  await replies(page).last().getByText(/第 2 版.*开窗/).waitFor()
   await send(page, '取消刚才的开窗提醒', /已取消/)
   await navigate(page, 'jobs')
   await page.getByRole('article').getByText('已取消', {exact:true}).waitFor()

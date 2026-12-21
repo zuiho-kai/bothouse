@@ -15,6 +15,14 @@ async function chat(house, text) {
 }
 const state = async house => (await fetch(house.url + '/api/state')).json()
 
+async function confirm(house, text) {
+  const before = (await state(house)).jobs
+  const plan = await chat(house,text)
+  assert.deepEqual((await state(house)).jobs,before,text)
+  assert.match(plan,/\/确认 [a-f0-9]{8}/)
+  return chat(house,plan.match(/\/确认 [a-f0-9]{8}/)[0])
+}
+
 test('explicit local reminders use the clock queue, confirm the date and make no model calls', async t => {
   const local = (day, hour, minute, second = 0) => +new Date(2026, 11, day, hour, minute, second)
   const config = { life: false, users: { me: { models: { fixture: {} }, defaultModel: 'fixture' } } }
@@ -29,7 +37,7 @@ test('explicit local reminders use the clock queue, confirm the date and make no
     ['明天下午三点提醒我核对账单', '核对账单', local(32, 15, 0), '2027年1月1日 15:00'],
     ['/提醒 10秒 保存文档', '保存文档', local(31, 12, 5, 10), '2026年12月31日 12:05:10'],
   ]) {
-    const reply = await chat(house, message)
+    const reply = await (message.startsWith('/') ? chat : confirm)(house, message)
     const [job] = (await state(house)).jobs
     assert.equal(job?.device, 'clock', message)
     assert.equal(job.input.text, content)
@@ -55,15 +63,15 @@ test('explicit local reminders use the clock queue, confirm the date and make no
 test('short edits reschedule one reminder and a named cancellation never stops another', async t => {
   const house = await start({ port:0, now:()=>100000, config:{ life:false } })
   t.after(()=>house.close())
-  await chat(house, '半小时后提醒我开窗')
+  await confirm(house, '半小时后提醒我开窗')
   for (const [input,time] of [['改成10秒后提醒我开窗',110000],['改成一分钟后提醒我开窗',160000]]) {
-    await chat(house,input)
+    await confirm(house,input)
     const { jobs } = await state(house)
     assert.equal(jobs.length,1)
     assert.equal(jobs[0].readyAt,time)
     assert.equal(jobs[0].input.text,'开窗')
   }
-  await chat(house,'30秒后提醒我带钥匙')
+  await confirm(house,'30秒后提醒我带钥匙')
   assert.match(await chat(house,'改成20秒后提醒我关窗'),/有多项/)
   await chat(house,'取消刚才的带钥匙提醒')
   await chat(house,'取消刚才的买书提醒')
@@ -77,13 +85,13 @@ test('changing just the time keeps the subject, original identity and a single d
   let now = +new Date(2026, 11, 16, 18)
   const house = await start({ port:0, now:()=>now, config:{ life:false } })
   t.after(()=>house.close())
-  await chat(house,'2分钟后提醒我开窗')
+  await confirm(house,'2分钟后提醒我开窗')
   const [first] = (await state(house)).jobs
-  assert.match(await chat(house,'改成一分钟后'),/第 2 版.*18:01.*「开窗」/)
-  assert.match(await chat(house,'把刚才的提醒改成明早九点吧。'),/第 3 版.*09:00.*「开窗」/)
+  assert.match(await confirm(house,'改成一分钟后'),/第 2 版.*18:01.*「开窗」/)
+  assert.match(await confirm(house,'把刚才的提醒改成明早九点吧。'),/第 3 版.*09:00.*「开窗」/)
   assert.match(await chat(house,'/改口 ' + first.id.slice(0,8) + ' 一分钟后'),/第 4 版.*18:01.*「开窗」/)
   await chat(house,'改成半小时后吗？')
-  await chat(house,'30秒后提醒我拿快递')
+  await confirm(house,'30秒后提醒我拿快递')
   assert.match(await chat(house,'改成半小时后'),/有多项提醒/)
   const jobs = (await state(house)).jobs
   assert.equal(jobs.length,2)
@@ -104,6 +112,8 @@ test('quotes, questions, negations and requests for a plan cannot enqueue work',
     '先给方案，10分钟后提醒我回电话', '提醒我明天上午九点开会，先给我一个方案',
     '提醒我明天九点半开会的英文怎么说', '10分钟后提醒我回电话是不是太晚了',
     '10分钟后提醒我看邮件，等我确认', '10分钟后提醒我回电话，先不执行',
+    '15分钟后提醒我关窗，这只是个例子，先聊聊措辞。', '提醒我15分钟后关窗，这句话翻成法语。',
+    '15分钟后提醒我关窗。把这行字抄一遍', '15分钟后提醒我关窗; translate this',
     '明天上午九点给我发邮件', '10分钟后帮我安排两个人汇总',
   ]) {
     await chat(house, text)
@@ -123,7 +133,7 @@ test('a persisted reminder fires once on the timer after restart, never before i
     t.diagnostic('Removing temporary reminder database ' + file)
     await unlink(file)
   })
-  const reply = await chat(house, '2分钟后提醒我核对合同')
+  const reply = await confirm(house, '2分钟后提醒我核对合同')
   assert.match(reply, /2026年12月17日 00:00/)
   await house.close()
   now += 119999

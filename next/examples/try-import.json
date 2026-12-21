@@ -1,0 +1,10 @@
+{
+  "life": false,
+  "users": {
+    "me": {
+      "models": {
+        "茶单筛选": { "type": "cli", "command": "node", "args": ["journey-tea.mjs"] }
+      }
+    }
+  }
+}

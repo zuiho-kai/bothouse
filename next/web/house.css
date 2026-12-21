@@ -108,6 +108,7 @@ nav{display:flex;flex-direction:column;gap:5px}
 .bubble,.typing{display:flex;gap:13px;margin-bottom:24px;align-items:flex-start}
 .bubble>div{max-width:min(84%,700px);min-width:0}
 .bubble .avatar{margin-top:1px}
+.bubble .token-count{display:block;margin-top:6px;line-height:1.55;overflow-wrap:anywhere;font-size:12px;font-variant-numeric:tabular-nums}
 .bubble.user{justify-content:flex-end}
 .bubble.user .meta{justify-content:flex-end}
 .bubble .body p,.citation{font-size:15px;line-height:1.8;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}

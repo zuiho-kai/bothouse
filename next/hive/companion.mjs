@@ -155,7 +155,8 @@ export async function companion(text, { groups, agents, devices, act, recentGrou
   groups = groups.filter(group => !group.session)
   const command = text.trim().replace(/^(?:请你|请|麻烦你|麻烦)?(?:帮我|替我)?\s*/u, '')
   const name = id => id === 'user' ? '你' : !id ? '未认领' : agents.find(a => a.id === id)?.name || id
-  if (/蜂巢/u.test(command) && /如何.*管理|怎么用|能做什么|能帮我|功能/u.test(command)) return { reply: help }
+  if (/蜂巢/u.test(command) && /如何.*管理|怎么用|能做什么|能帮我|功能/u.test(command)) return {
+    reply:act ? help : '可以查看蜂巢成员、设备和进度。在蜂巢建群可指定作者、分工、验收标准和执行次数。单项委托可用 /后台 模型名 任务内容。' }
   if (/^(?:不要|不用|别|先别|先不|暂不|请勿|怎么|如何|能不能|是否|假如|如果|[「“『"'])/u.test(command)) return null
   const line = command.replace(/[。！!？?]+$/u, '').trim()
   const member = a => [a.name, place(devices,a.device), state[a.status], a.model].filter(Boolean).join(' · ')
@@ -170,7 +171,7 @@ export async function companion(text, { groups, agents, devices, act, recentGrou
   }
   if (/^(?:(?:看看|查看|列出|看下)?蜂巢(?:里|中)?的?)?(?:成员|伙伴|智能体|都有谁|有谁)(?:名单|列表|有哪些|都有谁|有谁|在吗)?$/u.test(line)) return { reply: list(agents) }
 
-  const created = await create(command, agents, devices, act)
+  const created = act && await create(command, agents, devices, act)
   if (created) return created
   const relay = command.match(/^(?:给|跟|对|向|和)(.+?)(?:说一声|说(?!了)|传话|捎句话|补一句|发消息|打个招呼)\s*[，,：:]?\s*([\s\S]*)$/u)
     || command.match(/^(?:传话给|转告|告诉|发给|发到|通知|私信)(.+?)[，,：:]\s*([\s\S]+)$/u)
@@ -184,6 +185,7 @@ export async function companion(text, { groups, agents, devices, act, recentGrou
   const activeGroups = /哪些群.*(?:在工作|进行中|在执行|待处理|没完成|未完成)/u.test(line)
   const status = /(?:蜂巢|群).*(?:进度|进展|卡|负责|谁|做什么|干什么|情况|汇报|结果|状态|怎么样|有啥|有哪些|多少)|(?:看看|看下|查看|汇报|盯一下|盯住|总结|列出|有哪些).*?(?:蜂巢|群)/u.test(line)
   const action = relay || folder || decision || control
+  if (action && !act) return null
   if (!action && !status && !followUp && !activeGroups) return null
   const scope = action ? action[1] || action[3] || '' : line
   if (action && /不要|别|不必|先不|如果|能否|可以吗/u.test(scope)) return null

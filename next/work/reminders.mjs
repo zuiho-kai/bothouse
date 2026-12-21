@@ -51,7 +51,14 @@ export function parseReminder(message, now) {
   if (prefix && rest) return
   const text = prefix ? after.trim().replace(/^[,，]\s*/u, '') : rest
   if (!text) throw new UserError('请补充要提醒你的内容。')
+  // A second clause can change the meaning of the first. Keep the whole turn
+  // in chat. The explicit command above accepts arbitrary reminder text.
+  if (multipleClauses(text)) return
   return { readyAt, text }
+}
+
+export function multipleClauses(text) {
+  return /[，,；;。！!]|\.\s/u.test(text.replace(/[。！!]+$/u, ''))
 }
 
 export function readReminderTime(text, now) {
@@ -76,9 +83,13 @@ function readTime(raw, now) {
   return { readyAt: now() + amount * units[unit], rest }
 }
 
-export function confirmation(job) {
-  const date = new Date(job.readyAt)
+export function reminderTime(readyAt) {
+  const date = new Date(readyAt)
   const day = date.getFullYear() + '年' + (date.getMonth() + 1) + '月' + date.getDate() + '日'
   const clock = date.toTimeString().slice(0, date.getSeconds() ? 8 : 5)
-  return '我会在 ' + day + ' ' + clock + ' 提醒你「' + job.input.text + '」。编号 ' + job.id.slice(0, 8)
+  return day + ' ' + clock
+}
+
+export function confirmation(job) {
+  return '我会在 ' + reminderTime(job.readyAt) + ' 提醒你「' + job.input.text + '」。编号 ' + job.id.slice(0, 8)
 }

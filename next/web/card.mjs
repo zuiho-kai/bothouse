@@ -1,3 +1,5 @@
+import { wizardPersona } from './wizard-persona.mjs'
+
 const utf8 = new TextDecoder('utf-8', { fatal: true })
 const text = value => typeof value === 'string' ? value.trim() : ''
 
@@ -32,14 +34,21 @@ function pngCard(bytes) {
   throw new Error('PNG 文件不完整，请重新导出角色卡。')
 }
 
+export const isWizardFile = file => /\.md$/i.test(file.name)
+
 export async function readCard(file) {
   if (file.size > 16 * 1024 * 1024) throw new Error('角色卡不能超过 16 MB。')
   const bytes = new Uint8Array(await file.arrayBuffer())
+  if (isWizardFile(file)) {
+    let markdown
+    try { markdown = utf8.decode(bytes) } catch { throw new Error('旧版人设需要 UTF-8 编码，请检查文件。') }
+    return wizardPersona(markdown)
+  }
   const png = [137, 80, 78, 71, 13, 10, 26, 10].every((byte, i) => bytes[i] === byte)
   const json = png ? pngCard(bytes) : bytes
   let parsed
   try { parsed = JSON.parse(utf8.decode(json)) } catch {
-    throw new Error('无法读取角色资料，请选择有效的 JSON 或带角色卡信息的 PNG。')
+    throw new Error('无法读取角色资料，请选择有效的 JSON、带角色卡信息的 PNG 或旧版向导人设 .md。')
   }
   const card = parsed?.data ?? parsed
   const name = text(card?.name)

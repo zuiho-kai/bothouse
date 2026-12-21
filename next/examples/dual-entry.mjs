@@ -9,7 +9,7 @@ import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { parseArgs } from 'node:util'
-import { start } from '../start.mjs'
+import { listenLocalWeb, start } from '../start.mjs'
 
 async function readJson(req) {
   let text = ''
@@ -77,10 +77,8 @@ export async function startDualEntry({ users, port = 0, tour = false, deliver })
       res.writeHead(502).end()
     }
   })
-  gateway.listen(0, '127.0.0.1')
-  await once(gateway, 'listening')
   const onebot = {
-    url: 'http://127.0.0.1:' + gateway.address().port,
+    url: await listenLocalWeb(gateway, 0),
     inboundToken: randomUUID(), token: randomUUID(),
     bindings: { 101: { owner: 'me', role: 'claude' } },
   }

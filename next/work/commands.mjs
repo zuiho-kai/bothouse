@@ -1,13 +1,15 @@
 import { UserError } from '../input.mjs'
 import { sameConversation, statusText } from './service.mjs'
 import { backgroundRequest } from './intake.mjs'
-import { confirmation, parseReminder, readReminderTime } from './reminders.mjs'
+import { confirmation, multipleClauses, parseReminder, readReminderTime } from './reminders.mjs'
 
 export const instructions = [
   '/盘点 [设备名]  查看获准目录的文件清单',
   '/后台 模型名 任务内容  也可以用 设备名/模型名',
-  '/协作 模型甲+模型乙 任务内容  分头给方案和复核，甲再汇总',
-  '提醒我明天上午九点半开例会',
+  '/分工  指定每人职责，各派一次，由你核对。单发 /分工 查看格式',
+  '/确认 编号 或 /放弃 编号  在原对话核对提议。只发 /放弃 会撤下当前提议',
+  '/协作 模型甲+模型乙 任务内容  固定先派两人，再由甲汇总，共三次。只要两份原答请用 /分工',
+  '提醒我明天上午九点半开例会  先核对时间和内容，确认后才安排',
   '/提醒 10分钟 回电话',
   '/进度  查看蜂巢待决定事项、分工和后台任务编号',
   '/结果 编号  读取最近一次实际回执。只有一项时也可以问“刚才的任务结果是什么？”',
@@ -32,11 +34,21 @@ export function progressQuestion(text) {
   if (/^什么时候能好[？?]?$/u.test(text)) return 'eta'
 }
 
-export function workCommand(work, { owner, role, source, text, assignments, previous, onTask, stop,
-  engine, devices, onUnassigned }, now) {
+export function applyLocalWork(work, {owner, role, source}, request) {
+  const job = request.kind === 'reminder'
+    ? work.submit(owner, role, request, source)
+    : work.change(owner, request.id, 'revise', request.patch)
+  const summary = job.kind === 'reminder' ? confirmation(job) : '“' + job.title + '”'
+  const reply = request.kind === 'reminder' ? summary : '已更新到第 ' + job.revision + ' 版。' + summary
+  return { reply, task: {id:job.id, revision:job.revision} }
+}
+
+export function workCommand(work, { owner, role, source, text, assignments, previous, lastTask, onTask, stop, propose,
+  engine, devices, onUnassigned, legacyIntake }, now) {
   if (text === '/帮助') return instructions
   const progress = jobs => jobs.map(j =>
-    [j.id.slice(0, 8), statusText(j), work.modelLabel(j), j.title].filter(Boolean).join(' · ')).join('\n')
+    [j.id.slice(0, 8), statusText(j), work.modelLabel(j), j.title,
+      j.usage && '本版已报 '+(j.usage.input+j.usage.output)+' Token'].filter(Boolean).join(' · ')).join('\n')
   const question = progressQuestion(text)
   if (question) {
     const recent = work.list(owner, 6)
@@ -64,9 +76,16 @@ export function workCommand(work, { owner, role, source, text, assignments, prev
     if (jobs[0].source.group) return work.summary(owner,jobs[0].source.group).reply
     return result(work.get(owner, jobs[0].id))
   }
+  function apply(request) {
+    if (propose) return propose(request)
+    const {reply,task} = applyLocalWork(work,{owner,role,source},request)
+    onTask?.(task)
+    return reply
+  }
   function change(job, cmd, body, revisedTime) {
     if (cmd === '/取消') {
       work.change(owner, job.id, 'cancel')
+      onTask?.(job)
       return '已取消“' + job.title + '”。'
     }
     if (!['model', 'reminder'].includes(job.kind)) throw new UserError('这项工作没有可修改的文本。')
@@ -81,10 +100,7 @@ export function workCommand(work, { owner, role, source, text, assignments, prev
         if (time) patch = { readyAt:time.readyAt }
       }
     }
-    const updated = work.change(owner, job.id, 'revise', patch)
-    onTask?.(updated)
-    if (updated.kind === 'reminder') return '已更新到第 ' + updated.revision + ' 版。' + confirmation(updated)
-    return '已更新到第 ' + updated.revision + ' 版。“' + updated.title + '”'
+    return apply({kind:'revise', id:job.id, revision:job.revision, patch})
   }
   function changeBranch(job, name) {
     const brief = job.input.text
@@ -112,7 +128,7 @@ export function workCommand(work, { owner, role, source, text, assignments, prev
     const targets = work.activeTargets(owner,role,null)
     if (targets.length !== 1 || targets[0].id !== ref?.id) return clarify
     const job = work.get(owner,ref.id)
-    if (job.revision !== ref.revision || job.kind !== 'model' || job.source.group || job.source.round || job.source.references)
+    if (!sameConversation(job,role,source) || job.revision !== ref.revision || job.kind !== 'model' || job.source.group || job.source.round || job.source.references)
       return clarify
     return stop ? change(job,cmd) : changeBranch(job,bare[1])
   }
@@ -122,7 +138,9 @@ export function workCommand(work, { owner, role, source, text, assignments, prev
     if (!targets.length) return '没有找到进行中的模型任务，未修改测试分支。'
     if (targets.length>1) return '有多项模型任务，请用 /改口 指定编号和完整要求。\n' +
       targets.map(j=>j.id.slice(0,8) + ' · ' + j.title).join('\n')
-    return changeBranch(work.get(owner,targets[0].id),branch[1])
+    const job = work.get(owner,targets[0].id)
+    if (!sameConversation(job,role,source)) return '未改动任务。请在原对话中用 /改口 指定编号。'
+    return changeBranch(job,branch[1])
   }
   const cancel = text.match(/^请?取消(?:刚才的?|这条|这个|上一个)([\p{L}\p{N} ]{0,64}?)(提醒|任务)[。！!]?$/u)
   const edit = text.match(/^把?刚才的(提醒|任务)改[成为]\s*(.+)$/u)
@@ -130,6 +148,7 @@ export function workCommand(work, { owner, role, source, text, assignments, prev
   const revisedTime = short && !short.includes('提醒我') ? readReminderTime(short, now) : undefined
   const correction = edit?.[2] ?? (revisedTime || short?.includes('提醒我') ? short : undefined)
   if (cancel || correction) {
+    if (correction && multipleClauses(correction)) return
     if (/[\n?？“”‘’「」『』"'\x60]|(?:吗|呢|么|好不好|行不行)[。！!]*$/u.test(text)) return
     if (/不要|不用|不必|先别|先不|暂不|等我确认|请勿|是否|是不是|能不能|会不会|怎么|如何/u.test(text)) return
     const target = cancel?.[2] ?? edit?.[1] ?? '提醒'
@@ -138,24 +157,19 @@ export function workCommand(work, { owner, role, source, text, assignments, prev
     if (!matches.length) return '没有找到匹配的' + target + '，未改动其他任务。输入 /进度 可查看任务编号。'
     if (matches.length > 1) return '有多项' + target + '，请用 ' + command + ' 指定编号。\n' +
       matches.map(j => j.id.slice(0, 8) + ' · ' + j.title).join('\n')
-    if (short) {
-      const ref = previous?.()[1]?.task
-      if (ref?.id !== matches[0].id || work.get(owner,ref.id).revision !== ref.revision)
-        return '请确认要改哪条提醒。原提醒未修改。输入 /进度 查看编号，再用 /改口 编号 新时间。'
-    }
+    const job = work.get(owner,matches[0].id)
+    // Finishing the last request must not make an earlier running job the
+    // target of "刚才". A named cancellation identifies its own subject.
+    const ref = short ? previous?.()[1]?.task : lastTask?.()
+    if (!sameConversation(job,role,source) || (!cancel?.[1]?.trim() && (short || lastTask) &&
+        (ref?.id !== job.id || ref.revision !== job.revision)))
+      return '未改动任何任务。请查看 /进度 并用 ' + command + ' 指定编号。'
     const name = edit?.[1]==='任务' && correction.match(/^([\w][\w.\/-]*)\s*(?:分支)?[。！!]?$/u)
-    if (name && matches[0].kind==='model') {
-      const job = work.get(owner,matches[0].id)
-      if (job.input.text.includes('分支')) return changeBranch(job,name[1])
-    }
-    return change(matches[0], command, correction, revisedTime)
+    if (name && job.kind==='model' && job.input.text.includes('分支')) return changeBranch(job,name[1])
+    return change(job, command, correction, revisedTime)
   }
   const reminder = parseReminder(text, now)
-  if (reminder) {
-    const job = work.submit(owner, role, { kind: 'reminder', ...reminder }, source)
-    onTask?.(job)
-    return confirmation(job)
-  }
+  if (reminder) return apply({kind:'reminder', ...reminder})
   function enqueue(request) {
     const job = work.submit(owner, role, request, source)
     if (request.kind === 'group') return '已分给两位模型，完成后由 ' + request.lead + ' 汇总。输入 /进度 可查看分工。'
@@ -167,16 +181,18 @@ export function workCommand(work, { owner, role, source, text, assignments, prev
     return '记下了，' + job.title + '。有结果我会在这里告诉你。编号 ' + job.id.slice(0, 8)
   }
   if (!text.startsWith('/')) {
+    if (!legacyIntake) return
     const handoff = backgroundRequest({text,engine,devices})
     if (!handoff) return
     if (handoff.request) return enqueue(handoff.request)
     onUnassigned()
     return handoff.prompt
   }
-  const [cmd, arg, ...tail] = text.split(/\s+/)
-  const body = tail.join(' ')
+  // Only the command and target are tokens. The brief can contain code or tables.
+  const [, cmd, arg, body = ''] = text.match(/^(\S+)(?:\s+(\S+))?(?:\s+(.+))?$/su)
   if (['/取消', '/改口', '/结果'].includes(cmd)) {
-    const job = arg?.length >= 8 && work.findByPrefix(owner, arg)
+    const number = arg?.replace(/^#/, '')
+    const job = number?.length >= 8 && work.findByPrefix(owner, number)
     if (!job || cmd === '/结果' && !sameConversation(job,role,source))
       throw new UserError('请从 /进度 复制要操作的任务编号。')
     if (cmd === '/结果') return result(job)
@@ -188,7 +204,7 @@ export function workCommand(work, { owner, role, source, text, assignments, prev
   if (cmd === '/后台') request = { kind: 'model', model: arg, text: body }
   if (cmd === '/协作') {
     const models = arg?.split('+') || []
-    if (models.length !== 2 || !body) throw new UserError('试试“/协作 甲+乙 评估这个方案”。会使用三次模型调用。')
+    if (models.length !== 2 || !body) throw new UserError('试试“/协作 甲+乙 评估这个方案”。预计派发三次。')
     request = { kind: 'group', lead: models[0], text: body, members: [
       { model: models[0], focus: '提出可执行方案和取舍' },
       { model: models[1], focus: '独立核对约束，查找反例与验证办法' },

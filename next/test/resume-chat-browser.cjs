@@ -69,7 +69,7 @@ test('an unmatched device can be reassigned in the existing form without sending
     desk: { token: crypto.randomUUID(), name: '书房', models: ['writer', 'tools/editor'] },
     lab: { token: crypto.randomUUID(), name: '工作室', models: ['writer', 'reviewer'] },
   }
-  const { page, editor, replies, send, sent, jobs } = await setup(t, {}, { devices, defaultModel: 'desk/tools/editor' })
+  const { page, editor, replies, send, sent, jobs } = await setup(t, {}, { devices, legacyIntake:true, defaultModel: 'desk/tools/editor' })
   await send(brief)
   const retry = button(replies, '选择执行设备')
   assert.ok(await retry.isVisible(), 'the unassigned reply must open device selection')
@@ -98,7 +98,7 @@ test('an unmatched device can be reassigned in the existing form without sending
   await model('reviewer').check()
   await text.fill(revised)
   assert.deepEqual(await jobs(), [])
-  await button(dialog, '开始 · 1 次调用').click()
+  await button(dialog, '开始 · 1 次派发').click()
   await page.locator('article.detail').getByText(revised, { exact: true }).first().waitFor()
   const queued = await jobs()
   assert.deepEqual(queued.map(j => [j.role, j.device, j.model, j.input.text]), [['claude', 'lab', 'reviewer', revised]])
@@ -111,7 +111,7 @@ test('an unmatched device can be reassigned in the existing form without sending
   await page.selectOption('#model', 'desk/writer')
   await button(page, '交给后台').click()
   assert.equal(await text.inputValue(), draft)
-  await button(dialog, '开始 · 1 次调用').click()
+  await button(dialog, '开始 · 1 次派发').click()
   await page.locator('article.detail').getByText(draft, { exact: true }).first().waitFor()
   await page.goBack()
   await editor.waitFor()

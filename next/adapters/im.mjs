@@ -1,6 +1,6 @@
 import { setImmediate, setTimeout as delay } from 'node:timers/promises';
 import { createDiscord, snowflake } from './discord.mjs';
-import { privateTurns } from './private-turns.mjs';
+import { enqueueDelivery, privateTurns } from './private-turns.mjs';
 
 function privateBindings(platform, settings) {
   const entries = Object.entries(settings.bindings ?? {});
@@ -37,8 +37,14 @@ export function createIM(config = {}, { receive, fetchImpl = fetch, openSocket, 
   const bindings = new Map();
   let discord;
   if (config.discord) {
-    bindings.set('discord', privateBindings('discord', config.discord));
-    discord = createDiscord(config.discord.token, { fetchImpl, openSocket, log, enqueue });
+    const users = privateBindings('discord', config.discord);
+    const { handoff } = config.discord;
+    if (handoff !== undefined && (users.size !== 1 || !snowflake(handoff?.channelId) || typeof handoff.messageIds !== 'function'))
+      throw new Error('Discord 交接需要唯一绑定的用户、私聊频道和消息编号来源');
+    bindings.set('discord', users);
+    discord = createDiscord(config.discord.token, { fetchImpl, openSocket, log, enqueue,
+      handoff: handoff && { ...handoff, chatId: users.keys().next().value },
+    });
   }
   let gateway, telegramBot;
   if (qq) {
@@ -83,7 +89,18 @@ export function createIM(config = {}, { receive, fetchImpl = fetch, openSocket, 
     return result.result;
   }
 
-  async function send(source, text, originalRole) {
+  const outgoing = new Map();
+  function send(source, text, originalRole, { isCurrent, replyTo } = {}) {
+    return enqueueDelivery(outgoing, source.platform + ':' + source.chatId, async () => {
+      await deliver(source, text, originalRole, isCurrent);
+      // The legacy bridge can replay skipped messages on restart. A receipt
+      // or progress notice is never itself an input to acknowledge.
+      if (replyTo && source.platform === 'discord')
+        await config.discord.handoff?.answered?.(replyTo);
+    });
+  }
+
+  async function deliver(source, text, originalRole, isCurrent) {
     const { platform, chatId, owner } = source;
     const binding = bindings.get(platform)?.get(chatId);
     // Older OneBot/Telegram routes kept the role only on the job or group.
@@ -100,7 +117,7 @@ export function createIM(config = {}, { receive, fetchImpl = fetch, openSocket, 
       if (platform === 'onebot') {
         await request(platform, 'send_private_msg', { user_id: Number(chatId), message: part, auto_escape: true });
       } else if (platform === 'discord') {
-        if (part.trim()) await discord.send(source.channelId, part);
+        if (part.trim() && !await discord.send(source.channelId, part, isCurrent)) return;
       } else if (part.trim()) {
         await request(platform, 'sendMessage', { chat_id: Number(chatId), text: part });
       }
@@ -117,11 +134,20 @@ export function createIM(config = {}, { receive, fetchImpl = fetch, openSocket, 
     const source = { platform, chatId, owner, role };
     if (platform === 'discord') {
       await discord.verify(chatId, scope);
+      // A lookup or the preceding private turn may have outlived intake.
+      // Leave this ID unresolved instead of queuing work after worker shutdown.
+      if (config.discord.handoff && running?.controller.signal.aborted) return false;
       source.channelId = scope;
     } else if (!Number.isSafeInteger(messageId)) return false;
     const id = [platform, chatId, messageId].join(':');
     const reply = await accept({ owner, role, source, text, id }, scope);
-    if (reply) await send(source, reply);
+    if (reply && (platform !== 'discord' || reply.trim())) {
+      // A Discord user can already see the number and revise the job before
+      // the POST returns. Serialize delivery, not the next incoming command.
+      const delivery = send(source, reply, role, { replyTo: messageId });
+      if (platform === 'discord') delivery.catch(() => log('discord 私聊处理或回发失败'));
+      else await delivery;
+    }
     return true;
   }
 
@@ -189,6 +215,7 @@ export function createIM(config = {}, { receive, fetchImpl = fetch, openSocket, 
     running.controller.abort();
     await running.task;
     await pending.drain();
+    await Promise.allSettled(outgoing.values());
     running = undefined;
   }
 

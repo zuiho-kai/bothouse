@@ -6,7 +6,7 @@ import { createLinks } from './hive/links.mjs'
 import { createHive } from './hive/coordinator.mjs'
 import { createConversation } from './conversation.mjs'
 import { createQueue } from './work/queue.mjs'
-import { createWork, capabilities, report } from './work/service.mjs'
+import { createWork, canEvaluate, capabilities, report } from './work/service.mjs'
 import { receiptPreview } from './work/receipt.mjs'
 import { access } from './access.mjs'
 import { field, UserError } from './input.mjs'
@@ -51,7 +51,16 @@ export async function compose(db, config = {}, {
     const channel = group ? 'hive' : 'job'
     const first = home.say(owner, role, 'notice', text, {channel,ref,evidence:group?[{group,delivered}]:[]})
     if (first && source.chatId && im) {
-      const delivery = im.send(source, text, role)
+      // A correction or a claim can arrive before a queued notice gets its turn.
+      const isCurrent = source.platform === 'discord' && notice && id ? () => {
+        const job = queue.get(owner, id)
+        if (!job || job.revision !== revision) return false
+        if (notice === 'waiting') return job.status === 'queued'
+        if (notice === 'progress') return (source.group?.ids ?? [id]).some(part =>
+          queue.get(owner, part)?.status === 'running')
+        return true
+      } : undefined
+      const delivery = im.send(source, text, role, isCurrent)
         .catch(() => {
           const label = group ? '协作通知' : notice === 'receipt' ? '任务回执' : '进度通知'
           const link = group ? {group} : {task:{id,revision}}
@@ -74,7 +83,7 @@ export async function compose(db, config = {}, {
   })
   const turns = deviceTurns()
   const runModel = generate ?? (async (...args) => (await import('./adapters/models.mjs')).generate(...args))
-  const generateReply = (model,input) => model.type==='device' ? turns.generate(model,input) : runModel(model,input)
+  const generateReply = (model,input,onUsage) => model.type==='device' ? turns.generate(model,input,onUsage) : runModel(model,input,undefined,onUsage)
   const hive = createHive(db,{profiles,home,work,queue,links,notify,now})
   const knowledge = createKnowledge(db,{profiles,home,work,town,memory,generate:generateReply,fetchImpl,now})
   const {library,forum,answerLookup} = knowledge
@@ -86,7 +95,8 @@ export async function compose(db, config = {}, {
     if (body.direct && !name) throw new UserError('请先选择模型')
     return conversation.receive({
       owner, role:body.role, text:body.text, source, id, signal, direct:body.direct,
-      engine:name, model:name ? profile.chatModels.get(name) : null, devices:()=>capabilities(profile),
+      engine:name, model:name ? profile.chatModels.get(name) : null, models:profile.chatModels,
+      legacyIntake:profile.legacyIntake===true, devices:()=>capabilities(profile),
     })
   }
 
@@ -118,8 +128,9 @@ export async function compose(db, config = {}, {
     const recent = work.list(owner, 80)
     if (view==='progress') return {
       ...shell, roles:portraits(), alerts:base.alerts.map(({id,role,from})=>({id,role,from})),
-      jobs:recent.map(({id,role,title,device,kind,model,revision,status,updatedAt,readyAt,source,result})=>({
+      jobs:recent.map(({id,role,title,device,kind,model,revision,status,updatedAt,readyAt,source,result,verdict})=>({
         id,role,title,device,kind,model,revision,status,updatedAt,readyAt,round:source.round,
+        verdict:verdict && {status:verdict.status},
         preview:status==='done' && !source.round && kind==='model' ? receiptPreview(result) : undefined,
       })),
       knowledge:{search:knowledge.settings(owner).search},
@@ -127,6 +138,8 @@ export async function compose(db, config = {}, {
     }
     const jobs = recent.map(({ source, owner, ...j }) => ({
       ...j, group: source.group?.summaryId, references: source.references, round: source.round, topic: source.topic,
+      textOnly:source.textOnly,
+      canEvaluate:canEvaluate({...j,source}),
     }))
     return {
       ...shell, messages:home.messages(owner,role), roles, jobs, events:home.events(owner),
@@ -178,7 +191,9 @@ export async function compose(db, config = {}, {
     if (action === 'change') {
       const job = work.get(owner, field(body.id, '编号', 100))
       if (job.revision !== body.revision) throw new UserError('委托已更新，请按最新要求操作', 409)
-      return work.change(owner, job.id, body.op, body.patch)
+      const result = work.change(owner, job.id, body.op, body.patch)
+      if (body.op==='evaluate') home.changed(owner)
+      return result
     }
     const role = field(body.role, '角色', 64)
     home.role(owner, role)

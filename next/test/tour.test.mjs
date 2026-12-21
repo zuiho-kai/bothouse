@@ -41,7 +41,7 @@ test('one temporary tour shares its two models, web account and original QQ retu
     assert.equal(initial.forum[0].revision, 2)
     assert.deepEqual(receipts, [])
     await room.send('请写一句问候')
-    assert.deepEqual(receipts, ['来自 first'])
+    assert.deepEqual(receipts, ['来自 first\n\n对话回复 · 本轮未派工。'])
     assert.ok((await state()).messages.some(m => m.channel==='onebot' && m.text==='来自 first'))
     await room.send('/盘点')
     await t.waitFor(() => assert.match(receipts[2] ?? '', /Start-Tour\.cmd/))
@@ -86,6 +86,10 @@ test('a CPU tour has two actual assignments and a corrected source, only the rel
   await t.waitFor(async () => {
     const group = (await read('group/'+id)).hive.groups[0]
     assert.equal(group.tasks.length,2)
+    assert.equal(group.workflow.used,2)
+    assert.equal(group.workflow.limit,2)
+    assert.equal(group.workflow.lead,'user')
+    assert.equal(group.workflow.verdict,undefined)
     assert.deepEqual(group.tasks.map(t=>t.results[0]?.text),['执行结果 first','执行结果 second'])
     assert.equal(group.messages.filter(m=>m.type==='deliver').length,2)
   })

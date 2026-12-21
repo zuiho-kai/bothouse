@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { field, UserError } from '../input.mjs'
-import { receiptText } from './receipt.mjs'
+import { receiptText, reportedUsage } from './receipt.mjs'
 import { assignments, combine, memberBrief } from './collaboration.mjs'
 import { createActivity } from './activity.mjs'
 import { artifactOutcome } from './artifact.mjs'
@@ -38,8 +38,14 @@ function authorize(profile, { device, kind, text, action, model = '', readyAt },
     return { kind, device: 'clock', readyAt, input: { text: field(text, '提醒内容', 400) }, title: '提醒 · ' + text.trim().slice(0, 42) }
   }
   if (kind === 'model' && target.models.includes(model))
-    return { kind, device, model, input: { text: field(text, '任务', maxLength) }, title: text.trim().slice(0, 80) }
+    return { kind, device, model, binding:device==='local' ? profile.models[model].binding : undefined,
+      input: { text: field(text, '任务', maxLength) }, title: text.trim().slice(0, 80) }
   throw new UserError('请选择设备已开放的动作或模型，并检查提醒时间')
+}
+
+export function canEvaluate({kind,status,source,verdict}) {
+  return kind==='model' && status==='done' && !verdict &&
+    !source.group && !source.references && !source.round && !source.hive
 }
 
 export function createWork({ profiles, queue, run, deliver, started, checkHive, now = Date.now }) {
@@ -60,9 +66,11 @@ export function createWork({ profiles, queue, run, deliver, started, checkHive, 
     const profile = profiles?.get(owner)
     if (!profile) return ''
     const devices = capabilities(profile)
-    if (!devices.some(d=>d.id!==device && d.models.includes(model))) return ''
+    // IM receipts arrive away from the task card, including on failure.
+    const shared = devices.some(d=>d.id!==device && d.models.includes(model))
+    if (!shared && !source?.chatId) return ''
     const name = devices.find(d=>d.id===device)?.name || device
-    return model + '（' + name + '）' + (numbered ? ' #' + id.slice(0,8) : '')
+    return model + (shared || device!=='local' ? '（' + name + '）' : '') + (numbered ? ' #' + id.slice(0,8) : '')
   }
 
   const receipt = job => report(job, modelLabel(job,true))
@@ -74,6 +82,7 @@ export function createWork({ profiles, queue, run, deliver, started, checkHive, 
         const { owner, role } = job
         try {
           const request = authorize(profiles.get(owner), summary)
+          if (request.binding!==job.source.group.leadBinding) throw new UserError('原汇总连接已更换')
           const { id, title, source } = summary
           const task = queue.create(owner, { ...request, role, id, title, source })
           const lead = modelLabel(task) || task.model
@@ -104,9 +113,15 @@ export function createWork({ profiles, queue, run, deliver, started, checkHive, 
     try {
       const profile = profiles.get(job.owner)
       const config = { workspace: profile.workspace }
-      if (job.kind === 'model') config.models = { [job.model]: profile.models[job.model] }
+      if (job.kind === 'model') {
+        const model = profile.models[job.model]
+        if (!model || job.source.binding!==model.binding)
+          throw new UserError('原模型连接已断开或更换。本次未发送，请重新选择模型并提交。')
+        config.models = { [job.model]: model }
+      }
       if (job.kind === 'action') config.actions = { [job.input.action]: profile.actions[job.input.action] }
-      const result = await run(taskForDevice(job), config, controller.signal, code => activity.report(job, code))
+      const result = await run(taskForDevice(job), config, controller.signal, code => activity.report(job, code),
+        usage => { if (usage) queue.recordUsage(job,usage) })
       outcome = { result: receiptText(result, 32000) }
     } catch (error) {
       outcome = { error: receiptText(error.message || '执行中断', 4000) }
@@ -179,6 +194,11 @@ export function createWork({ profiles, queue, run, deliver, started, checkHive, 
 
   function change(owner, id, op, patch = {}, internal = false) {
     const job = internal ? queue.get(owner, id) : get(owner, id)
+    if (op==='evaluate') {
+      if (!canEvaluate(job)) throw new UserError('只能核对尚未验收的个人模型回执。请查看最新版本。',409)
+      if (!['accepted','rejected'].includes(patch?.status)) throw new UserError('请选择通过或退回。')
+      return queue.evaluate(owner,id,job.revision,patch.status,field(patch.note,'验收说明',2000))
+    }
     let next
     if (op === 'cancel') next = queue.cancel(owner, id)
     else if (op === 'revise') {
@@ -194,6 +214,8 @@ export function createWork({ profiles, queue, run, deliver, started, checkHive, 
         readyAt: job.readyAt, ...(brief ?? patch), kind: job.kind,
       })
       if (brief) request.title = brief.title
+      if (job.source.binding!==request.binding)
+        throw new UserError('原模型连接已更换，请重新选择模型并提交。',409)
       if (job.source.references) request.title = job.title
       next = queue.revise(owner, id, request)
     }
@@ -202,7 +224,8 @@ export function createWork({ profiles, queue, run, deliver, started, checkHive, 
     for (const [running, ctrl] of active) {
       if (running.id === id && running.owner === owner) ctrl.abort()
     }
-    if (op === 'revise') pump(owner)
+    // As for a new order, queue the acknowledgement before a fast local result.
+    if (op === 'revise' && next.device === 'local') setImmediate(() => pump(owner))
     return next
   }
 
@@ -224,7 +247,7 @@ export function createWork({ profiles, queue, run, deliver, started, checkHive, 
         finish(owner,job,{error:'产物核对失败。执行端未启用所需的本机检查，请核对配置并重新连接。'})
         return { job:null }
       }
-      return { job: taskForDevice(job), reportActivity: true }
+      return { job: taskForDevice(job), reportActivity: true, reportUsage: job.kind==='model' }
     }
     const { id, revision } = body
     const current = queue.get(owner, field(id, '任务编号', 100))
@@ -243,6 +266,7 @@ export function createWork({ profiles, queue, run, deliver, started, checkHive, 
     let outcome = body.error ? { error: field(body.error, '错误信息') } : { result: field(body.result, '结果', 32000) }
     if (current.input?.artifact && !outcome.error)
       outcome = artifactOutcome(current.input.artifact,{ ...outcome,artifact:body.artifact })
+    if (current.kind==='model') outcome.usage=reportedUsage(body.usage)
     return { accepted: !!finish(owner, current, outcome) }
   }
 
@@ -342,6 +366,9 @@ export function createWork({ profiles, queue, run, deliver, started, checkHive, 
         return enqueueBatch(owner, parts.map(part => ({ ...part, role })))[0]
       }
       const request = authorize(profiles.get(owner), body)
+      if (request.kind==='model' && request.device==='local' &&
+          ['chat','anthropic'].includes(profiles.get(owner).models[request.model].type))
+        source = {...source,textOnly:true}
       const job = personal(queue.create(owner, { ...request, id, role, source }))
       if (request.device === 'local') setImmediate(() => pump(owner))
       return job
@@ -356,6 +383,7 @@ function taskForDevice({ id, revision, kind, input, model, title }) {
 const states = { queued: '等待中', running: '正在执行', cancelled: '已取消', interrupted: '设备失联', done: '已完成', failed: '未完成' }
 
 export function statusText(job) {
+  if (job.verdict) return job.verdict.status==='accepted' ? '已通过' : '已退回'
   return job.kind === 'model' && job.status === 'done' ? '已返回，待核实' : states[job.status]
 }
 
@@ -367,5 +395,6 @@ export function report(job, label = '') {
   if (job.source?.round) return '在共居空间回复了你。\n' + job.result
   const model = label || job.model
   if (job.source?.references) return model + ' 汇总了 ' + job.source.references.length + ' 份结果，内容待核实。\n' + job.result
-  return (model ? model + ' · ' : '') + job.title + ' ' + statusText(job) + '\n' + job.result
+  const evidence = job.source?.textOnly ? '。仅收到模型文本，未核验文件或测试结果。' : ''
+  return (model ? model + ' · ' : '') + job.title + ' ' + statusText(job) + evidence + '\n' + job.result
 }

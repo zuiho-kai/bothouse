@@ -10,7 +10,7 @@ import { createGroups } from '../hive/groups.mjs'
 import { project } from '../hive/reducer.mjs'
 
 async function house(t) {
-  const user = () => ({ webToken: randomUUID(), devices: { desk: { token: randomUUID(), models: ['writer'] } } })
+  const user = () => ({ legacyIntake:true, webToken: randomUUID(), devices: { desk: { token: randomUUID(), models: ['writer'] } } })
   const users = { a: user(), b: user() }
   const server = await start({ port: 0, config: { life: false, users } })
   t.after(() => server.close())

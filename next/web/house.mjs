@@ -13,7 +13,7 @@ import { createPortraits } from './portraits.mjs'
 import { renderTown } from './town-view.mjs'
 import { renderSearch } from './search-view.mjs'
 import { renderForum } from './forum-view.mjs'
-import { renderHive } from './hive-view.mjs'
+import { renderHive, splitOriginal } from './hive-view.mjs'
 import { renderGroup } from './group-view.mjs'
 import { renderProgress, progressBadge } from './progress-view.mjs'
 import { renderSettings } from './settings.mjs'
@@ -42,7 +42,7 @@ function context() {
   if (task && location.hash.startsWith('#group/')) {
     try { taskId = decodeURIComponent(task) } catch { if(arriving) toast('任务链接不完整，已打开协作群。') }
   }
-  return {state, person:person(), select, navigate, createTask, refresh, pending, failed, send, editRole, model, share, openChat,
+  return {state, person:person(), select, navigate, createTask, splitWork, refresh, pending, failed, send, editRole, model, share, openChat,
     id, taskId}
 }
 async function mutate(action, payload) {
@@ -233,6 +233,11 @@ function inputState() {
       $('#suggest').append(button(cmd+'  '+label,()=>{editor.value=cmd; inputState();editor.focus()}))
     }
   }
+}
+async function splitWork(text) {
+  const role = selected
+  await navigate('hive')
+  if (screen==='hive' && role===selected) splitOriginal($('#page'),text)
 }
 function renderHivePage() {
   renderHive($('#page'),{data:state,navigate,act:updateGroup,openGroup:(id,task)=>navigate('group',id,task),

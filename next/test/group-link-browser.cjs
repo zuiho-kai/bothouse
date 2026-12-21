@@ -88,7 +88,15 @@ test('group links find the requested task once, keep history and surface pending
   await opened(titles.at(-1))
   await page.goForward()
   await opened(titles[0])
-  await button('关闭').click()
+  // Navigate before the browser delivers the asynchronous close event.
+  // A late close must not rewrite the destination selected by the user.
+  const nextLink = url + '/next'
+  await dialog.evaluate((node,link)=>new Promise(resolve=>{
+    node.addEventListener('close',()=>resolve(),{once:true})
+    node.close()
+    history.pushState(null,'',link)
+  }),nextLink)
+  assert.equal(page.url(),nextLink)
   await visibleRow(titles[0])
   await page.goto(url + '/missing')
   await view.getByText(/找不到这项任务/).waitFor()
@@ -103,8 +111,12 @@ test('group links find the requested task once, keep history and surface pending
   await button('关闭').click()
   await visibleRow('查询列车时刻')
   await page.setViewportSize({ width: 1360, height: 840 })
-  await page.goto(url + '/' + encodeURIComponent(pending))
+  const taskLink = url + '/' + encodeURIComponent(pending)
+  await page.goto(taskLink)
+  // Closing the previous dialog can commit the group URL while goto is in flight.
+  await page.waitForURL(taskLink)
   await page.reload()
+  assert.equal(page.url(), taskLink)
   await opened(titles.at(-1))
   assert.ok(await dialog.evaluate(node => node.matches(':modal')))
   assert.deepEqual(errors, [])
