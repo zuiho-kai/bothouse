@@ -1,9 +1,11 @@
 package core
 
 import (
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 )
 
@@ -115,5 +117,28 @@ func TestStaleSocket(t *testing.T) {
 	}
 	if raw, err := os.ReadFile(path); err != nil || string(raw) != "keep" {
 		t.Fatalf("ordinary file changed: %q, %v", raw, err)
+	}
+}
+
+func TestUnixSocketConnRefused(t *testing.T) {
+	refusedCases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "unix_econnrefused", err: syscall.ECONNREFUSED, want: true},
+		{name: "unix_wrapped_operror", err: &net.OpError{Op: "dial", Net: "unix", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}, want: true},
+		{name: "windows_wsaeconnrefused", err: wsaeConnRefused, want: true},
+		{name: "windows_wrapped_operror", err: &net.OpError{Op: "dial", Net: "unix", Err: os.NewSyscallError("connectex", syscall.Errno(10061))}, want: true},
+		{name: "permission_denied", err: os.ErrPermission, want: false},
+		{name: "timed_out", err: &net.OpError{Op: "dial", Net: "unix", Err: syscall.ETIMEDOUT}, want: false},
+		{name: "other_error", err: errors.New("unexpected dial error"), want: false},
+	}
+	for _, tc := range refusedCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isSocketConnRefused(tc.err); got != tc.want {
+				t.Fatalf("isSocketConnRefused(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
 	}
 }

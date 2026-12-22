@@ -72,3 +72,8 @@ func TestOldOwner(t *testing.T) {
 		})
 	}
 }
+
+func TestDataDirLockNilRelease(t *testing.T) {
+	var lock *DataDirLock
+	lock.Release()
+}
