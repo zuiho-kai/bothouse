@@ -136,6 +136,7 @@ const (
 	errClassPermanent                   // never retried
 
 	errClassIncompleteStream // opened successfully but missing its terminal event
+	errClassReplyFailure     // execution ended; only the public answer failed
 )
 
 // retryable: the class goes through runTurnWithCapacityRetry.
@@ -151,11 +152,12 @@ func classifyEventError(ev Event) errorClass {
 	return classifyError(ev.ErrorKind, ev.ErrorStatus, ev.Error.Error())
 }
 
-// classifyError: the adapter's kind first, then the upstream HTTP status, and only when the
-// adapter gave neither, the error text (the regular expressions above and below). Adapters that
-// wrap a CLI mostly have only text; those that see the upstream's structured error set the kind
-// or status and never reach the text rules.
+// classifyError preserves known terminal failures, then uses the adapter's kind,
+// upstream HTTP status and error text. CLI adapters mostly have only text.
 func classifyError(kind ErrorKind, status int, msg string) errorClass {
+	if isNoPublicAnswerError(msg) {
+		return errClassReplyFailure
+	}
 	if isModelCapacityError(msg) {
 		return errClassCapacity // only ever a sentence from codex; no status goes with it
 	}
@@ -206,17 +208,25 @@ func classifyError(kind ErrorKind, status int, msg string) errorClass {
 // ---- #134: errors of unclear cause get exactly one re-send (主区定案 2026-11-04 17:5x) ----
 //
 // Seen in the live logs without a clear temporary/permanent cause: ACP's "prompt did not complete
-// successfully", DSH's 「上游模型请求失败」 and 「公开答复生成失败」. One re-send after a backoff
+// successfully" and DSH's 「上游模型请求失败」. One re-send after a backoff
 // step; a second failure takes the normal error path (and counts for the team watch). Not retried
 // at all (same 定案): antigravity "stream turn failed" (the CLI exited non-zero) and codex "turn
 // interrupted" (mostly a person stopping the turn) — neither matches any list here.
-var retryOnceErrorRE = regexp.MustCompile(`(?i)prompt did not complete successfully|上游模型请求失败|公开答复生成失败`)
+var retryOnceErrorRE = regexp.MustCompile(`(?i)prompt did not complete successfully|上游模型请求失败`)
 
 func isRetryOnceError(msg string) bool {
+	if isNoPublicAnswerError(msg) {
+		return false
+	}
 	if isTransientError(msg) || permanentErrorRE.MatchString(msg) {
 		return false
 	}
 	return retryOnceErrorRE.MatchString(msg)
+}
+
+func isNoPublicAnswerError(msg string) bool {
+	return strings.Contains(msg, ErrNoPublicAnswer.Error()) ||
+		strings.Contains(msg, "公开答复生成失败；工具操作可能已完成，请核对成果后再要求补充结论。")
 }
 
 var retryAfterRE = regexp.MustCompile(`(?i)(?:retry[- _]after|try again in)[":=\s]*([0-9]+(?:\.[0-9]+)?)\s*(ms|s|sec|secs|seconds?|m|min|minutes?)?`)
