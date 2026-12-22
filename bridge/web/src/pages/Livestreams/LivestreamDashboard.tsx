@@ -4,7 +4,8 @@ import { Link } from 'react-router-dom';
 import { ExternalLink, Plus, Radio, Twitch, Youtube } from 'lucide-react';
 import type { LivestreamRoom, PlatformModule } from '@/api/modules';
 import { subscribeLivestreams } from '@/api/livestreams';
-import { Badge, LoadingState, PageHeader } from '@/components/ui';
+import { RoomMonitor } from './RoomMonitor';
+import { LoadingState, PageHeader } from '@/components/ui';
 
 const platforms = [
   { name: 'youtube', label: 'YouTube', icon: Youtube, color: 'bg-red-500/10 text-red-700 dark:text-red-400' },
@@ -73,7 +74,7 @@ export default function LivestreamDashboard() {
                   const href = room.id ? roomLink(room) : undefined;
                   const label = room.login || room.id;
                   return (
-                    <li key={[room.project, room.kind, room.id, index].join(':')} className="grid grid-cols-2 gap-3 px-4 py-4 sm:px-5 md:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_12rem] md:items-center md:gap-4">
+                    <li key={[room.project, room.kind, room.id, index].join(':')} className="grid grid-cols-2 gap-3 px-4 py-4 sm:px-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_minmax(0,2.4fr)] lg:items-center">
                       <div className="min-w-0">
                         <p className="text-xs text-ink-mute">{t('livestreams.agent')}</p>
                         <p className="break-words text-sm font-semibold text-ink">{room.display_name || room.project}</p>
@@ -84,14 +85,13 @@ export default function LivestreamDashboard() {
                         {href ? <a href={href} target="_blank" rel="noreferrer" className={'inline-flex max-w-full items-baseline gap-1.5 text-sm font-medium text-ink ' + textLink}>
                           <span className="min-w-0 break-all">{label}</span><ExternalLink size={12} className="shrink-0" aria-hidden="true" />
                         </a> : <p className="break-all text-sm font-medium text-ink">{label || t('livestreams.roomMissing')}</p>}
-                        <p className="text-xs text-ink-soft">{t('livestreams.roomKind.' + room.kind)}</p>
+                        <p className="text-xs text-ink-soft">{t('livestreams.roomKind.' + room.kind)}
+                          {room.kind === 'youtube_channel' && room.runtime?.broadcast && <a className={'ml-2 break-all ' + textLink} href={'https://www.youtube.com/watch?v=' + encodeURIComponent(room.runtime.broadcast)} target="_blank" rel="noreferrer">{room.runtime.broadcast}</a>}
+                        </p>
                       </div>
-                      <div className="col-span-2 flex flex-wrap items-center gap-3 md:col-span-1 md:justify-self-end">
-                        <Badge variant={room.disabled ? 'warning' : 'outline'}>
-                          {room.disabled ? t('livestreams.disabled') : t('livestreams.configured')}
-                        </Badge>
-                        {module && <Link to={setupPath(module, room.project)} className={action}>{t('livestreams.configure')}<span className="sr-only"> {room.display_name || room.project}</span></Link>}
-                      </div>
+                      <RoomMonitor room={room} stale={reconnecting} configure={
+                        module && <Link to={setupPath(module, room.project)} className={action}>{t('livestreams.configure')}<span className="sr-only"> {room.display_name || room.project}</span></Link>
+                      } />
                     </li>
                   );
                 })}

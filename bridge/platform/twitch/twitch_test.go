@@ -288,6 +288,16 @@ func TestEventSubRunClassifiesHTTPFailures(t *testing.T) {
 			if !errors.As(err, &failure) || failure.status != tc.status {
 				t.Fatalf("failure = %v, want HTTP %d", err, tc.status)
 			}
+			wantProblem := "authorization"
+			if tc.status == http.StatusTooManyRequests {
+				wantProblem = "rateLimited"
+			}
+			if tc.status == http.StatusServiceUnavailable {
+				wantProblem = "service"
+			}
+			if problem := twitchProblem(err); problem != wantProblem {
+				t.Errorf("dashboard problem = %q, want %q", problem, wantProblem)
+			}
 			if tc.status == http.StatusTooManyRequests && failure.retryAt.Unix() != reset {
 				t.Errorf("retry time = %v, want %d", failure.retryAt, reset)
 			}

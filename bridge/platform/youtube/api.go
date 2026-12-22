@@ -32,6 +32,9 @@ func (c *Client) get(ctx context.Context, path string, query url.Values, minDela
 		}
 		err := c.getOnce(ctx, path, query, out)
 		if err == nil {
+			if c.retry != nil && backoff > time.Second {
+				c.retry(nil)
+			}
 			return nil
 		}
 		if ctx.Err() != nil {
@@ -51,6 +54,9 @@ func (c *Client) get(ctx context.Context, path string, query url.Values, minDela
 		case errors.As(err, &transportErr):
 		default:
 			return err
+		}
+		if c.retry != nil {
+			c.retry(err)
 		}
 		if err := c.wait(ctx, delay); err != nil {
 			return err

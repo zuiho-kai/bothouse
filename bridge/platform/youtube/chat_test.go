@@ -112,6 +112,14 @@ func TestPollPaginatesAndRetriesWithoutReplaying(t *testing.T) {
 			{"id":"three","authorDetails":{"channelId":"viewer","displayName":"Viewer"},"snippet":{"type":"textMessageEvent","textMessageDetails":{"messageText":"bye"}}}
 		]}`},
 	)
+	var problems []string
+	client.retry = func(err error) {
+		if err == nil {
+			problems = append(problems, "recovered")
+			return
+		}
+		problems = append(problems, youtubeProblem(err))
+	}
 	var got []livestream.Message
 	src := &source{client: client, videoID: "test-video"}
 	ready := false
@@ -135,6 +143,9 @@ func TestPollPaginatesAndRetriesWithoutReplaying(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("messages = %+v, want %+v", got, want)
+	}
+	if !slices.Equal(problems, []string{"rateLimited", "rateLimited", "recovered"}) {
+		t.Errorf("dashboard retry events = %q", problems)
 	}
 	wantWaits := []time.Duration{1200 * time.Millisecond, 1200 * time.Millisecond, 7 * time.Second, 2400 * time.Millisecond}
 	if !slices.Equal(*waits, wantWaits) {

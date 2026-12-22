@@ -8,12 +8,14 @@ import (
 
 // Options controls admission, queuing, and reconnects for a livestream room.
 type Options struct {
-	Model     LocalModel
-	Broadcast Broadcast
-	Queue     Config
-	AllowAll  bool
-	Viewers   map[string]struct{}
-	Reconnect bool
+	ProfileKind, ProfileID string
+	ConnectionProblem      func(error) string
+	Model                  LocalModel
+	Broadcast              Broadcast
+	Queue                  Config
+	AllowAll               bool
+	Viewers                map[string]struct{}
+	Reconnect              bool
 }
 
 // ParseOptions reads the settings shared by livestream platforms. The caller

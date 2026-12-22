@@ -1,6 +1,7 @@
 package youtube
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -42,8 +43,43 @@ func newPlatform(opts map[string]any) (core.Platform, error) {
 }
 
 func (c *Client) room(videoID, broadcaster string, opts livestream.Options) *livestream.Room {
+	opts.ConnectionProblem = youtubeProblem
+	client := *c
+	var room *livestream.Room
 	if videoID != "" {
-		return livestream.NewRoom(&source{client: c, videoID: videoID}, opts)
+		opts.ProfileKind, opts.ProfileID = "youtube_video", videoID
+		room = livestream.NewRoom(&source{client: &client, videoID: videoID}, opts)
+	} else {
+		opts.ProfileKind, opts.ProfileID = "youtube_channel", broadcaster
+		room = livestream.NewFollowingRoom("youtube", client.followChannel(broadcaster), opts)
 	}
-	return livestream.NewFollowingRoom("youtube", c.followChannel(broadcaster), opts)
+	client.retry = room.ReportPollRetry
+	return room
+}
+
+func youtubeProblem(err error) string {
+	if errors.Is(err, ErrNoActiveChat) {
+		return "noChat"
+	}
+	var failure *apiError
+	if errors.As(err, &failure) {
+		switch failure.reason {
+		case "quotaExceeded", "dailyLimitExceeded":
+			return "quota"
+		case "rateLimitExceeded", "userRateLimitExceeded":
+			return "rateLimited"
+		case "liveChatDisabled", "liveChatNotFound", "liveChatEnded":
+			return "noChat"
+		}
+		switch failure.status {
+		case 429:
+			return "rateLimited"
+		case 400, 401, 403:
+			return "authorization"
+		case 404:
+			return "noChat"
+		}
+		return "service"
+	}
+	return "network"
 }

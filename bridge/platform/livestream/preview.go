@@ -103,7 +103,9 @@ func Preview(ctx context.Context, input io.ReadCloser, preview PreviewOptions, s
 	if send == nil {
 		return fmt.Errorf("preview: public broadcast required")
 	}
-	err = NewRoom(source, options).Run(ctx, func(ctx context.Context, reply PublicReply) error {
+	room := NewRoom(source, options)
+	room.preview = true
+	err = room.Run(ctx, func(ctx context.Context, reply PublicReply) error {
 		return send(ctx, SayCue{Type: "say", Pet: preview.Pet, Text: reply.Text})
 	})
 	if cause := context.Cause(ctx); cause != nil {

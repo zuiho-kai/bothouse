@@ -26,13 +26,14 @@ type PlatformModule struct {
 
 // LivestreamRoomConfig exposes a configured room identity without platform credentials.
 type LivestreamRoomConfig struct {
-	Project     string `json:"project"`
-	DisplayName string `json:"display_name,omitempty"`
-	Agent       string `json:"agent"`
-	Kind        string `json:"kind"`
-	ID          string `json:"id"`
-	Login       string `json:"login,omitempty"`
-	Disabled    bool   `json:"disabled"`
+	Runtime     *LivestreamStatus `json:"runtime,omitempty"`
+	Project     string            `json:"project"`
+	DisplayName string            `json:"display_name,omitempty"`
+	Agent       string            `json:"agent"`
+	Kind        string            `json:"kind"`
+	ID          string            `json:"id"`
+	Login       string            `json:"login,omitempty"`
+	Disabled    bool              `json:"disabled"`
 }
 
 // moduleRowOrder is the order the page lists apps in: the three chat apps the owner named, then

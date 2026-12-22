@@ -1,6 +1,10 @@
 import api from './client';
-import type { PlatformModule } from './modules';
+import type { LivestreamRoom, PlatformModule } from './modules';
 import { withBase } from '@/lib/basePath';
+
+export function refreshLivestream({ project, kind, id }: LivestreamRoom) {
+  return api.post('/livestreams/refresh', { project, kind, id });
+}
 
 const retryDelay = 3000;
 
