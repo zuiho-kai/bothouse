@@ -27,6 +27,46 @@ test('history mode uses the same JSON protocol for recovery and never carries ex
   }
 });
 
+test('history finalization repairs multiline JSON without replaying execution',async()=>{
+  let executions=0;
+  const requests=[];
+  const reply='已完成检查。'+String.fromCharCode(10)+'结果包含 "引号" 和反斜线 '+String.fromCharCode(92)+'。';
+  const malformed='{"reply":"'+reply+'"}';
+  const rows=await collect(guard(options,()=>{executions++;return response('PRIVATE_DRAFT');},request=>{
+    requests.push(request);
+    const correction=request.messages.at(-1).content[0].text;
+    return response(requests.length>1&&correction.includes('上一次')&&correction.includes('编码示例')
+      ? JSON.stringify({reply}) : malformed);
+  },()=>{},true,false,true));
+  assert.equal(rows.at(-1).reason.kind,'stop');
+  assert.equal(rows.filter(row=>row.type==='text-delta').map(row=>row.text).join(''),reply);
+  assert.equal(executions,1);
+  assert.equal(requests.length,2);
+  for(const request of requests){
+    assert.deepEqual(request.tools,[]);
+    assert.ok(request.system.includes('编码示例'));
+    assert.equal(JSON.stringify(request).includes('PRIVATE_DRAFT'),false);
+  }
+  assert.equal(requests[0].signal,requests[1].signal);
+});
+
+test('rejected finalizer diagnostics identify validation without carrying content',async()=>{
+  for(const [raw,validation] of [
+    ['PRIVATE_INVALID_JSON','invalid_json'],
+    ['{"reply":"ok","private":"PRIVATE"}','invalid_shape'],
+    ['{"reply":" "}','empty_reply'],
+    ['{"reply":"<thinking>PRIVATE"}','private_marker'],
+  ]){
+    const diagnostics=[];
+    const rows=await collect(guard(options,()=>response('PRIVATE_DRAFT'),()=>response(raw),d=>diagnostics.push(d),true,false,true));
+    assert.equal(rows.at(-1).reason.failure.code,'PUBLIC_ANSWER_UNAVAILABLE');
+    assert.equal(rows.some(row=>row.type==='text-delta'),false);
+    assert.equal(diagnostics.length,2);
+    assert.ok(diagnostics.every(d=>d.cause==='invalid_reply'&&d.validation===validation));
+    assert.equal(JSON.stringify(diagnostics).includes('PRIVATE'),false);
+  }
+});
+
 test('paired plugin keeps JSON in the actual DSH assembler, not in public deltas', {skip:!process.env.DSH_CONTRACT_ENTRY}, async()=>{
   const entry=realpathSync(process.env.DSH_CONTRACT_ENTRY);
   const require=createRequire(entry);
