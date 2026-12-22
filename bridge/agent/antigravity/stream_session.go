@@ -28,15 +28,18 @@ type streamSession struct {
 	turnTimer     *time.Timer
 	turn          streamTurnEvidence
 	// The stall watchdog stops a turn whose agy process writes nothing for
-	// stallTimeout while no tool or permission prompt is outstanding (e.g. a
-	// model request hung on the network). It never fires mid-tool.
-	stallTimeout time.Duration
-	stallTimer   *time.Timer
-	lastProgress time.Time
-	stalled      bool
-	activeTools  map[int]bool
-	tempFiles    []string
-	quota        *nativeQuota
+	// stallTimeout without an active foreground tool or pending approval.
+	// When an active tool goes silent for stallTimeout, checkStall queries the
+	// native trajectory to distinguish a foreground tool from a stream blocked
+	// behind a backgrounded step.
+	stallTimeout     time.Duration
+	stallTimer       *time.Timer
+	lastProgress     time.Time
+	stalled          bool
+	stalledTrajSteps int
+	activeTools      map[int]bool
+	tempFiles        []string
+	quota            *nativeQuota
 	// processCredentialIdentity is the file-backed login this process started with.
 	// Immutable after construction so NeedsRecycle never needs s.mu.
 	processCredentialIdentity string
@@ -51,6 +54,10 @@ type streamSession struct {
 // antigravity/models.go uses 15s for CLI metadata, so 30s gives 2x headroom
 // for slow auth without hanging engine startup.
 const streamInitTimeout = 30 * time.Second
+
+// stallTrajectoryProbeTimeout bounds checkStall's localhost GetCascadeTrajectory
+// check; set below verifyFailedTurn's 10s native trajectory timeout.
+const stallTrajectoryProbeTimeout = 5 * time.Second
 
 var _ core.SessionRecycleChecker = (*streamSession)(nil)
 
@@ -215,7 +222,7 @@ func (s *streamSession) Send(prompt, _ string, images []core.ImageAttachment, fi
 	s.tempFiles = tempFiles
 	s.busy, s.streamed = true, false
 	s.turn = streamTurnEvidence{}
-	s.activeTools, s.stalled = nil, false
+	s.activeTools, s.stalled, s.stalledTrajSteps = nil, false, 0
 	input := struct {
 		Event   string            `json:"event"`
 		Message map[string]string `json:"message"`
@@ -238,6 +245,7 @@ func (s *streamSession) Send(prompt, _ string, images []core.ImageAttachment, fi
 // touchLocked records stream progress and arms the stall watchdog for a busy turn.
 func (s *streamSession) touchLocked() {
 	s.lastProgress = time.Now()
+	s.stalledTrajSteps = 0
 	if s.stallTimeout > 0 && s.busy && s.stallTimer == nil {
 		s.stallTimer = time.AfterFunc(s.stallTimeout, s.checkStall)
 	}
@@ -245,22 +253,69 @@ func (s *streamSession) touchLocked() {
 
 func (s *streamSession) checkStall() {
 	s.mu.Lock()
-	if !s.busy || s.stallTimer == nil {
+	timer := s.stallTimer
+	if !s.busy || timer == nil {
 		s.mu.Unlock()
 		return
 	}
-	idle := time.Since(s.lastProgress)
-	waiting := len(s.activeTools) > 0 || (s.permissionBridge != nil && s.permissionBridge.HasPending())
-	if waiting || idle < s.stallTimeout {
-		// A running tool or a pending human decision is legitimate silence;
-		// the engine's idle and turn limits still bound those.
+	rearmIfWaiting := func() bool {
+		idle := time.Since(s.lastProgress)
+		pendingPerm := s.permissionBridge != nil && s.permissionBridge.HasPending()
+		if !pendingPerm && idle >= s.stallTimeout {
+			return false
+		}
 		wait := s.stallTimeout - idle
-		if waiting || wait <= 0 {
+		if pendingPerm || wait <= 0 {
 			wait = s.stallTimeout
 		}
-		s.stallTimer.Reset(wait)
+		timer.Reset(wait)
 		s.mu.Unlock()
+		return true
+	}
+	if rearmIfWaiting() {
 		return
+	}
+	if len(s.activeTools) > 0 {
+		quota := s.quota
+		convID := s.turn.conversationID
+		if convID == "" {
+			convID = s.CurrentSessionID()
+		}
+		maxToolIdx := -1
+		for idx := range s.activeTools {
+			if idx > maxToolIdx {
+				maxToolIdx = idx
+			}
+		}
+		prevSteps := s.stalledTrajSteps
+		var traj *nativeTrajectory
+		var err error
+		if quota != nil && convID != "" {
+			s.mu.Unlock()
+			probeCtx, cancel := context.WithTimeout(s.ctx, stallTrajectoryProbeTimeout)
+			traj, err = quota.trajectory(probeCtx, convID)
+			cancel()
+			s.mu.Lock()
+			if !s.busy || s.stallTimer != timer {
+				s.mu.Unlock()
+				return
+			}
+			if rearmIfWaiting() {
+				return
+			}
+		}
+		if len(s.activeTools) > 0 {
+			stalled, trajSteps := false, 0
+			if err == nil && traj != nil {
+				stalled, trajSteps = traj.stalledBehindTool(convID, maxToolIdx, prevSteps)
+			}
+			if !stalled {
+				s.stalledTrajSteps = trajSteps
+				timer.Reset(s.stallTimeout)
+				s.mu.Unlock()
+				return
+			}
+		}
 	}
 	s.stalled = true
 	s.mu.Unlock()
@@ -285,6 +340,7 @@ func (s *streamSession) finishTurnLocked() {
 		s.stallTimer = nil
 	}
 	s.activeTools = nil
+	s.stalledTrajSteps = 0
 	for _, path := range s.tempFiles {
 		_ = os.Remove(path)
 	}
