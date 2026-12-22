@@ -2,15 +2,18 @@ package antigravity
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -806,6 +809,165 @@ func TestStreamSession_StallBehindBackgroundTool(t *testing.T) {
 		case <-stopped:
 			t.Fatal("failed trajectory probe stopped a running tool")
 		case <-time.After(220 * time.Millisecond):
+		}
+	})
+}
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestStreamSession_StallHardening(t *testing.T) {
+	const idleBehindBgTool = `{"status":"CASCADE_RUN_STATUS_IDLE","numTotalSteps":4,"trajectory":{"cascadeId":"conv-bg-1","steps":[` +
+		`{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE"},` +
+		`{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE"},` +
+		`{"type":"CORTEX_STEP_TYPE_GENERIC","status":"CORTEX_STEP_STATUS_RUNNING"},` +
+		`{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE"}` +
+		`]}}`
+
+	t.Run("marks session dead on stall stop before process exits", func(t *testing.T) {
+		s, stopped := newToolStallTestSession(t, func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, idleBehindBgTool)
+		})
+		select {
+		case <-stopped:
+		case <-time.After(time.Second):
+			t.Fatal("stalled turn was not stopped")
+		}
+		if s.Alive() {
+			t.Fatal("session stayed alive after stall stop committed")
+		}
+		// Simulate a late result clearing busy before readStream finishes.
+		s.mu.Lock()
+		s.busy = false
+		s.mu.Unlock()
+		if err := s.Send("next", "", nil, nil); err == nil {
+			t.Fatal("Send reused a session that was already marked stalled")
+		}
+	})
+
+	t.Run("does not build stall baseline while later foreground tool is running", func(t *testing.T) {
+		const runningLaterTool = `{"status":"CASCADE_RUN_STATUS_RUNNING","numTotalSteps":5,"trajectory":{"cascadeId":"conv-bg-1","steps":[` +
+			`{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE"},` +
+			`{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE"},` +
+			`{"type":"CORTEX_STEP_TYPE_GENERIC","status":"CORTEX_STEP_STATUS_RUNNING"},` +
+			`{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE"},` +
+			`{"type":"CORTEX_STEP_TYPE_GENERIC","status":"CORTEX_STEP_STATUS_RUNNING"}` +
+			`]}}`
+		const doneLaterTool = `{"status":"CASCADE_RUN_STATUS_RUNNING","numTotalSteps":5,"trajectory":{"cascadeId":"conv-bg-1","steps":[` +
+			`{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE"},` +
+			`{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE"},` +
+			`{"type":"CORTEX_STEP_TYPE_GENERIC","status":"CORTEX_STEP_STATUS_RUNNING"},` +
+			`{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE"},` +
+			`{"type":"CORTEX_STEP_TYPE_GENERIC","status":"CORTEX_STEP_STATUS_DONE"}` +
+			`]}}`
+		var probes atomic.Int32
+		_, stopped := newToolStallTestSession(t, func(w http.ResponseWriter, r *http.Request) {
+			if probes.Add(1) == 1 {
+				_, _ = io.WriteString(w, runningLaterTool)
+				return
+			}
+			_, _ = io.WriteString(w, doneLaterTool)
+		})
+		select {
+		case <-stopped:
+		case <-time.After(time.Second):
+			t.Fatal("stalled turn after later tool completion was not stopped")
+		}
+		if got := probes.Load(); got < 3 {
+			t.Fatalf("probes = %d, want at least 3 (running tool must not seed baseline)", got)
+		}
+	})
+
+	t.Run("logs content-free warning when trajectory probe fails", func(t *testing.T) {
+		var logBuf lockedBuffer
+		prev := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+		t.Cleanup(func() { slog.SetDefault(prev) })
+
+		var probes atomic.Int32
+		secondProbe := make(chan struct{})
+		_, stopped := newToolStallTestSession(t, func(w http.ResponseWriter, r *http.Request) {
+			if probes.Add(1) == 2 {
+				close(secondProbe)
+			}
+			http.Error(w, "sensitive-rpc-body", http.StatusInternalServerError)
+		})
+		select {
+		case <-secondProbe:
+		case <-time.After(time.Second):
+			t.Fatal("did not observe retry probe after failure")
+		}
+		select {
+		case <-stopped:
+			t.Fatal("failed trajectory probe stopped a running tool")
+		default:
+		}
+		got := logBuf.String()
+		if !strings.Contains(got, "antigravity: stall trajectory probe failed") || !strings.Contains(got, "error=") {
+			t.Fatalf("probe failure warning missing from log: %q", got)
+		}
+		if strings.Contains(got, "sensitive-rpc-body") {
+			t.Fatalf("probe failure log leaked response body: %q", got)
+		}
+	})
+
+	t.Run("ignores stale probe result after turn generation changes", func(t *testing.T) {
+		const fgTool = `{"status":"CASCADE_RUN_STATUS_RUNNING","numTotalSteps":3,"trajectory":{"cascadeId":"conv-bg-1","steps":[` +
+			`{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE"},` +
+			`{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE"},` +
+			`{"type":"CORTEX_STEP_TYPE_GENERIC","status":"CORTEX_STEP_STATUS_RUNNING"}` +
+			`]}}`
+		var probes atomic.Int32
+		inProbe := make(chan struct{})
+		release := make(chan struct{})
+		s, stopped := newToolStallTestSession(t, func(w http.ResponseWriter, r *http.Request) {
+			if probes.Add(1) == 1 {
+				close(inProbe)
+				<-release
+				_, _ = io.WriteString(w, idleBehindBgTool)
+				return
+			}
+			_, _ = io.WriteString(w, fgTool)
+		})
+		select {
+		case <-inProbe:
+		case <-time.After(time.Second):
+			t.Fatal("initial trajectory probe did not start")
+		}
+		// Finish the old turn and start a new turn with a fresh stallTimer while
+		// the first probe is still in flight.
+		s.mu.Lock()
+		s.finishTurnLocked()
+		s.busy = true
+		s.activeTools = map[int]bool{2: true}
+		s.touchLocked()
+		s.mu.Unlock()
+		close(release)
+
+		select {
+		case <-stopped:
+			t.Fatal("stale probe from previous turn stopped the new turn")
+		case <-time.After(220 * time.Millisecond):
+		}
+		s.mu.Lock()
+		stalled := s.stalled
+		s.mu.Unlock()
+		if stalled || !s.Alive() {
+			t.Fatalf("new turn affected by stale probe: stalled=%v alive=%v", stalled, s.Alive())
 		}
 	})
 }

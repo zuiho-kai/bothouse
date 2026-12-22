@@ -306,7 +306,9 @@ func (s *streamSession) checkStall() {
 		}
 		if len(s.activeTools) > 0 {
 			stalled, trajSteps := false, 0
-			if err == nil && traj != nil {
+			if err != nil {
+				slog.Warn("antigravity: stall trajectory probe failed", "error", err)
+			} else if traj != nil {
 				stalled, trajSteps = traj.stalledBehindTool(convID, maxToolIdx, prevSteps)
 			}
 			if !stalled {
@@ -318,6 +320,7 @@ func (s *streamSession) checkStall() {
 		}
 	}
 	s.stalled = true
+	s.alive.Store(false)
 	s.mu.Unlock()
 	slog.Warn("antigravity: no stream progress, stopping stalled turn", "timeout", s.stallTimeout)
 	s.cancelProcess()

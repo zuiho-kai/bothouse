@@ -232,7 +232,7 @@ func (n *nativeTrajectory) stalledBehindTool(conversationID string, maxActiveToo
 	}
 	last := steps[len(steps)-1]
 	if last.Status == "CORTEX_STEP_STATUS_RUNNING" && last.Type != "CORTEX_STEP_TYPE_PLANNER_RESPONSE" {
-		return false, len(steps)
+		return false, 0
 	}
 	if prevSteps > 0 && len(steps) == prevSteps {
 		return true, len(steps)
