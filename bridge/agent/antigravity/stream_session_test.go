@@ -934,6 +934,8 @@ func TestStreamSession_StallHardening(t *testing.T) {
 		var probes atomic.Int32
 		inProbe := make(chan struct{})
 		release := make(chan struct{})
+		releaseProbe := sync.OnceFunc(func() { close(release) })
+		defer releaseProbe()
 		s, stopped := newToolStallTestSession(t, func(w http.ResponseWriter, r *http.Request) {
 			if probes.Add(1) == 1 {
 				close(inProbe)
@@ -955,8 +957,11 @@ func TestStreamSession_StallHardening(t *testing.T) {
 		s.busy = true
 		s.activeTools = map[int]bool{2: true}
 		s.touchLocked()
+		// Keep lastProgress past stallTimeout so the stale probe cannot exit via
+		// rearmIfWaiting() and must be rejected by the s.stallTimer != timer guard.
+		s.lastProgress = time.Now().Add(-time.Hour)
 		s.mu.Unlock()
-		close(release)
+		releaseProbe()
 
 		select {
 		case <-stopped:
