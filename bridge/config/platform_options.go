@@ -8,9 +8,9 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
-// Match a complete single-line string/bool assignment, including literal
+// Match a complete single-line string/bool/integer assignment, including literal
 // strings containing '#'. Keep spacing and the actual comment byte-for-byte.
-var platformOptionAssignment = regexp.MustCompile(`^([^=]*=[ \t]*)("(?:[^"\\]|\\.)*"|'[^']*'|true|false)([ \t]*(?:#.*)?\r?)$`)
+var platformOptionAssignment = regexp.MustCompile(`^([^=]*=[ \t]*)("(?:[^"\\]|\\.)*"|'[^']*'|true|false|[+-]?[0-9][0-9_]*)([ \t]*(?:#.*)?\r?)$`)
 
 // patchPlatformOption patches the first platform of platformType in projectName
 // in memory, using the same project/platform spans as patchProjectAgentOption.
@@ -33,10 +33,14 @@ func patchPlatformOption(raw, projectName, platformType, key string, value any) 
 			break
 		}
 	}
+	return patchPlatformOptionAt(raw, projectIdx, platformIdx, key, value)
+}
+
+func patchPlatformOptionAt(raw string, projectIdx, platformIdx int, key string, value any) (string, error) {
 	lines, hadTrailing := splitConfigLines(raw)
 	spans := buildRawProjectSpans(lines)
 	if platformIdx < 0 || projectIdx >= len(spans) || platformIdx >= len(spans[projectIdx].platforms) {
-		return "", fmt.Errorf("platform %q in project %q not located in raw config", platformType, projectName)
+		return "", fmt.Errorf("platform %d in project %d not located in raw config", platformIdx, projectIdx)
 	}
 	span := spans[projectIdx].platforms[platformIdx]
 	// splitConfigLines leaves CR on each CRLF line. Preserve existing endings
@@ -65,7 +69,7 @@ func patchPlatformOption(raw, projectName, platformType, key string, value any) 
 		if matchTomlStringKey(lines[i], key) {
 			assignment := platformOptionAssignment.FindStringSubmatch(lines[i])
 			if assignment == nil {
-				return "", fmt.Errorf("option %s is not a single-line string or boolean assignment", key)
+				return "", fmt.Errorf("option %s is not a single-line string, boolean or integer assignment", key)
 			}
 			if remove {
 				lines = append(lines[:i], lines[i+1:]...)

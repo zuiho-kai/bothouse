@@ -1014,6 +1014,25 @@
     "addRoleHint": "Bring in another AI and put it to work in your chats"
   },
   "livestreams": {
+    "model": {
+      "title": "公開チャット用モデル",
+      "unset": "未設定",
+      "hint": "Bothouse と同じ端末のローカルサーバーを使用します。テストでは挨拶の例を送信します。配信には流れません。",
+      "port": "モデルのポート",
+      "catalog": "Ollama モデルを検索",
+      "installed": "インストール済み",
+      "empty": "ローカルモデルがありません。下の欄に名前を入力できます。",
+      "name": "モデル名",
+      "test": "テスト",
+      "save": "モデルを保存",
+      "invalidPort": "1～65535 のポートを入力してください。",
+      "invalidName": "ローカルモデル名を入力してください。",
+      "catalogError": "Ollama の一覧を取得できません。ポートを確認するか、モデル名を手入力してください。",
+      "testError": "有効な返答がありません。サーバー、ポート、モデル名を確認してください。",
+      "saveError": "このルームの設定を保存できません。再読み込みして確認してください。",
+      "sample": "返答例",
+      "restart": "保存しました。Bothouse の再起動で反映されます。"
+    },
     "subtitle": "配信プラットフォームごとにエージェントとチャットルームを管理します。",
     "connectRoom": "ルームを接続",
     "configure": "設定",

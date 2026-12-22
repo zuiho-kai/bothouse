@@ -14,7 +14,7 @@ In channel mode, Bothouse checks immediately at startup and after each broadcast
 
 A role that stays offline can use about 72 discovery searches per day. Roles using the same Google Cloud project share its search and chat quotas. If either quota is exhausted, the adapter stops until you restart the bridge with quota available. A fixed video ID uses the chat quota and skips discovery searches. [YouTube Data API quotas](https://developers.google.com/youtube/v3/determine_quota_cost)
 
-Before restarting, configure the [public reply model and pet stage](livestream.md#deliver-public-replies-to-a-pet-stage). When the broadcast goes live and the bridge reports the platform ready, send a line from an allowed account to verify the reply on the pet.
+Before restarting, [choose a public model and check the pet stage](livestream.md#choose-a-public-model). When the broadcast goes live and the bridge reports the platform ready, send a line from an allowed account to verify the reply on the pet.
 
 ## Terminal setup
 

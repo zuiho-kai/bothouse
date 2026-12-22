@@ -21,7 +21,7 @@ BotHouse reads chat, Bits cheers, and subscription gifts from one Twitch channel
 
 BotHouse saves the Client Secret to the local secret store when you save the connection. The Twitch entry in `config.toml` holds its reference. Leave the Client Secret field blank to reuse a secret saved for the selected app.
 
-Before restarting, configure the [public reply model and pet stage](livestream.md#deliver-public-replies-to-a-pet-stage). Look for `platform ready` with `platform=twitch` in the bridge log, then check that a message from an allowed account produces a public pet reply.
+Before restarting, [choose a public model and check the pet stage](livestream.md#choose-a-public-model). Look for `platform ready` with `platform=twitch` in the bridge log, then check that a message from an allowed account produces a public pet reply.
 
 ## Command-line setup
 

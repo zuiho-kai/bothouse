@@ -232,8 +232,9 @@ export default function TwitchSetup({ lang, projects, initialProject, onBack }: 
         <p role="alert" className="text-sm text-red-500">{error || result?.error}</p>}
       {result?.saved && (
         <div className="space-y-2 text-sm" role="status">
-          <p>{zh ? '连接已保存。在 config.toml 中为此直播间配置本地公开聊天模型和桌宠舞台，然后重启。'
-            : 'Connection saved. Set a local public-chat model and pet stage for this room in config.toml, then restart.'}</p>
+          <p>{zh ? '连接已保存。请为此直播间选择公开聊天模型，在 config.toml 中确认桌宠舞台端口，然后重启。'
+            : 'Connection saved. Choose a public model and check the pet stage port in config.toml before restarting.'}</p>
+          <Link className="block text-accent underline" to="/livestreams">{zh ? '前往直播页面选择模型' : 'Choose a model in Livestreams'}</Link>
           {restartRequested ? <p>{zh ? '已请求重启。' : 'Restart requested.'}</p>
             : result.restart_required && <Button loading={busy === 'restart'} onClick={() => void restart()}>{T.restart}</Button>}
         </div>

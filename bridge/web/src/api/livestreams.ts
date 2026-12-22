@@ -1,8 +1,22 @@
 import api from './client';
-import type { PlatformModule } from './modules';
+import type { LivestreamRoom, PlatformModule } from './modules';
 import { withBase } from '@/lib/basePath';
 
 const retryDelay = 3000;
+
+const modelPath = '/livestreams/model';
+
+export function listPublicModels(port: number) {
+  return api.post<{ models: string[] }>(modelPath, { action: 'catalog', port });
+}
+
+export function testPublicModel(model: string, port: number) {
+  return api.post<{ reply: string }>(modelPath, { action: 'test', model, port });
+}
+
+export function savePublicModel({ project, kind, id }: LivestreamRoom, model: string, port: number) {
+  return api.post<{ restart_required: boolean }>(modelPath, { action: 'save', project, kind, id, model, port });
+}
 
 /** Each connection starts with the current rooms, including after a bridge restart. */
 export function subscribeLivestreams(onSnapshot: (modules: PlatformModule[]) => void, onDisconnect: () => void) {

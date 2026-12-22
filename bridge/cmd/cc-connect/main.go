@@ -25,6 +25,7 @@ import (
 	"github.com/chenhg5/cc-connect/config"
 	"github.com/chenhg5/cc-connect/core"
 	"github.com/chenhg5/cc-connect/daemon"
+	"github.com/chenhg5/cc-connect/platform/livestream"
 	"github.com/chenhg5/cc-connect/scope"
 	// Agent and platform imports are in separate plugin_*.go files
 	// controlled by build tags. See Makefile for selective compilation.
@@ -845,6 +846,11 @@ func runMain() {
 			mgmtSrv.SetBridgeServer(bridgeSrv)
 		}
 		mgmtSrv.SetSetupFeishuSave(saveFeishuSetup)
+		mgmtSrv.SetLivestreamModels(core.LivestreamModelActions{
+			Catalog: livestream.InstalledModels,
+			Test:    livestream.TestPublicModel,
+			Save:    config.SaveLivestreamModel,
+		})
 		// 接入应用 (#150): read config.toml per request so a `module add|disable` run outside
 		// the service shows up without a restart; a read error keeps the last good rows.
 		mgmtSrv.SetPlatformModules(func() map[string]core.PlatformModule {

@@ -5,6 +5,7 @@ import { ExternalLink, Plus, Radio, Twitch, Youtube } from 'lucide-react';
 import type { LivestreamRoom, PlatformModule } from '@/api/modules';
 import { subscribeLivestreams } from '@/api/livestreams';
 import { Badge, LoadingState, PageHeader } from '@/components/ui';
+import PublicModel from './PublicModel';
 
 const platforms = [
   { name: 'youtube', label: 'YouTube', icon: Youtube, color: 'bg-red-500/10 text-red-700 dark:text-red-400' },
@@ -92,6 +93,7 @@ export default function LivestreamDashboard() {
                         </Badge>
                         {module && <Link to={setupPath(module, room.project)} className={action}>{t('livestreams.configure')}<span className="sr-only"> {room.display_name || room.project}</span></Link>}
                       </div>
+                      {room.id && <PublicModel room={room} />}
                     </li>
                   );
                 })}

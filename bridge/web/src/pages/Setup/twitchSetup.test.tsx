@@ -95,7 +95,8 @@ it('opens Twitch setup, confirms the account and checks the selected channel bef
     };
     expect(applyWizard).toHaveBeenNthCalledWith(1, expect.objectContaining({ ...request, dry_run: true }));
     expect(applyWizard).toHaveBeenNthCalledWith(2, expect.objectContaining({ ...request, dry_run: false }));
-    expect(host.textContent).toContain('Connection saved. Set a local public-chat model and pet stage for this room in config.toml, then restart.');
+    expect(host.textContent).toContain('Connection saved. Choose a public model');
+    expect(host.querySelector('a[href="/livestreams"]')?.textContent).toContain('Choose a model');
   } finally {
     act(() => root.unmount());
     host.remove();

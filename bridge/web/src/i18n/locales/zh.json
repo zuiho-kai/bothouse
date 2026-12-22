@@ -1177,6 +1177,25 @@
     }
   },
   "livestreams": {
+    "model": {
+      "title": "公开聊天模型",
+      "unset": "未设置",
+      "hint": "使用运行 Bothouse 的电脑上的本地服务。测试只发送一条示例问候，不会上播。",
+      "port": "模型端口",
+      "catalog": "查找 Ollama 模型",
+      "installed": "已安装的模型",
+      "empty": "未找到本地模型。可在下方手动输入名称。",
+      "name": "模型名称",
+      "test": "测试模型",
+      "save": "保存模型",
+      "invalidPort": "请输入 1 到 65535 之间的端口。",
+      "invalidName": "请输入本地模型名称。",
+      "catalogError": "无法获取 Ollama 列表。请检查端口或手动输入模型名称。",
+      "testError": "未收到可用回复。请检查服务、端口和模型名称。",
+      "saveError": "无法保存此直播间的设置。请刷新页面后检查。",
+      "sample": "示例回复",
+      "restart": "已保存。重启 Bothouse 后生效。"
+    },
     "subtitle": "管理各直播平台连接的智能体和聊天室。",
     "connectRoom": "连接直播间",
     "configure": "配置",

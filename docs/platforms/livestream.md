@@ -4,9 +4,16 @@
 
 Open **Livestreams** from the management panel's page launcher or **Chat platforms**. YouTube and Twitch each list the associated agent, room and configuration status. The dashboard updates while open and reconnects automatically if the bridge connection drops. **Connect room** opens the platform's setup. **Configure** opens the form with that row's role selected.
 
+### Choose a public model
+
+1. In **Livestreams**, expand **Public model** under a saved Twitch or YouTube room. Use a dedicated local server on the computer running Bothouse. The host is fixed to `127.0.0.1`.
+2. Enter the server port. For Ollama, the default is `11434`. **Find Ollama models** reads the installed catalog from `/api/tags`. Select an installed model such as `qwen2.5:1.5b`, or type the model name if the server has no catalog. Bothouse does not install or download models.
+3. **Test model** asks for a short greeting. It uses the public chat request with streaming and tools disabled. The answer appears only in the panel. Testing leaves the room settings unchanged and requires no broadcast.
+4. **Save model** updates only `public_model` and `public_model_port` for that room. You can save while the server is offline. Restart Bothouse to apply the change after checking the stage port below.
+
 ### Deliver public replies to a pet stage
 
-Connection setup stores the platform authorization and its room. In the same platform options in **config.toml**, set the isolated inference model and the pet stage port. Use the pet server's actual local port and the ID of the pet selected for the stage.
+Connection setup stores the platform authorization and its room. In that room's platform options in **config.toml**, check the stage port with `bothouse pet status` and set the stage pet ID. The example below includes the two model settings saved by the panel.
 
 ~~~toml
 public_model = "local-chat"

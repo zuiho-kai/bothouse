@@ -991,6 +991,25 @@
     "addRoleHint": "Bring in another AI and put it to work in your chats"
   },
   "livestreams": {
+    "model": {
+      "title": "Modelo público",
+      "unset": "Sin configurar",
+      "hint": "Usa un servidor local en el equipo de Bothouse. La prueba envía un saludo de ejemplo sin emitirlo.",
+      "port": "Puerto del modelo",
+      "catalog": "Buscar modelos de Ollama",
+      "installed": "Modelos instalados",
+      "empty": "No hay modelos locales. Puedes escribir un nombre abajo.",
+      "name": "Nombre del modelo",
+      "test": "Probar modelo",
+      "save": "Guardar modelo",
+      "invalidPort": "Introduce un puerto del 1 al 65535.",
+      "invalidName": "Introduce el nombre de un modelo local.",
+      "catalogError": "Catálogo de Ollama no disponible. Comprueba el puerto o escribe el nombre del modelo.",
+      "testError": "Sin respuesta válida. Comprueba el servidor, el puerto y el nombre del modelo.",
+      "saveError": "No se pudo guardar esta sala. Recarga la página y revisa los ajustes.",
+      "sample": "Respuesta de prueba",
+      "restart": "Guardado. Reinicia Bothouse para aplicar el modelo."
+    },
     "subtitle": "Gestiona los agentes y las salas de chat de cada plataforma de directos.",
     "connectRoom": "Conectar sala",
     "configure": "Configurar",
