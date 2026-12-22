@@ -25,7 +25,6 @@ import (
 	"github.com/chenhg5/cc-connect/config"
 	"github.com/chenhg5/cc-connect/core"
 	"github.com/chenhg5/cc-connect/daemon"
-	"github.com/chenhg5/cc-connect/platform/livestream"
 	"github.com/chenhg5/cc-connect/scope"
 	// Agent and platform imports are in separate plugin_*.go files
 	// controlled by build tags. See Makefile for selective compilation.
@@ -466,7 +465,7 @@ func runMain() {
 	}
 	slog.Info("config loaded", "path", configPath)
 
-	if len(cfg.Projects) == 0 {
+	if len(cfg.Projects) == 0 && len(cfg.LivestreamRooms) == 0 {
 		fmt.Fprintf(os.Stderr, "Error: no projects configured in %s\n", configPath)
 		fmt.Fprintln(os.Stderr, "Add at least one [[project]] section to your config.toml, or run:")
 		fmt.Fprintln(os.Stderr, "  bothouse init")
@@ -584,6 +583,7 @@ func runMain() {
 
 	builtProjs := make([]config.ProjectConfig, 0, len(cfg.Projects))
 	rt := newProjectRuntime(configPath, rootOpts)
+	roomInputs := livestreamInputs(cfg)
 
 	for _, proj := range cfg.Projects {
 		b, err := buildProject(cfg, configPath, rootOpts, proj)
@@ -591,6 +591,10 @@ func runMain() {
 			continue
 		}
 		if err != nil {
+			if len(roomInputs) > 0 {
+				slog.Warn("skipping unavailable project while livestreams run", "project", proj.Name)
+				continue
+			}
 			os.Exit(1)
 		}
 		engines = append(engines, b.engine)
@@ -659,6 +663,7 @@ func runMain() {
 	// CONEST_MEDIA_NAS_ROOT: the NAS share it lives on (unset = no NAS).
 	core.EnableMediaLibrary(os.Getenv("CONEST_MEDIA_BIN_DIR"), os.Getenv("CONEST_MEDIA_NAS_ROOT"))
 
+	stopRooms := startLivestreamInputs(roomInputs, core.CreatePlatform)
 	var startErrors []error
 	for _, e := range engines {
 		if err := e.Start(); err != nil {
@@ -667,7 +672,7 @@ func runMain() {
 		}
 	}
 	// Only exit if ALL engines failed to start
-	if len(startErrors) > 0 && len(startErrors) == len(engines) {
+	if len(startErrors) > 0 && len(startErrors) == len(engines) && len(roomInputs) == 0 {
 		slog.Error("all engines failed to start, exiting")
 		os.Exit(1)
 	}
@@ -846,11 +851,7 @@ func runMain() {
 			mgmtSrv.SetBridgeServer(bridgeSrv)
 		}
 		mgmtSrv.SetSetupFeishuSave(saveFeishuSetup)
-		mgmtSrv.SetLivestreamModels(core.LivestreamModelActions{
-			Catalog: livestream.InstalledModels,
-			Test:    livestream.TestPublicModel,
-			Save:    config.SaveLivestreamModel,
-		})
+		wireLivestreamRooms(mgmtSrv, configPath)
 		// 接入应用 (#150): read config.toml per request so a `module add|disable` run outside
 		// the service shows up without a restart; a read error keeps the last good rows.
 		mgmtSrv.SetPlatformModules(func() map[string]core.PlatformModule {
@@ -1099,6 +1100,7 @@ func runMain() {
 		slog.Info("restart requested via /restart command", "session", req.SessionKey, "platform", req.Platform)
 	}
 
+	stopRooms()
 	if retire {
 		// #2481 overlapped restart: give the bridge to the next worker now, finish this one's turns.
 		watchCancel()
@@ -1270,14 +1272,6 @@ func buildProject(cfg *config.Config, configPath string, rootOpts rootCLIOptions
 		}
 		opts["cc_data_dir"] = cfg.DataDir
 		opts["cc_project"] = proj.Name
-		if pc.Type == "twitch" || pc.Type == "youtube" {
-			opts["cc_livestream_broadcast"] = configuredLivestreamBroadcast(opts)
-		}
-		if pc.Type == "twitch" {
-			opts["cc_save_twitch_refresh_token"] = func(previous, next string) error {
-				return config.SaveTwitchRefreshToken(proj.Name, previous, next)
-			}
-		}
 		if pc.Type == "cloud_web" {
 			opts["cc_agent_type"] = proj.Agent.Type
 			model, _ := proj.Agent.Options["model"].(string)

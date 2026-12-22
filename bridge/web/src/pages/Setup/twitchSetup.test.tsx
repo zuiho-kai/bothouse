@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { expect, it, vi } from 'vitest';
 import { applyWizard, beginTwitchSignIn, getTwitchSignIn, type WizardResult } from '@/api/wizard';
 import { copyText } from '@/lib/clipboard';
-import SetupWizard from './SetupWizard';
+import TwitchSetup from './TwitchSetup';
 import { wizardTexts } from './texts';
 
 vi.mock('react-i18next', () => ({
@@ -53,15 +53,15 @@ it('opens Twitch setup, confirms the account and checks the selected channel bef
   try {
     await act(async () => root.render(
       <MemoryRouter initialEntries={['/setup?add=1&platform=twitch']}>
-        <SetupWizard />
+        <TwitchSetup lang="en" room="Studio" onBack={vi.fn()} />
       </MemoryRouter>,
     ));
-    expect(host.querySelector('[data-testid="platform-twitch"]')?.getAttribute('aria-pressed')).toBe('true');
-    await click(host.querySelector<HTMLButtonElement>('[data-testid="next"]')!);
+    expect(host.querySelector('select')).toBeNull();
+    expect(host.textContent).toContain('Studio');
     expect(host.textContent).toContain('fixed callback URL for every Twitch app');
     expect(host.textContent).toContain('http://localhost:17563/twitch/callback');
     expect(host.textContent).toContain('For a Confidential app, paste its Client Secret, then sign in.');
-    expect(host.textContent).toContain('Viewers can ask the role to use its configured tools.');
+    expect(host.textContent).toContain('Public replies have no access to role tools');
     expect(host.textContent).toContain('Leave blank for a Public app or to reuse a saved secret.');
     const [clientID, clientSecret, channel, viewers] = Array.from(host.querySelectorAll('input'));
     expect(clientSecret.type).toBe('password');
@@ -70,7 +70,7 @@ it('opens Twitch setup, confirms the account and checks the selected channel bef
     await type(clientSecret, 'pasted-twitch-test-secret');
     expect(button('Test connection').disabled).toBe(true);
     await click(button('Sign in with Twitch'));
-    expect(beginTwitchSignIn).toHaveBeenCalledWith('fixtureclient', 'pet-role', 'pasted-twitch-test-secret');
+    expect(beginTwitchSignIn).toHaveBeenCalledWith('fixtureclient', 'Studio', 'pasted-twitch-test-secret');
     expect(host.querySelector('a[href^="https://id.twitch.tv"]')).toBeTruthy();
     await click(button('Copy authorization link'));
     expect(copyText).toHaveBeenCalledWith('https://id.twitch.tv/oauth2/authorize?fixture=1');
@@ -87,7 +87,7 @@ it('opens Twitch setup, confirms the account and checks the selected channel bef
     expect(host.textContent).toContain('Channel @streamer');
     await click(button(saveLabel));
     const request = {
-      platform: 'twitch', roles: [{ reuse_project: 'pet-role' }],
+      platform: 'twitch', room: 'Studio', roles: [],
       twitch: {
         client_id: 'fixtureclient', client_secret: 'pasted-twitch-test-secret', oauth_id: 'auth-ref',
         channel: 'https://www.twitch.tv/streamer', allow_from: '@streamer, @cohost',
@@ -95,8 +95,7 @@ it('opens Twitch setup, confirms the account and checks the selected channel bef
     };
     expect(applyWizard).toHaveBeenNthCalledWith(1, expect.objectContaining({ ...request, dry_run: true }));
     expect(applyWizard).toHaveBeenNthCalledWith(2, expect.objectContaining({ ...request, dry_run: false }));
-    expect(host.textContent).toContain('Connection saved. Choose a public model');
-    expect(host.querySelector('a[href="/livestreams"]')?.textContent).toContain('Choose a model');
+    expect(host.textContent).toContain('Connection saved. Check public settings');
   } finally {
     act(() => root.unmount());
     host.remove();

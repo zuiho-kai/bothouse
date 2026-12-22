@@ -2,27 +2,35 @@
 
 ## Livestream dashboard
 
-Open **Livestreams** from the management panel's page launcher or **Chat platforms**. YouTube and Twitch each list the associated agent, room and configuration status. The dashboard updates while open and reconnects automatically if the bridge connection drops. **Connect room** opens the platform's setup. **Configure** opens the form with that row's role selected.
+Open **Livestreams**, enter a room name and select **Create room**. Choose [Twitch](twitch.md) or [YouTube Live](youtube.md) in the room to authorize the connection, choose allowed viewers, test and save. Each room can have one of each source. Each input filters and queues its own chat. Both use the same local model, public topic and pet stage. You can set up a room without a project or agent.
+
+### Move an existing connection
+
+Under **Project connections**, select **Move to room**, check the source and enter a new room name. Confirm with **Move to room**. This transfers one input, including credentials, viewer filters, queue settings, disabled state and any saved public settings. Other project platforms stay in place. Bothouse retains the project when its last input moves. Until moved, older connections still run independently of the project agent.
+
+Each save makes a timestamped `config.toml.bak-*` beside the file. Saving may normalize TOML layout and comments. Keep backups private. Restart after moving, before changing the connection further. To undo a move, stop Bothouse, restore the pre-move backup and restart. This also reverses later config edits. Twitch may require a fresh sign-in if its token rotated.
 
 ### Choose a public model
 
-1. In **Livestreams**, expand **Public model** under a saved Twitch or YouTube room. Use a dedicated local server on the computer running Bothouse. The host is fixed to `127.0.0.1`.
+1. In **Livestreams**, expand **Public settings** in the selected room. Use a dedicated local server on the computer running Bothouse. The host is fixed to `127.0.0.1`.
 2. Enter the server port. For Ollama, the default is `11434`. **Find Ollama models** reads the installed catalog from `/api/tags`. Select an installed model such as `qwen2.5:1.5b`, or type the model name if the server has no catalog. Bothouse does not install or download models.
 3. **Test model** asks for a short greeting. It uses the public chat request with streaming and tools disabled. The answer appears only in the panel. Testing leaves the room settings unchanged and requires no broadcast.
-4. **Save model** updates only `public_model` and `public_model_port` for that room. You can save while the server is offline. Restart Bothouse to apply the change after checking the stage port below.
+4. Enter the pet ID and stage port below. Optionally set a short public topic. **Save public settings** saves these values and the model selection for this room. You can save while the server is offline.
 
 ### Deliver public replies to a pet stage
 
-Connection setup stores the platform authorization and its room. In that room's platform options in **config.toml**, check the stage port with `bothouse pet status` and set the stage pet ID. The example below includes the two model settings saved by the panel.
+Find the local stage port with `bothouse pet status` and enter the ID of the pet that should speak. The following example shows the room settings before its platform tables.
 
 ~~~toml
+[[livestream_rooms]]
+name = "studio"
 public_model = "local-chat"
 public_model_port = 8080
 public_pet_port = 18453
 public_pet = "main"
 ~~~
 
-Start the public stage on the pet, then restart the bridge to apply saved connections. The role identifies which project owns the connection. Viewer messages go to the local model running public chat. The pet stage still requires the operator to select a pet and start the show.
+Select the pet, start its public stage and restart Bothouse to load the saved settings. **Configured** means the connection is saved. Check the bridge log for `platform ready` and test with an allowed viewer. The sample reply in the settings panel never goes on air.
 
 ## Local preview
 

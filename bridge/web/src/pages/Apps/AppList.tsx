@@ -32,8 +32,9 @@ export default function AppList() {
     setLoading(true);
     try {
       const [mods, p] = await Promise.all([listModules(), listProjects().catch(() => null)]);
-      setModules(mods.modules || []);
-      setConfigured(mods.configured || 0);
+      const apps = (mods.modules || []).filter(m => m.name !== 'twitch' && m.name !== 'youtube');
+      setModules(apps);
+      setConfigured(apps.filter(m => m.state !== 'not_configured').length);
       if (p) setProjects(p.projects || []);
       setError('');
     } catch (e: any) {
@@ -118,7 +119,7 @@ export default function AppList() {
                       </p>
                     </div>
                   </div>
-                  {m.state === 'disabled' && m.name !== 'twitch' && m.name !== 'youtube' ? null : (
+                  {m.state === 'disabled' ? null : (
                     <Link
                       to={m.add_path}
                       data-testid={`app-${m.name}-add`}
@@ -126,7 +127,7 @@ export default function AppList() {
                         ? 'shrink-0 rounded-control bg-accent px-3 py-1.5 text-xs font-medium text-white transition-colors duration-base hover:bg-accent-dim dark:text-black yellow:text-gray-900'
                         : 'shrink-0 rounded-control bg-surface-sunken px-3 py-1.5 text-xs font-medium text-ink-soft transition-colors duration-base hover:bg-accent-wash hover:text-ink'}
                     >
-                      {m.state === 'not_configured' ? T.add : (m.name === 'dsh' || m.name === 'twitch') ? T.dshConfigure : m.name === 'youtube' ? T.changeBroadcast : T.addAnother}
+                      {m.state === 'not_configured' ? T.add : m.name === 'dsh' ? T.dshConfigure : T.addAnother}
                     </Link>
                   )}
                 </div>

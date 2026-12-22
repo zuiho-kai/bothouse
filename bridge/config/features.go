@@ -318,12 +318,13 @@ var featureSwitches = []FeatureSwitch{
 // featureNotSwitch: booleans of config.toml that are deliberately not in the registry, and why.
 // Keys are toml paths; "projects." marks a [[projects]] field.
 var featureNotSwitch = map[string]string{
-	"quiet":                      "legacy alias of [display]; the display switches cover it",
-	"management.enabled":         "the panel's own switch: turning it off from the panel locks the panel out",
-	"bridge.insecure":            "security flag (run without a token), not a feature",
-	"plugins.allow_non_registry": "permission: which plugin sources may be installed",
-	"projects.quiet":             "legacy alias of [projects.display]",
-	"projects.skip_git":          "workspace init option, not a feature",
+	"projects.livestream_detached":              "migration marker for a project whose last input moved to a room",
+	"quiet":                                     "legacy alias of [display]; the display switches cover it",
+	"management.enabled":                        "the panel's own switch: turning it off from the panel locks the panel out",
+	"bridge.insecure":                           "security flag (run without a token), not a feature",
+	"plugins.allow_non_registry":                "permission: which plugin sources may be installed",
+	"projects.quiet":                            "legacy alias of [projects.display]",
+	"projects.skip_git":                         "workspace init option, not a feature",
 	"projects.workspace_init_allow_local_paths": "permission: which paths workspace init may bind",
 	"projects.name_customized":                  "state the wizard records, not a feature",
 	"projects.team_status_inject":               "marks the primary role; changing it changes who leads",

@@ -1,111 +1,123 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link } from 'react-router-dom';
-import { ExternalLink, Plus, Radio, Twitch, Youtube } from 'lucide-react';
-import type { LivestreamRoom, PlatformModule } from '@/api/modules';
-import { subscribeLivestreams } from '@/api/livestreams';
-import { Badge, LoadingState, PageHeader } from '@/components/ui';
+import { ChevronRight, Plus, Radio, Twitch, Youtube } from 'lucide-react';
+import type { LivestreamRoom } from '@/api/modules';
+import { createRoom, getRooms, subscribeLivestreams, type Room } from '@/api/livestreams';
+import { Badge, Button, Card, Input, LoadingState, PageHeader } from '@/components/ui';
+import TwitchSetup from '../Setup/TwitchSetup';
+import YouTubeSetup from '../Setup/YouTubeSetup';
 import PublicModel from './PublicModel';
 
 const platforms = [
-  { name: 'youtube', label: 'YouTube', icon: Youtube, color: 'bg-red-500/10 text-red-700 dark:text-red-400' },
-  { name: 'twitch', label: 'Twitch', icon: Twitch, color: 'bg-violet-500/10 text-violet-700 dark:text-violet-400' },
+  { name: 'twitch', label: 'Twitch', icon: Twitch, color: 'text-violet-600 dark:text-violet-400' },
+  { name: 'youtube', label: 'YouTube Live', icon: Youtube, color: 'text-red-600 dark:text-red-400' },
 ] as const;
 
-const action = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-control px-3 text-sm font-medium text-ink shadow-ui-1 transition-colors hover:bg-surface-sunken focus-visible:outline-none focus-visible:shadow-ui-ring md:min-h-9';
-const textLink = 'rounded-sm underline-offset-4 hover:text-accent-text hover:underline focus-visible:outline-none focus-visible:shadow-ui-ring';
-
-function setupPath(module: PlatformModule, project?: string) {
-  const search = new URLSearchParams(module.add_path.split('?')[1]);
-  search.set('from', 'livestreams');
-  if (project) search.set('project', project);
-  return { pathname: '/setup', search: search.toString() };
-}
-
-function roomLink(room: LivestreamRoom) {
-  const id = encodeURIComponent(room.id);
-  if (room.kind === 'youtube_video') return 'https://www.youtube.com/watch?v=' + id;
-  if (room.kind === 'youtube_channel') return 'https://www.youtube.com/channel/' + id + '/live';
-  return room.login ? 'https://www.twitch.tv/' + encodeURIComponent(room.login) : undefined;
+function RoomPanel({ room, reload }: { room: Room; reload: () => void }) {
+  const { t, i18n } = useTranslation();
+  const [editing, setEditing] = useState<'youtube' | 'twitch'>();
+  if (editing) {
+    const props = { lang: i18n.language, room: room.name, onBack: () => { setEditing(undefined); reload(); } };
+    return editing === 'twitch' ? <TwitchSetup {...props} />
+      : <YouTubeSetup {...props} target={room.inputs.find(entry => entry.type === 'youtube')?.id} />;
+  }
+  return (
+    <Card className="min-w-0 space-y-4">
+      <h2 className="break-words text-lg font-semibold text-ink">{room.name}</h2>
+      <div className="divide-y divide-hairline">
+        {platforms.map(({ name, label, color, icon: Icon }) => {
+          const input = room.inputs.find(entry => entry.type === name);
+          return (
+            <button key={name} type="button" onClick={() => setEditing(name)}
+              className="flex w-full items-center gap-3 rounded-control py-3 text-left hover:bg-surface-sunken focus-visible:shadow-ui-ring">
+              <Icon className={color} size={21} aria-hidden />
+              <span className="min-w-0 flex-1">
+                <span className="block text-sm font-medium text-ink">{label}</span>
+                {input && <span className="block break-all text-xs text-ink-soft">{t('livestreams.roomKind.' + input.kind)} · {input.id}</span>}
+              </span>
+              {input ? <Badge variant={input.disabled ? 'warning' : 'outline'}>{t(input.disabled ? 'livestreams.disabled' : 'livestreams.configured')}</Badge>
+                : <span className="text-sm font-medium text-accent-text">{t('livestreams.connect')}</span>}
+              <ChevronRight size={16} aria-hidden />
+            </button>
+          );
+        })}
+      </div>
+      <PublicModel room={room} onSaved={reload} />
+    </Card>
+  );
 }
 
 export default function LivestreamDashboard() {
   const { t } = useTranslation();
-  const [modules, setModules] = useState<PlatformModule[]>();
-  const [reconnecting, setReconnecting] = useState(false);
+  const [rooms, setRooms] = useState<Room[]>();
+  const [legacy, setLegacy] = useState<LivestreamRoom[]>([]);
+  const [source, setSource] = useState<LivestreamRoom>();
+  const [selected, setSelected] = useState('');
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(false);
+  const [moved, setMoved] = useState(false);
 
-  useEffect(() => subscribeLivestreams(
-    (snapshot) => {
-      setModules(snapshot);
-      setReconnecting(false);
-    },
-    () => setReconnecting(true),
-  ), []);
+  const reload = useCallback(async () => {
+    try {
+      setRooms(await getRooms());
+      setError(false);
+    } catch { setError(true); }
+  }, []);
 
+  useEffect(() => {
+    void reload();
+    return subscribeLivestreams(
+      modules => setLegacy(modules.flatMap(entry => entry.livestream_rooms ?? [])),
+      () => {},
+    );
+  }, [reload]);
+
+  async function create() {
+    setBusy(true);
+    try {
+      const target = name.trim();
+      await createRoom(target, source);
+      setSelected(target);
+      if (source) setMoved(true);
+      setName('');
+      setSource(undefined);
+      await reload();
+    } catch { setError(true); }
+    finally { setBusy(false); }
+  }
+
+  const active = rooms?.find(room => room.name === selected) ?? rooms?.[0];
   return (
-    <div className="mx-auto w-full max-w-5xl space-y-5" data-testid="livestream-dashboard">
-      <PageHeader
-        title={t('nav.livestreams')}
-        icon={Radio}
-        description={t('livestreams.subtitle')}
-      />
-      {reconnecting && <p role="status" className="rounded-card bg-surface-sunken p-4 text-sm text-ink">{t('livestreams.reconnecting')}</p>}
-      {!reconnecting && !modules && <LoadingState label={t('common.loading')} />}
-      {modules && platforms.map(({ name, label, icon: Icon, color }) => {
-        const module = modules.find((entry) => entry.name === name);
-        const rooms = module?.livestream_rooms ?? [];
-
-        return (
-          <section key={name} aria-labelledby={name + '-heading'} className="overflow-hidden rounded-card bg-surface shadow-ui-1">
-            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 px-4 py-4 sm:px-5">
-              <div className="flex items-center gap-3">
-                <span className={'grid h-10 w-10 place-items-center rounded-control ' + color}>
-                  <Icon size={21} aria-hidden="true" />
-                </span>
-                <h2 id={name + '-heading'} className="text-base font-semibold text-ink">{label}</h2>
-              </div>
-              {module && <Link to={setupPath(module)} className={action}>
-                <Plus size={16} aria-hidden="true" />{t('livestreams.connectRoom')}<span className="sr-only"> {label}</span>
-              </Link>}
-            </div>
-            {rooms.length ? (
-              <ul className="divide-y divide-hairline border-t border-hairline">
-                {rooms.map((room, index) => {
-                  const href = room.id ? roomLink(room) : undefined;
-                  const label = room.login || room.id;
-                  return (
-                    <li key={[room.project, room.kind, room.id, index].join(':')} className="grid grid-cols-2 gap-3 px-4 py-4 sm:px-5 md:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_12rem] md:items-center md:gap-4">
-                      <div className="min-w-0">
-                        <p className="text-xs text-ink-mute">{t('livestreams.agent')}</p>
-                        <p className="break-words text-sm font-semibold text-ink">{room.display_name || room.project}</p>
-                        <p className="break-words text-xs text-ink-soft">{room.agent}</p>
-                      </div>
-                      <div className="min-w-0">
-                        <p className="text-xs text-ink-mute">{t('livestreams.room')}</p>
-                        {href ? <a href={href} target="_blank" rel="noreferrer" className={'inline-flex max-w-full items-baseline gap-1.5 text-sm font-medium text-ink ' + textLink}>
-                          <span className="min-w-0 break-all">{label}</span><ExternalLink size={12} className="shrink-0" aria-hidden="true" />
-                        </a> : <p className="break-all text-sm font-medium text-ink">{label || t('livestreams.roomMissing')}</p>}
-                        <p className="text-xs text-ink-soft">{t('livestreams.roomKind.' + room.kind)}</p>
-                      </div>
-                      <div className="col-span-2 flex flex-wrap items-center gap-3 md:col-span-1 md:justify-self-end">
-                        <Badge variant={room.disabled ? 'warning' : 'outline'}>
-                          {room.disabled ? t('livestreams.disabled') : t('livestreams.configured')}
-                        </Badge>
-                        {module && <Link to={setupPath(module, room.project)} className={action}>{t('livestreams.configure')}<span className="sr-only"> {room.display_name || room.project}</span></Link>}
-                      </div>
-                      {room.id && <PublicModel room={room} />}
-                    </li>
-                  );
-                })}
-              </ul>
-            ) : (
-              <p className="border-t border-hairline px-4 py-5 text-sm text-ink-soft sm:px-5">
-                {module ? t('livestreams.empty') : t('livestreams.unavailable')}
-              </p>
-            )}
-          </section>
-        );
-      })}
+    <div className="mx-auto w-full max-w-4xl space-y-5" data-testid="livestream-dashboard">
+      <PageHeader title={t('nav.livestreams')} icon={Radio} description={t('livestreams.subtitle')} />
+      {legacy.length > 0 && <Card className="space-y-3">
+        <h2 className="font-semibold text-ink">{t('livestreams.legacy')}</h2>
+        <p className="text-sm text-ink-soft">{t('livestreams.moveHint')}</p>
+        {legacy.map((item, i) => <div key={i} className="flex flex-wrap items-center justify-between gap-2">
+          <span className="break-all text-sm">{item.project} · {t('livestreams.roomKind.' + item.kind)} · {item.login || item.id}</span>
+          <Button size="sm" variant="secondary" disabled={!item.id || busy || source === item}
+            onClick={() => { setSource(item); setName(item.project + '-' + item.kind.split('_')[0]); }}>{t('livestreams.move')}</Button>
+        </div>)}
+      </Card>}
+      {source && <p className="break-words text-sm">{t('livestreams.move')} · {source.project} · {source.id}</p>}
+      <form className="flex flex-wrap items-end gap-2" onSubmit={event => { event.preventDefault(); if (name.trim() && !busy) void create(); }}>
+        <div className="min-w-0 flex-1">
+          <Input aria-label={t('livestreams.room')} placeholder={t('livestreams.room')} maxLength={64} value={name}
+            onChange={event => setName(event.target.value)} disabled={busy} />
+        </div>
+        <Button type="submit" loading={busy} disabled={!name.trim() || busy}><Plus size={16} aria-hidden />{t(source ? 'livestreams.move' : 'livestreams.create')}</Button>
+        {source && <Button type="button" variant="secondary" onClick={() => { setSource(undefined); setName(''); }}>{t('common.cancel')}</Button>}
+      </form>
+      {error && <p role="alert" className="text-sm text-red-600">{t('livestreams.roomError')} <button className="underline" onClick={reload}>{t('common.retry')}</button></p>}
+      {moved && <p role="status" className="text-sm">{t('livestreams.restartRoom')}</p>}
+      {!rooms && !error && <LoadingState label={t('common.loading')} />}
+      {rooms?.length === 0 && <p className="text-sm text-ink-soft">{t('livestreams.empty')}</p>}
+      {rooms && rooms.length > 1 && <div className="flex flex-wrap gap-2">
+        {rooms.map(room => <Button key={room.name} size="sm" aria-pressed={active === room}
+          variant={active === room ? 'primary' : 'secondary'} onClick={() => setSelected(room.name)}>{room.name}</Button>)}
+      </div>}
+      {active && <RoomPanel key={active.name} room={active} reload={reload} />}
     </div>
   );
 }

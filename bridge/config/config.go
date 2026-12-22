@@ -98,6 +98,7 @@ type Config struct {
 	Quiet              *bool                   `toml:"quiet,omitempty"`
 	Providers          []ProviderConfig        `toml:"providers"`                      // global shared providers
 	ProviderPresetsURL string                  `toml:"provider_presets_url,omitempty"` // remote JSON URL for provider presets
+	LivestreamRooms    []LivestreamRoom        `toml:"livestream_rooms,omitempty"`
 	Projects           []ProjectConfig         `toml:"projects"`
 	Commands           []CommandConfig         `toml:"commands"`     // global custom slash commands
 	Aliases            []AliasConfig           `toml:"aliases"`      // global command aliases
@@ -694,6 +695,7 @@ type ReferenceConfig struct {
 
 // ProjectConfig binds one agent (with a specific work_dir) to one or more platforms.
 type ProjectConfig struct {
+	LivestreamDetached bool `toml:"livestream_detached,omitempty"`
 	// PublicProgress is enabled when omitted so a main bot's first delegation
 	// can create its task card automatically. Set it to false to opt out.
 	PublicProgress *bool `toml:"public_progress,omitempty"`
@@ -1085,11 +1087,12 @@ type PlatformConfig struct {
 	Disabled bool `toml:"disabled,omitempty"`
 }
 
-// ActivePlatforms is the project's platforms without the disabled ones: the ones startup creates.
+// ActivePlatforms lists the enabled inputs owned by the project engine.
+// Legacy livestream inputs start separately, even when the agent is unavailable.
 func (p ProjectConfig) ActivePlatforms() []PlatformConfig {
 	var out []PlatformConfig
 	for _, pc := range p.Platforms {
-		if !pc.Disabled {
+		if !pc.Disabled && !IsLivestream(pc.Type) {
 			out = append(out, pc)
 		}
 	}
@@ -1584,7 +1587,10 @@ func (c *Config) validateInternal(permissive bool) error {
 	default:
 		return fmt.Errorf("config: relay.visibility must be \"full\", \"summary\", or \"none\"")
 	}
-	if len(c.Projects) == 0 {
+	if err := c.validateRooms(); err != nil {
+		return err
+	}
+	if len(c.Projects) == 0 && len(c.LivestreamRooms) == 0 {
 		return fmt.Errorf("config: at least one [[projects]] entry is required")
 	}
 	for i, proj := range c.Projects {
@@ -1600,7 +1606,7 @@ func (c *Config) validateInternal(permissive bool) error {
 		default:
 			return fmt.Errorf("config: %s.dispatch_mode must be \"solo\", \"team\", or \"mixed\"", prefix)
 		}
-		if len(proj.Platforms) == 0 && !permissive {
+		if len(proj.Platforms) == 0 && !permissive && !proj.LivestreamDetached {
 			return fmt.Errorf("config: %s needs at least one [[projects.platforms]]", prefix)
 		}
 		for j, p := range proj.Platforms {
@@ -3620,9 +3626,13 @@ func joinConfigLines(lines []string, hadTrailing bool) string {
 }
 
 func buildRawProjectSpans(lines []string) []rawProjectSpan {
+	return buildRawOwnerSpans(lines, "projects")
+}
+
+func buildRawOwnerSpans(lines []string, table string) []rawProjectSpan {
 	projectStarts := make([]int, 0, 4)
 	for i := range lines {
-		if matchTableHeader(lines[i], "[[projects]]") {
+		if matchTableHeader(lines[i], "[["+table+"]]") {
 			projectStarts = append(projectStarts, i)
 		}
 	}
@@ -3686,7 +3696,7 @@ func buildRawProjectSpans(lines []string) []rawProjectSpan {
 
 		platformStarts := make([]int, 0, 2)
 		for ln := start + 1; ln <= end; ln++ {
-			if matchTableHeader(lines[ln], "[[projects.platforms]]") {
+			if matchTableHeader(lines[ln], "[["+table+".platforms]]") {
 				platformStarts = append(platformStarts, ln)
 			}
 		}
@@ -3710,7 +3720,7 @@ func buildRawProjectSpans(lines []string) []rawProjectSpan {
 				if inMainPlatformTable && ps.typeLine < 0 && matchTomlStringKey(lines[ln], "type") {
 					ps.typeLine = ln
 				}
-				if ps.optionsStart < 0 && matchTableHeader(lines[ln], "[projects.platforms.options]") {
+				if ps.optionsStart < 0 && matchTableHeader(lines[ln], "["+table+".platforms.options]") {
 					ps.optionsStart = ln
 					ps.optionsEnd = pend
 					for j := ln + 1; j <= pend; j++ {
@@ -3870,17 +3880,17 @@ func extractLineComment(line string) string {
 
 // ProjectSettingsUpdate carries optional field updates for SaveProjectSettings.
 type ProjectSettingsUpdate struct {
-	DisplayName          *string
-	NameCustomized       *bool
-	Language             *string
-	AdminFrom            *string
-	DisabledCommands     []string
-	WorkDir              *string
-	Mode                 *string
-	AgentType            *string
-	PlatformAllowFrom    map[string]string
-	MemberWorkspaces     *bool
-	Users                *UsersConfig
+	DisplayName       *string
+	NameCustomized    *bool
+	Language          *string
+	AdminFrom         *string
+	DisabledCommands  []string
+	WorkDir           *string
+	Mode              *string
+	AgentType         *string
+	PlatformAllowFrom map[string]string
+	MemberWorkspaces  *bool
+	Users             *UsersConfig
 }
 
 // SaveProjectSettings persists project-level settings and the global language to config.toml.

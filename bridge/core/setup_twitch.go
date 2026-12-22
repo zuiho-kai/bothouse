@@ -58,6 +58,7 @@ func (m *ManagementServer) handleSetupTwitchBegin(w http.ResponseWriter, r *http
 	}
 	var body struct {
 		Role             string `json:"role"`
+		Room             string `json:"room"`
 		ClientID         string `json:"client_id"`
 		ClientSecret     string `json:"client_secret"`
 		ClientSecretName string `json:"client_secret_name"`
@@ -70,7 +71,16 @@ func (m *ManagementServer) handleSetupTwitchBegin(w http.ResponseWriter, r *http
 		return
 	}
 	role := strings.TrimSpace(body.Role)
-	snapshot, err := m.wizardStore.Snapshot()
+	store := m.wizardStore
+	if body.Room != "" {
+		if role != "" || m.token == "" || m.rooms.Store == nil || !ValidRoomName(body.Room) {
+			mgmtError(w, 400, "invalid room")
+			return
+		}
+		store = m.rooms.Store(body.Room)
+		role = RoomScope(body.Room)
+	}
+	snapshot, err := store.Snapshot()
 	if err != nil {
 		mgmtError(w, http.StatusInternalServerError, "could not read the configured roles")
 		return

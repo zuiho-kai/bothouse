@@ -48,3 +48,29 @@ export function subscribeLivestreams(onSnapshot: (modules: PlatformModule[]) => 
     stream.close();
   };
 }
+
+export type Room = {
+  name: string;
+  public_model: string;
+  public_model_port: number;
+  public_pet: string;
+  public_pet_port: number;
+  public_topic: string;
+  inputs: { type: 'twitch' | 'youtube'; kind: LivestreamRoom['kind']; id: string; disabled: boolean }[];
+};
+
+const roomsPath = '/livestreams/rooms';
+
+export async function getRooms() {
+  return (await api.get<{ rooms: Room[] }>(roomsPath)).rooms;
+}
+
+export function createRoom(name: string, source?: LivestreamRoom) {
+  return api.post(roomsPath, source
+    ? { action: 'move', name, project: source.project, kind: source.kind, id: source.id }
+    : { action: 'create', name });
+}
+
+export function savePublicSettings(settings: Omit<Room, 'inputs'>) {
+  return api.post<{ restart_required: boolean }>(roomsPath, { action: 'public', ...settings });
+}

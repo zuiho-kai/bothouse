@@ -127,6 +127,7 @@ type ManagementServer struct {
 	// (management_modules.go). nil = no config read, every row shows not_configured.
 	platformModules  func() map[string]PlatformModule
 	livestreamModels LivestreamModelActions
+	rooms            RoomActions
 	// 插件 (#150 第 b 项): what config.toml allows for installs, wired by cmd/cc-connect
 	// (plugin_spec.go). nil = registry-only, npm's own registry.
 	pluginInstallPolicy func() PluginInstallPolicy
@@ -479,6 +480,7 @@ func (m *ManagementServer) buildHandler(mux *http.ServeMux) http.Handler {
 	// 接入应用 (#150): which chat apps are wired, and where each one is added
 	mux.HandleFunc(prefix+"/modules", m.wrap(m.handleModules))
 	mux.HandleFunc(prefix+"/livestreams/events", m.wrap(m.handleLivestreamEvents))
+	mux.HandleFunc(prefix+"/livestreams/rooms", m.wrap(m.handleRooms))
 	mux.HandleFunc(prefix+"/livestreams/model", m.wrap(m.handleLivestreamModel))
 
 	// Projects
