@@ -216,6 +216,30 @@ func (n *nativeTrajectory) settled(t streamTurnEvidence) bool {
 	return n.Status == "CASCADE_RUN_STATUS_IDLE" && n.NumTotalSteps == len(n.Trajectory.Steps) && len(n.Trajectory.Steps) > t.last
 }
 
+// stalledBehindTool reports whether a silent stream with an open tool step is
+// wedged in agy's stream-json output (for example, head-of-line blocked on a
+// backgrounded run_command after the cascade moved on or idled).
+func (n *nativeTrajectory) stalledBehindTool(conversationID string, maxActiveToolIdx, prevSteps int) (bool, int) {
+	steps := n.Trajectory.Steps
+	if n.Trajectory.CascadeID != conversationID || n.NumTotalSteps != len(steps) || len(steps) == 0 {
+		return false, 0
+	}
+	if n.Status == "CASCADE_RUN_STATUS_IDLE" {
+		return true, len(steps)
+	}
+	if n.Status != "CASCADE_RUN_STATUS_RUNNING" || len(steps) <= maxActiveToolIdx+1 {
+		return false, 0
+	}
+	last := steps[len(steps)-1]
+	if last.Status == "CORTEX_STEP_STATUS_RUNNING" && last.Type != "CORTEX_STEP_TYPE_PLANNER_RESPONSE" {
+		return false, len(steps)
+	}
+	if prevSteps > 0 && len(steps) == prevSteps {
+		return true, len(steps)
+	}
+	return false, len(steps)
+}
+
 // currentTurnRejection returns "" when the native record proves the current
 // turn completed cleanly and produced exactly this response; otherwise a
 // content-free reason code.
