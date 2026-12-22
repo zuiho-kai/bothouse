@@ -10,6 +10,15 @@ import (
 	"time"
 )
 
+// wsaeConnRefused is Winsock WSAECONNREFUSED (10061). Go's Windows syscall.ECONNREFUSED
+// is a synthetic APPLICATION_ERROR constant, so net.DialTimeout returns WSAECONNREFUSED instead.
+// Source: golang.org/x/sys/windows.WSAECONNREFUSED.
+const wsaeConnRefused = syscall.Errno(10061)
+
+func isSocketConnRefused(err error) bool {
+	return errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, wsaeConnRefused)
+}
+
 // checkUnixSocketOwner accepts only absent sockets or refused connections as
 // evidence of no listener. Permission errors and timeouts do not grant ownership.
 func checkUnixSocketOwner(path string) error {
@@ -28,7 +37,7 @@ func checkUnixSocketOwner(path string) error {
 		conn.Close()
 		return fmt.Errorf("management socket is already in use: %s", path)
 	}
-	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) {
+	if errors.Is(err, os.ErrNotExist) || isSocketConnRefused(err) {
 		return nil
 	}
 	return fmt.Errorf("check management socket %s: %w", path, err)
@@ -55,12 +64,12 @@ func listenOwnedUnixSocket(path string) (net.Listener, error) {
 	if err != nil {
 		return nil, err
 	}
-	ln.SetUnlinkOnClose(false)
 	info, err = os.Stat(path)
 	if err != nil {
 		ln.Close()
 		return nil, err
 	}
+	ln.SetUnlinkOnClose(false)
 	return &ownedUnixListener{UnixListener: ln, path: path, info: info}, nil
 }
 

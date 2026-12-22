@@ -40,9 +40,10 @@ func AcquireDataDirLock(dataDir string) (*DataDirLock, error) {
 }
 
 func (l *DataDirLock) Release() {
-	if l.file != nil {
-		unlockFile(l.file)
-		l.file.Close()
-		l.file = nil
+	if l == nil || l.file == nil {
+		return
 	}
+	unlockFile(l.file)
+	l.file.Close()
+	l.file = nil
 }
