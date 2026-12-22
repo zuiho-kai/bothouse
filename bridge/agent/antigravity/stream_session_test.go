@@ -65,6 +65,20 @@ func TestStreamSession_ReusesProcessAndSeparatesThoughts(t *testing.T) {
 }
 
 func streamTestProcess() {
+	switch os.Getenv("CC_AGY_STREAM_STARTUP") {
+	case "not-found":
+		fmt.Println(`{"event":"result","result":{"conversation_id":"missing-123","status":"ERROR","response":"","error":"conversation \"missing-123\" not found"}}`)
+		time.Sleep(200 * time.Millisecond)
+		os.Exit(1)
+	case "exit-before-init":
+		os.Exit(1)
+	case "hang-before-init":
+		time.Sleep(time.Hour)
+		os.Exit(0)
+	case "idle-provider-error":
+		fmt.Println(`{"event":"result","result":{"status":"ERROR","response":"","error":"provider token=secret-value"}}`)
+		os.Exit(1)
+	}
 	args := strings.Join(os.Args, " ")
 	if !strings.Contains(args, "--input-format stream-json") || !strings.Contains(args, "--conversation resume-123") || !strings.Contains(args, "--gemini_dir=") || strings.Contains(args, "--dangerously-skip-permissions") {
 		fmt.Println(`{"event":"result","result":{"status":"ERROR","response":"missing stream/resume/permission arguments"}}`)
@@ -276,6 +290,77 @@ func TestStreamSession_StallWaitsForPendingPermission(t *testing.T) {
 	defer s.mu.Unlock()
 	if !s.stalled {
 		t.Fatal("stall flag not set")
+	}
+}
+
+func TestStreamSession_ResumeStartupFailureReturnsStartError(t *testing.T) {
+	t.Run("missing conversation", func(t *testing.T) {
+		agent, err := New(map[string]any{
+			"cmd":      []string{os.Args[0], "-test.run=^TestStreamSession_ReusesProcessAndSeparatesThoughts$", "--"},
+			"work_dir": t.TempDir(), "mode": "plan", "stream_json": true,
+			"env": map[string]any{"CC_AGY_STREAM_TEST": "1", "CC_AGY_STREAM_STARTUP": "not-found"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := agent.StartSession(context.Background(), "missing-123")
+		if err == nil {
+			_ = s.Close()
+			t.Fatal("StartSession succeeded for a missing conversation")
+		}
+		if !strings.Contains(err.Error(), "conversation not found") {
+			t.Fatalf("error = %q, want conversation not found", err)
+		}
+	})
+
+	t.Run("exit before init", func(t *testing.T) {
+		s, err := newStreamSession(context.Background(), os.Args[0],
+			[]string{"-test.run=^TestStreamSession_ReusesProcessAndSeparatesThoughts$", "--"},
+			t.TempDir(), "", "plan", "missing-123",
+			[]string{"CC_AGY_STREAM_TEST=1", "CC_AGY_STREAM_STARTUP=exit-before-init"}, 0, 0)
+		if err == nil {
+			_ = s.Close()
+			t.Fatal("newStreamSession succeeded when process exited before init")
+		}
+	})
+
+	t.Run("context canceled while waiting for init", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+		defer cancel()
+		s, err := newStreamSession(ctx, os.Args[0],
+			[]string{"-test.run=^TestStreamSession_ReusesProcessAndSeparatesThoughts$", "--"},
+			t.TempDir(), "", "plan", "missing-123",
+			[]string{"CC_AGY_STREAM_TEST=1", "CC_AGY_STREAM_STARTUP=hang-before-init"}, 0, 0)
+		if err == nil {
+			_ = s.Close()
+			t.Fatal("newStreamSession succeeded despite canceled startup context")
+		}
+	})
+}
+
+func TestStreamSession_UnsolicitedResultErrorSurfacesSanitizedCause(t *testing.T) {
+	s, err := newStreamSession(context.Background(), os.Args[0],
+		[]string{"-test.run=^TestStreamSession_ReusesProcessAndSeparatesThoughts$", "--"},
+		t.TempDir(), "", "plan", "",
+		[]string{"CC_AGY_STREAM_TEST=1", "CC_AGY_STREAM_STARTUP=idle-provider-error"}, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	select {
+	case ev := <-s.Events():
+		if ev.Type != core.EventError || ev.Error == nil {
+			t.Fatalf("unexpected event: %+v", ev)
+		}
+		msg := ev.Error.Error()
+		if !strings.Contains(msg, "stream session failed (ERROR)") {
+			t.Fatalf("error = %q, want sanitized startup result error", msg)
+		}
+		if strings.Contains(msg, "secret-value") {
+			t.Fatalf("error leaked raw provider text: %q", msg)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("unsolicited result error was not surfaced")
 	}
 }
 
