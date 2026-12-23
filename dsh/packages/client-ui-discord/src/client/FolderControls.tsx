@@ -127,7 +127,7 @@ function FolderRow({ path, children }: { path: string; children: React.ReactNode
 
 /**
  * A channel's main folder, its extras and its members' access. Every change saves at once.
- * `asking` is the question a new channel opens with: it closes as soon as a folder is chosen.
+ * `asking` is the question a new channel opens with: it stays open after picking a folder so access can be adjusted too.
  */
 export function FolderDialog({ roomId, folders, asking = false, actions, t, onClose, onSaved }: {
   roomId: number
@@ -141,7 +141,7 @@ export function FolderDialog({ roomId, folders, asking = false, actions, t, onCl
   const main = folders.folder_set ? folders.workspace_path : ''
   const extras = folders.extra_paths
   // Which folder the in-page folder list is choosing, when this computer's own dialog cannot open.
-  const [browsing, setBrowsing] = useState<{ readonly extra: boolean; readonly listing: FolderListing }>()
+  const [browsing, setBrowsing] = useState<{ readonly extra: boolean; readonly grantFull: boolean; readonly listing: FolderListing }>()
   const [recent, setRecent] = useState<readonly RecentFolder[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
@@ -167,41 +167,57 @@ export function FolderDialog({ roomId, folders, asking = false, actions, t, onCl
     try { return await work() } catch (caught) { setError(messageOf(caught)); return undefined } finally { setBusy(false) }
   }
 
-  async function save(nextMain: string, nextExtras: readonly string[]) {
+  async function save(nextMain: string, nextExtras: readonly string[], grantFull = false) {
+    const hadFull = !nextMain && access !== undefined && (access.choice === 'full' || access.members.some(member => member.level === 'full'))
     const result = await run(() => actions.setRoomFolders(roomId, nextMain ? { workspace_path: nextMain, extra_paths: nextExtras } : { workspace_path: null }))
     if (result === undefined) return
     onSaved(result)
-    if (asking) onClose()
+    if (hadFull) {
+      const next = result.access
+      const onlyReadonly = next !== undefined
+        && next.level === 'readonly'
+        && (next.choice == null || next.choice === 'readonly')
+        && next.members.every(member => member.level === 'readonly')
+      setNotice(t(onlyReadonly ? 'folderRemovedFullDowngraded' : 'folderRemovedFullCleared'))
+      return
+    }
+    setNotice(undefined)
+    if (nextMain && grantFull && actions.setRoomAccess !== undefined) {
+      const upgraded = await run(() => actions.setRoomAccess!(roomId, { level: 'full' }))
+      if (upgraded !== undefined) onSaved(upgraded)
+    }
   }
 
-  async function chosen(path: string, extra: boolean) {
+  async function chosen(path: string, extra: boolean, grantFull = false) {
     setBrowsing(undefined)
-    if (!extra) await save(path, extras.filter(item => item !== path))
+    if (!extra) await save(path, extras.filter(item => item !== path), grantFull)
     else if (path !== main && !extras.includes(path)) await save(main, [...extras, path])
   }
 
-  async function browse(extra: boolean, path?: string) {
+  async function browse(extra: boolean, path?: string, grantFull = false) {
     const listing = await run(() => actions.listFolders(path))
-    if (listing !== undefined) setBrowsing({ extra, listing })
+    if (listing !== undefined) setBrowsing({ extra, grantFull, listing })
   }
 
   /** This computer's own folder dialog; a phone or a remote page walks the folders in the page instead. */
-  async function pick(extra: boolean) {
+  async function pick(extra: boolean, grantFull = false) {
     setBusy(true); setError(undefined); setNotice(t('folderPicking'))
     try {
       const result = await actions.pickFolder()
-      setNotice(undefined); setBusy(false)
-      if (result.path) await chosen(result.path, extra)
+      setBusy(false)
+      if (result.path) { setNotice(undefined); await chosen(result.path, extra, grantFull) }
+      else setNotice(grantFull ? t('accessFullCancelled') : undefined)
     } catch (caught) {
       setBusy(false)
       if (caught instanceof ServiceError && (caught.code === 'not-local' || caught.code === 'unsupported' || caught.status === 403 || caught.status === 501)) {
-        setNotice(caught.message); await browse(extra, main || undefined); return
+        setNotice(caught.message); await browse(extra, main || undefined, grantFull); return
       }
       setNotice(undefined); setError(messageOf(caught))
     }
   }
 
   const access = folders.access
+  const canSwitch = access !== undefined && actions.setRoomAccess !== undefined && access.choice !== undefined && access.members.some(member => member.switchable === true)
   const title = t(asking ? 'folderAskTitle' : 'folderDialogTitle')
   const listing = browsing?.listing
   return <div className={`${base.dialogBackdrop} bh-motion-overlay`} onClick={() => { if (!busy) onClose() }}>
@@ -210,14 +226,14 @@ export function FolderDialog({ roomId, folders, asking = false, actions, t, onCl
       {listing !== undefined
         ? <div className={css.group}>
           <div className={css.browserHead}>
-            <button type="button" className={css.textButton} disabled={busy || listing.parent === null} onClick={() => { void browse(browsing!.extra, listing.parent ?? undefined) }}>{t('folderUp')}</button>
-            <button type="button" className={css.textButton} disabled={busy} onClick={() => { void browse(browsing!.extra, listing.home) }}>{t('folderHome')}</button>
-            {listing.roots?.map(root => <button key={root.path} type="button" className={css.textButton} disabled={busy} onClick={() => { void browse(browsing!.extra, root.path) }}>{root.name}</button>)}
+            <button type="button" className={css.textButton} disabled={busy || listing.parent === null} onClick={() => { void browse(browsing!.extra, listing.parent ?? undefined, browsing!.grantFull) }}>{t('folderUp')}</button>
+            <button type="button" className={css.textButton} disabled={busy} onClick={() => { void browse(browsing!.extra, listing.home, browsing!.grantFull) }}>{t('folderHome')}</button>
+            {listing.roots?.map(root => <button key={root.path} type="button" className={css.textButton} disabled={busy} onClick={() => { void browse(browsing!.extra, root.path, browsing!.grantFull) }}>{root.name}</button>)}
           </div>
           <code className={css.browserPath}>{listing.path}</code>
           <ul className={css.list}>
             {listing.dirs.length === 0 && <li className={css.hint}>{t('folderEmpty')}</li>}
-            {listing.dirs.map(dir => <li key={dir.path}><button type="button" disabled={busy} onClick={() => { void browse(browsing!.extra, dir.path) }}><FolderIcon />{dir.name}</button></li>)}
+            {listing.dirs.map(dir => <li key={dir.path}><button type="button" disabled={busy} onClick={() => { void browse(browsing!.extra, dir.path, browsing!.grantFull) }}><FolderIcon />{dir.name}</button></li>)}
           </ul>
         </div>
         : <>
@@ -250,12 +266,14 @@ export function FolderDialog({ roomId, folders, asking = false, actions, t, onCl
           </div>}
           {access !== undefined && <div className={css.group}>
             <div className={css.groupHead}><strong>{t('accessTitle')}</strong></div>
-            {actions.setRoomAccess !== undefined && access.choice !== undefined && access.members.some(member => member.switchable === true)
-              && <AccessSegments value={shownChoice(access)} disabled={busy} fullDisabled={!folders.folder_set} label={t('accessGroupLabel')} t={t} onPick={level => {
+            {canSwitch
+              && <AccessSegments value={shownChoice(access)} disabled={busy} label={t('accessGroupLabel')} t={t} onPick={level => {
+                if (level === 'full' && !folders.folder_set) { void pick(false, true); return }
+                setNotice(undefined)
                 void run(() => actions.setRoomAccess!(roomId, { level })).then(result => { if (result !== undefined) onSaved(result) })
               }} />}
             <div className={css.access} data-level={channelAccess(access).level}>
-              {!folders.folder_set && <span className={css.hint}>{t('accessChooseFolder')}</span>}
+              {!folders.folder_set && <span className={css.hint}>{t(canSwitch ? 'accessChooseFolderAction' : 'accessChooseFolder')}</span>}
               <span>{t(ACCESS_HINT[channelAccess(access).level])}</span>
               {folders.folder_set && fenceText(channelAccess(access).level, channelAccess(access).fence, t) !== undefined && <span className={css.hint}>{fenceText(channelAccess(access).level, channelAccess(access).fence, t)}</span>}
               {access.members.length > 0 && <ul className={css.members}>
@@ -275,10 +293,10 @@ export function FolderDialog({ roomId, folders, asking = false, actions, t, onCl
       <div className={base.dialogActions}>
         {listing !== undefined
           ? <>
-            <button type="button" className={base.secondaryButton} disabled={busy} onClick={() => { setBrowsing(undefined); setNotice(undefined) }}>{t('cancel')}</button>
-            <button type="button" className={base.primaryButton} disabled={busy} onClick={() => { void chosen(listing.path, browsing!.extra) }}>{t('folderUseThis')}</button>
+            <button type="button" className={base.secondaryButton} disabled={busy} onClick={() => { setNotice(browsing?.grantFull ? t('accessFullCancelled') : undefined); setBrowsing(undefined) }}>{t('cancel')}</button>
+            <button type="button" className={base.primaryButton} disabled={busy} onClick={() => { void chosen(listing.path, browsing!.extra, browsing!.grantFull) }}>{t('folderUseThis')}</button>
           </>
-          : <button type="button" className={base.secondaryButton} disabled={busy} onClick={onClose}>{t(asking ? 'folderSkip' : 'close')}</button>}
+          : <button type="button" className={asking && main ? base.primaryButton : base.secondaryButton} disabled={busy} onClick={onClose}>{t(asking ? (main ? 'folderDone' : 'folderSkip') : 'close')}</button>}
       </div>
     </section>
   </div>

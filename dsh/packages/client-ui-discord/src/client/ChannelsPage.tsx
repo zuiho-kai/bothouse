@@ -1675,13 +1675,30 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   const folderKey = `${folderChat ?? ''}|${folderChatRoom?.workspace_path ?? ''}|${(folderChatRoom?.extra_paths ?? []).join('\n')}|${String(folderChatRoom?.folder_set)}|${folderChatRoom?.access_rev ?? 0}`
   const [folders, setFolders] = useState<{ readonly id: number; readonly data: RoomFolders }>()
   const [folderDialog, setFolderDialog] = useState<{ readonly id: number; readonly asking: boolean }>()
+  const folderSeq = useRef(0)
+  const folderChatRef = useRef(folderChat)
+  folderChatRef.current = folderChat
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
   const askFolderNext = useRef(false)
   useEffect(() => {
     if (folderChat === undefined || state.guest || roomFolders === undefined) return
     let live = true
-    roomFolders(folderChat).then(data => { if (live) setFolders({ id: folderChat, data }) }).catch(() => { /* the tags wait for the next change */ })
+    const seq = ++folderSeq.current
+    roomFolders(folderChat).then(data => { if (live && seq === folderSeq.current) setFolders({ id: folderChat, data }) }).catch(() => { /* the tags wait for the next change */ })
     return () => { live = false }
   }, [folderKey, state.guest]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Refresh folders and access when the dialog opens so stale data (e.g. before the bridge access table loaded) updates.
+  // Keep writeback alive across dialog close for the same room, since this request supersedes the initial room load.
+  useEffect(() => {
+    if (folderDialog === undefined || state.guest || roomFolders === undefined) return
+    const targetId = folderDialog.id
+    const seq = ++folderSeq.current
+    roomFolders(targetId).then(data => { if (mountedRef.current && seq === folderSeq.current && folderChatRef.current === targetId) setFolders({ id: targetId, data }) }).catch(() => { /* keep what is shown */ })
+  }, [folderDialog?.id, folderDialog?.asking, state.guest]) // eslint-disable-line react-hooks/exhaustive-deps
   // #2751: a channel the owner just made asks which folder it works in, once.
   useEffect(() => {
     if (!askFolderNext.current || folderChat === undefined || folderRoom?.kind === 'workspace') return
@@ -2781,7 +2798,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
         actions={{ setRoomFolders, setRoomAccess, pickFolder, listFolders, recentFolders }}
         t={t}
         onClose={() => { setFolderDialog(undefined) }}
-        onSaved={data => { setFolders({ id: folderDialog.id, data }) }}
+        onSaved={data => { folderSeq.current++; setFolders({ id: folderDialog.id, data }) }}
       />}
       {settingsOpen && room !== undefined && <ChannelSettingsDialog
         key={room.id}

@@ -630,11 +630,18 @@ export class Store {
   setWorkspacePath(roomId, path, fallback) {
     roomId = this.settingsRoom(roomId);
     const previous = this.workspacePath(roomId, fallback);
+    const wasBound = this.boundPath(roomId) !== undefined;
     if (previous) this.db.prepare(`UPDATE bindings SET workspace_path = ? WHERE workspace_path IS NULL AND
       (room_id = ? OR room_id IN (SELECT id FROM rooms WHERE parent_id = ?))`).run(previous, roomId, roomId);
     this.ensureRoomSettings(roomId);
     this.db.prepare('UPDATE room_settings SET workspace_path = ? WHERE room_id = ?').run(path, roomId);
     this.db.prepare('UPDATE rooms SET workspace_path = ? WHERE id = ?').run(path, roomId);
+    if (!path || !wasBound) {
+      // Clearing the main folder, or binding a previously unbound room that still has legacy full rows,
+      // permanently clears full access so re-binding never silently restores it.
+      this.db.prepare("UPDATE room_access SET level = 'readonly' WHERE room_id = ? AND member_id = '' AND level = 'full'").run(roomId);
+      this.db.prepare("DELETE FROM room_access WHERE room_id = ? AND member_id != '' AND level = 'full'").run(roomId);
+    }
   }
   workspacePath(roomId, fallback) {
     const saved = this.db.prepare('SELECT workspace_path FROM room_settings WHERE room_id = ?').get(this.settingsRoom(roomId))?.workspace_path;
