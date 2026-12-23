@@ -3,132 +3,111 @@ package livestream
 import (
 	"context"
 	"errors"
-	"sync"
 	"time"
 
 	"github.com/chenhg5/cc-connect/core"
 )
-
-// Keep snapshot and source cancellation independent of Stop, which holds
-// the room lifecycle lock while waiting for the source and dispatcher.
-type monitor struct {
-	sync.Mutex
-	ready  bool
-	status core.LivestreamStatus
-	queue  *Queue
-	cancel context.CancelCauseFunc
-}
 
 func (r *Room) LivestreamProfile() (string, string) {
 	return r.options.ProfileKind, r.options.ProfileID
 }
 
 func (r *Room) LivestreamStatus() core.LivestreamStatus {
-	m := &r.monitor
-	m.Lock()
-	defer m.Unlock()
-	s := m.status
-	if m.queue != nil {
-		q := m.queue
-		q.mu.Lock()
-		defer q.mu.Unlock()
-		// Same priority and FIFO order as Pop, without consuming the queue.
-		for _, priority := range []bool{true, false} {
-			for _, item := range q.pending {
-				if (item.entry.Kind != Chat) == priority {
-					s.Pending = append(s.Pending, displayEntry(item.entry))
-				}
+	// Polls can see a turn move between these reads. Never hold the room
+	// lock while copying a queue or waiting for a producer.
+	r.mu.Lock()
+	s, q := r.status, r.queue
+	r.mu.Unlock()
+	if q != nil {
+		s.Pending = q.snapshot()
+	}
+	return s
+}
+
+func (q *Queue) snapshot() []core.LivestreamEntry {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	// Match Pop's priority order without consuming entries.
+	entries := make([]core.LivestreamEntry, 0, len(q.pending))
+	for _, priority := range []bool{true, false} {
+		for _, item := range q.pending {
+			if (item.entry.Kind != Chat) == priority {
+				entries = append(entries, displayEntry(item.entry))
 			}
 		}
 	}
-	return s
+	return entries
 }
 
 func displayEntry(e Entry) core.LivestreamEntry {
 	return core.LivestreamEntry{Viewer: e.ViewerName, Text: e.Text, Kind: [...]string{"chat", "paid", "gift"}[e.Kind], Count: e.Count}
 }
 
-func (m *monitor) reset(queue *Queue, broadcast string) {
-	m.Lock()
-	defer m.Unlock()
-	m.status = core.LivestreamStatus{Refreshes: m.status.Refreshes, State: "connecting", Capacity: queue.config.Capacity, Broadcast: broadcast}
-	m.queue = queue
-	m.ready = false
+func (r *Room) resetStatus(queue *Queue, broadcast string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.status = core.LivestreamStatus{Refreshes: r.status.Refreshes, State: "connecting", Capacity: queue.config.Capacity, Broadcast: broadcast}
+	r.queue = queue
+	r.ready = false
 }
 
-func (m *monitor) connection(state, problem string) {
-	m.Lock()
-	defer m.Unlock()
-	m.status.State, m.status.Problem = state, problem
-	m.ready = state == "connected"
+func (r *Room) connection(state, problem string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.status.State, r.status.Problem = state, problem
+	r.ready = state == "connected"
 }
 
-func (m *monitor) receive(q *Queue, msg Message, allowed bool) {
-	m.Lock()
-	defer m.Unlock()
-	m.status.Received++
-	m.status.LastEvent = time.Now().UnixMilli()
-	if allowed {
-		switch q.Push(msg) {
-		case Queued:
-			return
-		case Merged:
-			m.status.Merged++
-			return
-		}
+func (r *Room) recordArrival(result EnqueueResult) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.status.Received++
+	r.status.LastEvent = time.Now().UnixMilli()
+	switch result {
+	case Queued:
+	case Merged:
+		r.status.Merged++
+	default:
+		// QueuedAfterEviction displaced one ordinary entry.
+		r.status.Dropped++
 	}
-	// Includes the displaced ordinary entry on QueuedAfterEviction.
-	m.status.Dropped++
 }
 
-func (m *monitor) pop(q *Queue) (Entry, bool) {
-	m.Lock()
-	defer m.Unlock()
-	entry, ok := q.Pop()
-	if ok {
-		current := displayEntry(entry)
-		m.status.Current = &current
+func (r *Room) finish(err error, interrupted bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.status.Current = nil
+	if interrupted {
+		return
 	}
-	return entry, ok
-}
-
-func (m *monitor) dropCurrent() {
-	m.Lock()
-	defer m.Unlock()
-	m.status.Current = nil
-	m.status.Dropped++
-}
-
-func (m *monitor) finish(err error, interrupted bool) {
-	m.Lock()
-	defer m.Unlock()
-	m.status.Current = nil
-	if !interrupted {
-		if err != nil {
-			m.status.Failed++
-		} else {
-			m.status.Replied++
-		}
+	if err != nil {
+		r.status.Failed++
+	} else {
+		r.status.Replied++
 	}
 }
 
 var errRefresh = errors.New("livestream refresh requested")
 
-// Only replace the input. A slow public reply and queued chat can continue.
-func (m *monitor) attempt(ctx context.Context, run func(context.Context) error) error {
-	ctx, cancel := context.WithCancelCause(ctx)
-	m.Lock()
-	m.cancel = cancel
-	m.Unlock()
-	err := run(ctx)
-	m.Lock()
-	m.cancel = nil
-	cancel(nil)
-	m.Unlock()
-	if context.Cause(ctx) == errRefresh {
-		return errRefresh
+// A refresh replaces discovery or the entire source loop, including any
+// backoff wait. The dispatcher stays on the parent context.
+func (r *Room) runInput(ctx context.Context, run func(context.Context) error) error {
+	for ctx.Err() == nil {
+		input, cancel := context.WithCancelCause(ctx)
+		r.mu.Lock()
+		r.cancelInput = cancel
+		r.mu.Unlock()
+
+		err := run(input)
+		r.mu.Lock()
+		r.cancelInput = nil
+		cancel(nil)
+		r.mu.Unlock()
+		if context.Cause(input) != errRefresh {
+			return err
+		}
 	}
-	return err
+	return ctx.Err()
 }
 
 func (r *Room) RefreshLivestream() error {
@@ -139,44 +118,38 @@ func (r *Room) RefreshLivestream() error {
 	}
 	select {
 	case <-r.done:
-		r.cancel = nil
+		r.cancel, r.done = nil, nil
 		if _, err := r.startLocked(context.Background(), r.options.Broadcast); err != nil {
 			return err
 		}
-		r.monitor.Lock()
-		r.monitor.status.Refreshes++
-		r.monitor.Unlock()
+		r.status.Refreshes++
 		return nil
 	default:
 	}
-	m := &r.monitor
-	m.Lock()
-	defer m.Unlock()
-	if m.cancel == nil || m.status.Problem == "rateLimited" {
+	if r.cancelInput == nil || r.status.Problem == "rateLimited" {
 		return errors.New("Listener is finishing or waiting to retry. Try again later.")
 	}
-	m.status.Refreshes++
-	m.cancel(errRefresh)
-	m.cancel = nil
-	m.ready = false
-	m.status.State, m.status.Problem = "connecting", ""
+	r.status.Refreshes++
+	r.cancelInput(errRefresh)
+	r.cancelInput = nil
+	r.ready = false
+	r.status.State, r.status.Problem = "connecting", ""
 	return nil
 }
 
 // ReportPollRetry reflects retries inside a source that keeps its chat cursor.
 // Successful discovery alone does not mean the chat is ready.
 func (r *Room) ReportPollRetry(err error) {
-	m := &r.monitor
-	m.Lock()
-	defer m.Unlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if err != nil {
-		m.status.Problem = r.problem(err)
-		m.status.State = "connecting"
+		r.status.Problem = r.problem(err)
+		r.status.State = "connecting"
 		return
 	}
-	m.status.Problem = ""
-	if m.ready {
-		m.status.State = "connected"
+	r.status.Problem = ""
+	if r.ready {
+		r.status.State = "connected"
 	}
 }
 

@@ -13,10 +13,11 @@ func TestFailedReplyKeepsChatConnected(t *testing.T) {
 		room := NewRoom(fixtureSource(func(ctx context.Context, ready func(), emit func(Message)) error {
 			ready()
 			emit(Message{ViewerID: "first", Text: "hello"})
-			emit(Message{ViewerID: "next", Text: "second"})
+			emit(Message{ViewerID: "next", Text: "@main second"})
+			emit(Message{ViewerID: "last", Text: "@unknown hello"})
 			<-ctx.Done()
 			return ctx.Err()
-		}), Options{AllowAll: true, Queue: Config{Capacity: 2}})
+		}), Options{AllowAll: true, Queue: Config{Capacity: 3}, PublicPets: []string{"main"}})
 		attempts := 0
 		if err := startFixture(t, room, func(context.Context, PublicReply) error {
 			attempts++
@@ -30,7 +31,7 @@ func TestFailedReplyKeepsChatConnected(t *testing.T) {
 		defer room.Stop()
 		time.Sleep(time.Second)
 		synctest.Wait()
-		if s := room.LivestreamStatus(); s.State != "connected" || s.Failed != 1 || s.Replied != 1 || s.Current != nil {
+		if s := room.LivestreamStatus(); s.State != "connected" || s.Received != 3 || s.Dropped != 1 || s.Failed != 1 || s.Replied != 1 || s.Current != nil {
 			t.Fatalf("bad status %+v", s)
 		}
 		if attempts != 2 {
@@ -93,6 +94,7 @@ func TestMonitorRefreshPreservesPriorityQueue(t *testing.T) {
 func TestRefreshTerminalListenerAndStop(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		attempts := 0
+		waiting, release := make(chan struct{}), make(chan struct{})
 		room := NewRoom(fixtureSource(func(ctx context.Context, ready func(), _ func(Message)) error {
 			attempts++
 			if attempts == 1 {
@@ -100,12 +102,13 @@ func TestRefreshTerminalListenerAndStop(t *testing.T) {
 			}
 			ready()
 			<-ctx.Done()
+			close(waiting)
+			<-release
 			return ctx.Err()
 		}), Options{Queue: Config{Capacity: 1}, Reconnect: true})
 		if err := startFixture(t, room, discardBroadcast); err != nil {
 			t.Fatal(err)
 		}
-		defer room.Stop()
 		synctest.Wait()
 		if s := room.LivestreamStatus(); s.State != "disconnected" || s.Problem != "network" {
 			t.Fatal(s)
@@ -117,33 +120,24 @@ func TestRefreshTerminalListenerAndStop(t *testing.T) {
 		if s := room.LivestreamStatus(); attempts != 2 || s.State != "connected" || s.Problem != "" {
 			t.Fatal(s)
 		}
-		if err := room.Stop(); err != nil {
+		done := make(chan error, 1)
+		go func() { done <- room.Stop() }()
+		<-waiting
+		// The worker is still exiting. A poll must not block or let refresh
+		// start another subscription during shutdown.
+		room.LivestreamStatus()
+		if room.RefreshLivestream() == nil || room.Start(nil) == nil {
+			t.Error("allowed a restart during shutdown")
+		}
+		close(release)
+		if err := <-done; err != nil {
 			t.Fatal(err)
 		}
 		if room.RefreshLivestream() == nil {
 			t.Fatal("restarted a stopped platform")
 		}
-	})
-}
-
-func TestMonitorClearsUnknownCharacterTurn(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		room := NewRoom(fixtureSource(func(ctx context.Context, ready func(), emit func(Message)) error {
-			ready()
-			emit(Message{ViewerID: "first", Text: "@main hello"})
-			emit(Message{ViewerID: "next", Text: "@unknown hello"})
-			<-ctx.Done()
-			return ctx.Err()
-		}), Options{AllowAll: true, Queue: Config{Capacity: 2}, PublicPets: []string{"main", "other"}})
-		if err := startFixture(t, room, discardBroadcast); err != nil {
-			t.Fatal(err)
-		}
-		defer room.Stop()
-		time.Sleep(time.Second)
-		synctest.Wait()
-		s := room.LivestreamStatus()
-		if s.State != "connected" || s.Received != 2 || s.Dropped != 1 || s.Replied != 1 || s.Failed != 0 || s.Current != nil {
-			t.Fatalf("unexpected status after unknown mention: %+v", s)
+		if s := room.LivestreamStatus(); s.State != "disconnected" || s.Current != nil {
+			t.Fatalf("after stop: %+v", s)
 		}
 	})
 }

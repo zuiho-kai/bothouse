@@ -25,11 +25,17 @@ type Room struct {
 	busy      func(string) bool
 	lifecycle core.PlatformLifecycleHandler
 
-	monitor      monitor
 	stdinPreview bool
-	mu           sync.Mutex
-	cancel       context.CancelFunc
-	done         chan struct{}
+
+	// mu protects lifecycle and the status board. Queue operations take
+	// their own lock and run outside mu.
+	mu          sync.Mutex
+	status      core.LivestreamStatus
+	queue       *Queue
+	ready       bool
+	cancelInput context.CancelCauseFunc
+	cancel      context.CancelFunc
+	done        chan struct{}
 }
 
 func NewRoom(src Source, o Options) *Room {
@@ -72,21 +78,21 @@ func (r *Room) start(parent context.Context, broadcast Broadcast) (<-chan error,
 
 func (r *Room) startLocked(parent context.Context, broadcast Broadcast) (<-chan error, error) {
 	if err := r.options.Model.validate(); err != nil {
-		r.monitor.connection("disconnected", "model")
+		r.status.State, r.status.Problem = "disconnected", "model"
 		return nil, err
 	}
 	if broadcast == nil {
-		r.monitor.connection("disconnected", "stage")
+		r.status.State, r.status.Problem = "disconnected", "stage"
 		return nil, errors.New("livestream: public broadcast required")
 	}
-	if r.cancel != nil {
+	if r.done != nil {
 		return nil, fmt.Errorf("%s already started", r.Name())
 	}
 	queue, err := NewQueue(r.options.Queue)
 	if err != nil {
 		return nil, fmt.Errorf("%s chat queue: %w", r.Name(), err)
 	}
-	r.monitor.reset(queue, "")
+	r.status = core.LivestreamStatus{Refreshes: r.status.Refreshes, State: "connecting", Capacity: queue.config.Capacity}
 	ctx, cancel := context.WithCancel(parent)
 	r.cancel = cancel
 	done := make(chan struct{})
@@ -96,13 +102,13 @@ func (r *Room) startLocked(parent context.Context, broadcast Broadcast) (<-chan 
 		defer close(done)
 		defer cancel()
 		err := r.run(ctx, queue, broadcast)
-		r.monitor.Lock()
-		r.monitor.queue = nil
-		r.monitor.status.State = "disconnected"
+		r.mu.Lock()
+		r.queue = nil
+		r.status.State = "disconnected"
 		if ctx.Err() == nil {
-			r.monitor.status.Problem = r.problem(err)
+			r.status.Problem = r.problem(err)
 		}
-		r.monitor.Unlock()
+		r.mu.Unlock()
 		result <- err
 	}()
 	return result, nil
@@ -114,16 +120,13 @@ func (r *Room) run(ctx context.Context, queue *Queue, broadcast Broadcast) error
 	}
 	var previous string
 	for ctx.Err() == nil {
-		r.monitor.reset(queue, "")
+		r.resetStatus(queue, "")
 		var src Source
-		err := r.monitor.attempt(ctx, func(attempt context.Context) error {
+		err := r.runInput(ctx, func(attempt context.Context) error {
 			var err error
 			src, err = r.next(attempt, previous)
 			return err
 		})
-		if err == errRefresh {
-			continue
-		}
 		if err != nil {
 			r.unavailable(ctx, previous, err)
 			return err
@@ -138,7 +141,7 @@ func (r *Room) run(ctx context.Context, queue *Queue, broadcast Broadcast) error
 }
 
 func (r *Room) runBroadcast(ctx context.Context, src Source, queue *Queue, broadcast Broadcast) error {
-	r.monitor.reset(queue, src.Room())
+	r.resetStatus(queue, src.Room())
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	inputDone := make(chan struct{})
@@ -150,7 +153,9 @@ func (r *Room) runBroadcast(ctx context.Context, src Source, queue *Queue, broad
 		}
 		outputDone <- err
 	}()
-	err := r.runSource(ctx, src, queue)
+	err := r.runInput(ctx, func(input context.Context) error {
+		return r.runSource(input, src, queue)
+	})
 	if err != nil && r.options.Reconnect {
 		r.unavailable(ctx, src.Room(), err)
 		cancel()
@@ -165,14 +170,26 @@ func (r *Room) runBroadcast(ctx context.Context, src Source, queue *Queue, broad
 
 func (r *Room) Stop() error {
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	done := r.done
+	if done == nil {
+		r.mu.Unlock()
+		return nil
+	}
+	// Keep done set to block Start and clear cancel to block Refresh.
+	// Workers need mu to publish their final status before closing done.
 	if r.cancel != nil {
 		r.cancel()
-		<-r.done
 		r.cancel = nil
-		r.done = nil
-		r.monitor.connection("disconnected", "")
 	}
+	r.mu.Unlock()
+
+	<-done
+	r.mu.Lock()
+	if r.done == done {
+		r.done = nil
+		r.status.State, r.status.Problem = "disconnected", ""
+	}
+	r.mu.Unlock()
 	return nil
 }
 
@@ -180,51 +197,44 @@ func (r *Room) runSource(ctx context.Context, src Source, queue *Queue) error {
 	const initialBackoff = 5 * time.Second
 	backoff := initialBackoff
 	for ctx.Err() == nil {
-		err := r.monitor.attempt(ctx, func(attempt context.Context) error {
-			return src.Run(attempt, func() {
-				r.monitor.connection("connected", "")
-				backoff = initialBackoff
-				if r.lifecycle != nil {
-					r.lifecycle.OnPlatformReady(r)
-				}
-			}, func(msg Message) {
-				_, allowed := r.options.Viewers[msg.ViewerID]
-				r.monitor.receive(queue, msg, allowed || r.options.AllowAll)
-			})
+		err := src.Run(ctx, func() {
+			r.connection("connected", "")
+			backoff = initialBackoff
+			if r.lifecycle != nil {
+				r.lifecycle.OnPlatformReady(r)
+			}
+		}, func(msg Message) {
+			result := Blocked
+			if _, allowed := r.options.Viewers[msg.ViewerID]; allowed || r.options.AllowAll {
+				result = queue.Push(msg)
+			}
+			r.recordArrival(result)
 		})
-		if err == errRefresh {
-			r.unavailable(ctx, src.Room(), nil)
-			continue
+		if ctx.Err() != nil {
+			if context.Cause(ctx) == errRefresh && r.lifecycle != nil {
+				r.lifecycle.OnPlatformUnavailable(r, nil)
+			}
+			return ctx.Err()
 		}
 		var permanent permanentError
-		if ctx.Err() != nil || err == nil || !r.options.Reconnect || errors.As(err, &permanent) {
-			r.monitor.connection("disconnected", r.problem(err))
+		if err == nil || !r.options.Reconnect || errors.As(err, &permanent) {
+			r.connection("disconnected", r.problem(err))
 			return err
 		}
 		r.unavailable(ctx, src.Room(), err)
-		r.monitor.connection("connecting", r.problem(err))
+		r.connection("connecting", r.problem(err))
 		delay := backoff
 		var retry retryError
 		if errors.As(err, &retry) {
 			delay = max(delay, retry.delay)
 		}
 		slog.Warn("livestream reconnecting", "platform", r.Name(), "room", src.Room(), "delay", delay)
-		waitErr := r.monitor.attempt(ctx, func(wait context.Context) error {
-			timer := time.NewTimer(delay)
-			defer timer.Stop()
-			select {
-			case <-wait.Done():
-				return wait.Err()
-			case <-timer.C:
-				return nil
-			}
-		})
-		if waitErr == errRefresh {
-			backoff = initialBackoff
-			continue
-		}
-		if waitErr != nil {
-			return waitErr
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
 		}
 		backoff = min(2*backoff, time.Minute)
 	}
@@ -265,7 +275,7 @@ func (r *Room) dispatch(ctx context.Context, room string, queue *Queue, broadcas
 			}
 			continue
 		}
-		entry, ok := r.monitor.pop(queue)
+		entry, ok := queue.Pop()
 		if !ok {
 			if inputDone == nil {
 				return nil
@@ -274,14 +284,20 @@ func (r *Room) dispatch(ctx context.Context, room string, queue *Queue, broadcas
 		}
 		pets := r.publicTargets(entry.Text)
 		if len(pets) == 0 {
-			r.monitor.dropCurrent()
+			r.mu.Lock()
+			r.status.Dropped++
+			r.mu.Unlock()
 			continue
 		}
+		current := displayEntry(entry)
+		r.mu.Lock()
+		r.status.Current = &current
+		r.mu.Unlock()
 		turn, topic, finish := livestage.Turn(ctx, r.options.Model.Topic)
 		err := broadcastTurn(turn, r.options.Model, topic, entry, pets, broadcast)
 		interrupted := turn.Err() != nil
 		finish()
-		r.monitor.finish(err, interrupted)
+		r.finish(err, interrupted)
 		if err != nil && !interrupted {
 			// A failed model request or stage cue affects only this turn.
 			if !r.stdinPreview || errors.Is(err, errPublicToolCall) {

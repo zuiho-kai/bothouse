@@ -2,54 +2,31 @@ package core
 
 import (
 	"encoding/json"
-	"io"
 	"net/http"
-	"reflect"
 	"slices"
-	"time"
 )
 
-func (m *ManagementServer) handleLivestreamEvents(w http.ResponseWriter, r *http.Request) {
+func (m *ManagementServer) handleLivestreamStatus(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		mgmtError(w, http.StatusMethodNotAllowed, "GET only")
 		return
 	}
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		mgmtError(w, http.StatusInternalServerError, "streaming unavailable")
-		return
-	}
-
-	w.Header().Set("X-Accel-Buffering", "no")
-	stream := pcSSE{w: w}
-
-	previous := m.livestreamRows()
-	stream.event("snapshot", previous)
-
-	check := time.NewTicker(2 * time.Second)
-	defer check.Stop()
-	heartbeat := time.NewTicker(15 * time.Second)
-	defer heartbeat.Stop()
-	for {
-		select {
-		case <-r.Context().Done():
-			return
-		case <-check.C:
-			current := m.livestreamRows()
-			if !reflect.DeepEqual(current, previous) {
-				stream.event("snapshot", current)
-				previous = current
+	rows := m.configuredModuleRows([]string{"youtube", "twitch"})
+	for i := range rows {
+		rooms := slices.Clone(rows[i].LivestreamRooms)
+		for j, room := range rooms {
+			if listener := m.listener(rows[i].Name, room); listener != nil {
+				status := listener.LivestreamStatus()
+				rooms[j].Runtime = &status
 			}
-		case <-heartbeat.C:
-			if _, err := io.WriteString(w, ": keepalive\n\n"); err != nil {
-				return
-			}
-			flusher.Flush()
 		}
+		rows[i].LivestreamRooms = rooms
 	}
+	w.Header().Set("Cache-Control", "no-store")
+	mgmtJSON(w, http.StatusOK, rows)
 }
 
-// These snapshots are only included in authenticated livestream events.
+// Only expose these snapshots on the authenticated livestream status endpoint.
 // Never serialize raw platform errors, viewer IDs or rejected chat.
 type LivestreamStatus struct {
 	Refreshes uint64            `json:"refreshes"`
@@ -100,21 +77,6 @@ func (m *ManagementServer) listener(platform string, room LivestreamRoomConfig) 
 		}
 	}
 	return nil
-}
-
-func (m *ManagementServer) livestreamRows() []PlatformModule {
-	rows := m.configuredModuleRows([]string{"youtube", "twitch"})
-	for i := range rows {
-		rooms := slices.Clone(rows[i].LivestreamRooms)
-		for j, room := range rooms {
-			if listener := m.listener(rows[i].Name, room); listener != nil {
-				status := listener.LivestreamStatus()
-				rooms[j].Runtime = &status
-			}
-		}
-		rows[i].LivestreamRooms = rooms
-	}
-	return rows
 }
 
 func (m *ManagementServer) handleLivestreamRefresh(w http.ResponseWriter, r *http.Request) {

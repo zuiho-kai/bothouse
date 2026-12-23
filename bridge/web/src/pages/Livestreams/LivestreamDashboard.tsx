@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { ExternalLink, Plus, Radio, Twitch, Youtube } from 'lucide-react';
 import type { LivestreamRoom, PlatformModule } from '@/api/modules';
-import { subscribeLivestreams } from '@/api/livestreams';
+import { getLivestreams } from '@/api/livestreams';
+import { usePageRefresh } from '@/lib/usePageRefresh';
 import { RoomMonitor } from './RoomMonitor';
 import { LoadingState, PageHeader } from '@/components/ui';
 
@@ -34,13 +35,19 @@ export default function LivestreamDashboard() {
   const [modules, setModules] = useState<PlatformModule[]>();
   const [reconnecting, setReconnecting] = useState(false);
 
-  useEffect(() => subscribeLivestreams(
-    (snapshot) => {
-      setModules(snapshot);
+  const inFlight = useRef(false);
+  usePageRefresh(async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    try {
+      setModules(await getLivestreams());
       setReconnecting(false);
-    },
-    () => setReconnecting(true),
-  ), []);
+    } catch {
+      setReconnecting(true);
+    } finally {
+      inFlight.current = false;
+    }
+  }, 2000);
 
   return (
     <div className="mx-auto w-full max-w-5xl space-y-5" data-testid="livestream-dashboard">
