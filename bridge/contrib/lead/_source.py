@@ -155,17 +155,28 @@ def _held_items(body):
 
 
 def _self_speaker_names():
-    """Configured display names/prefixes for the active bot account (env + team lead name)."""
+    """Configured display names and aliases for the active bot account."""
     names = [x.strip() for x in os.environ.get("BOTHOUSE_SELF_NAMES", "").split(",") if x.strip()]
+    proj = os.environ.get("CC_PROJECT", "").strip()
     try:
         import _team
         team = _team._load()
         if isinstance(team, dict):
-            lead = team.get("lead") or {}
-            if isinstance(lead, dict) and lead.get("name"):
-                names.append(str(lead["name"]).strip())
+            if proj:
+                m = _team.lead.member(proj)
+                key = m if m in _team.lead.NAME else _team.lead.resolve(proj)
+            else:
+                key = _team.lead.current()
+            if key is not None and key in _team.lead.NAME:
+                names.append(str(_team.lead.NAME[key]).strip())
+                for alias in _team.lead.ALIASES.get(key, []):
+                    if alias:
+                        names.append(str(alias).strip())
+            elif proj:
+                names.append(proj)
     except Exception:  # noqa: BLE001
-        pass
+        if proj:
+            names.append(proj)
     return tuple(dict.fromkeys(n for n in names if n))
 
 
