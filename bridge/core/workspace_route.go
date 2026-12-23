@@ -15,84 +15,95 @@ import (
 	"time"
 )
 
-// ---- maomao fork: per-task workspace routing (#1448) ----
-//
-// With workspace_provider set, each task handed to a workspace is routed on its own:
-// split (the lead's handoff is the plan, the cheap provider does the work, the lead
-// accepts the [report]) or direct (the workspace runs on the lead's own model).
-// User 11-11 「哪些需要拆分，哪些直接写」 after #1435, where the cheap path on a small
-// task was slower (444 s against 61 s) and dearer than the expensive model alone.
-//
-// The decision reads the handoff file only (no model call, so it costs nothing) and is
-// fixed per (workspace, handoff): one task never changes provider half-way.
-// A line 「执行路由：直接写」 or 「执行路由：拆开」 outside the quoted user words overrides it.
-// The route looks at size and checkability only. It does not guess privacy from words in the
-// handoff (user 11-14: every model here is an outside service, so that split meant nothing).
+// Per-task workspace routing: when [[workspace_routing.lanes]] is configured, each task
+// handed to a team workspace is routed either to a configured split lane or directly to
+// the primary model based on the handoff document (override directive, direct tool
+// keywords, presence of an automated test/build check, estimated material size, lane
+// context ceilings, and lane concurrency limits). When no lanes are configured, tasks
+// always run directly on the primary model.
 
 const (
-	// routeCheapCtxTokens: local Qwen 27B context (lms load -c 131072, wiki qwen27b-worker).
-	routeCheapCtxTokens = 131072
-	// routeCheapParallel: the same load's --parallel 2. The window is shared by the parallel
-	// slots, so one workspace gets about half (#1562: 11-13 a Qwen workspace's last good
-	// request had 60132 input tokens, then every request answered "Context size has been
-	// exceeded"; the half-window reading is inferred from that, not measured separately).
-	routeCheapParallel = 2
-	// routeCheapSlotTokens: what one workspace on the local Qwen can use.
-	routeCheapSlotTokens = routeCheapCtxTokens / routeCheapParallel
-	// routeStartTokens: what Claude Code sends before any file is read (first request of the
-	// #1435 r5 Qwen workspace session: input_tokens 25632).
-	routeStartTokens = 25632
-	// routeSmallTokens: the #1435 small task's whole material (fixture/, 37 files) measured
-	// with the Qwen tokenizer: 10114 tokens. At that size the cheap path lost; the break-even
-	// is not measured yet, the daily route log (route-day) is for finding it.
-	routeSmallTokens = 10114
-	// routeDSCtxTokens: DeepSeek V4 context through the domestic upstream (#1455).
-	// Source: magpie GET /v1/models (127.0.0.1:3425, 2026-11-11) reports context_length
-	// 1048576 for guomo/deepseek-v4.1-flash and 1000000 for guomo/deepseek-v4-pro; 262144 is
-	// a conservative quarter of that, not a measured limit (#1466).
-	routeDSCtxTokens = 262144
-	// routeBytesPerToken: same measurement, 31989 bytes / 10114 tokens = 3.16.
+	// routeBytesPerToken approximates UTF-8 bytes per token for source-file size estimation.
 	routeBytesPerToken = 3
+	// routeClassAny denotes that any eligible configured lane may handle the split task.
+	routeClassAny = "any"
 )
 
+// WorkspaceRouteLane configures one named split execution lane for team workspaces.
+type WorkspaceRouteLane struct {
+	Name             string
+	Provider         string
+	Model            string
+	MaxContextTokens int  // 0 = no context limit enforced by router
+	MaxConcurrency   int  // 0 = unlimited; N = at most N concurrent workspace tasks on this lane
+	LocalOnly        bool // true = marks lane as local-only
+}
+
+// WorkspaceRoutingConfig controls automatic task routing across named workspace lanes.
+// When Lanes is empty, all workspace tasks run directly on the primary model.
+type WorkspaceRoutingConfig struct {
+	Lanes              []WorkspaceRouteLane
+	DirectToolKeywords []string // case-insensitive keywords that keep a task on the primary model
+	SmallTaskTokens    int      // tasks at or below this estimated token count run directly (0 = disabled)
+	StartTokens        int      // base prompt token overhead added when comparing against lane MaxContextTokens
+}
+
+func normalizeWorkspaceRouting(cfg WorkspaceRoutingConfig) WorkspaceRoutingConfig {
+	out := WorkspaceRoutingConfig{
+		SmallTaskTokens: cfg.SmallTaskTokens,
+		StartTokens:     cfg.StartTokens,
+	}
+	for _, kw := range cfg.DirectToolKeywords {
+		if kw = strings.TrimSpace(kw); kw != "" {
+			out.DirectToolKeywords = append(out.DirectToolKeywords, kw)
+		}
+	}
+	for _, l := range cfg.Lanes {
+		prov := strings.TrimSpace(l.Provider)
+		if prov == "" {
+			continue
+		}
+		name := strings.TrimSpace(l.Name)
+		if name == "" {
+			name = prov
+		}
+		out.Lanes = append(out.Lanes, WorkspaceRouteLane{
+			Name:             name,
+			Provider:         prov,
+			Model:            strings.TrimSpace(l.Model),
+			MaxContextTokens: l.MaxContextTokens,
+			MaxConcurrency:   l.MaxConcurrency,
+			LocalOnly:        l.LocalOnly,
+		})
+	}
+	return out
+}
+
 var (
-	routeOverrideRe = regexp.MustCompile(`(?i)执行路由\s*[:：]\s*(直接写|拆开|DS|千问)`)
-	routeToolRe     = regexp.MustCompile(`(?i)截图|录屏|浏览器|playwright|发帖|投稿|出片|成片|视频|生图|配音|部署|重启|发版|上线|下单`)
-	// a mechanical check of the cheap model's work: tests, or for code the team merges on a
-	// passing build (user 10-26 「编译能过就合」) a compile
-	routeTestRe = regexp.MustCompile(`(?i)测试|单测|\btests?\b|pytest|go test|npm test|编译|go build|go vet|make build`)
-	routePathRe = regexp.MustCompile(`(?:~/|/)[\w./@+-]+|[\w.-]+(?:/[\w.@+-]+)+\.\w+`)
+	routeOverrideRe = regexp.MustCompile(`(?i)(?:执行路由|route)\s*[:：]\s*([^\s,;；，。]+)`)
+	routeTestRe     = regexp.MustCompile(`(?i)测试|单测|\btests?\b|pytest|go test|npm test|编译|go build|go vet|make build`)
+	routePathRe     = regexp.MustCompile(`(?:~/|/)[\w./@+-]+|[\w.-]+(?:/[\w.@+-]+)+\.\w+`)
 )
 
 type workspaceRoute struct {
-	cheap  bool
-	class  string // split only: routeClassDS | routeClassQwen | routeClassEither (#1455)
-	lane   string // split only: the provider the task actually runs on, routeLaneDS | routeLaneQwen
-	reason string
-	task   int
+	cheap    bool
+	class    string   // routeClassAny or the explicitly requested lane name
+	wantLane string   // non-empty when the handoff explicitly names one lane
+	eligible []string // lane names whose context ceiling fits the task
+	lane     string   // selected lane name after availability/concurrency check
+	provider string   // selected provider name
+	model    string   // selected model name
+	reason   string
+	task     int
 }
-
-// #1455: split tasks go to DS (the free domestic DeepSeek through magpie) or the local
-// Qwen. class is what the handoff asks for; lane is where it ends up once availability
-// is checked.
-const (
-	routeClassDS     = "ds"     // only DS can take it (too big for Qwen's context)
-	routeClassQwen   = "qwen"   // the handoff says 「执行路由：千问」
-	routeClassEither = "either" // both can; the default lane is DS, Qwen the fallback
-	routeLaneDS      = "ds"
-	routeLaneQwen    = "qwen"
-)
 
 type routeCacheEntry struct {
 	handoff string
-	stamp   string // #1562: size and modification time of the handoff when the route was decided
+	stamp   string // handoff file size and mtime when the route was decided
 	task    int
 	route   workspaceRoute
 }
 
-// routeHandoffStamp: what tells an edited handoff from the one a route was decided on
-// (#1562: 11-13 11:46 the lead added 「执行路由：直接写」 to the same file and handed it again;
-// the cache compared only the path and kept the Qwen route).
 func routeHandoffStamp(path string) string {
 	if path == "" {
 		return ""
@@ -104,8 +115,7 @@ func routeHandoffStamp(path string) string {
 	return fmt.Sprintf("%d:%d", fi.Size(), fi.ModTime().UnixNano())
 }
 
-// workspaceRouteForced: tasks moved to the lead model after the cheap lane failed
-// (workspace_failover.go); task id → reason. Never reverts for that task.
+// workspaceRouteForced tracks tasks moved to the primary model after a split lane failed.
 var workspaceRouteForced = struct {
 	sync.Mutex
 	m map[int]string
@@ -132,10 +142,19 @@ var workspaceRouteCache = struct {
 	m map[string]routeCacheEntry
 }{m: map[string]routeCacheEntry{}}
 
-// workspaceRouteFor: the route of the task currently bound to workspace session
-// sessionKey (its board item's handoff file), decided once per handoff and logged
-// (bridge log and the route log, workspace_route_log.go).
-func (e *Engine) workspaceRouteFor(sessionKey, cheapModel string) workspaceRoute {
+func (e *Engine) workspaceRoutingConfig() WorkspaceRoutingConfig {
+	e.sessionModelsMu.RLock()
+	defer e.sessionModelsMu.RUnlock()
+	return e.workspaceRouting
+}
+
+// workspaceRouteFor decides (and caches per handoff stamp) whether the workspace task
+// bound to sessionKey runs directly on the primary model or on a configured split lane.
+func (e *Engine) workspaceRouteFor(sessionKey string) workspaceRoute {
+	cfg := e.workspaceRoutingConfig()
+	if len(cfg.Lanes) == 0 {
+		return workspaceRoute{reason: "no workspace routing lanes configured, running direct"}
+	}
 	handoff, task := "", 0
 	if it := e.workspaceBoardItem(sessionKey, 0); it != nil {
 		handoff, task = strings.TrimSpace(it.Where), it.ID
@@ -148,25 +167,25 @@ func (e *Engine) workspaceRouteFor(sessionKey, cheapModel string) workspaceRoute
 		return c.route
 	}
 	workspaceRouteCache.Unlock()
+
 	var r workspaceRoute
 	if why, ok := forcedWorkspaceRoute(task); ok {
 		r = workspaceRoute{reason: why}
 	} else {
-		r = decideWorkspaceRoute(handoff)
+		r = decideWorkspaceRoute(handoff, cfg)
 	}
 	r.task = task
+
 	path, model := "direct", e.leadModelName()
 	if r.cheap {
-		e.resolveRouteLane(&r, key)
-		switch r.lane {
-		case routeLaneDS:
-			path, model = "split", e.workspaceExecDSModel()
-		case routeLaneQwen:
-			path, model = "split", cheapModel
-		default:
+		e.resolveRouteLane(&r, key, cfg)
+		if r.cheap && r.lane != "" {
+			path, model = "split", r.model
+		} else {
 			r.cheap = false
 		}
 	}
+
 	workspaceRouteCache.Lock()
 	workspaceRouteCache.m[key] = routeCacheEntry{handoff: handoff, stamp: stamp, task: task, route: r}
 	workspaceRouteCache.Unlock()
@@ -175,94 +194,101 @@ func (e *Engine) workspaceRouteFor(sessionKey, cheapModel string) workspaceRoute
 	return r
 }
 
-// routeProbe answers whether a split lane's provider is up right now; a var so tests
-// can stub it.
+// routeProbe answers whether a split lane's provider is reachable right now; stubbed in tests.
 var routeProbe = probeRouteProvider
 
-// resolveRouteLane picks the lane of a split task from its class and what is up:
-// DS class → DS, else Qwen if it fits, else direct; Qwen class → Qwen, else direct
-// (never DS: it must not leave the machine); either → DS, else Qwen, else direct.
-// User 11-11 「我们现在ds也不要钱…区分一下哪些适合ds，哪些适合千问或者无所谓」.
-//
-// #1562: the local Qwen takes one workspace at a time. A Qwen lane already held by another
-// workspace's task in work counts as not up (11-13 #1546 and #1548 ran on it together and
-// both outgrew their half of the window).
-func (e *Engine) resolveRouteLane(r *workspaceRoute, key string) {
-	e.sessionModelsMu.RLock()
-	ws := e.workspaceExec
-	e.sessionModelsMu.RUnlock()
-	up := func(lane string) bool {
-		prov, model := ws.provider, ws.model
-		if lane == routeLaneDS {
-			prov, model = ws.dsProvider, ws.dsModel
-		}
-		if prov == "" {
-			return false
-		}
-		return routeProbe(e.routeProviderConfig(prov), model)
-	}
-	held := e.qwenLaneHolder(key)
-	var order []string
-	switch r.class {
-	case routeClassDS:
-		order = []string{routeLaneDS}
-	case routeClassQwen:
-		order = []string{routeLaneQwen}
-	default:
-		order = []string{routeLaneDS, routeLaneQwen}
+// resolveRouteLane picks the first reachable, non-saturated candidate lane in configured order.
+func (e *Engine) resolveRouteLane(r *workspaceRoute, key string, cfg WorkspaceRoutingConfig) {
+	candidates := selectCandidateLanes(r, cfg.Lanes)
+	if len(candidates) == 0 {
+		r.cheap = false
+		r.reason += "; no matching lane configured, running direct"
+		return
 	}
 	var down []string
-	for _, lane := range order {
-		if lane == routeLaneQwen && held != "" {
-			down = append(down, "千问（正被 "+held+" 占用）")
+	for _, lane := range candidates {
+		if lane.MaxConcurrency > 0 && e.laneActiveCount(lane.Name, key) >= lane.MaxConcurrency {
+			down = append(down, lane.Name+" (busy)")
 			continue
 		}
-		if up(lane) {
-			r.lane = lane
+		if lane.Provider == "" {
+			down = append(down, lane.Name)
+			continue
+		}
+		if routeProbe(e.routeProviderConfig(lane.Provider), lane.Model) {
+			r.lane = lane.Name
+			r.provider = lane.Provider
+			r.model = lane.Model
 			if len(down) > 0 {
-				r.reason += "；" + strings.Join(down, "、") + "不通，落" + routeLaneName(lane)
+				r.reason += "; fallback to " + lane.Name + " (" + strings.Join(down, ", ") + " unavailable)"
 			} else {
-				r.reason += "；走" + routeLaneName(lane)
+				r.reason += "; lane " + lane.Name
 			}
 			return
 		}
-		down = append(down, routeLaneName(lane))
+		down = append(down, lane.Name)
 	}
-	r.reason += "；" + strings.Join(down, "、") + "都不通或没配，贵模型直接写"
+	r.cheap = false
+	r.reason += "; no eligible lane available (" + strings.Join(down, ", ") + "), running direct"
 }
 
-// qwenLaneHolder: another workspace (not key) whose task in work runs on the Qwen lane
-// ("" = none). Its task must still be bound to it on the open board.
-func (e *Engine) qwenLaneHolder(key string) string {
+func selectCandidateLanes(r *workspaceRoute, lanes []WorkspaceRouteLane) []WorkspaceRouteLane {
+	if r.wantLane != "" {
+		for _, l := range lanes {
+			if strings.EqualFold(l.Name, r.wantLane) {
+				return []WorkspaceRouteLane{l}
+			}
+		}
+		return nil
+	}
+	if len(r.eligible) == 0 {
+		return lanes
+	}
+	allowed := make(map[string]bool, len(r.eligible))
+	for _, name := range r.eligible {
+		allowed[strings.ToLower(name)] = true
+	}
+	var out []WorkspaceRouteLane
+	for _, l := range lanes {
+		if allowed[strings.ToLower(l.Name)] {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// laneActiveCount returns how many other workspaces currently hold an open task on laneName.
+func (e *Engine) laneActiveCount(laneName, excludeKey string) int {
 	workspaceRouteCache.Lock()
 	held := map[string]int{}
 	for k, c := range workspaceRouteCache.m {
-		if k != key && c.route.cheap && c.route.lane == routeLaneQwen && c.task > 0 {
+		if k != excludeKey && c.route.cheap && strings.EqualFold(c.route.lane, laneName) && c.task > 0 {
 			held[k] = c.task
 		}
 	}
 	workspaceRouteCache.Unlock()
 	if len(held) == 0 {
-		return ""
+		return 0
 	}
 	dir := e.teamStatusDir()
 	if dir == "" {
-		return ""
+		return 0
 	}
 	items := readTeamTaskBoard(dir)
+	active := 0
 	for k, task := range held {
 		if it := lastBoundItem(items, k); it != nil && it.ID == task {
-			return k
+			active++
 		}
 	}
-	return ""
+	return active
 }
 
 func routeLaneName(lane string) string {
-	if lane == routeLaneDS {
-		return "DS"
+	if strings.TrimSpace(lane) == "" {
+		return "split lane"
 	}
-	return "千问"
+	return lane
 }
 
 func (e *Engine) routeProviderConfig(name string) ProviderConfig {
@@ -276,9 +302,7 @@ func (e *Engine) routeProviderConfig(name string) ProviderConfig {
 	return ProviderConfig{Name: name}
 }
 
-// probeRouteProvider: a one-token /v1/messages call to the provider (Anthropic
-// interface, what Claude Code will use). For DS through magpie this goes through the
-// domestic tunnel, so a broken tunnel shows as an error here.
+// probeRouteProvider sends a minimal /v1/messages health probe to the lane's provider.
 func probeRouteProvider(p ProviderConfig, model string) bool {
 	if p.BaseURL == "" {
 		return false
@@ -314,7 +338,6 @@ func probeRouteProvider(p ProviderConfig, model string) bool {
 	return true
 }
 
-// cachedWorkspaceRoute: the route already decided for workspace session sessionKey.
 func cachedWorkspaceRoute(sessionKey string) (workspaceRoute, bool) {
 	workspaceRouteCache.Lock()
 	defer workspaceRouteCache.Unlock()
@@ -329,63 +352,92 @@ func (e *Engine) leadModelName() string {
 	return "lead model"
 }
 
-// decideWorkspaceRoute reads handoff file path and picks split (cheap) or direct.
-func decideWorkspaceRoute(path string) workspaceRoute {
+// decideWorkspaceRoute inspects handoff file path against cfg and decides direct vs split.
+func decideWorkspaceRoute(path string, cfg WorkspaceRoutingConfig) workspaceRoute {
+	if len(cfg.Lanes) == 0 {
+		return workspaceRoute{reason: "no workspace routing lanes configured, running direct"}
+	}
 	if path == "" || !filepath.IsAbs(path) {
-		return workspaceRoute{reason: "没有交接文件，判不了，贵模型直接写"}
+		return workspaceRoute{reason: "no handoff file, running direct"}
 	}
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return workspaceRoute{reason: "交接文件读不到，贵模型直接写"}
+		return workspaceRoute{reason: "handoff file unreadable, running direct"}
 	}
 	text := string(b)
 	secs := routeSections(text)
 	for name, body := range secs {
-		if strings.Contains(name, "原话") {
-			continue // a quoted 「执行路由：…」 is not an order
+		lowName := strings.ToLower(name)
+		if strings.Contains(name, "原话") || strings.Contains(lowName, "quoted") {
+			continue // ignore directives inside quoted user words
 		}
 		if m := routeOverrideRe.FindStringSubmatch(body); m != nil {
-			r := workspaceRoute{cheap: m[1] != "直接写", reason: "交接里写明「执行路由：" + m[1] + "」"}
-			switch strings.ToUpper(m[1]) {
-			case "DS":
-				r.class = routeClassDS
-			case "千问":
-				r.class = routeClassQwen
-			case "拆开":
-				r.class = routeClassEither
+			target := strings.TrimSpace(m[1])
+			low := strings.ToLower(target)
+			switch low {
+			case "direct", "直接写":
+				return workspaceRoute{cheap: false, reason: "handoff override: direct"}
+			case "split", "拆开":
+				return workspaceRoute{cheap: true, class: routeClassAny, reason: "handoff override: split"}
+			default:
+				for _, l := range cfg.Lanes {
+					if strings.EqualFold(l.Name, target) {
+						return workspaceRoute{cheap: true, class: l.Name, wantLane: l.Name, reason: "handoff override: lane " + l.Name}
+					}
+				}
+				return workspaceRoute{cheap: false, reason: fmt.Sprintf("handoff override references unknown lane %q, running direct", target)}
 			}
-			return r
 		}
 	}
-	var doLines []string // 「改：」 lines of 范围 (a 「不改」 line names what not to touch)
-	for _, ln := range strings.Split(secs["范围"], "\n") {
-		if strings.Contains(ln, "改：") && !strings.Contains(ln, "不改") {
+
+	scope := secs["范围"] + "\n" + secs["scope"]
+	var doLines []string
+	for _, ln := range strings.Split(scope, "\n") {
+		if strings.Contains(ln, "不改") || strings.Contains(strings.ToLower(ln), "do not touch") {
+			continue
+		}
+		if strings.Contains(ln, "改：") || strings.TrimSpace(ln) != "" {
 			doLines = append(doLines, ln)
 		}
 	}
-	work := secs["总目标"] + "\n" + strings.Join(doLines, "\n")
-	if m := routeToolRe.FindString(work); m != "" {
-		return workspaceRoute{reason: "要做「" + m + "」这类工具活，本机便宜模型做不稳，贵模型直接写"}
+	work := secs["总目标"] + "\n" + secs["goal"] + "\n" + strings.Join(doLines, "\n")
+	workLower := strings.ToLower(work)
+	for _, kw := range cfg.DirectToolKeywords {
+		if kw != "" && strings.Contains(workLower, strings.ToLower(kw)) {
+			return workspaceRoute{reason: fmt.Sprintf("matched direct_tool_keyword %q, running direct", kw)}
+		}
 	}
-	if !routeTestRe.MatchString(work + "\n" + secs["验收"]) {
-		return workspaceRoute{reason: "没写测试或编译检查，便宜模型做完没法机械判对错，贵模型直接写"}
+
+	verify := work + "\n" + secs["验收"] + "\n" + secs["verification"]
+	if !routeTestRe.MatchString(verify) {
+		return workspaceRoute{reason: "no automated test or build check in handoff, running direct"}
 	}
-	material := secs["范围"] + "\n" + secs["参照实现"] + "\n" + secs["总目标"]
+
+	material := scope + "\n" + secs["参照实现"] + "\n" + secs["reference"] + "\n" + secs["总目标"] + "\n" + secs["goal"]
 	total := routeMaterialTokens(material, text)
-	if total+routeStartTokens > routeDSCtxTokens {
-		return workspaceRoute{reason: fmt.Sprintf("要读的文件约 %d token，加起步 %d 超过 DS 上下文 %d，塞不下，贵模型直接写", total, routeStartTokens, routeDSCtxTokens)}
+	if cfg.SmallTaskTokens > 0 && total <= cfg.SmallTaskTokens {
+		return workspaceRoute{reason: fmt.Sprintf("small task (~%d tokens <= %d), running direct", total, cfg.SmallTaskTokens)}
 	}
-	if total+routeStartTokens > routeCheapSlotTokens {
-		return workspaceRoute{cheap: true, class: routeClassDS, reason: fmt.Sprintf("要读的文件约 %d token，加起步超过本机千问每路上下文 %d（%d ÷ 并发 %d），只有 DS 塞得下，拆开走 DS", total, routeCheapSlotTokens, routeCheapCtxTokens, routeCheapParallel)}
+
+	var eligible []string
+	for _, l := range cfg.Lanes {
+		if l.MaxContextTokens <= 0 || total+cfg.StartTokens <= l.MaxContextTokens {
+			eligible = append(eligible, l.Name)
+		}
 	}
-	if total <= routeSmallTokens {
-		return workspaceRoute{reason: fmt.Sprintf("活小（要读的文件约 %d token，不超过 #1435 小活的 %d），贵模型直接写；交本机做慢约七倍", total, routeSmallTokens)}
+	if len(eligible) == 0 {
+		return workspaceRoute{reason: fmt.Sprintf("material (~%d + %d start tokens) exceeds all configured lane context limits, running direct", total, cfg.StartTokens)}
 	}
-	return workspaceRoute{cheap: true, class: routeClassEither, reason: fmt.Sprintf("活大（要读的文件约 %d token）、有测试或编译判对错、两边都塞得下，拆开（DS、千问都行）", total)}
+	return workspaceRoute{
+		cheap:    true,
+		class:    routeClassAny,
+		eligible: eligible,
+		reason:   fmt.Sprintf("split (~%d tokens, eligible lanes: %s)", total, strings.Join(eligible, ", ")),
+	}
 }
 
-// routeSections: body of each markdown heading of text, keyed by heading text. A short
-// name (范围, 总目标, 验收, 参照实现) also collects every heading that contains it.
+// routeSections extracts the body of each markdown heading, keyed by heading text.
+// Common Chinese and English section prefixes are aggregated under normalized keys.
 func routeSections(text string) map[string]string {
 	out := map[string]string{}
 	cur := ""
@@ -408,12 +460,20 @@ func routeSections(text string) map[string]string {
 			}
 		}
 	}
+	for _, short := range []string{"scope", "goal", "verification", "reference"} {
+		if _, ok := out[short]; ok {
+			continue
+		}
+		for name, body := range out {
+			if strings.Contains(strings.ToLower(name), short) {
+				out[short] += body
+			}
+		}
+	}
 	return out
 }
 
-// routeMaterialTokens estimates the tokens of the files material names. Relative paths
-// (core/x.go:119) resolve against the directories the whole handoff names; a directory
-// itself is a workplace, not material, and counts nothing.
+// routeMaterialTokens estimates the token count of files referenced by material.
 func routeMaterialTokens(material, whole string) int {
 	var bases []string
 	for _, p := range routePathRe.FindAllString(whole, -1) {
@@ -466,7 +526,6 @@ func routeExpand(p string) string {
 	return ""
 }
 
-// routeStripLine drops a trailing :line (core/x.go:119 → core/x.go).
 func routeStripLine(p string) string {
 	if i := strings.LastIndex(p, ":"); i > 0 && strings.Trim(p[i+1:], "0123456789") == "" {
 		return p[:i]

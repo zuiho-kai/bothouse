@@ -2437,8 +2437,7 @@ func applyProjectSettings(engine *core.Engine, cfg *config.Config, proj config.P
 	// Models, gate and routing.
 	engine.SetSessionModels(proj.SessionModels)
 	engine.SetSessionInstructions(proj.SessionInstructions)
-	engine.SetWorkspaceExec(proj.WorkspaceProvider, proj.WorkspaceModel)
-	engine.SetWorkspaceExecDS(proj.WorkspaceDSProvider, proj.WorkspaceDSModel)
+	engine.SetWorkspaceRouting(proj.ResolveWorkspaceRouting(cfg.WorkspaceRouting))
 	engine.SetGate(proj.GateURL, proj.GateTimeoutMs, proj.GateFallback)
 	engine.SetGateLocal(proj.GateLocalEnabled())
 	engine.SetGateBurstWindow(proj.GateBurstWindowMs)

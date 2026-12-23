@@ -16,64 +16,86 @@ func writeRouteHandoff(t *testing.T, dir, body string) string {
 	return p
 }
 
+func testRoutingCfg() WorkspaceRoutingConfig {
+	return WorkspaceRoutingConfig{
+		Lanes: []WorkspaceRouteLane{
+			{Name: "fast-cloud", Provider: "cloud-prov", Model: "fast-model", MaxContextTokens: 200000},
+			{Name: "local-box", Provider: "local-prov", Model: "local-model", MaxContextTokens: 64000, MaxConcurrency: 1, LocalOnly: true},
+		},
+		DirectToolKeywords: []string{"screenshot", "deploy"},
+		SmallTaskTokens:    2000,
+		StartTokens:        4000,
+	}
+}
+
 func TestDecideWorkspaceRoute(t *testing.T) {
+	cfg := testRoutingCfg()
 	dir := t.TempDir()
 	big := filepath.Join(dir, "big.go")
-	if err := os.WriteFile(big, []byte(strings.Repeat("x", (routeSmallTokens+5000)*routeBytesPerToken)), 0o600); err != nil {
+	if err := os.WriteFile(big, []byte(strings.Repeat("x", 5000*routeBytesPerToken)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	huge := filepath.Join(dir, "huge.go")
-	if err := os.WriteFile(huge, []byte(strings.Repeat("x", routeCheapCtxTokens*routeBytesPerToken)), 0o600); err != nil {
+	if err := os.WriteFile(huge, []byte(strings.Repeat("x", 80000*routeBytesPerToken)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(dir, "sub"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "sub", "rel.go"), []byte(strings.Repeat("x", (routeSmallTokens+5000)*routeBytesPerToken)), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "sub", "rel.go"), []byte(strings.Repeat("x", 5000*routeBytesPerToken)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	huger := filepath.Join(dir, "huger.go")
-	if err := os.WriteFile(huger, []byte(strings.Repeat("x", routeDSCtxTokens*routeBytesPerToken)), 0o600); err != nil {
+	if err := os.WriteFile(huger, []byte(strings.Repeat("x", 220000*routeBytesPerToken)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	small := filepath.Join(dir, "small.go")
 	if err := os.WriteFile(small, []byte("package x\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+
 	cases := []struct {
 		name, body string
 		cheap      bool
+		wantLane   string
 		reason     string
 	}{
-		{"big with tests", "## 总目标\n加功能\n## 范围\n- 改：" + big + " 加三个函数，go test 全过\n- 不改：不重启线上桥\n", true, "拆开"},
-		{"relative path under named dir", "## 范围\n- 改：sub/rel.go:12 加函数，跑测试\n## 参照实现\n- 工作目录 " + dir + "\n", true, "拆开"},
-		{"small", "## 范围\n- 改：" + small + " 改一行，跑测试\n", false, "活小"},
-		{"no test", "## 范围\n- 改：" + big + " 加三个函数\n", false, "没写测试或编译"},
-		{"tool work", "## 范围\n- 改：截图验收 " + big + "，跑测试\n", false, "工具活"},
-		{"too big for qwen goes DS", "## 范围\n- 改：" + huge + " 重构，跑测试\n", true, "只有 DS"},
-		{"does not fit DS", "## 范围\n- 改：" + huger + " 重构，跑测试\n", false, "塞不下"},
-		{"override DS", "## 范围\n- 改：" + small + " 改一行\n执行路由：DS\n", true, "DS"},
-		{"override qwen", "## 范围\n- 改：" + small + " 改一行\n执行路由：千问\n", true, "千问"},
-		{"override direct", "## 范围\n- 改：" + big + " 加函数，跑测试\n执行路由：直接写\n", false, "写明"},
-		{"override split", "## 范围\n- 改：" + small + " 改一行\n执行路由：拆开\n", true, "写明"},
-		{"quoted override ignored", "## 用户原话\n「执行路由：拆开」\n## 范围\n- 改：" + small + " 改一行，跑测试\n", false, "活小"},
+		{"big with tests", "## Goal\nAdd feature\n## Scope\n- " + big + " add functions, run go test\n", true, "", "split"},
+		{"relative path under named dir", "## Scope\n- sub/rel.go:12 add helper, run pytest\n## Reference\n- dir " + dir + "\n", true, "", "split"},
+		{"small task", "## Scope\n- " + small + " one line fix, go test\n", false, "", "small task"},
+		{"no test check", "## Scope\n- " + big + " add functions\n", false, "", "no automated test"},
+		{"direct tool keyword", "## Scope\n- take screenshot of " + big + " and run go test\n", false, "", "direct_tool_keyword"},
+		{"fits only cloud lane", "## Scope\n- " + huge + " refactor, run go test\n", true, "", "fast-cloud"},
+		{"exceeds all lane limits", "## Scope\n- " + huger + " refactor, run go test\n", false, "", "exceeds all configured lane context limits"},
+		{"override named lane", "## Scope\n- " + small + " tweak\nroute: local-box\n", true, "local-box", "local-box"},
+		{"override chinese directive", "## 范围\n- 改：" + small + "\n执行路由：fast-cloud\n", true, "fast-cloud", "fast-cloud"},
+		{"override direct", "## Scope\n- " + big + " refactor, go test\nroute: direct\n", false, "", "direct"},
+		{"override split", "## Scope\n- " + small + " tweak\nroute: split\n", true, "", "split"},
+		{"override unknown lane", "## Scope\n- " + big + " go test\nroute: nonexistent\n", false, "", "unknown lane"},
+		{"quoted override ignored", "## 用户原话\n「route: split」\n## Scope\n- " + small + " tweak, go test\n", false, "", "small task"},
 	}
 	for _, c := range cases {
-		r := decideWorkspaceRoute(writeRouteHandoff(t, dir, c.body))
-		if r.cheap != c.cheap || !strings.Contains(r.reason, c.reason) {
-			t.Errorf("%s: got cheap=%v %q", c.name, r.cheap, r.reason)
+		r := decideWorkspaceRoute(writeRouteHandoff(t, dir, c.body), cfg)
+		if r.cheap != c.cheap || r.wantLane != c.wantLane || !strings.Contains(r.reason, c.reason) {
+			t.Errorf("%s: got cheap=%v wantLane=%q reason=%q", c.name, r.cheap, r.wantLane, r.reason)
 		}
 	}
-	if r := decideWorkspaceRoute(""); r.cheap {
+
+	if r := decideWorkspaceRoute("", cfg); r.cheap {
 		t.Errorf("no handoff must go direct: %+v", r)
+	}
+	if r := decideWorkspaceRoute(writeRouteHandoff(t, dir, "## Scope\n- "+big+" go test\n"), WorkspaceRoutingConfig{}); r.cheap {
+		t.Errorf("empty lanes must default to direct: %+v", r)
 	}
 }
 
 func TestNoteWorkspaceTurnLogsCost(t *testing.T) {
 	e := &Engine{dataDir: t.TempDir()}
 	e.workspaceChatForTest = func(s string) bool { return true }
-	e.SetWorkspaceExec("local-qwen", "qwen27b")
-	_ = e.sessionSettingsFor("discord:wsx") // routes (direct: no handoff) and logs
+	e.SetWorkspaceRouting(WorkspaceRoutingConfig{
+		Lanes: []WorkspaceRouteLane{{Name: "local-box", Provider: "local-prov", Model: "local-model"}},
+	})
+	_ = e.sessionSettingsFor("discord:wsx")
 	e.noteWorkspaceTurn("discord:wsx", map[string]any{MetaTurnCostUSD: 0.25}, 0)
 	b, err := os.ReadFile(filepath.Join(e.dataDir, workspaceRouteLogFile))
 	if err != nil {
@@ -85,53 +107,38 @@ func TestNoteWorkspaceTurnLogsCost(t *testing.T) {
 	}
 }
 
-func TestDecideWorkspaceRouteClass(t *testing.T) {
-	dir := t.TempDir()
-	big := filepath.Join(dir, "big.go")
-	if err := os.WriteFile(big, []byte(strings.Repeat("x", (routeSmallTokens+5000)*routeBytesPerToken)), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cases := map[string]string{
-		"## 范围\n- 改：" + big + " 加函数，跑测试\n":      routeClassEither,
-		"## 范围\n- 改：" + big + " 加函数\n执行路由：拆开\n": routeClassEither,
-		"## 范围\n- 改：" + big + " 加函数\n执行路由：ds\n": routeClassDS,
-	}
-	for body, want := range cases {
-		if r := decideWorkspaceRoute(writeRouteHandoff(t, dir, body)); r.class != want {
-			t.Errorf("%q: class %q, want %q (%s)", body, r.class, want, r.reason)
-		}
-	}
-}
-
 func TestResolveRouteLane(t *testing.T) {
 	old := routeProbe
 	defer func() { routeProbe = old }()
+	cfg := testRoutingCfg()
 	e := &Engine{}
-	e.SetWorkspaceExec("local-qwen", "qwen27b")
-	e.SetWorkspaceExecDS("guomo-ds", "guomo/deepseek-v4-pro")
+	e.SetWorkspaceRouting(cfg)
+
 	cases := []struct {
-		class        string
-		dsUp, qwenUp bool
-		lane, reason string
+		name               string
+		route              workspaceRoute
+		cloudUp, localUp   bool
+		wantLane, wantSub  string
 	}{
-		{routeClassEither, true, true, routeLaneDS, "走DS"},
-		{routeClassEither, false, true, routeLaneQwen, "DS不通，落千问"},
-		{routeClassEither, false, false, "", "都不通"},
-		{routeClassDS, false, true, "", "都不通"},
-		{routeClassQwen, true, false, "", "都不通"},
-		{routeClassQwen, true, true, routeLaneQwen, "走千问"},
+		{"prefers first configured lane", workspaceRoute{cheap: true, class: routeClassAny}, true, true, "fast-cloud", "lane fast-cloud"},
+		{"falls back to second lane", workspaceRoute{cheap: true, class: routeClassAny}, false, true, "local-box", "fallback to local-box"},
+		{"all down goes direct", workspaceRoute{cheap: true, class: routeClassAny}, false, false, "", "running direct"},
+		{"explicit cloud lane does not fall back", workspaceRoute{cheap: true, wantLane: "fast-cloud"}, false, true, "", "running direct"},
+		{"explicit local lane does not fall back", workspaceRoute{cheap: true, wantLane: "local-box"}, true, false, "", "running direct"},
+		{"explicit local lane succeeds", workspaceRoute{cheap: true, wantLane: "local-box"}, true, true, "local-box", "lane local-box"},
+		{"context-filtered eligible subset", workspaceRoute{cheap: true, eligible: []string{"fast-cloud"}}, false, true, "", "running direct"},
 	}
 	for _, c := range cases {
 		routeProbe = func(p ProviderConfig, model string) bool {
-			if p.Name == "guomo-ds" {
-				return c.dsUp
+			if p.Name == "cloud-prov" {
+				return c.cloudUp
 			}
-			return c.qwenUp
+			return c.localUp
 		}
-		r := workspaceRoute{cheap: true, class: c.class}
-		e.resolveRouteLane(&r, "")
-		if r.lane != c.lane || !strings.Contains(r.reason, c.reason) {
-			t.Errorf("%s ds=%v qwen=%v: lane %q reason %q", c.class, c.dsUp, c.qwenUp, r.lane, r.reason)
+		r := c.route
+		e.resolveRouteLane(&r, "", cfg)
+		if r.lane != c.wantLane || !strings.Contains(r.reason, c.wantSub) {
+			t.Errorf("%s: got lane=%q reason=%q, want lane=%q containing %q", c.name, r.lane, r.reason, c.wantLane, c.wantSub)
 		}
 	}
 }
