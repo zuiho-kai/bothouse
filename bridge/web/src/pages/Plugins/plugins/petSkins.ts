@@ -19,8 +19,8 @@ import grokAi from '../../../../../../plugins/desktop-pet/assets/roles/grok-ai/m
 export interface BuiltinPetSkin {
   id: string;
   name: string;
-  /** skins.json 的分组：自家角色一组、按模型命名的一组 */
-  group: '自家角色' | '模型';
+  /** skins.json 的分组：按模型命名的一组、角色一组 */
+  group: '模型' | '角色';
   thumb: string;
 }
 
@@ -28,17 +28,17 @@ export interface BuiltinPetSkin {
 export const DEFAULT_PET_SKIN = 'claude';
 
 export const BUILTIN_PET_SKINS: BuiltinPetSkin[] = [
-  { id: 'maomao', name: '橘·小人版', group: '自家角色', thumb: maomao },
-  { id: 'maomao-q', name: '橘', group: '自家角色', thumb: maomaoQ },
-  { id: 'longniang', name: '龙娘', group: '自家角色', thumb: longniang },
-  { id: 'jingyu', name: '鲸鱼娘', group: '自家角色', thumb: jingyu },
-  { id: 'caihongmao', name: '彩虹猫', group: '自家角色', thumb: caihongmao },
-  { id: 'grok', name: 'grok娘', group: '自家角色', thumb: grokkin },
   { id: 'claude', name: 'Claude', group: '模型', thumb: claude },
   { id: 'gpt', name: 'GPT', group: '模型', thumb: gpt },
   { id: 'deepseek', name: 'DeepSeek', group: '模型', thumb: deepseek },
   { id: 'gemini', name: 'Gemini', group: '模型', thumb: gemini },
   { id: 'grok-ai', name: 'Grok', group: '模型', thumb: grokAi },
+  { id: 'maomao-q', name: '橙猫 Q', group: '角色', thumb: maomaoQ },
+  { id: 'maomao', name: '橙猫', group: '角色', thumb: maomao },
+  { id: 'longniang', name: '青龙', group: '角色', thumb: longniang },
+  { id: 'jingyu', name: '蓝鲸', group: '角色', thumb: jingyu },
+  { id: 'caihongmao', name: '彩猫', group: '角色', thumb: caihongmao },
+  { id: 'grok', name: '渡鸦', group: '角色', thumb: grokkin },
 ];
 
 const BUILTIN_IDS = new Set(BUILTIN_PET_SKINS.map(s => s.id));

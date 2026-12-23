@@ -284,7 +284,7 @@ describe('plugin page backend integration', () => {
     await render();
     const sel = find('select-pack-bridge:deep') as HTMLSelectElement;
     expect(sel.value).toBe('jingyu');
-    expect(sel.textContent).toContain('内置形象：鲸鱼娘');
+    expect(sel.textContent).toContain('内置形象：蓝鲸');
     expect(sel.textContent).not.toContain('未安装的形象包：jingyu');
   });
   it('persists unbind, preserves other plugins and stays unbound after remount', async () => {
