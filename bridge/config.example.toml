@@ -296,6 +296,30 @@ level = "info" # debug, info, warn, error
 #                           # 可选：工作区交回验收按序尝试的模型 ID 列表，命中首个即用；空 = 不强切，按档位或角色默认模型
 
 # =============================================================================
+# Auxiliary Models / 辅助模型（会话纪要、对账裁判、Wiki 工具等后台轻量任务）
+# =============================================================================
+# Optional OpenAI-compatible endpoint for auxiliary background tasks.
+# Unset by default: unconfigured installs do not dial external vendors or local proxies;
+# session digest falls back to installed CLIs, and judge hooks stay unconfigured until set.
+# Environment fallbacks for helper scripts: BOTHOUSE_AUX_BASE_URL, BOTHOUSE_AUX_MODEL,
+# BOTHOUSE_AUX_API_KEY, BOTHOUSE_AUX_FREE_PROVIDERS (comma-separated).
+
+# [aux_models]
+# base_url = "https://api.example.com/v1"   # OpenAI-compatible base URL
+# model = "your-fast-model"                 # Default auxiliary model ID
+# api_key_env = "BOTHOUSE_AUX_API_KEY"      # Env var holding the API key (or set api_key directly)
+#
+# [aux_models.digest]                       # Optional override for session seal digest
+# base_url = ""
+# model = ""
+# api_key_env = ""
+#
+# [aux_models.judge]                        # Optional override for reply_check / exit_compare
+# base_url = ""
+# model = ""
+# api_key_env = ""
+
+# =============================================================================
 # Outgoing Rate Limit / 出站速率限制
 # Throttle how fast messages are sent TO platforms.
 # Prevents account bans on platforms with strict API rate limits (e.g. WeChat Work).

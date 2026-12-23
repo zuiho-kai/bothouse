@@ -2402,6 +2402,7 @@ func applyProjectSettings(engine *core.Engine, cfg *config.Config, proj config.P
 	core.SetTeamReviewModels(cfg.TeamReview.SimpleModel, cfg.TeamReview.ComplexModel)
 	core.SetModelAliases(cfg.ModelAliases) // bridge-wide [model_aliases]; each load re-applies
 	core.SetAcceptModels(cfg.TeamReview.AcceptModels)
+	core.SetAuxDigestEndpoint(cfg.AuxModels.Resolve("digest"))
 
 	// Session lifetime and context.
 	if proj.AutoCompress.Enabled != nil && *proj.AutoCompress.Enabled {

@@ -19,9 +19,10 @@
 import argparse, datetime, json, os, re, sys, time
 from pathlib import Path
 
-# #2742 用户 12-10「全量deepseek吧」：wiki 整理各环节只用 DeepSeek，这一步也从 claude -p haiku 换到 magpie 的 DS 组
-MODEL = os.environ.get("SCOLD_MODEL", "auto/deepseek-v4.1-flash")  # 同 llmjson.MODEL；一天一次
-# 以前 haiku 实测话最多的一天（11-17，161 句 19681 字）一次 38 秒（notes/runs/1904/scold-timing.md）；DS 留宽到 300 秒
+# 辅助模型默认不写死厂商/网关，走 SCOLD_MODEL/SCOLD_BASE/SCOLD_API_KEY 或 BOTHOUSE_AUX_* 显式配置。
+BASE = (os.environ.get("SCOLD_BASE") or os.environ.get("BOTHOUSE_AUX_BASE_URL", "")).strip()
+MODEL = (os.environ.get("SCOLD_MODEL") or os.environ.get("BOTHOUSE_AUX_MODEL", "")).strip()
+API_KEY = (os.environ.get("SCOLD_API_KEY") or os.environ.get("BOTHOUSE_AUX_API_KEY", "")).strip()
 TIMEOUT = int(os.environ.get("SCOLD_TIMEOUT", "300"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I drops the script dir
 from wikiroot import wiki_root  # noqa: E402
@@ -109,11 +110,14 @@ def parse_file(path):
 
 
 def _ask(lines):
-    """一次 DeepSeek 调用（magpie 网关）：返回 (items 列表, 花费)。出错抛异常。网关不报花费，记 0。"""
+    """调用显式配置的辅助模型（llmjson.http_send）：返回 (items 列表, 花费)。未配置或出错抛异常。"""
     import llmjson
+    base = (BASE or os.environ.get("SCOLD_BASE") or os.environ.get("BOTHOUSE_AUX_BASE_URL", "")).strip()
+    model = (MODEL or os.environ.get("SCOLD_MODEL") or os.environ.get("BOTHOUSE_AUX_MODEL", "")).strip()
+    key = (API_KEY or os.environ.get("SCOLD_API_KEY") or os.environ.get("BOTHOUSE_AUX_API_KEY", "")).strip()
     txt = llmjson.http_send([{"role": "system", "content": SYSTEM},
                              {"role": "user", "content": "## 用户的话（逐句贴标签）\n" + "\n".join(lines)}],
-                            model=MODEL, timeout=TIMEOUT)
+                            base=base, model=model, api_key=key, timeout=TIMEOUT)
     j = llmjson.loads(txt)
     if not isinstance(j, dict) or not isinstance(j.get("items"), list):
         raise ValueError("结果里没有 items 数组")
@@ -192,7 +196,7 @@ metadata:
 {chr(10).join(f"  - {c} → {g}" for c, g, _ in CLASSES)}
 
 ## {FACTS}
-- 脚本 `~/wiki/bin/scold_count.py`：`bin/ingest.py` nightly 在 dream 之后调（scold_pass），用夜间反思当天拿到的用户原话，一次 DeepSeek（magpie 网关，默认 auto/deepseek-v4.1-flash，`SCOLD_MODEL` 可改）逐句归类；不是骂、或四类都对不上的归「不算」。
+- 脚本 `~/wiki/bin/scold_count.py`：`bin/ingest.py` nightly 在 dream 之后调（scold_pass），用夜间反思当天拿到的用户原话，通过显式配置的辅助模型（`SCOLD_BASE`/`SCOLD_MODEL` 或 `BOTHOUSE_AUX_*`）逐句归类；不是骂、或四类都对不上的归「不算」。
 - 逐条明细在 `~/wiki/rules/scold-counts.tsv`，只追加：date、week、class、quote（原话短引）、src（会话 sid8 或「HH:MM #频道」）、why。
 - 下面每晚一行，是那一周到当晚为止的累计；一周最后一晚那行就是那一周的合计。周按 ISO 周（周一到周日）。
 - 测试：`scold_count.py --file <原话文件> --out <结果.md>` 只写结果文件，不动明细表和本页。

@@ -358,22 +358,28 @@ class ExitDefault(unittest.TestCase):
         Path(TMP, "config.toml").unlink(missing_ok=True)
 
     def test_judge_scenarios(self):
-        """判定模型和回复对账同一套选法（hooks/judge_model.pick）：用户填的优先，没填用 DS。"""
+        """判定模型和回复对账同一套选法（hooks/judge_model.pick）：显式配置优先，未配置不静默连第三方。"""
+        from unittest.mock import patch
+        clean_env = {"BOTHOUSE_AUX_BASE_URL": "", "BOTHOUSE_AUX_API_KEY": "", "BOTHOUSE_AUX_MODEL": ""}
         have = lambda *bins: (lambda b: f"/x/{b}" if b in bins else None)
         ds = {"projects": [{"name": "p", "workspace_ds_provider": "ds",
-                            "agent": {"providers": [{"name": "ds", "base_url": "u", "api_key": "k", "model": "guomo/deepseek-v4.1-flash"}]}}]}
-        # 什么都没配：DeepSeek 官方
-        self.assertEqual(deliver.judge_for("claudecode", {}, have("claude", "codex")), ("api", "deepseek-chat", False))
-        # 配了 DS 工作区供应商：用它
-        self.assertEqual(deliver.judge_for("claudecode", ds, have()), ("api", "guomo/deepseek-v4.1-flash", False))
-        # 用户在本节指定模型：优先
-        self.assertEqual(deliver.judge_for("claudecode", dict(ds, exit_compare={"model": "my/m"}), have()), ("api", "my/m", False))
-        # 别人只配了一家（DS），干活的也是 DS：同家干净会话，标同家
-        self.assertEqual(deliver.judge_for("dsh", ds, have()), ("api", "guomo/deepseek-v4.1-flash", True))
-        # 用户指定本机 CLI：用它；没装就没有对照人，不偷换别家
-        self.assertEqual(deliver.judge_for("claudecode", {"exit_compare": {"judge": "codex"}}, have("codex")), ("codex", "", False))
-        self.assertEqual(deliver.judge_for("claudecode", {"exit_compare": {"judge": "gemini"}}, have("claude", "codex")),
-                         (None, "", False))
+                            "agent": {"providers": [{"name": "ds", "base_url": "u", "api_key": "k", "model": "pool/fast-deepseek"}]}}]}
+        with patch.dict(os.environ, clean_env, clear=False):
+            # 什么都没配：返回未配置（不暗连特定厂商）
+            self.assertEqual(deliver.judge_for("claudecode", {}, have("claude", "codex")), (None, "", False))
+            # 配了 [aux_models] 共享配置：生效
+            aux = {"aux_models": {"base_url": "http://127.0.0.1:9999/v1", "model": "aux-model"}}
+            self.assertEqual(deliver.judge_for("claudecode", aux, have()), ("api", "aux-model", False))
+            # 配了工作区供应商：用它
+            self.assertEqual(deliver.judge_for("claudecode", ds, have()), ("api", "pool/fast-deepseek", False))
+            # 用户在本节指定模型：优先
+            self.assertEqual(deliver.judge_for("claudecode", dict(ds, exit_compare={"model": "my/m"}), have()), ("api", "my/m", False))
+            # 干活的和裁判同家：标同家
+            self.assertEqual(deliver.judge_for("dsh", ds, have()), ("api", "pool/fast-deepseek", True))
+            # 用户指定本机 CLI：用它；没装就没有对照人，不偷换别家
+            self.assertEqual(deliver.judge_for("claudecode", {"exit_compare": {"judge": "codex"}}, have("codex")), ("codex", "", False))
+            self.assertEqual(deliver.judge_for("claudecode", {"exit_compare": {"judge": "gemini"}}, have("claude", "codex")),
+                             (None, "", False))
 
     def test_same_pick_as_reply_check(self):
         import importlib.util

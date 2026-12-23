@@ -14,7 +14,7 @@
 
 用法：
     import os, sys; sys.path.insert(0, os.path.expanduser("~/wiki/bin")); import llmjson
-    obj = llmjson.ask("……只输出一个 JSON 对象……", label="题 17")           # 默认走本机 magpie 号池的免费 DS
+    obj = llmjson.ask("……只输出一个 JSON 对象……", label="题 17")           # 走 [aux_models] 或 BOTHOUSE_AUX_* 显式配置
     obj = llmjson.ask(prompt, check=lambda o: "" if "answer" in o else "缺 answer 字段")
     obj = llmjson.ask(prompt, parse=my_parser)  # 非 JSON 的固定格式：my_parser(文本) 解不了就抛 ValueError("哪里不对")
     obj = llmjson.ask(messages, send=my_send)    # 自己的路由：my_send(messages) -> 回答原文
@@ -29,11 +29,10 @@ import re
 import sys
 import time
 
-BASE = "http://127.0.0.1:3425/v1"  # 本机 magpie 号池（OpenAI 兼容口，免费 DS；同 forum_rules.FREE_BASE、paper-trade/ds.py）
-MODEL = "auto/deepseek-v4.1-flash"  # 同 forum-regen-2265 regen.ds / qeval.ds
-# 方案原话「三次不行报出哪题坏了」
+BASE = os.environ.get("BOTHOUSE_AUX_BASE_URL", "").strip()
+MODEL = os.environ.get("BOTHOUSE_AUX_MODEL", "").strip()
+API_KEY = os.environ.get("BOTHOUSE_AUX_API_KEY", "").strip()
 TRIES = 3
-# SPEC：DeepSeek API 文档 deepseek-chat 上下文 128K token；中文约 1 字 1 token，单条材料截到一半，留一半给指令、回答和重问
 LIMIT = 64000
 SYSTEM = "你只输出一个 JSON 对象，不要任何别的文字，不要代码块。字符串里要用引号就用「」，或把 \" 转义。"
 
@@ -158,12 +157,106 @@ def loads(text, want=dict):
 TIMEOUT, NET_TRIES = 600, 4
 
 
-def http_send(messages, base=BASE, model=MODEL, json_mode=True, timeout=TIMEOUT, headers=None, extra=None,
-              net_tries=NET_TRIES, meta=None):
+def _toml_reader(data_dir):
+    """Load TOML parser: stdlib tomllib (3.11+), installed tomli, or bundled hooks/third_party/tomli (3.9/3.10)."""
+    try:
+        import tomllib
+        return tomllib
+    except ImportError:
+        pass
+    try:
+        import tomli
+        return tomli
+    except ImportError:
+        pass
+    import importlib.util
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates = [
+        os.path.join(here, "third_party", "tomli"),
+        os.path.normpath(os.path.join(here, "..", "..", "hooks", "third_party", "tomli")),
+        os.path.join(data_dir, "hooks", "third_party", "tomli"),
+    ]
+    for pkg in candidates:
+        init = os.path.join(pkg, "__init__.py")
+        if not os.path.isfile(init):
+            continue
+        mod_name = "llmjson_bundled_tomli"
+        if mod_name in sys.modules:
+            return sys.modules[mod_name]
+        spec = importlib.util.spec_from_file_location(mod_name, init, submodule_search_locations=[pkg])
+        if spec and spec.loader:
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules[mod_name] = mod
+            spec.loader.exec_module(mod)
+            return mod
+    return None
+
+
+def _toml_aux(task=None):
+    """Read optional [aux_models] / [aux_models.tasks.<task>] from config.toml when env vars are unset."""
+    data_dir = os.environ.get("CC_DATA_DIR") or os.environ.get("BOTHOUSE_DATA_DIR") or os.path.expanduser("~/.bothouse")
+    reader = _toml_reader(data_dir)
+    if reader is None:
+        return "", "", "", ()
+    cfg_path = os.environ.get("CC_CONFIG_PATH") or os.path.join(data_dir, "config.toml")
+    try:
+        with open(cfg_path, "rb") as f:
+            cfg = reader.load(f)
+    except (OSError, ValueError):
+        return "", "", "", ()
+    aux = cfg.get("aux_models")
+    if not isinstance(aux, dict):
+        return "", "", "", ()
+    tasks = aux.get("tasks") if isinstance(aux.get("tasks"), dict) else {}
+    sources = [tasks.get(task) if task else None, aux]
+    base = model = key = ""
+    provs = ()
+    for src in sources:
+        if not isinstance(src, dict):
+            continue
+        base = base or str(src.get("base_url") or "").strip()
+        model = model or str(src.get("model") or "").strip()
+        if not key:
+            key = str(src.get("api_key") or "").strip()
+            if not key and src.get("api_key_env"):
+                key = os.environ.get(str(src["api_key_env"]).strip(), "").strip()
+        if not provs and isinstance(src.get("free_providers"), list):
+            provs = tuple(str(p).strip() for p in src["free_providers"] if str(p).strip())
+    return base, model, key, provs
+
+
+def resolve_aux(task=None, base=None, model=None, api_key=None, providers=None):
+    """Resolve (base_url, model, api_key, free_providers) from explicit args -> env -> config.toml [aux_models]."""
+    b = (base if base is not None else (BASE or os.environ.get("BOTHOUSE_AUX_BASE_URL", ""))).strip()
+    m = (model if model is not None else (MODEL or os.environ.get("BOTHOUSE_AUX_MODEL", ""))).strip()
+    k = (api_key if api_key is not None else (API_KEY or os.environ.get("BOTHOUSE_AUX_API_KEY", ""))).strip()
+    if providers is not None:
+        p = tuple(str(x).strip() for x in providers if str(x).strip())
+    else:
+        p = FREE_PROVIDERS or tuple(
+            x.strip() for x in os.environ.get("BOTHOUSE_AUX_FREE_PROVIDERS", "").split(",") if x.strip()
+        )
+    if not b or not m or not k or not p:
+        tb, tm, tk, tp = _toml_aux(task)
+        b = b or tb
+        m = m or tm
+        k = k or tk
+        p = p or tp
+    return b, m, k, p
+
+
+def http_send(messages, base=None, model=None, json_mode=True, timeout=TIMEOUT, headers=None, extra=None,
+              net_tries=NET_TRIES, meta=None, api_key=None, task=None):
     """OpenAI 兼容 /chat/completions，返回回答原文。429、5xx、超时、断连退避重试（网络错不算格式错）。
-    json_mode：开 response_format=json_object；服务端回 400 说不支持就关掉再发（方案原话「能开就开」）。本机地址不走系统代理。"""
+    未显式配置 base/model（参数、BOTHOUSE_AUX_* 或 config.toml [aux_models]）时立即抛错，不静默连本机代理或第三方。"""
     import urllib.error
     import urllib.request
+    base, model, key, _ = resolve_aux(task=task, base=base, model=model, api_key=api_key)
+    if not base or not model:
+        raise ValueError("auxiliary model endpoint not configured; set [aux_models] or BOTHOUSE_AUX_BASE_URL/BOTHOUSE_AUX_MODEL")
+    hdrs = {"Content-Type": "application/json", **(headers or {})}
+    if key and not any(k.lower() == "authorization" for k in hdrs):
+        hdrs["Authorization"] = f"Bearer {key}"
     body = {"model": model, "messages": messages, **(extra or {})}
     if json_mode:
         body["response_format"] = {"type": "json_object"}
@@ -172,10 +265,10 @@ def http_send(messages, base=BASE, model=MODEL, json_mode=True, timeout=TIMEOUT,
     err = None
     for n in range(net_tries):
         req = urllib.request.Request(base.rstrip("/") + "/chat/completions", data=json.dumps(body).encode(),
-                                     headers={"Content-Type": "application/json", **(headers or {})})
+                                     headers=hdrs)
         try:
             with opener.open(req, timeout=timeout) as r:
-                if meta is not None:  # magpie 回头里写了这次真正服务的 provider（实测 X-Magpie-Provider: oracle）
+                if meta is not None:
                     meta["provider"] = r.headers.get("X-Magpie-Provider", "")
                 return json.load(r)["choices"][0]["message"].get("content") or ""
         except urllib.error.HTTPError as e:
@@ -191,29 +284,32 @@ def http_send(messages, base=BASE, model=MODEL, json_mode=True, timeout=TIMEOUT,
     raise err
 
 
-# ---- 只走免费路径（12-04 反思 a 类：免费回放不能悄悄落到付费中转） ----
-# magpie 的 auto/deepseek-v4.1-flash 组顺序是 oracle→guomo→guomo-r1→guomo-r2→relay（relay＝东京中转，付费；
-# `magpie group auto-deepseek-v4-1-flash` 实看）。别的任务要靠 relay 兜底，所以组不动；免费脚本改用「provider/模型」直指前四个，
-# 不含 relay。实测 oracle/deepseek-v4.1-flash 回 200 且头里 X-Magpie-Provider: oracle。
-FREE_PROVIDERS = ("oracle", "guomo", "guomo-r1", "guomo-r2")
+# Optional comma-separated provider prefixes for round-robin free pool routing (empty by default).
+FREE_PROVIDERS = tuple(p.strip() for p in os.environ.get("BOTHOUSE_AUX_FREE_PROVIDERS", "").split(",") if p.strip())
 
 
-def free_send(model="deepseek-v4.1-flash", providers=FREE_PROVIDERS, log_path=None, **http):
-    """返回 send(messages)->原文，只在 providers 里依次试（429/5xx/断连换下一个 provider，全不通抛最后一个错；永远不到 relay）。
-    log_path：每次调用追加一行 JSON {t, provider(实际服务的), ok, status/err, ms}，供每批事后统计实际 provider 和失败原因。"""
+def free_send(model=None, providers=None, log_path=None, task=None, **http):
+    """返回 send(messages)->原文，只在显式配置的 providers 里依次试（429/5xx/断连换下一个 provider，全不通抛最后一个错）。
+    log_path：每次调用追加一行 JSON {t, provider, ok, status/err, ms}。"""
     import urllib.error
     state = {"i": 0}
 
     def send(messages):
+        base_opt, mdl, key_opt, provs = resolve_aux(
+            task=task, base=http.get("base"), model=model, api_key=http.get("api_key"), providers=providers
+        )
+        if not base_opt or not provs or not mdl:
+            raise ValueError("free_send requires configured endpoint, providers and model ([aux_models] or BOTHOUSE_AUX_*)")
+        call_http = {**http, "base": base_opt, "api_key": key_opt}
         last = None
-        for k in range(len(providers)):
-            prov = providers[(state["i"] + k) % len(providers)]
+        for k in range(len(provs)):
+            prov = provs[(state["i"] + k) % len(provs)]
             meta, t0 = {}, time.time()
             rec = {"t": time.strftime("%F %T"), "asked": prov}
             try:
-                out = http_send(messages, model=f"{prov}/{model}", net_tries=1, meta=meta, **http)
+                out = http_send(messages, model=f"{prov}/{mdl}", net_tries=1, meta=meta, **call_http)
                 rec.update(provider=meta.get("provider", prov), ok=True, empty=not out.strip(), ms=int((time.time() - t0) * 1000))
-                state["i"] = (state["i"] + k) % len(providers)  # 下次从能用的那个起
+                state["i"] = (state["i"] + k) % len(provs)
                 return out
             except (urllib.error.HTTPError, TimeoutError, OSError, KeyError, ValueError) as e:
                 last = e

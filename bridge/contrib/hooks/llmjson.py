@@ -30,11 +30,10 @@ import re
 import sys
 import time
 
-BASE = "http://127.0.0.1:3425/v1"  # 本机 magpie 号池（OpenAI 兼容口，免费 DS；同 forum_rules.FREE_BASE、paper-trade/ds.py）
-MODEL = "auto/deepseek-v4.1-flash"  # 同 forum-regen-2265 regen.ds / qeval.ds
-# 方案原话「三次不行报出哪题坏了」
+BASE = os.environ.get("BOTHOUSE_AUX_BASE_URL", "").strip()
+MODEL = os.environ.get("BOTHOUSE_AUX_MODEL", "").strip()
+API_KEY = os.environ.get("BOTHOUSE_AUX_API_KEY", "").strip()
 TRIES = 3
-# SPEC：DeepSeek API 文档 deepseek-chat 上下文 128K token；中文约 1 字 1 token，单条材料截到一半，留一半给指令、回答和重问
 LIMIT = 64000
 SYSTEM = "你只输出一个 JSON 对象，不要任何别的文字，不要代码块。字符串里要用引号就用「」，或把 \" 转义。"
 
@@ -159,12 +158,20 @@ def loads(text, want=dict):
 TIMEOUT, NET_TRIES = 600, 4
 
 
-def http_send(messages, base=BASE, model=MODEL, json_mode=True, timeout=TIMEOUT, headers=None, extra=None,
-              net_tries=NET_TRIES):
+def http_send(messages, base=None, model=None, json_mode=True, timeout=TIMEOUT, headers=None, extra=None,
+              net_tries=NET_TRIES, api_key=None):
     """OpenAI 兼容 /chat/completions，返回回答原文。429、5xx、超时、断连退避重试（网络错不算格式错）。
-    json_mode：开 response_format=json_object；服务端回 400 说不支持就关掉再发（方案原话「能开就开」）。本机地址不走系统代理。"""
+    未显式配置 base/model（参数或 BOTHOUSE_AUX_BASE_URL / BOTHOUSE_AUX_MODEL）时立即抛错，不静默连本机代理或第三方。"""
     import urllib.error
     import urllib.request
+    base = (base if base is not None else (BASE or os.environ.get("BOTHOUSE_AUX_BASE_URL", ""))).strip()
+    model = (model if model is not None else (MODEL or os.environ.get("BOTHOUSE_AUX_MODEL", ""))).strip()
+    key = (api_key if api_key is not None else (API_KEY or os.environ.get("BOTHOUSE_AUX_API_KEY", ""))).strip()
+    if not base or not model:
+        raise ValueError("auxiliary model endpoint not configured; set BOTHOUSE_AUX_BASE_URL and BOTHOUSE_AUX_MODEL or pass base/model")
+    hdrs = {"Content-Type": "application/json", **(headers or {})}
+    if key and not any(k.lower() == "authorization" for k in hdrs):
+        hdrs["Authorization"] = f"Bearer {key}"
     body = {"model": model, "messages": messages, **(extra or {})}
     if json_mode:
         body["response_format"] = {"type": "json_object"}
@@ -173,7 +180,7 @@ def http_send(messages, base=BASE, model=MODEL, json_mode=True, timeout=TIMEOUT,
     err = None
     for n in range(net_tries):
         req = urllib.request.Request(base.rstrip("/") + "/chat/completions", data=json.dumps(body).encode(),
-                                     headers={"Content-Type": "application/json", **(headers or {})})
+                                     headers=hdrs)
         try:
             with opener.open(req, timeout=timeout) as r:
                 return json.load(r)["choices"][0]["message"].get("content") or ""
