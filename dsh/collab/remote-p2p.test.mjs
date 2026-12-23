@@ -258,6 +258,12 @@ test('default relay is empty and disables remote dialing cleanly', async () => {
   assert.equal(remote.ws, undefined);
   assert.equal(remote.timer, undefined);
   assert.equal(await remote.whenReady(200), false);
+  const st0 = await remote.inviteStatus();
+  assert.equal(st0.available, false);
+  assert.equal(st0.code, 'relay-unconfigured');
+  const st1 = await remote.inviteStatus({ install: true });
+  assert.equal(st1.available, false);
+  assert.equal(st1.code, 'relay-unconfigured');
   const inv = await remote.invite();
   assert.equal(inv.code, 'relay-unconfigured');
   assert.equal(host.invitesLive(), false);

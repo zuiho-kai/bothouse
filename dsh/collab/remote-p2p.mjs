@@ -248,6 +248,13 @@ export class PhoneRemote {
   wanted() { return this.host.invitesLive() || this.host.list().some(d => d.mode === 'remember' && d.kind === 'browser' && d.legacy !== true); }
 
   async inviteStatus({ install = false } = {}) {
+    if (!this.relay) {
+      return {
+        available: false,
+        code: 'relay-unconfigured',
+        error: '未配置远程中继服务（CONEST_COLLAB_PHONE_RELAY），当前仅支持局域网配对。',
+      };
+    }
     try {
       await this.rtc(install ? {} : { install: false });
       return { available: true };
