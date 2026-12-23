@@ -143,6 +143,13 @@ func TestNextReplyUsesOriginalBeforeGroupContext(t *testing.T) {
 	if in == nil || !in.quoted || !in.order.allowed() || in.text != "Go ahead" || len(in.targets) != 1 || in.targets[0].ID != r.ID {
 		t.Fatal("group context blocked a verified reply or entered the instruction")
 	}
+	if prompt := in.instruction(ticket); !strings.Contains(prompt, "slot 1") || strings.Contains(prompt, "build a tool") {
+		t.Fatalf("receipt should name its slot without repeating its title: %q", prompt)
+	}
+	args := json.RawMessage(`{"ticket":"` + ticket + `","action":"confirm","slot":1,"environment":"offline"}`)
+	if _, err := followNextWork(e.ctx, TapCall{Engine: e, Caller: TapResult{SessionKey: req.Session}, Args: args}); err != nil || in.target.ID != r.ID {
+		t.Fatalf("verified receipt should work without lookup: %v", err)
+	}
 	m.userText += " changed"
 	if bad, _ := beginNextIntake(e, p, &m, a, e.sessions, req.Session); bad != nil {
 		t.Fatal("altered original accepted")
@@ -272,6 +279,9 @@ func TestNextRepositoryFollowupStaysInSession(t *testing.T) {
 		args := json.RawMessage(`{"ticket":"live","slot":1,"environment":"` + env + `","action":"` + action + `"}`)
 		_, err := followNextWork(e.ctx, TapCall{Engine: e, Caller: TapResult{SessionKey: "here"}, Args: args})
 		return err
+	}
+	if err := follow("lookup", ""); err != nil {
+		t.Fatal(err)
 	}
 	if err := follow("revise", ""); err == nil || !strings.Contains(err.Error(), "Retry the same tool") || in.action != "" {
 		t.Fatalf("missing environment must not divert a follow-up: %v", err)
