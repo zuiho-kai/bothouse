@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/chenhg5/cc-connect/core/team"
 )
 
 // #699 D: board.py's done / reject / wait move the task's state through the bridge; a task the
@@ -159,5 +161,67 @@ func TestTeamWorkspaceClaimAPIBoardOwnership(t *testing.T) {
 				t.Fatal("refused claim created a handoff")
 			}
 		})
+	}
+}
+
+func TestTeamTaskTransitionAPIArchive(t *testing.T) {
+	e, _, _ := exitFixture(t, nil)
+	e.SetTeam(t.TempDir(), "lead", true)
+	e.ensureTeamWS()
+	writeBoardRows(t, e.team.dir, team.TaskBoardFile, map[string]any{
+		"id": 7, "what": "protected goal", "chat": "discord:chatA", "sk": "discord:chatA",
+		"goal": true, "closure_original": "original requirement",
+	})
+	if err := e.ClaimTeamWorkspaceTask("discord:chatA", "ws1", "工作区1", "", "#7", 7); err != nil {
+		t.Fatal(err)
+	}
+	s := &APIServer{engines: map[string]*Engine{e.name: e}}
+	call := func(body string) (int, string, TeamTaskTransitionResult) {
+		rec := httptest.NewRecorder()
+		s.handleTeamTaskTransition(rec, httptest.NewRequest(http.MethodPost, "/team/task/transition", strings.NewReader(body)))
+		var r TeamTaskTransitionResult
+		_ = json.Unmarshal(rec.Body.Bytes(), &r)
+		return rec.Code, strings.TrimSpace(rec.Body.String()), r
+	}
+
+	// Normal close on a protected goal without closure receipt remains blocked.
+	if code, body, _ := call(`{"id":7,"to":"closed","why":"done"}`); code != http.StatusConflict || !strings.Contains(body, "终验") {
+		t.Fatalf("normal close without closure = %d %q, want 409", code, body)
+	}
+	// Archive requires to=closed, non-empty why, and cannot combine with reopen.
+	for _, bad := range []string{
+		`{"id":7,"to":"paused","why":"obsolete","archive":true}`,
+		`{"id":7,"to":"closed","why":"obsolete","archive":true,"reopen":true}`,
+		`{"id":7,"to":"closed","why":"   ","archive":true}`,
+		`{"id":7,"to":"closed","archive":true}`,
+	} {
+		if code, body, _ := call(bad); code != http.StatusBadRequest {
+			t.Fatalf("bad archive request %s = %d %q, want 400", bad, code, body)
+		}
+	}
+	// Audited archive closes the protected goal and records the reason.
+	if code, body, r := call(`{"id":7,"to":"closed","why":"superseded by #8","archive":true}`); code != http.StatusOK || r.State != string(TeamTaskClosed) {
+		t.Fatalf("audited archive = %d %q %+v, want 200 closed", code, body, r)
+	}
+	task, known, err := e.TeamTask(7)
+	if err != nil || !known || task.State != TeamTaskClosed || task.Why != "superseded by #8" {
+		t.Fatalf("task state = %+v known=%t err=%v", task, known, err)
+	}
+}
+
+func TestArchivedBoardItemExcludedFromCompletionHelpers(t *testing.T) {
+	dir := t.TempDir()
+	writeBoardRows(t, dir, team.TaskBoardDoneFile,
+		map[string]any{"id": 10, "chat": "room:main", "done_at": "01-01 12:00", "review_accepted_at": "yes"},
+		map[string]any{"id": 11, "chat": "room:main", "done_at": "01-01 12:05", "archived": true, "archive_why": "obsolete"},
+		map[string]any{"id": 12, "chat": "room:main", "done_at": "01-01 12:06", "review_accepted_at": "yes", "archived": true, "archive_why": "void"},
+	)
+	closed := closedBoardIDs(dir)
+	if !closed[10] || closed[11] || closed[12] {
+		t.Fatalf("closedBoardIDs = %v, want only 10", closed)
+	}
+	root := teamTaskBoardItem{ID: 20, Chat: "room:main", Goal: true, WholeTask: true, GoalSteps: []int{10, 12}, DependsOn: []int{10, 12}}
+	if _, ready := wholeSteps(dir, &root); ready {
+		t.Fatal("wholeSteps treated an archived step as completed")
 	}
 }

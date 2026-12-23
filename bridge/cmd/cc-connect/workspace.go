@@ -39,6 +39,7 @@ func runWorkspace(args []string) {
 	to := fs.String("to", "", "transition: closed, paused, returned or failed")
 	why := fs.String("why", "", "transition: the reason recorded with it")
 	reopen := fs.Bool("reopen", false, "transition: take a closed task back for rework (closed → paused)")
+	archive := fs.Bool("archive", false, "transition: audited retirement of an obsolete or superseded task (closed only, requires --why)")
 	file := fs.String("file", "", "exit: the report draft (its first line 「[report] #id 背景：…」); - reads stdin")
 	_ = parseWorkspaceFlags(fs, rest)
 	if *session == "" && sub != "transition" {
@@ -189,9 +190,9 @@ func runWorkspace(args []string) {
 		// #699 D: board.py's done / reject / wait change the task's state here; a bridge that is not
 		// running is an error (the board does not record a state of its own).
 		if *boardID <= 0 || *to == "" {
-			workspaceFail(fmt.Errorf("usage: bothouse workspace transition --board <id> --to closed|paused|returned|failed [--why <reason>]"))
+			workspaceFail(fmt.Errorf("usage: bothouse workspace transition --board <id> --to closed|paused|returned|failed [--why <reason>] [--archive]"))
 		}
-		body, _ := json.Marshal(map[string]any{"id": *boardID, "to": *to, "why": *why, "reopen": *reopen, "by": "board:" + *project, "project": *project, "session_key": *session, "handoff": *handoff})
+		body, _ := json.Marshal(map[string]any{"id": *boardID, "to": *to, "why": *why, "reopen": *reopen, "archive": *archive, "by": "board:" + *project, "project": *project, "session_key": *session, "handoff": *handoff})
 		resp, err := apiPost(sock, "/team/task/transition", body)
 		if err != nil {
 			workspaceFail(err)
@@ -279,8 +280,8 @@ func printWorkspaceUsage() {
   exit   hand this workspace's task back: --file <report draft> (- = stdin), [--kind failed];
          the task's state moves to returned (or failed) and the report goes to the chat channel.
          The only handback: a [report] written in a reply is not read (th back runs this)
-  transition  --board <id> --to closed|paused|returned|failed [--why]: board.py's done, reject
-         and wait; a task with no state record is left as is (known=false)
+  transition  --board <id> --to closed|paused|returned|failed [--why] [--archive]: board.py's done,
+         archive, reject and wait; a task with no state record is left as is (known=false)
 
 Enabled by default for the primary role on supported channels, including compatible cloud_web gateways.
 team_workspaces = false turns it off.`)

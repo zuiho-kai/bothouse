@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -37,6 +38,8 @@ func (s *APIServer) handleTeamTaskTransition(w http.ResponseWriter, r *http.Requ
 		Handoff    string `json:"handoff"`
 		// Reopen: rework of a completed task (board resume of a done row), closed → paused.
 		Reopen bool `json:"reopen"`
+		// Archive: audited retirement of an obsolete or superseded task (board archive), closed only.
+		Archive bool `json:"archive"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid JSON: "+err.Error(), http.StatusBadRequest)
@@ -48,6 +51,16 @@ func (s *APIServer) handleTeamTaskTransition(w http.ResponseWriter, r *http.Requ
 	default:
 		http.Error(w, "to must be closed, paused, returned or failed (dispatched is a workspace claim)", http.StatusBadRequest)
 		return
+	}
+	if req.Archive {
+		if to != TeamTaskClosed || req.Reopen {
+			http.Error(w, "archive only applies to closed", http.StatusBadRequest)
+			return
+		}
+		if strings.TrimSpace(req.Why) == "" {
+			http.Error(w, "archive requires a non-empty reason", http.StatusBadRequest)
+			return
+		}
 	}
 	e := s.teamWorkspaceEngine()
 	if e == nil || e.dataDir == "" {
@@ -74,7 +87,7 @@ func (s *APIServer) handleTeamTaskTransition(w http.ResponseWriter, r *http.Requ
 			return
 		}
 	}
-	if to == TeamTaskClosed {
+	if to == TeamTaskClosed && !req.Archive {
 		if item := e.boardItemByID(req.ID); protectedGoal(item) && item.DoneAt == "" && (!finalGoalReady(taskBoardDir(e), item) || !boardDepsClosed(item.DependsOn, closedBoardIDs(taskBoardDir(e)), 0)) {
 			http.Error(w, "目标尚未通过独立终验", http.StatusConflict)
 			return

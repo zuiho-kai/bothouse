@@ -1,0 +1,323 @@
+"""Audited archival of obsolete or superseded board items (including protected goals/steps)."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+MAIN = "discord:1000000000000000001"
+OTHER = "discord:1000000000000000002"
+WS = "discord:1000000000000000003"
+ISO = "discord:1000000000000000004"
+
+
+class BoardArchiveTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="board-archive-"))
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.state = self.root / "board"
+        self.state.mkdir()
+        self.log = self.root / "bridge.log"
+        self.bridge = self.root / "fakecc"
+        self.bridge.write_text(
+            f"#!/bin/sh\n"
+            f"echo \"$@\" >> {self.log}\n"
+            "if [ \"$1\" = workspace ] && [ \"$2\" = check ]; then echo '{\"allowed\":true,\"message\":\"ok\"}'; exit 0; fi\n"
+            "if [ \"$1\" = workspace ] && [ \"$2\" = transition ]; then echo '{\"known\":true,\"state\":\"closed\"}'; exit 0; fi\n"
+            "if [ \"$1\" = workspace ] && [ \"$2\" = park ]; then echo '{\"freed\":true}'; exit 0; fi\n"
+            "if [ \"$1\" = workspace ] && [ \"$2\" = claim ]; then exit 1; fi\n"
+            "if [ \"$1\" = timer ] && [ \"$2\" = del ]; then exit 0; fi\n"
+            "exit 0\n",
+            encoding="utf-8",
+        )
+        self.bridge.chmod(0o755)
+        self.base_env = {
+            k: v for k, v in os.environ.items()
+            if k not in ("CC_CONFIG_PATH", "CC_CHANNEL_ISOLATION", "CC_SESSION", "BOARD_PR_REPO",
+                         "CC_DATA_DIR", "BOTHOUSE_DATA_DIR", "BOARD_DIR", "GATE_SETUP_DIR")
+        }
+        self.base_env.update(
+            BOARD_DIR=str(self.state),
+            GATE_SETUP_DIR=str(self.state),
+            CC_BIN=str(self.bridge),
+            CC_PROJECT="leadbot",
+            CC_SESSION_KEY=MAIN,
+            BOTHOUSE_TEST="1",
+            PYTHONDONTWRITEBYTECODE="1",
+        )
+
+    def write_board(self, rows, name="board.jsonl"):
+        (self.state / name).write_text(
+            "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows),
+            encoding="utf-8",
+        )
+
+    def read_jsonl(self, name):
+        p = self.state / name
+        if not p.exists():
+            return []
+        return [json.loads(line) for line in p.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+    def cli(self, *args, key=MAIN, extra_env=None):
+        env = dict(self.base_env)
+        if key is None:
+            env.pop("CC_SESSION_KEY", None)
+        else:
+            env["CC_SESSION_KEY"] = key
+        if extra_env:
+            env.update(extra_env)
+        return subprocess.run(
+            [sys.executable, "-I", str(HERE / "board.py"), *args],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=30,
+        )
+
+    def test_archive_protected_items_and_preserve_normal_done_gates(self):
+        rows = [
+            {"id": 10, "what": "long-running goal", "where": "-", "status": "推进中", "who": "lead", "at": "12-01 10:00",
+             "chat": MAIN, "sk": MAIN, "goal": True, "goal_version": 1},
+            {"id": 11, "what": "closure-protected item", "where": "-", "status": "推进中", "who": "lead", "at": "12-01 10:00",
+             "chat": MAIN, "sk": MAIN, "closure_original": "original requirement"},
+            {"id": 12, "what": "queued step", "where": "-", "status": "排队", "who": "worker", "at": "12-01 10:00",
+             "chat": MAIN, "sk": MAIN, "step_pending": True},
+            {"id": 13, "what": "milestone item", "where": "-", "status": "推进中", "who": "lead", "at": "12-01 10:00",
+             "chat": MAIN, "sk": MAIN, "milestones": {"items": [{"title": "m1", "status": "pending"}]}},
+        ]
+        self.write_board(rows)
+
+        # Normal board done must still reject all protected/gated items.
+        for nid in (10, 11, 12, 13):
+            r = self.cli("done", str(nid), "0")
+            self.assertNotEqual(r.returncode, 0, (nid, r.stdout, r.stderr))
+        self.assertEqual([r["id"] for r in self.read_jsonl("board.jsonl")], [10, 11, 12, 13])
+
+        # Audited board archive retires each item with explicit metadata and bridge --archive flag.
+        for nid in (10, 11, 12, 13):
+            r = self.cli("archive", str(nid), f"superseded item {nid}", "--superseded-by", f"#{nid + 100}")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("已归档", r.stdout)
+
+        self.assertEqual(self.read_jsonl("board.jsonl"), [])
+        done_rows = self.read_jsonl("board-done.jsonl")
+        self.assertEqual([r["id"] for r in done_rows], [10, 11, 12, 13])
+        for rec in done_rows:
+            self.assertEqual(rec["status"], "已归档")
+            self.assertTrue(rec["archived"])
+            self.assertTrue(rec["archived_at"])
+            self.assertEqual(rec["archived_by"], "leadbot")
+            self.assertEqual(rec["archive_why"], f"superseded item {rec['id']}")
+            self.assertEqual(rec["superseded_by"], f"#{rec['id'] + 100}")
+            self.assertEqual(rec["archived_from"], MAIN)
+            self.assertNotIn("review_accepted_at", rec)
+            self.assertNotIn("rework", rec)
+
+        events = self.read_jsonl("board-events.jsonl")
+        self.assertEqual([e["kind"] for e in events], ["archived"] * 4)
+        self.assertIn("替代：#110", events[0]["note"])
+
+        bridge_calls = self.log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(bridge_calls), 4)
+        for call in bridge_calls:
+            self.assertIn("workspace transition", call)
+            self.assertIn("--to closed", call)
+            self.assertIn("--archive", call)
+
+    def test_archive_rejects_missing_reason_and_invalid_options(self):
+        self.write_board([
+            {"id": 20, "what": "item", "where": "-", "status": "暂停", "who": "lead", "at": "12-01 10:00",
+             "chat": MAIN, "sk": MAIN, "goal": True},
+        ])
+        bad_invocations = [
+            ("archive", "20"),
+            ("archive", "20", "   "),
+            ("archive", "20", "reason", "extra"),
+            ("archive", "20", "reason", "--superseded-by"),
+            ("archive", "20", "reason", "--superseded-by", "  "),
+            ("archive", "20", "reason", "--superseded-by", "#1", "--superseded-by", "#2"),
+            ("archive", "20", "reason", "--cross-channel"),
+            ("archive", "20", "reason", "--cross-channel", "  "),
+            ("archive", "999", "not on board"),
+        ]
+        for args in bad_invocations:
+            r = self.cli(*args)
+            self.assertNotEqual(r.returncode, 0, args)
+        self.assertEqual([r["id"] for r in self.read_jsonl("board.jsonl")], [20])
+        self.assertEqual(self.read_jsonl("board-done.jsonl"), [])
+
+    def test_archive_channel_isolation_cross_channel_and_unreturned_workspace(self):
+        (self.state / "config.toml").write_text("[channel_isolation]\nenabled = true\n", encoding="utf-8")
+        (self.state / "channel_isolation.json").write_text(
+            json.dumps({"channels": {ISO: {"deny_bots": ["leadbot"]}}}),
+            encoding="utf-8",
+        )
+        self.write_board([
+            {"id": 30, "what": "other channel item", "where": "-", "status": "推进中", "who": "lead", "at": "12-01 10:00",
+             "chat": OTHER, "sk": OTHER, "goal": True},
+            {"id": 31, "what": "isolated item", "where": "-", "status": "推进中", "who": "lead", "at": "12-01 10:00",
+             "chat": ISO, "sk": ISO, "goal": True},
+            {"id": 32, "what": "bound workspace item", "where": "-", "status": "进行中", "who": "worker", "at": "12-01 10:00",
+             "chat": MAIN, "sk": WS, "ws": WS, "bound": "2026-12-01T00:00:00+00:00"},
+        ])
+
+        # Cross-channel without --cross-channel is refused.
+        r = self.cli("archive", "30", "obsolete")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("到那边处理", r.stderr)
+
+        # Isolated channel is refused even with --cross-channel.
+        r_iso = self.cli(
+            "archive", "31", "obsolete", "--cross-channel", "authorized cleanup",
+            extra_env={"BOTHOUSE_DATA_DIR": str(self.state)},
+        )
+        self.assertNotEqual(r_iso.returncode, 0)
+        self.assertIn("无权查看或操作", r_iso.stderr)
+
+        # Unreturned workspace cannot silently archive its own active item.
+        r_ws = self.cli("archive", "32", "give up", key=WS)
+        self.assertNotEqual(r_ws.returncode, 0)
+        self.assertIn("还没交回", r_ws.stderr)
+
+        # Non-isolated cross-channel archive with explicit reason succeeds and records audit fields.
+        r_ok = self.cli("archive", "30", "superseded", "--cross-channel", "operator cleanup")
+        self.assertEqual(r_ok.returncode, 0, r_ok.stderr)
+        done_rows = self.read_jsonl("board-done.jsonl")
+        self.assertEqual(len(done_rows), 1)
+        self.assertEqual(done_rows[0]["id"], 30)
+        self.assertEqual(done_rows[0]["cross_channel_why"], "operator cleanup")
+        self.assertEqual(done_rows[0]["cross_channel_by"], "leadbot")
+        self.assertEqual(done_rows[0]["cross_channel_from"], MAIN)
+
+    def test_archive_cleans_workspace_timer_occupy_ask_and_references(self):
+        (self.state / "asks").mkdir(parents=True, exist_ok=True)
+        (self.state / "asks" / "40.md").write_text("open question\n", encoding="utf-8")
+        (self.state / "asks" / "41.md").write_text("step question\n", encoding="utf-8")
+        self.write_board([
+            {"id": 40, "what": "superseded goal", "where": "-", "status": "推进中", "who": "worker", "at": "12-01 10:00",
+             "chat": MAIN, "sk": WS, "ws": WS, "bound": "2026-12-01T00:00:00+00:00",
+             "goal": True, "depends_on": [41], "goal_steps": [41],
+             "guard": "timer-40",
+             "occupy": {"machine": "gpu-box", "who": "worker", "until": 2000000000},
+             "ask": {"title": "need decision", "to": "lead", "at": "2026-12-01T00:00:00+00:00"}},
+            {"id": 41, "what": "child step", "where": "-", "status": "暂停", "who": "worker", "at": "12-01 10:00",
+             "chat": MAIN, "sk": MAIN, "paused": "12-01 10:00", "pause_why": "等主角色定：q",
+             "step_goal": 40, "split_anchor": 40,
+             "ask": {"title": "step q", "to": "lead", "at": "2026-12-01T00:00:00+00:00"}},
+            {"id": 42, "what": "parent whole", "where": "-", "status": "推进中", "who": "lead", "at": "12-01 10:00",
+             "chat": MAIN, "sk": MAIN, "goal": True, "whole_task": True, "goal_version": 2,
+             "goal_steps": [40, 43], "depends_on": [40, 43]},
+            {"id": 43, "what": "queued child", "where": "-", "status": "排队", "who": "worker", "at": "12-01 10:00",
+             "chat": MAIN, "sk": MAIN, "step_pending": True, "step_goal": 42, "depends_on": [40]},
+            {"id": 44, "what": "external waiter", "where": "-", "status": "暂停", "who": "worker", "at": "12-01 10:00",
+             "chat": MAIN, "sk": MAIN, "paused": "12-01 10:00", "pause_why": "等外部：#40",
+             "wait_task": [40], "wait_event": True},
+        ])
+
+        r = self.cli("archive", "40", "replaced by new flow", "--superseded-by", "#99")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+        # Workspace parked and guard timer removed via bridge CLI.
+        calls = self.log.read_text(encoding="utf-8")
+        self.assertIn("workspace park", calls)
+        self.assertIn("--stop", calls)
+        self.assertIn("timer del timer-40", calls)
+
+        # Archived record dropped guard and occupy, retired ask into ask_history.
+        archived = self.read_jsonl("board-done.jsonl")[0]
+        self.assertNotIn("guard", archived)
+        self.assertNotIn("occupy", archived)
+        self.assertNotIn("ask", archived)
+        self.assertEqual(len(archived.get("ask_history", [])), 1)
+        self.assertIn("已归档：replaced by new flow", archived["ask_history"][0]["reason"])
+
+        # Events contain both archived and machine release.
+        events = self.read_jsonl("board-events.jsonl")
+        self.assertEqual([e["kind"] for e in events], ["archived", "release"])
+        self.assertEqual(events[1]["note"], "gpu-box")
+
+        # Remaining open rows cleaned cleanly.
+        open_by_id = {row["id"]: row for row in self.read_jsonl("board.jsonl")}
+        self.assertNotIn("step_goal", open_by_id[41])
+        self.assertNotIn("split_anchor", open_by_id[41])
+        self.assertNotIn("ask", open_by_id[41])
+        self.assertTrue(open_by_id[41].get("halted"))
+
+        self.assertEqual(open_by_id[42]["goal_steps"], [43])
+        self.assertEqual(open_by_id[42]["depends_on"], [43])
+        self.assertEqual(open_by_id[42]["goal_version"], 3)
+        self.assertNotIn("whole_task", open_by_id[42])
+
+        # Queued step_pending had depends_on popped (not []) so it does not falsely become ready.
+        self.assertNotIn("depends_on", open_by_id[43])
+
+        # Waiter woken with wait_news.
+        self.assertNotIn("wait_task", open_by_id[44])
+        self.assertNotIn("wait_event", open_by_id[44])
+        self.assertTrue(open_by_id[44].get("wait_until"))
+        self.assertTrue(any("已归档" in msg for msg in open_by_id[44].get("wait_news", [])))
+
+    def test_archived_not_counted_as_completed_and_resume_reopens(self):
+        # Set up an archived dependency (#50) and an open parent (#51) with valid closure file.
+        self.write_board([
+            {"id": 50, "what": "old step", "where": "-", "status": "推进中", "who": "worker", "at": "12-01 10:00",
+             "chat": MAIN, "sk": MAIN, "goal": True},
+        ])
+        self.assertEqual(self.cli("archive", "50", "abandoned step").returncode, 0)
+
+        # rework_report must ignore archived items.
+        r_rework = self.cli("rework", "14")
+        self.assertEqual(r_rework.returncode, 0, r_rework.stderr)
+        self.assertIn("结束 0 件", r_rework.stdout)
+
+        # Parent depending on archived #50 cannot satisfy normal closure gate.
+        self.write_board([
+            {"id": 51, "what": "parent goal", "where": "-", "status": "推进中", "who": "lead", "at": "12-01 10:00",
+             "chat": MAIN, "sk": MAIN, "goal": True, "goal_version": 0, "depends_on": [50]},
+        ])
+        (self.state / "closures").mkdir(parents=True, exist_ok=True)
+        (self.state / "closures" / "51.json").write_text(json.dumps({
+            "board": 51, "version": 0, "bound": "", "original": "parent goal", "changes": [],
+            "deps": [50], "result": "final", "posted": True,
+            "worker": "w1", "reviewer": "r1", "report": "ok", "coverage": "all",
+            "required": ["R1"], "stages": {"R1": "verified"}, "remaining": "",
+        }), encoding="utf-8")
+        r_done = self.cli("done", "51", "0")
+        self.assertNotEqual(r_done.returncode, 0)
+        self.assertIn("前置任务尚未全部完成", r_done.stderr)
+
+        # Delayed handback (board returned) must not reopen archived #50.
+        r_ret = self.cli("returned", "50", "worker")
+        self.assertEqual(r_ret.returncode, 0, r_ret.stderr)
+        self.assertEqual([r["id"] for r in self.read_jsonl("board.jsonl")], [51])
+        self.assertEqual([r["id"] for r in self.read_jsonl("board-done.jsonl")], [50])
+
+        # Explicit board resume reopens archived #50 via bridge --reopen and strips archive fields.
+        r_res = self.cli("resume", "50")
+        self.assertEqual(r_res.returncode, 0, r_res.stderr)
+        self.assertIn("--reopen", self.log.read_text(encoding="utf-8"))
+        open_50 = next(r for r in self.read_jsonl("board.jsonl") if r["id"] == 50)
+        for key in ("archived", "archived_at", "archived_by", "archive_why", "archived_from", "superseded_by"):
+            self.assertNotIn(key, open_50)
+
+    def test_bridge_failure_leaves_board_untouched(self):
+        fail_bridge = self.root / "failcc"
+        fail_bridge.write_text("#!/bin/sh\necho 'bridge denied' >&2\nexit 1\n", encoding="utf-8")
+        fail_bridge.chmod(0o755)
+        self.write_board([
+            {"id": 60, "what": "item", "where": "-", "status": "推进中", "who": "lead", "at": "12-01 10:00",
+             "chat": MAIN, "sk": MAIN, "goal": True},
+        ])
+        r = self.cli("archive", "60", "obsolete", extra_env={"CC_BIN": str(fail_bridge)})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("板也没动", r.stderr)
+        self.assertEqual([r["id"] for r in self.read_jsonl("board.jsonl")], [60])
+        self.assertEqual(self.read_jsonl("board-done.jsonl"), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
