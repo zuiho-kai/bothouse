@@ -258,11 +258,9 @@ func teamTaskInWorkOnLocked(dataDir string, id int, key string) (TeamTask, bool,
 	return t, ok && teamTaskInWork(t.State) && t.WS == teamChatKey(key), nil
 }
 
-// workspaceTaskMovedAway: the task last handed to workspace key is now worked on in another
-// workspace (a rework claimed elsewhere), so key owes no [report] for it. 2026-11-27 00:34:46
-// #2052 was sent back and claimed by 1575320258237956127; its old workspace 1575497425236271114
-// was still asked to hand it back, got released, and the stray wake opened a fresh session on
-// the long-closed #2048 (11-26 反思 a 类「已交回并验收的任务不再催」).
+// workspaceTaskMovedAway reports whether the task last handed to workspace key is now worked on
+// in another workspace (e.g. a rework claimed elsewhere), so key owes no [report] for it and
+// should not receive a stray wake-up.
 func workspaceTaskMovedAway(dataDir, key string) bool {
 	if dataDir == "" {
 		return false

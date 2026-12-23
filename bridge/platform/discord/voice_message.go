@@ -22,7 +22,7 @@ import (
 // exactly one ogg/opus attachment carrying duration_secs and a base64 waveform.
 const discordVoiceMessageFlag = 1 << 13
 
-// 沿用已有做法：~/.bothouse/roles/jingyu/bin/say 发 Discord 语音消息用 64 段波形。
+// 64 waveform bins for Discord native voice message rendering.
 const voiceWaveformBins = 64
 
 var _ core.AudioSender = (*Platform)(nil)
@@ -131,7 +131,7 @@ func ffmpegPipe(ctx context.Context, audio []byte, format string, out ...string)
 	return stdout.Bytes(), nil
 }
 
-// 编码参数沿用 ~/.bothouse/roles/jingyu/bin/say（单声道 48k opus 64k，已在 Discord 实发成语音气泡）。
+// Encodes mono 48 kHz Opus at 64 kbps for Discord native voice message bubbles.
 func encodeVoiceOgg(ctx context.Context, audio []byte, format string) ([]byte, error) {
 	return ffmpegPipe(ctx, audio, format, "-ac", "1", "-ar", "48000", "-c:a", "libopus", "-b:a", "64k", "-f", "ogg")
 }

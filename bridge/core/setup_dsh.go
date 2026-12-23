@@ -204,9 +204,7 @@ func EnsureDSHRoleAttachmentPatch(opts map[string]any) (bool, error) {
 }
 
 // dshDefaultMaxTokens: the output cap the overlay gives a third-party API when the wizard request carries none.
-// 来源：issue #1498 实测（2026-11-10，Windows 11，中转 codegoai.com 的 claude-fable-5-1）：不写 maxTokens 时 DSH 按
-// 它自己的默认 256000 发请求，这个中转一律回 503「当前模型服务暂不可用」（request id
-// 2026111003074585753658336468…）；同一个模型改成 128000 后稳定 200，频道里的回合正常完成。
+// Some third-party relays reject DSH's larger default (256000) with HTTP 503, whereas 128000 is accepted reliably.
 const dshDefaultMaxTokens = 128000
 
 // dshMaxTokens: the output cap for this provider: what the wizard was given, else dshDefaultMaxTokens.

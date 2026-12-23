@@ -340,12 +340,8 @@ func watchStale(h TeamHandoff, key string, items []teamTaskBoardItem, now time.T
 // after it means the accepted work now belongs to that workspace.
 // scheduled: the turn is a cron/timer/heartbeat routine (state.turnScheduled, set by
 // scheduledTurnUser in public_progress_auto.go). Such a turn's failure is the routine's own
-// timeout or error, not the watched work's: 2026-11-06 05:22:09 and 05:55:34 the main bridge
-// stopped two scheduled turns after 30m (heartbeat:discord:1560508467733860372 and a review
-// timer) and the watch counted both as #170's 「连续两次报错」 — it stopped resuming that board
-// item and asked the primary role to reassign it, though #170 itself never failed. So the
-// failure count stays untouched for those turns; handback, registration and wake-ups are not
-// affected.
+// timeout or error, not the watched work's, so the failure count stays untouched for those
+// turns; handback, registration and wake-ups are not affected.
 func (e *Engine) watchTurnEnded(p Platform, key, text string, worked, failed, scheduled, cardResult bool, since time.Time) {
 	watchTurnEndedHow(e, p, key, text, worked, failed, false, scheduled, cardResult, since)
 }

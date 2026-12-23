@@ -1,11 +1,10 @@
 package core
 
-// 插件配置 (#150 ②a): 在面板里读一份插件自己的 config，改完存回 profile 的 patch。
+// 插件配置：在面板里读一份插件自己的 config，改完存回 profile 的 patch。
 //
 // 为什么是 YAML 文本而不是表单：插件的 config 由插件自己校验，面板不知道字段；而且用户的 patch
 // 里有 `!!js` 表达式（例如 conest-collab 的 dataDir），按字符串读出来再写回去会悄悄变成字面量，
-// 配置就坏了。这里原样给文本、原样收文本，`!!js` 一个字符都不动（yaml.v3 的 Node 保留标签和注释，
-// 实测 roundtrip：/Users/xinyangzhai/agents-demo/notes/closeout360-evidence/plugin-config-probe）。
+// 配置就坏了。这里原样给文本、原样收文本，`!!js` 一个字符都不动（yaml.v3 的 Node 保留标签和注释）。
 //
 // 写的是 DSH 自己的文件：$DSH_HOME/profiles/<profile>/cordis.patch.yml（user layer）。和
 // setDSHModuleDisabled 同一套约定：改最后一处覆盖、写前留带时间戳的 .bak-、0600。

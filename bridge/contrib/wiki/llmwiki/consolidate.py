@@ -66,18 +66,16 @@ def bridge_projects():
 
 
 def pinned(root):
-    """Wiki-relative pages under `root` the bridge reads at a fixed path: a role's life_page (橘's 小日子页 etc.) from the
-    bridge config, and every person's 画像页 PROFILE_DIR/profile-*.md (gate GATE_PROFILE): the
-    bridge reads that exact path every turn, so no restructure may move, merge or split it (#1578: split_pass cut
-    maomao-days.md into maomao-days/ on 11-13 and the bridge injected an empty template). `root` may be ingest's
-    worktree (<wiki>/.ingest-work), whose pages stand for <wiki>'s. The bridge reads its own config for us
-    (`bothouse config get projects`, #2051): python 3.9 has no tomllib, and a second TOML reader here drifts.
-    Bridge binary found like the team scripts do (_team.cc_bin: CC_BIN, then bothouse / cc-connect on PATH);
-    none (no bridge on this machine) = only the 画像页 pinned."""
+    """Wiki-relative pages under `root` the bridge reads at a fixed path: a role's life_page from the
+    bridge config, and every person's profile page PROFILE_DIR/profile-*.md (gate GATE_PROFILE).
+    Because the bridge reads those exact paths every turn, no restructure may move, merge or split
+    them. `root` may be ingest's worktree (<wiki>/.ingest-work), whose pages stand for <wiki>'s.
+    The bridge reads its own config via `bothouse config get projects` to avoid duplicating TOML
+    parsing across Python versions; if no bridge binary is present, only profile pages are pinned."""
     root = Path(root).resolve()
-    # 画像页同理：gate 每轮按固定路径 <PROFILE_DIR>/profile-<平台>-<id>.md 读（GATE_PROFILE, bridge/core/gate_proc.go），
-    # dream 也按这条路径重写（profiles.py page()）。11-18 split_pass 把 profile-discord-1498889779377602672.md 拆进同名
-    # 子目录，11-19 dream 在原路径只写了新行，旧画像全留在子目录、gate 读不到，lint 报同名两页。
+    # Profile pages are read at a fixed path <PROFILE_DIR>/profile-<platform>-<id>.md by gate
+    # (GATE_PROFILE, bridge/core/gate_proc.go) and rewritten by dream (profiles.py page()), so
+    # split passes must not move them into a subdirectory.
     out = {p.relative_to(root).as_posix() for p in (root / PROFILE_DIR).glob(PROFILE_GLOB)}
     projects = bridge_projects()
     bases = [root] + ([root.parent] if root.name == ".ingest-work" else [])
