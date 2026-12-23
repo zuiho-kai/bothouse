@@ -476,10 +476,18 @@ def _codex(text, schema):
 
 
 def _ds(text, schema):
-    """codex 退避用完还不通：改问免费 DS（wiki 共用的 llmjson，本机 magpie 号池）。没有 llmjson（产品 gate 目录不带）就抛 ImportError，
-    调用方照旧抛原来的 codex 错。"""
+    """codex 退避用完还不通时的可选辅助模型回退（通过 SCORE_AUX_* / BOTHOUSE_AUX_* 显式配置）。
+    未配置或没有 llmjson 时抛 ImportError，让调用方照旧保留主路径 codex 错误。"""
     import forum_scores  # 同目录；wiki_module 只从 wiki 程序目录取 llmjson（全系统一份源）
     llmjson = forum_scores.wiki_module("llmjson")
+    base = (os.environ.get("SCORE_AUX_BASE") or llmjson.BASE or os.environ.get("BOTHOUSE_AUX_BASE_URL", "")).strip()
+    model = (os.environ.get("SCORE_AUX_MODEL") or llmjson.MODEL or os.environ.get("BOTHOUSE_AUX_MODEL", "")).strip()
+    api_key = (os.environ.get("SCORE_AUX_API_KEY") or llmjson.API_KEY or os.environ.get("BOTHOUSE_AUX_API_KEY", "")).strip()
+    providers = llmjson.FREE_PROVIDERS or tuple(
+        p.strip() for p in os.environ.get("BOTHOUSE_AUX_FREE_PROVIDERS", "").split(",") if p.strip()
+    )
+    if not base or not model:
+        raise ImportError("auxiliary fallback model not configured")
 
     def check(o):
         t = o.get("turns") if isinstance(o, dict) else None
@@ -487,9 +495,12 @@ def _ds(text, schema):
                                               and isinstance(x.get("repeat"), bool) for x in t):
             return '要 {"turns":[{"i":整数,"corrected":true/false,"repeat":true/false}, ...]}'
         return ""
-    send = llmjson.free_send(model="deepseek-v4.1-flash", json_mode=True)
+    if providers:
+        send = llmjson.free_send(model=model, providers=providers, base=base, api_key=api_key, json_mode=True)
+        return llmjson.ask(text + "\n\n只输出一个 JSON 对象，格式：" + json.dumps(schema, ensure_ascii=False),
+                           label="score_night", check=check, send=send)["turns"]
     return llmjson.ask(text + "\n\n只输出一个 JSON 对象，格式：" + json.dumps(schema, ensure_ascii=False),
-                       label="score_night", check=check, send=send)["turns"]
+                       label="score_night", check=check, base=base, model=model, api_key=api_key)["turns"]
 
 
 def _cache_path():

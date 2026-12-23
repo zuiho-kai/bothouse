@@ -115,8 +115,10 @@ type Config struct {
 	Relay              RelayConfig             `toml:"relay"`               // bot-to-bot relay behavior
 	Cron               CronConfig              `toml:"cron"`
 	Queue              QueueConfig             `toml:"queue"`
-	// TeamReview: who verifies handbacks per tier (user 2026-11-04「简单的交给便宜模型 这个可以在我们dsh插件设置里设置」).
+	// TeamReview: who verifies handbacks per tier.
 	TeamReview TeamReviewConfig `toml:"team_review"`
+	// AuxModels: optional OpenAI-compatible auxiliary model endpoints for background tasks (digest, judge, etc.).
+	AuxModels  AuxModelsConfig  `toml:"aux_models"`
 	Webhook    WebhookConfig    `toml:"webhook"`
 	Bridge     BridgeConfig     `toml:"bridge"`
 	Management ManagementConfig `toml:"management"`
@@ -307,27 +309,84 @@ type ChannelIsolationConfig struct {
 	Enabled bool `toml:"enabled,omitempty"`
 }
 
+// AuxModelEndpoint configures an OpenAI-compatible endpoint for auxiliary tasks.
+type AuxModelEndpoint struct {
+	BaseURL   string `toml:"base_url,omitempty"`
+	Model     string `toml:"model,omitempty"`
+	APIKey    string `toml:"api_key,omitempty"`
+	APIKeyEnv string `toml:"api_key_env,omitempty"`
+}
+
+// AuxModelsConfig configures optional auxiliary models used by background tasks
+// (session digest, reply check, exit compare, wiki tools). All fields default to empty
+// so unconfigured installs never dial a third-party or local proxy silently.
+type AuxModelsConfig struct {
+	BaseURL   string                      `toml:"base_url,omitempty"`
+	Model     string                      `toml:"model,omitempty"`
+	APIKey    string                      `toml:"api_key,omitempty"`
+	APIKeyEnv string                      `toml:"api_key_env,omitempty"`
+	Digest    AuxModelEndpoint            `toml:"digest"`
+	Judge     AuxModelEndpoint            `toml:"judge"`
+	Tasks     map[string]AuxModelEndpoint `toml:"tasks,omitempty"`
+}
+
+// Resolve returns (baseURL, model, apiKey) for a named auxiliary task, falling back
+// from task-specific fields to the shared [aux_models] defaults.
+func (a AuxModelsConfig) Resolve(task string) (baseURL, model, apiKey string) {
+	var sub AuxModelEndpoint
+	switch task {
+	case "digest":
+		sub = a.Digest
+	case "judge":
+		sub = a.Judge
+	default:
+		if a.Tasks != nil {
+			sub = a.Tasks[task]
+		}
+	}
+	baseURL = strings.TrimSpace(sub.BaseURL)
+	if baseURL == "" {
+		baseURL = strings.TrimSpace(a.BaseURL)
+	}
+	model = strings.TrimSpace(sub.Model)
+	if model == "" {
+		model = strings.TrimSpace(a.Model)
+	}
+	apiKey = resolveAuxKey(sub.APIKey, sub.APIKeyEnv)
+	if apiKey == "" {
+		apiKey = resolveAuxKey(a.APIKey, a.APIKeyEnv)
+	}
+	return baseURL, model, apiKey
+}
+
+func resolveAuxKey(raw, envName string) string {
+	if v := strings.TrimSpace(raw); v != "" {
+		return v
+	}
+	if name := strings.TrimSpace(envName); name != "" {
+		return strings.TrimSpace(os.Getenv(name))
+	}
+	return ""
+}
+
 // ReplyCheckConfig: before a reply goes out, a model compares each factual sentence with what the agent actually read
-// and ran in its session; unsupported sentences are sent back. User 12-02「做，都行，用户可选自己配，默认关闭，进入统一控制页，
-// 然后我们用ds」: off by default, model chosen by the user, DeepSeek when none is set (the role's workspace_ds_provider,
-// else DeepSeek's own API with DEEPSEEK_API_KEY).
+// and ran in its session; unsupported sentences are sent back. Off by default; model is chosen from [reply_check],
+// [aux_models.judge] / [aux_models], explicit project workspace_ds_provider, or BOTHOUSE_AUX_* env vars.
 type ReplyCheckConfig struct {
 	Enabled bool   `toml:"enabled,omitempty"`
-	Model   string `toml:"model,omitempty"`    // judge model; "" = DeepSeek as above
-	BaseURL string `toml:"base_url,omitempty"` // OpenAI-compatible endpoint (…/v1/chat/completions)
+	Model   string `toml:"model,omitempty"`    // judge model; "" = fall back to [aux_models] / env
+	BaseURL string `toml:"base_url,omitempty"` // OpenAI-compatible endpoint (…/v1)
 	APIKey  string `toml:"api_key,omitempty"`
 }
 
-// ExitCompareConfig: the delivery exit checks every product, not only those registered (#2287; user 12-03「有没有通用化
-// 方案」「可以」「要考虑不同场景，包括别人单模型配置，怎么选择模型，功能默认是否关闭」). Off by default (user 12-02
-// 「默认关闭，进入统一控制页」). The judge model is chosen the same way as [reply_check] (contrib/hooks/judge_model.py):
-// Model/BaseURL/APIKey here first, else the role's workspace_ds_provider, else DeepSeek's own API — user 12-02「然后我们用ds」.
-// Judge = codex | gemini | claudecode asks that local CLI in a clean session instead; "" or "api" = the model above.
+// ExitCompareConfig: delivery exit side-by-side comparison. Off by default.
+// Judge = codex | gemini | claudecode runs that local CLI in a clean session; "" or "api" uses the shared
+// judge model resolution ([exit_compare] -> [aux_models.judge] -> [aux_models] -> workspace_ds_provider -> env).
 type ExitCompareConfig struct {
 	Enabled bool   `toml:"enabled,omitempty"`
-	Judge   string `toml:"judge,omitempty"`    // codex | gemini | claudecode | api | "" (= the shared judge model, DeepSeek by default)
-	Model   string `toml:"model,omitempty"`    // judge model; "" = DeepSeek as for [reply_check]
-	BaseURL string `toml:"base_url,omitempty"` // OpenAI-compatible endpoint (…/v1/chat/completions)
+	Judge   string `toml:"judge,omitempty"`    // codex | gemini | claudecode | api | ""
+	Model   string `toml:"model,omitempty"`    // judge model; "" = fall back to [aux_models] / env
+	BaseURL string `toml:"base_url,omitempty"` // OpenAI-compatible endpoint (…/v1)
 	APIKey  string `toml:"api_key,omitempty"`
 }
 

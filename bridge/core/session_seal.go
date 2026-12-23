@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -437,34 +438,82 @@ const sealDigestPrompt = `下面是一个 AI 助手上一段会话的操作记�
 
 `
 
-// magpieDigestURL is the local magpie gateway (DeepSeek through the free pool, no key; wiki bin/llmjson.py).
-var magpieDigestURL = "http://127.0.0.1:3425/v1/chat/completions" // a var so the test can point it at httptest
+const sealDigestHead = "目标："
 
-const (
-	magpieDigestModel = "auto/deepseek-v4.1-flash"
-	magpieDigestHead  = "目标："
+var (
+	auxDigestMu     sync.RWMutex
+	auxDigestURL    string
+	auxDigestModel  string
+	auxDigestAPIKey string
+
+	errAuxDigestUnconfigured = errors.New("auxiliary digest endpoint not configured")
 )
 
-// magpieDigest writes the minutes with DeepSeek through magpie. Thinking cannot be switched off there: thinking
-// disabled, reasoning_effort none and enable_thinking false all still think (12-04 probe: 35 reasoning tokens for
-// 1+1). A last assistant message with prefix:true skips it (wiki reply-check.md; probe: 0 reasoning tokens, 1.8 s
-// against 3.5–4.5 s), and the minutes already start with 「目标：」, so the prefix also pins the first section.
-func magpieDigest(ctx context.Context, input string) (string, error) {
+// SetAuxDigestEndpoint configures the optional OpenAI-compatible endpoint used for session seal
+// digests ([aux_models.digest] / [aux_models]). Empty values disable HTTP digest and fall through
+// to installed CLIs.
+func SetAuxDigestEndpoint(baseURL, model, apiKey string) {
+	auxDigestMu.Lock()
+	defer auxDigestMu.Unlock()
+	auxDigestURL = strings.TrimSpace(baseURL)
+	auxDigestModel = strings.TrimSpace(model)
+	auxDigestAPIKey = strings.TrimSpace(apiKey)
+}
+
+func resolveAuxDigestEndpoint() (endpoint, model, apiKey string) {
+	auxDigestMu.RLock()
+	base, mdl, key := auxDigestURL, auxDigestModel, auxDigestAPIKey
+	auxDigestMu.RUnlock()
+	if base == "" {
+		base = strings.TrimSpace(os.Getenv("BOTHOUSE_DIGEST_URL"))
+	}
+	if base == "" {
+		base = strings.TrimSpace(os.Getenv("BOTHOUSE_AUX_BASE_URL"))
+	}
+	if mdl == "" {
+		mdl = strings.TrimSpace(os.Getenv("BOTHOUSE_DIGEST_MODEL"))
+	}
+	if mdl == "" {
+		mdl = strings.TrimSpace(os.Getenv("BOTHOUSE_AUX_MODEL"))
+	}
+	if key == "" {
+		key = strings.TrimSpace(os.Getenv("BOTHOUSE_DIGEST_API_KEY"))
+	}
+	if key == "" {
+		key = strings.TrimSpace(os.Getenv("BOTHOUSE_AUX_API_KEY"))
+	}
+	if base != "" && !strings.HasSuffix(base, "/chat/completions") {
+		base = strings.TrimRight(base, "/") + "/chat/completions"
+	}
+	return base, mdl, key
+}
+
+// auxHTTPDigest writes the minutes through an explicitly configured OpenAI-compatible endpoint.
+// The trailing prefix:true assistant message pins the first section and skips reasoning output
+// on gateways that support prefix continuation.
+func auxHTTPDigest(ctx context.Context, input string) (string, error) {
+	endpoint, model, apiKey := resolveAuxDigestEndpoint()
+	if endpoint == "" || model == "" {
+		return "", errAuxDigestUnconfigured
+	}
 	body, err := json.Marshal(map[string]any{
-		"model": magpieDigestModel,
+		"model": model,
 		"messages": []map[string]any{
 			{"role": "user", "content": sealDigestPrompt + input},
-			{"role": "assistant", "content": magpieDigestHead, "prefix": true},
+			{"role": "assistant", "content": sealDigestHead, "prefix": true},
 		},
 	})
 	if err != nil {
 		return "", err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, magpieDigestURL, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return "", err
@@ -491,17 +540,16 @@ func magpieDigest(ctx context.Context, input string) (string, error) {
 		return "", fmt.Errorf("no choices")
 	}
 	s := got.Choices[0].Message.Content
-	// Long inputs still think: the model writes <think>…</think> inside the content (12-04 live run, 12 s). The minutes
-	// are what follows the last closing tag; an open tag with no close is a failed run.
+	// Drop any <think>…</think> block embedded in content; an unclosed tag is treated as failed output.
 	if i := strings.LastIndex(s, "</think>"); i >= 0 {
 		s = s[i+len("</think>"):]
 	} else if strings.Contains(s, "<think>") {
 		return "", fmt.Errorf("thinking not closed")
 	}
 	s = strings.TrimSpace(s)
-	// The gateway may return the continuation only or the whole message; either way the head comes first once.
-	if !strings.HasPrefix(s, magpieDigestHead) {
-		s = magpieDigestHead + s
+	// The endpoint may return only the continuation or the full message; ensure the heading appears once.
+	if !strings.HasPrefix(s, sealDigestHead) {
+		s = sealDigestHead + s
 	}
 	if s == "" {
 		return "", fmt.Errorf("empty output")
@@ -509,22 +557,27 @@ func magpieDigest(ctx context.Context, input string) (string, error) {
 	return s, nil
 }
 
-// cheapModelDigest writes the minutes with DeepSeek on magpie first (user 12-04 「帮我会话整理改成优先ds，其次haiku」),
-// then Claude Code on Haiku, then Codex (the wiki ingest's last resort). No tools, no hooks, no session saved.
+// cheapModelDigest writes session handoff minutes using the configured auxiliary HTTP endpoint first
+// (when configured), then falls back to installed local CLIs (claude, codex) with tools and hooks disabled.
 func cheapModelDigest(ctx context.Context, input string) (string, error) {
 	prompt := sealDigestPrompt + input
 	var lastErr error
-	if out, err := magpieDigest(ctx, input); err == nil {
+	if out, err := auxHTTPDigest(ctx, input); err == nil {
 		return out, nil
-	} else {
-		lastErr = fmt.Errorf("magpie: %w", err)
+	} else if !errors.Is(err, errAuxDigestUnconfigured) {
+		lastErr = fmt.Errorf("aux_digest: %w", err)
 	}
+	claudeArgs := []string{"-p"}
+	if m := strings.TrimSpace(os.Getenv("BOTHOUSE_DIGEST_CLAUDE_MODEL")); m != "" {
+		claudeArgs = append(claudeArgs, "--model", m)
+	}
+	claudeArgs = append(claudeArgs, "--no-session-persistence", "--strict-mcp-config",
+		"--settings", `{"hooks":{}}`, "--tools", "", "--output-format", "text")
 	tries := []struct {
 		bin  string
 		args []string
 	}{
-		{"claude", []string{"-p", "--model", "haiku", "--no-session-persistence", "--strict-mcp-config",
-			"--settings", `{"hooks":{}}`, "--tools", "", "--output-format", "text"}},
+		{"claude", claudeArgs},
 		{"codex", []string{"exec", "-c", "notify=[]", "--skip-git-repo-check", "-s", "read-only", "-"}},
 	}
 	for _, t := range tries {

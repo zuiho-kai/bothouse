@@ -86,23 +86,37 @@ def test_guard_blocks_new_handrolled_call(tmp_path):
     assert llmjson.guard(str(tmp_path)) == 1
 
 
+def test_http_send_and_free_send_require_config(monkeypatch):
+    monkeypatch.delenv("BOTHOUSE_AUX_BASE_URL", raising=False)
+    monkeypatch.delenv("BOTHOUSE_AUX_MODEL", raising=False)
+    monkeypatch.delenv("BOTHOUSE_AUX_FREE_PROVIDERS", raising=False)
+    monkeypatch.setattr(llmjson, "BASE", "")
+    monkeypatch.setattr(llmjson, "MODEL", "")
+    monkeypatch.setattr(llmjson, "FREE_PROVIDERS", ())
+    with pytest.raises(ValueError, match="not configured"):
+        llmjson.http_send([{"role": "user", "content": "x"}])
+    send = llmjson.free_send()
+    with pytest.raises(ValueError, match="configured providers"):
+        send([{"role": "user", "content": "x"}])
+
+
 def test_free_send_skips_busy_provider_never_relay(tmp_path, monkeypatch):
     import urllib.error
     asked = []
 
     def fake(messages, model=None, meta=None, **kw):
         asked.append(model)
-        if model.startswith("oracle/"):
+        if model.startswith("pool-a/"):
             raise urllib.error.HTTPError("u", 429, "busy", {}, None)
         meta["provider"] = model.split("/")[0]
         return '{"a": 1}'
 
     monkeypatch.setattr(llmjson, "http_send", fake)
     log = tmp_path / "calls.jsonl"
-    send = llmjson.free_send(log_path=str(log))
+    send = llmjson.free_send(model="fast-model", providers=("pool-a", "pool-b"), log_path=str(log))
     assert send([{"role": "user", "content": "x"}]) == '{"a": 1}'
-    assert asked == ["oracle/deepseek-v4.1-flash", "guomo/deepseek-v4.1-flash"]
+    assert asked == ["pool-a/fast-model", "pool-b/fast-model"]
     recs = [json.loads(l) for l in log.read_text().splitlines()]
-    assert [(r["asked"], r["ok"]) for r in recs] == [("oracle", False), ("guomo", True)]
-    assert recs[0]["status"] == 429 and recs[1]["provider"] == "guomo"
+    assert [(r["asked"], r["ok"]) for r in recs] == [("pool-a", False), ("pool-b", True)]
+    assert recs[0]["status"] == 429 and recs[1]["provider"] == "pool-b"
     assert all("relay" not in m for m in asked)

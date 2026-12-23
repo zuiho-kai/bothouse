@@ -88,9 +88,11 @@ class Sweep(unittest.TestCase):
         stat = forum_threads.assign(limit=0, ask_fn=no_ask)
         self.assertEqual((stat["asked"], stat["left"]), (0, 1))
 
-    def test_default_route_is_free_pool(self):
-        self.assertEqual(R.FREE_MODEL, "oracle/deepseek-v4.1-flash")
-        self.assertTrue(R.FREE_BASE.startswith("http://127.0.0.1:"))
+    def test_default_route_requires_explicit_config(self):
+        self.assertEqual(R.FREE_MODEL, "")
+        self.assertEqual(R.FREE_BASE, "")
+        with self.assertRaises(RuntimeError):
+            R.free_ask("ping")
 
 
 if __name__ == "__main__":

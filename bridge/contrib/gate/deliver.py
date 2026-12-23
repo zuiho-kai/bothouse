@@ -399,6 +399,8 @@ def judges(author=None, cfg=None, which=shutil.which):
     if jm is None:
         return []
     model = jm.pick(cfg, "exit_compare")[2]
+    if not model:
+        return []
     word = VENDOR_WORD.get(author, "")
     return [("api", model, bool(word) and word in model.lower())]
 

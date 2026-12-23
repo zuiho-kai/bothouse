@@ -29,11 +29,10 @@ import re
 import sys
 import time
 
-BASE = "http://127.0.0.1:3425/v1"  # 本机 magpie 号池（OpenAI 兼容口，免费 DS；同 forum_rules.FREE_BASE、paper-trade/ds.py）
-MODEL = "auto/deepseek-v4.1-flash"  # 同 forum-regen-2265 regen.ds / qeval.ds
-# 方案原话「三次不行报出哪题坏了」
+BASE = os.environ.get("BOTHOUSE_AUX_BASE_URL", "").strip()
+MODEL = os.environ.get("BOTHOUSE_AUX_MODEL", "").strip()
+API_KEY = os.environ.get("BOTHOUSE_AUX_API_KEY", "").strip()
 TRIES = 3
-# SPEC：DeepSeek API 文档 deepseek-chat 上下文 128K token；中文约 1 字 1 token，单条材料截到一半，留一半给指令、回答和重问
 LIMIT = 64000
 SYSTEM = "你只输出一个 JSON 对象，不要任何别的文字，不要代码块。字符串里要用引号就用「」，或把 \" 转义。"
 
@@ -158,12 +157,20 @@ def loads(text, want=dict):
 TIMEOUT, NET_TRIES = 600, 4
 
 
-def http_send(messages, base=BASE, model=MODEL, json_mode=True, timeout=TIMEOUT, headers=None, extra=None,
-              net_tries=NET_TRIES, meta=None):
+def http_send(messages, base=None, model=None, json_mode=True, timeout=TIMEOUT, headers=None, extra=None,
+              net_tries=NET_TRIES, meta=None, api_key=None):
     """OpenAI 兼容 /chat/completions，返回回答原文。429、5xx、超时、断连退避重试（网络错不算格式错）。
-    json_mode：开 response_format=json_object；服务端回 400 说不支持就关掉再发（方案原话「能开就开」）。本机地址不走系统代理。"""
+    未显式配置 base/model（参数或 BOTHOUSE_AUX_BASE_URL / BOTHOUSE_AUX_MODEL）时立即抛错，不静默连本机代理或第三方。"""
     import urllib.error
     import urllib.request
+    base = (base if base is not None else (BASE or os.environ.get("BOTHOUSE_AUX_BASE_URL", ""))).strip()
+    model = (model if model is not None else (MODEL or os.environ.get("BOTHOUSE_AUX_MODEL", ""))).strip()
+    key = (api_key if api_key is not None else (API_KEY or os.environ.get("BOTHOUSE_AUX_API_KEY", ""))).strip()
+    if not base or not model:
+        raise ValueError("auxiliary model endpoint not configured; set BOTHOUSE_AUX_BASE_URL and BOTHOUSE_AUX_MODEL or pass base/model")
+    hdrs = {"Content-Type": "application/json", **(headers or {})}
+    if key and not any(k.lower() == "authorization" for k in hdrs):
+        hdrs["Authorization"] = f"Bearer {key}"
     body = {"model": model, "messages": messages, **(extra or {})}
     if json_mode:
         body["response_format"] = {"type": "json_object"}
@@ -172,10 +179,10 @@ def http_send(messages, base=BASE, model=MODEL, json_mode=True, timeout=TIMEOUT,
     err = None
     for n in range(net_tries):
         req = urllib.request.Request(base.rstrip("/") + "/chat/completions", data=json.dumps(body).encode(),
-                                     headers={"Content-Type": "application/json", **(headers or {})})
+                                     headers=hdrs)
         try:
             with opener.open(req, timeout=timeout) as r:
-                if meta is not None:  # magpie 回头里写了这次真正服务的 provider（实测 X-Magpie-Provider: oracle）
+                if meta is not None:
                     meta["provider"] = r.headers.get("X-Magpie-Provider", "")
                 return json.load(r)["choices"][0]["message"].get("content") or ""
         except urllib.error.HTTPError as e:
@@ -191,29 +198,32 @@ def http_send(messages, base=BASE, model=MODEL, json_mode=True, timeout=TIMEOUT,
     raise err
 
 
-# ---- 只走免费路径（12-04 反思 a 类：免费回放不能悄悄落到付费中转） ----
-# magpie 的 auto/deepseek-v4.1-flash 组顺序是 oracle→guomo→guomo-r1→guomo-r2→relay（relay＝东京中转，付费；
-# `magpie group auto-deepseek-v4-1-flash` 实看）。别的任务要靠 relay 兜底，所以组不动；免费脚本改用「provider/模型」直指前四个，
-# 不含 relay。实测 oracle/deepseek-v4.1-flash 回 200 且头里 X-Magpie-Provider: oracle。
-FREE_PROVIDERS = ("oracle", "guomo", "guomo-r1", "guomo-r2")
+# Optional comma-separated provider prefixes for round-robin free pool routing (empty by default).
+FREE_PROVIDERS = tuple(p.strip() for p in os.environ.get("BOTHOUSE_AUX_FREE_PROVIDERS", "").split(",") if p.strip())
 
 
-def free_send(model="deepseek-v4.1-flash", providers=FREE_PROVIDERS, log_path=None, **http):
-    """返回 send(messages)->原文，只在 providers 里依次试（429/5xx/断连换下一个 provider，全不通抛最后一个错；永远不到 relay）。
-    log_path：每次调用追加一行 JSON {t, provider(实际服务的), ok, status/err, ms}，供每批事后统计实际 provider 和失败原因。"""
+def free_send(model=None, providers=None, log_path=None, **http):
+    """返回 send(messages)->原文，只在显式配置的 providers 里依次试（429/5xx/断连换下一个 provider，全不通抛最后一个错）。
+    log_path：每次调用追加一行 JSON {t, provider, ok, status/err, ms}。"""
     import urllib.error
     state = {"i": 0}
 
     def send(messages):
+        provs = tuple(providers) if providers is not None else (
+            FREE_PROVIDERS or tuple(p.strip() for p in os.environ.get("BOTHOUSE_AUX_FREE_PROVIDERS", "").split(",") if p.strip())
+        )
+        mdl = (model if model is not None else (MODEL or os.environ.get("BOTHOUSE_AUX_MODEL", ""))).strip()
+        if not provs or not mdl:
+            raise ValueError("free_send requires configured providers and model (BOTHOUSE_AUX_FREE_PROVIDERS / BOTHOUSE_AUX_MODEL)")
         last = None
-        for k in range(len(providers)):
-            prov = providers[(state["i"] + k) % len(providers)]
+        for k in range(len(provs)):
+            prov = provs[(state["i"] + k) % len(provs)]
             meta, t0 = {}, time.time()
             rec = {"t": time.strftime("%F %T"), "asked": prov}
             try:
-                out = http_send(messages, model=f"{prov}/{model}", net_tries=1, meta=meta, **http)
+                out = http_send(messages, model=f"{prov}/{mdl}", net_tries=1, meta=meta, **http)
                 rec.update(provider=meta.get("provider", prov), ok=True, empty=not out.strip(), ms=int((time.time() - t0) * 1000))
-                state["i"] = (state["i"] + k) % len(providers)  # 下次从能用的那个起
+                state["i"] = (state["i"] + k) % len(provs)
                 return out
             except (urllib.error.HTTPError, TimeoutError, OSError, KeyError, ValueError) as e:
                 last = e
