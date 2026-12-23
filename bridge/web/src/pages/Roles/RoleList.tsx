@@ -80,7 +80,7 @@ function RoleModelDialog({ role, onClose, onSaved }: { role: RoleInfo; onClose: 
   return (
     <Modal open onClose={onClose} title={`${t('projects.changeModel')} · ${shownName(role)}`}>
       <p className="mb-4 text-sm text-ink-soft">{t('projects.modelHint')}</p>
-      <ProjectModelControl controller={controller} onSaved={onSaved} />
+      <ProjectModelControl controller={controller} onSaved={onSaved} roleName={shownName(role)} sessionModel={role.conversation_model} />
     </Modal>
   );
 }
