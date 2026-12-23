@@ -25,9 +25,10 @@ type Room struct {
 	busy      func(string) bool
 	lifecycle core.PlatformLifecycleHandler
 
-	mu     sync.Mutex
-	cancel context.CancelFunc
-	done   chan struct{}
+	stdinPreview bool
+	mu           sync.Mutex
+	cancel       context.CancelFunc
+	done         chan struct{}
 }
 
 func NewRoom(src Source, o Options) *Room {
@@ -235,8 +236,9 @@ func (r *Room) dispatch(ctx context.Context, room string, queue *Queue, broadcas
 		interrupted := turn.Err() != nil
 		finish()
 		if err != nil && !interrupted {
-			if errors.Is(err, errPublicToolCall) {
-				slog.Warn("livestream skipped a non-public turn", "platform", r.Name(), "error", err)
+			// A failed model request or stage cue affects only this turn.
+			if !r.stdinPreview || errors.Is(err, errPublicToolCall) {
+				slog.Warn("livestream skipped a failed reply", "platform", r.Name(), "error", err)
 				continue
 			}
 			r.unavailable(ctx, room, err)

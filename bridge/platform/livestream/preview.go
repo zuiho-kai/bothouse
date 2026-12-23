@@ -108,7 +108,9 @@ func Preview(ctx context.Context, input io.ReadCloser, preview PreviewOptions, s
 	if send == nil {
 		return fmt.Errorf("preview: public broadcast required")
 	}
-	err = NewRoom(source, options).Run(ctx, func(ctx context.Context, reply PublicReply) error {
+	room := NewRoom(source, options)
+	room.stdinPreview = preview.YouTubeChatID == ""
+	err = room.Run(ctx, func(ctx context.Context, reply PublicReply) error {
 		pet := reply.Pet
 		if pet == "" {
 			pet = preview.Pet
