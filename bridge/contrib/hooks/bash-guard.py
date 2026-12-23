@@ -37,7 +37,7 @@ sys.path.append(os.path.join(os.path.dirname(HERE), "gate"))  # 数据目录只�
 import datadir  # noqa: E402
 import plan_gate  # noqa: E402  要方案未批时拦开做（用户 2026-10-28）
 import live_config  # noqa: E402  在用的桥配置只经 bothouse config apply 改（#2349）
-import scope_gate  # noqa: E402  橘只在用户发话那一轮、带着原话开新活挂定时（#3045）
+import scope_gate  # noqa: E402  optional opt-in scope gate for task/timer creation
 
 PROXY_URL = os.environ.get("HOOK_PROXY", "").strip()  # 例：http://127.0.0.1:7890；空 = 不查下载
 _wiki = os.environ.get("GATE_WIKI", "~/wiki").strip()  # 同 bridge/contrib/gate/ctxsvc.py

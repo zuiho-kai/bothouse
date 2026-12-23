@@ -201,6 +201,17 @@ class TranscriptNamesTest(unittest.TestCase):
             self.assertEqual(_source._transcript_names(["fresh", "missing"], start), {"做一下": "zz"})
             self.assertEqual(_source._transcript_names(["stale"], start), {})
 
+    def test_self_speaker_from_env_and_team_config(self):
+        with patch.dict(os.environ, {"BOTHOUSE_SELF_NAMES": "LeadBot"}):
+            self.assertTrue(_source._is_self_speaker("LeadBot"))
+            self.assertTrue(_source._is_self_speaker("LeadBot（bot）"))
+            self.assertTrue(_source._is_self_speaker("someone（你这个账号）"))
+            self.assertFalse(_source._is_self_speaker("alice"))
+        def check_team():
+            self.assertTrue(_source._is_self_speaker("lead"))
+            self.assertFalse(_source._is_self_speaker("alice"))
+        with_team(check_team)
+
 
 if __name__ == "__main__":
     unittest.main()
