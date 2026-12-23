@@ -172,7 +172,12 @@ export function FolderDialog({ roomId, folders, asking = false, actions, t, onCl
     const result = await run(() => actions.setRoomFolders(roomId, nextMain ? { workspace_path: nextMain, extra_paths: nextExtras } : { workspace_path: null }))
     if (result === undefined) return
     onSaved(result)
-    if (hadFull) { setNotice(t('folderRemovedFullDowngraded')); return }
+    if (hadFull) {
+      const next = result.access
+      const onlyReadonly = next !== undefined && (next.choice === 'readonly' || (next.members.length > 0 && next.level === 'readonly'))
+      setNotice(t(onlyReadonly ? 'folderRemovedFullDowngraded' : 'folderRemovedFullCleared'))
+      return
+    }
     setNotice(undefined)
     if (nextMain && grantFull && actions.setRoomAccess !== undefined) {
       const upgraded = await run(() => actions.setRoomAccess!(roomId, { level: 'full' }))

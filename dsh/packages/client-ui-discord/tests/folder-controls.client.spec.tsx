@@ -201,10 +201,29 @@ describe('folder dialog', () => {
 
   it('removing the main folder drops the extras too and notes when full access reverts', async () => {
     const a = actions()
+    a.setRoomFolders.mockResolvedValueOnce({
+      ...unset,
+      access: { level: 'readonly', choice: 'readonly', members: [{ id: 'cc', name: 'Claude', mode: 'plan', level: 'readonly', source: 'channel', switchable: true }] },
+    })
     await act(async () => { render(<FolderDialog roomId={3} folders={bound} actions={a} t={t} onClose={() => {}} onSaved={() => {}} />) })
     await act(async () => { fireEvent.click(screen.getAllByRole('button', { name: zh.folderRemove })[0]!) })
     expect(a.setRoomFolders).toHaveBeenLastCalledWith(3, { workspace_path: null })
     expect(screen.getByRole('status').textContent).toBe(zh.folderRemovedFullDowngraded)
+  })
+
+  it('notes full access was revoked rather than read only when another channel level remains', async () => {
+    const mixed: RoomFolders = {
+      ...bound,
+      access: { level: 'full', choice: null, members: [{ id: 'cc', name: 'Claude', mode: 'bypassPermissions', level: 'full', source: 'member', switchable: true }] },
+    }
+    const a = actions()
+    a.setRoomFolders.mockResolvedValueOnce({
+      ...unset,
+      access: { level: 'edit', choice: 'edit', members: [{ id: 'cc', name: 'Claude', mode: 'acceptEdits', level: 'edit', source: 'channel', switchable: true }] },
+    })
+    await act(async () => { render(<FolderDialog roomId={3} folders={mixed} actions={a} t={t} onClose={() => {}} onSaved={() => {}} />) })
+    await act(async () => { fireEvent.click(screen.getAllByRole('button', { name: zh.folderRemove })[0]!) })
+    expect(screen.getByRole('status').textContent).toBe(zh.folderRemovedFullCleared)
   })
 
   it('shows the service refusal in its own words', async () => {
@@ -221,7 +240,8 @@ it('chains picking a folder into enabling full access in one click', async () =>
   const boundReadonly: RoomFolders = { ...folders, folder_set: true, workspace_path: '/project' }
   const boundFull: RoomFolders = { ...boundReadonly, access: { ...folders.access!, level: 'full', choice: 'full', members: [{ ...folders.access!.members[0]!, level: 'full' }] } }
   const a = actions()
-  const setRoomFolders = vi.fn(async () => boundReadonly)
+  let resolveFolders!: (value: RoomFolders) => void
+  const setRoomFolders = vi.fn(() => new Promise<RoomFolders>(resolve => { resolveFolders = resolve }))
   const setRoomAccess = vi.fn(async () => boundFull)
   const onSaved = vi.fn()
   const props = { roomId: 1, folders, actions: { ...a, setRoomFolders, setRoomAccess }, t, onClose: vi.fn(), onSaved }
@@ -238,13 +258,14 @@ it('chains picking a folder into enabling full access in one click', async () =>
   expect(setRoomAccess).not.toHaveBeenCalled()
   expect(screen.getByRole('status').textContent).toBe(zh.accessFullCancelled)
 
-  // Picking a folder saves it first, then immediately enables full access.
+  // Picking a folder waits for the folder save to finish before enabling full access.
   a.pickFolder.mockResolvedValueOnce({ path: '/project' })
   await act(async () => { fireEvent.click(fullButton) })
   expect(setRoomFolders).toHaveBeenCalledWith(1, { workspace_path: '/project', extra_paths: [] })
+  expect(setRoomAccess).not.toHaveBeenCalled()
+  await act(async () => { resolveFolders(boundReadonly) })
   expect(setRoomAccess).toHaveBeenCalledWith(1, { level: 'full' })
   expect(onSaved.mock.calls.map(call => call[0])).toEqual([boundReadonly, boundFull])
-  expect(setRoomFolders.mock.invocationCallOrder[0]!).toBeLessThan(setRoomAccess.mock.invocationCallOrder[0]!)
 })
 
 it('chains the in-page folder browser into full access when the native dialog is unavailable', async () => {
