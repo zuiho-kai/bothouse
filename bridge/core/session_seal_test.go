@@ -4,7 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -59,7 +63,7 @@ func TestSealOldContextMinutesAndRollingMemory(t *testing.T) {
 	if len(r.Memory) != 0 {
 		t.Fatalf("first seal has no earlier memory: %v", r.Memory)
 	}
-	// #1902: what the user corrected is logged for the bot's other channels (ctxsvc.py corrected_items)
+	// User corrections are logged for cross-channel surfacing (ctxsvc.py corrected_items).
 	var rec struct {
 		At    int64    `json:"at"`
 		Bot   string   `json:"bot"`
@@ -78,7 +82,7 @@ func TestSealOldContextMinutesAndRollingMemory(t *testing.T) {
 	if r2.Calls != 2 {
 		t.Fatalf("second seal re-read the first context: %+v", r2)
 	}
-	// #1902: the older session's line is its goal, the user's decisions and corrections (two entries each)
+	// The older session's rolling memory line keeps goal, decisions, and corrections (up to 2 entries each).
 	want := "会话 1（" + at.Format("01-02 15:04") + "–" + at.Add(5*time.Minute).Format("15:04") +
 		"｜目标：把 #1011 做完｜用户拍板的：「先上线」（11-23 13:00）；「不加开关」（11-23 13:05）｜用户纠正过的：「不是这个文件」（11-23 13:10））"
 	if len(r2.Memory) != 1 || r2.Memory[0] != want {
@@ -123,8 +127,8 @@ func TestSealDigestInputCapped(t *testing.T) {
 	}
 }
 
-// 12-08 (clowder F296): the cheap model's minutes and memory lines are not in the first turn, only the
-// program's rule summary and rule-only memory lines, within sealBootstrapTokens apart from the dialogue.
+// Model-written minutes and memory lines stay out of the first turn; only the rule summary and
+// rule-only memory lines are injected within sealBootstrapTokens apart from the dialogue.
 func TestHandoffIndexWithSealCapped(t *testing.T) {
 	h := &SessionHandoff{Path: "/x.jsonl", Tail: []HistoryEntry{{Role: "user", Content: "继续", Timestamp: time.Now()}}}
 	var mem []string
@@ -154,8 +158,7 @@ func TestHandoffIndexWithSealCapped(t *testing.T) {
 	}
 }
 
-// #758: open work and next steps are listed from records, not by the model. #1902: seven sections, with
-// what the user corrected.
+// Open work and next steps come from structured records, not the digest model; keep all seven sections.
 func TestSanitizeDigestKeepsSevenSections(t *testing.T) {
 	cols := []string{"目标", "用户拍板的", "用户纠正过的", "我自己加的", "做出来的东西", "查到的事实", "文件指针"}
 	var b strings.Builder
@@ -187,8 +190,8 @@ func TestSanitizeDigestKeepsSevenSections(t *testing.T) {
 	}
 }
 
-// agentm 11-10: the cheap model sometimes took over 60 s. The turn goes on with the rule summary and the
-// minutes, once written, land in the stored full handoff the new context was pointed to.
+// When the digest model exceeds sealDigestTimeout, the turn proceeds with the rule summary and
+// late minutes are appended to the stored full handoff once complete.
 func TestSealDigestLateGoesIntoStoredHandoff(t *testing.T) {
 	dir := t.TempDir()
 	e := &Engine{dataDir: dir, name: "p"}
@@ -213,8 +216,8 @@ func TestSealDigestLateGoesIntoStoredHandoff(t *testing.T) {
 	}
 }
 
-// #2410: a correction the minutes put on the user must be in a message the person wrote; a teammate bot's or a
-// timer's words are dropped. And the new turn's message (after the old context's last reply) is not sealed.
+// A correction attributed to the user must appear in a human-authored message; bot or timer lines
+// are dropped, and messages arriving after the old context's last activity are excluded from sealing.
 func TestSealCorrectedOnlyUserWordsAndCutAtNewMessage(t *testing.T) {
 	dir := t.TempDir()
 	e := &Engine{dataDir: dir, name: "p"}
@@ -225,12 +228,12 @@ func TestSealCorrectedOnlyUserWordsAndCutAtNewMessage(t *testing.T) {
 		_ = AppendStreamEvent(dir, StreamEvent{Time: ts, Type: StreamEventMessage, Project: "p", SessionKey: key, Text: text, Data: data})
 	}
 	msg(at.Add(10*time.Second), "别再催了", map[string]any{"trigger": "user", "human": true})
-	msg(at.Add(20*time.Second), "你昨天两次说这样不应该，橘一直在等你一个字", map[string]any{"trigger": "user", "human": false})
+	msg(at.Add(20*time.Second), "你昨天两次说这样不应该，队友一直在等你回复", map[string]any{"trigger": "user", "human": false})
 	msg(at.Add(22*time.Second), "（频道里你上次看到之后的消息，按时间顺序，都是本条消息之前的旧消息；这是真实记录，先读它再回答）\n"+
-		"[09:51，3 分钟前] 鲸鱼娘（bot）: 你昨天两次说这样不应该，\n橘一直在等你一个字\n[09:52，2 分钟前] zuiho_kai: 改成三条\n"+
-		"（最新，回这条）\n@橘 好", map[string]any{"trigger": "user", "human": true})
+		"[09:51，3 分钟前] helper_bot（bot）: 你昨天两次说这样不应该，\n队友一直在等你回复\n[09:52，2 分钟前] alice_dev: 改成三条\n"+
+		"（最新，回这条）\n@lead 好", map[string]any{"trigger": "user", "human": true})
 	msg(at.Add(25*time.Second), "（频道里你上次看到之后的消息，按时间顺序，都是本条消息之前的旧消息；这是真实记录，先读它再回答）\n"+
-		"[09:55，1 分钟前] zuiho_kai: 别用便宜模型\n（定时任务，回这条）\n定时：看一下负载", map[string]any{"trigger": "timer", "human": false})
+		"[09:55，1 分钟前] alice_dev: 别用便宜模型\n（定时任务，回这条）\n定时：看一下负载", map[string]any{"trigger": "timer", "human": false})
 	last := at.Add(5 * time.Minute)
 	msg(last.Add(time.Minute), "新的活：端到端优化", map[string]any{"trigger": "user", "human": true})
 
@@ -239,13 +242,13 @@ func TestSealCorrectedOnlyUserWordsAndCutAtNewMessage(t *testing.T) {
 	defer func() { sealDigestFn = old }()
 	sealDigestFn = func(_ context.Context, in string) (string, error) {
 		gotInput = in
-		return "目标：\n- 收尾\n用户纠正过的：\n- 「别再催了」（12-05 23:00）\n- 「你昨天两次说这样不应该，橘一直在等你一个字」（12-05 09:51）\n- 「看一下负载」\n- 「改成三条」\n- 「别用便宜模型」\n我自己加的：无\n", nil
+		return "目标：\n- 收尾\n用户纠正过的：\n- 「别再催了」（12-05 23:00）\n- 「你昨天两次说这样不应该，队友一直在等你回复」（12-05 09:51）\n- 「看一下负载」\n- 「改成三条」\n- 「别用便宜模型」\n我自己加的：无\n", nil
 	}
 	r := e.sealOldContext(key, &SessionHandoff{LastActivity: last})
 	if strings.Contains(gotInput, "新的活") {
 		t.Fatalf("the new turn's message went into the old context's minutes:\n%s", gotInput)
 	}
-	if strings.Contains(r.Digest, "橘一直在等") || strings.Contains(r.Digest, "看一下负载") || !strings.Contains(r.Digest, "「别再催了」") {
+	if strings.Contains(r.Digest, "队友一直在等") || strings.Contains(r.Digest, "看一下负载") || !strings.Contains(r.Digest, "「别再催了」") {
 		t.Fatalf("digest corrections = %q", r.Digest)
 	}
 	var rec struct {
@@ -264,13 +267,13 @@ func TestSealKeepCorrectedAllDroppedSaysNone(t *testing.T) {
 	}
 }
 
-// #2410: a queued message goes on the event stream when the session takes it, marked as a person's or not;
-// a batch is a person's only when every part is.
+// A queued message goes on the event stream marked as human or non-human; a merged batch is human
+// only when every message in it is human-authored.
 func TestQueuedMessageEventMarksPerson(t *testing.T) {
 	dir := t.TempDir()
 	e := &Engine{dataDir: dir, name: "p"}
-	person := queuedMessage{human: true, userName: "zuiho_kai", content: "别再催了", msgSessionKey: "discord:3", queueOrder: 1}
-	bot := queuedMessage{human: false, userName: "鲸鱼娘", content: "橘一直在等你一个字", msgSessionKey: "discord:3", queueOrder: 2}
+	person := queuedMessage{human: true, userName: "alice_dev", content: "别再催了", msgSessionKey: "discord:3", queueOrder: 1}
+	bot := queuedMessage{human: false, userName: "helper_bot", content: "队友一直在等你回复", msgSessionKey: "discord:3", queueOrder: 2}
 	emitQueuedMessageEvent(e, "iKey", &person)
 	if m := mergeQueued([]queuedMessage{person, bot}); m.human {
 		t.Fatal("a batch with a bot's message is marked as the person's")
@@ -281,5 +284,83 @@ func TestQueuedMessageEventMarksPerson(t *testing.T) {
 	evs := sealRead(dir, "p", "discord:3", time.Time{})
 	if len(evs) != 1 || evs[0].Kind != StreamEventMessage || !evs[0].Human || evs[0].Text != "别再催了" {
 		t.Fatalf("queued message event = %+v", evs)
+	}
+}
+
+func TestSetSealDigestPromptFile(t *testing.T) {
+	t.Cleanup(func() { _ = SetSealDigestPromptFile("") })
+
+	dir := t.TempDir()
+	customPath := filepath.Join(dir, "seal-prompt.txt")
+	const customText = "Custom digest prompt.\n目标：task goals.\n用户拍板的：decisions.\n用户纠正过的：corrections."
+	if err := os.WriteFile(customPath, []byte("  "+customText+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := SetSealDigestPromptFile(customPath); err != nil {
+		t.Fatalf("load custom prompt: %v", err)
+	}
+	if got := activeSealDigestPrompt(); got != customText+"\n\n" {
+		t.Fatalf("activeSealDigestPrompt() = %q, want %q", got, customText+"\n\n")
+	}
+
+	// Verify auxHTTPDigest actually sends the overridden prompt.
+	var sentUser string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var req struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.Unmarshal(body, &req); err == nil && len(req.Messages) > 0 {
+			sentUser = req.Messages[0].Content
+		}
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"- done"}}]}`))
+	}))
+	defer srv.Close()
+	SetAuxDigestEndpoint(srv.URL+"/v1", "test-model", "")
+	t.Cleanup(func() { SetAuxDigestEndpoint("", "", "") })
+
+	out, err := auxHTTPDigest(context.Background(), "SAMPLE INPUT")
+	if err != nil {
+		t.Fatalf("auxHTTPDigest: %v", err)
+	}
+	if !strings.HasPrefix(sentUser, customText+"\n\nSAMPLE INPUT") {
+		t.Fatalf("sent prompt = %q, want prefix %q", sentUser, customText+"\n\nSAMPLE INPUT")
+	}
+	if !strings.HasPrefix(out, sealDigestHead) {
+		t.Fatalf("output = %q, want heading %q", out, sealDigestHead)
+	}
+
+	// Blank or missing files return an error and keep the previous active prompt intact.
+	blankPath := filepath.Join(dir, "blank.txt")
+	if err := os.WriteFile(blankPath, []byte("   \n\t "), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetSealDigestPromptFile(blankPath); err == nil {
+		t.Fatal("expected error for blank prompt file")
+	}
+	if err := SetSealDigestPromptFile(filepath.Join(dir, "missing.txt")); err == nil {
+		t.Fatal("expected error for missing prompt file")
+	}
+	missingHeadingPath := filepath.Join(dir, "missing-heading.txt")
+	if err := os.WriteFile(missingHeadingPath, []byte("目标：only one heading"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetSealDigestPromptFile(missingHeadingPath); err == nil {
+		t.Fatal("expected error for prompt file missing required headings")
+	}
+	if got := activeSealDigestPrompt(); got != customText+"\n\n" {
+		t.Fatalf("active prompt changed after error: %q", got)
+	}
+
+	// Empty path resets to the built-in default template.
+	if err := SetSealDigestPromptFile(""); err != nil {
+		t.Fatalf("reset prompt: %v", err)
+	}
+	if got := activeSealDigestPrompt(); got != sealDigestPrompt {
+		t.Fatalf("expected built-in default after reset")
 	}
 }

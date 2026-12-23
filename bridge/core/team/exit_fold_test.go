@@ -24,7 +24,7 @@ func TestFoldReportDraftLengthMovesToDetails(t *testing.T) {
 	}
 	_, body, _ := ParseExitKind(got)
 	_, line, _ := ExitHeadline(body)
-	if p := LengthProblems(withoutGive(line)); p != nil {
+	if p := LengthProblems(ActiveExitRules().withoutGive(line)); p != nil {
 		t.Fatalf("still long: %v\n%s", p, got)
 	}
 	if !strings.Contains(got, "结果差不多。上线没有。") || !strings.Contains(got, "做了什么（超过每段 2 句") {

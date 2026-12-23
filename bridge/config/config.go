@@ -121,6 +121,10 @@ type Config struct {
 	AuxModels AuxModelsConfig `toml:"aux_models"`
 	// WorkspaceRouting: optional named execution lanes for splitting verifiable team workspace tasks.
 	WorkspaceRouting WorkspaceRoutingConfig `toml:"workspace_routing,omitempty"`
+	// Team: bridge-wide team collaboration template/rule overrides.
+	Team TeamConfig `toml:"team,omitempty"`
+	// SessionSeal: bridge-wide session seal prompt template override.
+	SessionSeal SessionSealConfig `toml:"session_seal,omitempty"`
 	Webhook    WebhookConfig    `toml:"webhook"`
 	Bridge     BridgeConfig     `toml:"bridge"`
 	Management ManagementConfig `toml:"management"`
@@ -369,6 +373,16 @@ func resolveAuxKey(raw, envName string) string {
 		return strings.TrimSpace(os.Getenv(name))
 	}
 	return ""
+}
+
+// TeamConfig configures bridge-wide team collaboration overrides.
+type TeamConfig struct {
+	ExitRulesFile string `toml:"exit_rules_file,omitempty"` // optional JSON file overriding embedded team-exit-rules.json
+}
+
+// SessionSealConfig configures bridge-wide session seal behavior.
+type SessionSealConfig struct {
+	PromptFile string `toml:"prompt_file,omitempty"` // optional prompt template file overriding built-in digest prompt
 }
 
 // WorkspaceRouteLaneConfig configures one named split execution lane for team workspaces.

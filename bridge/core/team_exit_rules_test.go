@@ -191,17 +191,17 @@ func TestJargonStillRejectsInternalIdentifiers(t *testing.T) {
 	}
 }
 
-// TestSelfRouteProblems replays the two hand-offs of 11-10 (a workspace asking the user to run sudo,
-// a test bridge asking him to place files) and asks that only-the-user and decision asks pass.
+// TestSelfRouteProblems verifies that delegatable user hand-offs bounce while genuinely human-only
+// and decision asks pass.
 func TestSelfRouteProblems(t *testing.T) {
 	back := []string{
-		// 11-10 14:18 #1359 th ask, verbatim (user: 「你自己搞，你忘了我跟你说的事情了么」)
-		"[ask] #1359 背景：成员隔离要做到系统拦截，代码已写完推上去，只差在本机真测一遍，这一步要你的管理员密码。\n做了什么：角色可以换一个单独的系统账号跑。\n要你做的：在本机终端跑一次 sudo zsh ~/.bothouse/roles/maomao/notes/runs/1359/setup-testuser.sh，输一次密码。跑完回我一句「好了」。\n我加的：新增三条命令。\n自验：本机单测过\n类别：权限确认",
-		// 11-10 13:2x test bridge reply in the e2e channel (screenshot), a plain reply
+		// Asking the user to run a local shell script via sudo.
+		"[ask] #101 背景：成员隔离要做到系统拦截，代码已写完推上去，只差在本机真测一遍，这一步要你的管理员密码。\n做了什么：角色可以换一个单独的系统账号跑。\n要你做的：在本机终端跑一次 sudo zsh ~/.bothouse/roles/worker/notes/runs/101/setup-testuser.sh，输一次密码。跑完回我一句「好了」。\n我加的：新增三条命令。\n自验：本机单测过\n类别：权限确认",
+		// Plain reply asking the user to copy files into a test directory.
 		"请把更新后的规则文件和 gate 放进 /tmp/iso.O9CP9P/home/.bothouse/collaboration/。或者让我切到 iso.usWPPc 那份，我一收到确认就重交",
 		"[report] #1 背景：x\n做了什么：y\n要你做的：把新包拷到 /Applications 里替换一下\n给你的：无\n我加的：无",
-		"[report] #1466 背景：桥配置改好了。\n已改好。\n要你做的：你现在重启一下桥。\n给你的：无\n我加的：无\n细节：\n入口自验：\n```\nok\n```\n用户原话逐条：\n- 「你现在就重启吧」—— 做到",
-		"[report] #1466 背景：桥配置改好了。\n已改好。\n要你做的：\n1. 重启一下桥\n给你的：无\n我加的：无",
+		"[report] #102 背景：桥配置改好了。\n已改好。\n要你做的：你现在重启一下桥。\n给你的：无\n我加的：无\n细节：\n入口自验：\n```\nok\n```\n用户原话逐条：\n- 「你现在就重启吧」—— 做到",
+		"[report] #102 背景：桥配置改好了。\n已改好。\n要你做的：\n1. 重启一下桥\n给你的：无\n我加的：无",
 		"【结论】改好了。\n【要你做的】在设置里打开辅助功能权限。",
 	}
 	for _, s := range back {
@@ -213,30 +213,30 @@ func TestSelfRouteProblems(t *testing.T) {
 	}
 	pass := []string{
 		"[report] #1 背景：x\n做了什么：已在本机跑过 sudo 以外的隔离测试\n要你做的：没有（命令我已跑完）\n给你的：无\n我加的：无",
-		"[ask] #2 背景：x\n做了什么：y\n要你做的：手机上扫码登录一下 B 站，我好投稿\n我加的：无",
+		"[ask] #2 背景：x\n做了什么：y\n要你做的：手机上扫码登录一下站点，我好发布\n我加的：无",
 		"[ask] #3 背景：x\n做了什么：y\n要你做的：确认付款 ¥320 下单打板\n我加的：无",
 		"[ask] #4 背景：x\n做了什么：y\n要你做的：定方向：A 继续修旧版，B 换新框架；我推荐 B\n我加的：无",
-		"[ask] #5 背景：x\n做了什么：y\n要你做的：同意发到 X 上吗\n我加的：无",
+		"[ask] #5 背景：x\n做了什么：y\n要你做的：同意发到公开平台吗\n我加的：无",
 		"[ask] #6 背景：x\n做了什么：y\n要你做的：删掉旧的三个分支和 2 TB 缓存，删了恢复不了，同意吗\n我加的：无",
 		"【结论】我已经在终端里跑过了，结果正常。\n【要你做的】没有。",
 		"我把文件放进测试目录了，重启后生效。",
-		// 11-07 real ask: the install after 「我就」 is the agent's own step
+		// Action after 「我就」 is the agent's own next step.
 		"[ask] #7 背景：x\n做了什么：y\n要你做的：看一眼发版说明，回「发」我就合主干、打标签、等出包，再实装一次插件核体积和耗时。\n我加的：无",
-		// 10-31 real ask: 「不用再重启」 is negated
+		// Negated restart phrase.
 		"[ask] #9 背景：x\n做了什么：y\n要你做的：在个人设置里生成令牌私信发我。我存进本机文件，接上就生效，不用再重启。\n我加的：无",
-		// 11-10 13:53 real direction ask: 「装法上」 is a noun
+		// Noun usage ("装法上") is not an install hand-off.
 		"[ask] #8 背景：x\n做了什么：y\n要你做的：二选一。A：照现在这样。B：做系统层面的拦截。我把成员命令也接到这种装法上。我推荐 B。\n我加的：无",
-		// 11-10 #1364 real [report]: the scope line the skeleton makes it echo quotes 「要你做的」 — a quote, not the section
-		"[report] #1364 背景：x\n做了什么：y\n要你做的：没有\n给你的：无\n我加的：无\n细节：\n交接范围逐项：\n- 改：汇报和提问里「要你做的」出现让用户放文件、跑命令、改设置这类话，程序打回让它自己找路 —— 上一棒已做",
-		// #2348 real [report]: 「用户原话逐条」 quotes a nested-quote reply containing 「要你做的：」 followed by 「你现在就重启吧」
-		"[report] #1461 背景：你问要不要开公网。\n已上线。\n要你做的：没有\n给你的：https://k.zzzxx.online\n我加的：无\n细节：\n入口自验：\n```\n200 OK\n```\n用户原话逐条：\n- 「[replying to C酱: 没口令只看到「需要访问口令」。 要你做的：手机第一次打开要带上口令。 给你的：https://z.zzzxx.online] 口令是什么」—— 无关\n- 「Muse-1 网关离线 还有这个 你现在就重启吧」—— 无关",
-		// #2348: report without a 「细节：」 heading; quoted 「要你做的：」 after 「我加的：」 must not be scanned
-		"[report] #1461 背景：你问要不要开公网。\n已上线。\n要你做的：没有\n给你的：无\n我加的：无\n用户原话逐条：\n- 「[replying to C酱: 要你做的：手机打开]」—— 无关\n- 「你现在就重启吧」—— 无关",
-		// #2348: 「背景」 quotes 「要你做的：重启」 while the real 「要你做的」 says 没有
-		"[report] #1466 背景：修交回检查把「要你做的：重启」误判的问题。\n已修好。\n要你做的：没有\n给你的：无\n我加的：无",
-		// #2348: fenced code block in 「细节」 contains a line starting with 「要你做的：重启」
-		"[report] #1466 背景：修误判。\n已修好。\n要你做的：没有\n给你的：无\n我加的：无\n细节：\n入口自验：\n```\n要你做的：重启\n```",
-		// #2348: non-empty 「要你做的」 must stop at 「给你的：」 and not scan the give line
+		// Quoted 「要你做的」 inside details scope list is not the report's section.
+		"[report] #103 背景：x\n做了什么：y\n要你做的：没有\n给你的：无\n我加的：无\n细节：\n交接范围逐项：\n- 改：汇报和提问里「要你做的」出现让用户放文件、跑命令、改设置这类话，程序打回让它自己找路 —— 上一棒已做",
+		// Quoted nested reply inside 「用户原话逐条」 containing 「要你做的：」 and 「你现在就重启吧」.
+		"[report] #104 背景：你问要不要开公网。\n已上线。\n要你做的：没有\n给你的：https://app.example.com\n我加的：无\n细节：\n入口自验：\n```\n200 OK\n```\n用户原话逐条：\n- 「[replying to helper: 没口令只看到「需要访问口令」。 要你做的：手机第一次打开要带上口令。 给你的：https://alt.example.com] 口令是什么」—— 无关\n- 「网关离线 还有这个 你现在就重启吧」—— 无关",
+		// Report without a 「细节：」 heading; quoted lines after 「我加的：」 must not be scanned.
+		"[report] #104 背景：你问要不要开公网。\n已上线。\n要你做的：没有\n给你的：https://app.example.com\n我加的：无\n用户原话逐条：\n- 「[replying to helper: 要你做的：手机打开]」—— 无关\n- 「你现在就重启吧」—— 无关",
+		// 「背景」 quotes 「要你做的：重启」 while the real 「要你做的」 says 没有.
+		"[report] #102 背景：修交回检查把「要你做的：重启」误判的问题。\n已修好。\n要你做的：没有\n给你的：无\n我加的：无",
+		// Fenced code block in 「细节」 contains a line starting with 「要你做的：重启」.
+		"[report] #102 背景：修误判。\n已修好。\n要你做的：没有\n给你的：无\n我加的：无\n细节：\n入口自验：\n```\n要你做的：重启\n```",
+		// Non-empty 「要你做的」 must stop at 「给你的：」 and not scan the give line.
 		"[report] #2 背景：选路线。\n两种方案都测了。\n要你做的：定方向：A 还是 B\n给你的：/Users/x/重启说明.md\n我加的：无",
 	}
 	for _, s := range pass {
@@ -247,13 +247,13 @@ func TestSelfRouteProblems(t *testing.T) {
 	if p := team.ReportPreflight(back[0], ""); !strings.Contains(strings.Join(p, "；"), "换路") {
 		t.Errorf("preflight misses the self-route check: %v", p)
 	}
-	// #2348: ReportPreflight passes when 「用户原话逐条」 quotes 「你现在就重启吧」 and 「要你做的」 is 没有,
-	// and still blocks when 「要你做的」 actually asks the user to restart.
-	quotedRestartReport := "[report] #1461 背景：你问要不要开公网。\n已上线。\n要你做的：没有\n给你的：https://k.zzzxx.online\n我加的：无\n细节：\n入口自验：\n```\n200 OK\n```\n用户原话逐条：\n- 「[replying to C酱: 没口令只看到「需要访问口令」。 要你做的：手机第一次打开要带上口令。] 口令是什么」—— 无关\n- 「还有这个 你现在就重启吧」—— 无关"
+	// ReportPreflight passes when 「用户原话逐条」 quotes a restart while 「要你做的」 is 没有,
+	// and blocks when 「要你做的」 actually asks the user to restart.
+	quotedRestartReport := "[report] #104 背景：你问要不要开公网。\n已上线。\n要你做的：没有\n给你的：https://app.example.com\n我加的：无\n细节：\n入口自验：\n```\n200 OK\n```\n用户原话逐条：\n- 「[replying to helper: 没口令只看到「需要访问口令」。 要你做的：手机第一次打开要带上口令。] 口令是什么」—— 无关\n- 「还有这个 你现在就重启吧」—— 无关"
 	if p := team.ReportPreflight(quotedRestartReport, ""); p != nil {
 		t.Errorf("preflight false-positived on quoted restart in details: %v", p)
 	}
-	realRestartReport := "[report] #1466 背景：桥配置改好了。\n已改好。\n要你做的：你现在重启一下桥。\n给你的：无\n我加的：无\n细节：\n入口自验：\n```\nok\n```\n用户原话逐条：\n- 「你现在就重启吧」—— 做到"
+	realRestartReport := "[report] #102 背景：桥配置改好了。\n已改好。\n要你做的：你现在重启一下桥。\n给你的：无\n我加的：无\n细节：\n入口自验：\n```\nok\n```\n用户原话逐条：\n- 「你现在就重启吧」—— 做到"
 	if p := team.ReportPreflight(realRestartReport, ""); !strings.Contains(strings.Join(p, "；"), "换路") {
 		t.Errorf("preflight failed to block real restart hand-off: %v", p)
 	}
@@ -265,9 +265,66 @@ func TestSelfRouteProblems(t *testing.T) {
 	}
 }
 
-// teamExitRulesFile is the one copy of the workspace [ask]/[report] rules: first-line mark and #id
-// format, the [ask] self-check, bounce texts. The build copies it into the DSH plugin
-// (dsh/scripts/bundle.mjs) no longer: DSH members are bridge roles now (#1662), and the bridge runs the shared
-// cases in team_rules/testdata/team-exit-cases.json (TestTeamExitSharedCases). No
-// formats or texts live here.
+func TestLoadExitRulesFile(t *testing.T) {
+	t.Cleanup(team.ResetExitRules)
+
+	dir := t.TempDir()
+	// Partial override: raise max_sentences from 2 to 4 and customize self_route message while keeping all other defaults.
+	overridePath := filepath.Join(dir, "exit-rules-override.json")
+	overrideJSON := `{"length":{"max_sentences":4},"self_route":{"msg":"CUSTOM_SELF_ROUTE:{hit}"}}`
+	if err := os.WriteFile(overridePath, []byte(overrideJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := team.LoadExitRulesFile(overridePath); err != nil {
+		t.Fatalf("LoadExitRulesFile: %v", err)
+	}
+	threeSentences := "背景：第一句。第二句。第三句。\n做了什么：完成了。\n要你做的：没有。\n我加的：无"
+	if p := team.LengthProblems(threeSentences); len(p) != 0 {
+		t.Fatalf("expected 3 sentences to pass with max_sentences=4, got %v", p)
+	}
+	if p := team.SelfRouteProblems("[report] #1 背景：x\n做了什么：y\n要你做的：你现在重启一下桥。\n给你的：无\n我加的：无"); len(p) != 1 || !strings.HasPrefix(p[0], "CUSTOM_SELF_ROUTE:") {
+		t.Fatalf("expected custom self_route message, got %v", p)
+	}
+
+	// Invalid JSON, bad regex, or missing file must return an error without breaking active rules.
+	badJSON := filepath.Join(dir, "bad.json")
+	_ = os.WriteFile(badJSON, []byte("{not-json"), 0o600)
+	if err := team.LoadExitRulesFile(badJSON); err == nil {
+		t.Fatal("expected error for invalid JSON")
+	}
+	badRegex := filepath.Join(dir, "bad-regex.json")
+	_ = os.WriteFile(badRegex, []byte(`{"headline_re":"[unclosed"}`), 0o600)
+	if err := team.LoadExitRulesFile(badRegex); err == nil {
+		t.Fatal("expected error for invalid regex")
+	}
+	for name, payload := range map[string]string{
+		"empty-kinds.json":  `{"kinds":[]}`,
+		"short-parts.json":  `{"length":{"parts":["背景","做了什么"]}}`,
+		"empty-regex.json":  `{"headline_re":""}`,
+		"empty-sr-re.json":  `{"self_route":{"hand_re":""}}`,
+	} {
+		p := filepath.Join(dir, name)
+		_ = os.WriteFile(p, []byte(payload), 0o600)
+		if err := team.LoadExitRulesFile(p); err == nil {
+			t.Fatalf("expected validation error for %s", name)
+		}
+	}
+	if err := team.LoadExitRulesFile(filepath.Join(dir, "missing.json")); err == nil {
+		t.Fatal("expected error for missing file")
+	}
+	if team.ActiveExitRules().Length.MaxSentences != 4 {
+		t.Fatalf("active rules mutated after failed load: max_sentences=%d", team.ActiveExitRules().Length.MaxSentences)
+	}
+
+	// Empty path resets to embedded defaults (max_sentences = 2).
+	if err := team.LoadExitRulesFile(""); err != nil {
+		t.Fatalf("reset via empty path: %v", err)
+	}
+	if p := team.LengthProblems(threeSentences); len(p) == 0 {
+		t.Fatal("expected 3 sentences to fail after resetting to embedded default max_sentences=2")
+	}
+}
+
+// teamExitRulesFile is the embedded source of workspace [ask]/[report] validation rules,
+// covered by the shared cases in team_rules/testdata/team-exit-cases.json.
 const teamExitRulesFile = "team_rules/team-exit-rules.json"

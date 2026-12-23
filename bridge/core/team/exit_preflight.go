@@ -5,11 +5,9 @@ import (
 	"strings"
 )
 
-// Pre-send check of a workspace [ask]/[report] (`bothouse report check`, reflection 11-04: reports
-// went back from six sessions for a missing first-line [report] or unmentioned scope items). It runs
-// the same checks forwardWorkspaceExitContext runs on the reply, minus the board lookup (the id is
-// taken as known) and the bounce count (a draft is never let through as legacy), plus one rule of
-// its own: a skeleton blank (ReportSkeleton) still in the draft.
+// Pre-send check of a workspace [ask]/[report] (`bothouse report check`). It runs the same checks
+// forwardWorkspaceExitContext runs on the reply, minus the board lookup and bounce count, plus
+// rejecting unfilled ReportSkeleton placeholders.
 
 // ReportBlank marks a part of ReportSkeleton still to fill in.
 const ReportBlank = "（待填"
@@ -17,21 +15,22 @@ const ReportBlank = "（待填"
 // ReportPreflight lists why the bridge would send the draft back to the workspace; nil: it would go
 // to the chat channel. notes is the handoff text ("" when there is none: art and scope not checked).
 func ReportPreflight(draft, notes string) []string {
+	r := ActiveExitRules()
 	draft = StripFillerLines(draft)
-	kind, body, ok := ParseExitKind(draft)
+	kind, body, ok := r.parseExitKind(draft)
 	if !ok {
-		return []string{ExitRules.Headline.MissingMarker}
+		return []string{r.Headline.MissingMarker}
 	}
-	problems := JudgeExit(kind, body, false, func(int) bool { return true }, 0).Problems
+	problems := r.judgeExit(kind, body, false, func(int) bool { return true }, 0).Problems
 	if kind == ExitKindReport {
-		problems = append(problems, ArtReportProblems(notes, body, LocalFileExists)...)
-		problems = append(problems, ScopeReportProblems(notes, body)...)
-		problems = append(problems, SaidRowsReportProblems(notes, body)...)
-		problems = append(problems, GenericReportProblems(body)...)
-		problems = append(problems, EntryReportProblems(body, LocalFileExists)...)
+		problems = append(problems, r.artReportProblems(notes, body, LocalFileExists)...)
+		problems = append(problems, r.scopeReportProblems(notes, body)...)
+		problems = append(problems, r.saidRowsReportProblems(notes, body)...)
+		problems = append(problems, r.genericReportProblems(body)...)
+		problems = append(problems, r.entryReportProblems(body, LocalFileExists)...)
 		problems = append(problems, ResponsibilityReportProblems(body)...)
 	}
-	problems = append(problems, SelfRouteProblems(body)...)
+	problems = append(problems, r.selfRouteProblems(body)...)
 	var blanks []string
 	for _, ln := range strings.Split(draft, "\n") {
 		if strings.Contains(ln, ReportBlank) {

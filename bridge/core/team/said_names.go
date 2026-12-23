@@ -5,12 +5,8 @@ import (
 	"strings"
 )
 
-// Named objects in a checklist row (#2410): a report that answers a row 「做到」 with a path but
-// never mentions the product, issue or scene the user named in that row (12-05: #2397 and #2401
-// asked about Antigravity and the report said 「没装、没核」; #2399 never built the 「后端没有
-// mythos」 scene) passed the row check, which only looks that the row is answered and has evidence.
-// This check pulls the named objects out of the user's words by program and sends the report back
-// naming the one missing from its answer. No model.
+// Named-object verification for checklist rows: ensures a report answering a row mentions the
+// specific issue number, quoted term, or named identifier asked about in that row.
 
 var (
 	saidMentionRe = regexp.MustCompile(`<@[^>]*>|@\S+`)
@@ -41,15 +37,15 @@ const saidShortRunes = 60
 
 // saidNamed is one named object. strict: the row's own answer must say it (an issue number, a word
 // in quotation marks, a hyphenated or digit name such as anti-gravity, gpt5). Not strict (a plain
-// English name such as mythos, gemini): the report saying it anywhere before the checklist is enough,
+// English name such as gemini): the report saying it anywhere before the checklist is enough,
 // because answers often name the thing in the evidence lines instead of the row.
 type saidNamed struct {
 	Text   string
 	Strict bool
 }
 
-// SaidNamedObjects lists what the user named in one checklist row: issue numbers (#2609), words
-// in quotation marks, and English names (Antigravity, anti-gravity, mythos, gpt5). Greetings, mood
+// SaidNamedObjects lists what the user named in one checklist row: issue numbers (#123), words
+// in quotation marks, and English names (Antigravity, anti-gravity, gpt5). Greetings, mood
 // words and Chinese phrases are not names. At most saidNamedMax, in the order said.
 func SaidNamedObjects(quote string) []string {
 	var out []string
@@ -121,29 +117,29 @@ func saidNamedOf(quote string) []saidNamed {
 // saidNamedProblems: for each row answered with a real answer (not 无关/没做/still blank), the
 // named objects of the user's words that the answer does not mention. Rows are matched like
 // SaidRowsReportProblems does; a missing row is reported there, not here.
-func saidNamedProblems(rows []SaidRow, answers map[string]string, before string) []string {
+func (r *teamExitRules) saidNamedProblems(rows []SaidRow, answers map[string]string, before string) []string {
 	bn := saidNorm(before)
 	var parts []string
-	for _, r := range rows {
-		a, ok := saidAnswerOf(answers, r.Quote)
-		if !ok || strings.Contains(a, ReportBlank) || ExitRules.saidSkip.MatchString(a) || saidSameRe.MatchString(a) {
+	for _, row := range rows {
+		a, ok := saidAnswerOf(answers, row.Quote)
+		if !ok || strings.Contains(a, ReportBlank) || r.saidSkip.MatchString(a) || saidSameRe.MatchString(a) {
 			continue
 		}
 		an := saidNorm(a)
 		var miss []string
-		for _, o := range saidNamedOf(r.Quote) {
+		for _, o := range saidNamedOf(row.Quote) {
 			if !saidMentions(an, saidNorm(o.Text)) && (o.Strict || !saidMentions(bn, saidNorm(o.Text))) {
 				miss = append(miss, o.Text)
 			}
 		}
 		if miss != nil {
-			parts = append(parts, saidShort(r.Quote)+"缺："+strings.Join(miss, "、"))
+			parts = append(parts, r.saidShort(row.Quote)+"缺："+strings.Join(miss, "、"))
 		}
 	}
 	if parts == nil {
 		return nil
 	}
-	return []string{strings.ReplaceAll(ExitRules.Said.NamedMissing, "{rows}", strings.Join(parts, ExitRules.Said.Sep))}
+	return []string{strings.ReplaceAll(r.Said.NamedMissing, "{rows}", strings.Join(parts, r.Said.Sep))}
 }
 
 // saidMentions: the answer (normalized) says the object, or the first half of it (at least 3
