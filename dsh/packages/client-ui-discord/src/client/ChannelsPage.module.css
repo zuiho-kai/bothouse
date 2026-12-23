@@ -2247,17 +2247,16 @@ button.headMeta:hover { color: var(--dsw-alias-label-primary); }
 .panelOpen .chatHead > .headTeam, .panelOpen .chatHead > .headMeta { display: none; }
 .panelOpen .chatHead > .roomName { flex: 0 1 auto; }
 
-/* #235: the hover toolbar sits beside the message's own bubble, not at the row's far edge
-   (用户 11-06 23:3x「reply不跟手 应该在消息框旁」). Others' bubbles are left, so it goes on the
-   bubble's right; your own bubbles are right, so it goes on their left. The bubble cap moved from
-   .text to its wrapper so the wrapper hugs the bubble; on hover screens the wrapper also leaves the
-   toolbar's width free, so a full-width bubble never sits under it. Touch screens keep the
-   long-press menu on the row (bubbleLine stays static there). */
+/* The hover toolbar sits beside the message's own bubble, not at the row's far edge.
+   Others' bubbles are left, so it goes on the bubble's right; your own bubbles are right, so it
+   goes on their left. The bubble cap moved from .text to its wrapper so the wrapper hugs the
+   bubble; on hover screens the wrapper also leaves the toolbar's width free, so a full-width
+   bubble never sits under it. Touch screens keep the long-press menu on the row (bubbleLine stays
+   static there). */
 .bubbleLine {
   /* 来源：沿用原气泡正文上限 640px（对方）/560px（自己）加左右 padding 14px×2。 */
   --bubble-cap: 668px;
-  /* 来源：#235 非作者验收实测（/Users/zhaixinyang/.claude/reviews/235-reply-tools.md）三键工具条宽 88px
-     （按钮 26px×3 + 间隙 2px×2 + 内边距 2px×2 + 边框 1px×2），加 6px 间距 = 94px；原 72px 少算 22px。 */
+  /* 来源：三键工具条实测宽 88px（按钮 26px×3 + 间隙 2px×2 + 内边距 2px×2 + 边框 1px×2），加 6px 间距 = 94px。 */
   --msg-tools-room: 94px;
   width: fit-content;
   max-width: min(var(--bubble-cap), 100%);
@@ -2269,7 +2268,7 @@ button.headMeta:hover { color: var(--dsw-alias-label-primary); }
   .own .bubbleLine > .msgTools { left: auto; right: calc(100% + 6px); }
   /* The 2 s note (已复制 / 已放上任务板 / 转任务失败：…) floats above the buttons instead of sitting
      in their row: in the row it widened the toolbar and pushed the buttons out of a narrow window
-     right after a click (#235 退回). Above, not below: the button's own tip (data-tip) shows below.
+     right after a click. Above, not below: the button's own tip (data-tip) shows below.
      It reaches over the bubble side, where the row has room, and wraps a long failure. */
   .bubbleLine > .msgTools > .msgToolNote {
     position: absolute;

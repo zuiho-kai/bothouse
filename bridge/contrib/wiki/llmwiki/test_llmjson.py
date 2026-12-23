@@ -1,4 +1,4 @@
-"""llmjson：本地修、出错位置、reask、三次报题号、提交前检查（#2288）。"""
+"""llmjson: local JSON repair, error pinpointing, re-ask loop, and hand-rolled call guard."""
 import json, os, subprocess, sys, tempfile
 from pathlib import Path
 
@@ -10,13 +10,13 @@ import llmjson
 HERE = Path(__file__).resolve().parent
 
 
-def test_reflect_1203_answer_parses():
-    # 12-03 05:07 夜间复盘 RETAINED 的原回答：字符串里写了没转义的 "开"（Expecting ',' delimiter char 1564）
-    raw = (HERE / "fixtures/llmjson/reflect-1203-0507.txt").read_text()
+def test_unescaped_inner_quotes_fixture_parses():
+    # Synthetic model reply containing unescaped ASCII double quotes inside a JSON string value.
+    raw = (HERE / "fixtures/llmjson/unescaped-quotes.txt").read_text(encoding="utf-8")
     with pytest.raises(json.JSONDecodeError):
         json.loads(raw[raw.find("{"):])
     d = llmjson.loads(raw)
-    assert '你说一声"开"我就打开' in d["答应了没做"][0]["来源"]
+    assert 'toggle "on" once verified' in d["pending"][0]["source"]
 
 
 @pytest.mark.parametrize("raw,want", [

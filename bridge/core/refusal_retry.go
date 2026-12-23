@@ -6,12 +6,10 @@ import (
 	"strings"
 )
 
-// #1414: a relay (yibuapi) routes some Claude requests to an upstream whose
-// safety classifier refuses ordinary turns ("API Error: Opus 5.5's safeguards
-// flagged this message ..."); live agentm 2026-11-10 it refused even "你好，今天
-// 天气怎么样" about 1 in 4 times, and a session refused once kept being refused.
-// Such a turn is re-run once on a fresh session (old one handed over), like a
-// prompt-too-long turn. A second refusal is reported as usual.
+// Some upstream relays route requests through safety classifiers that intermittently
+// refuse ordinary turns ("API Error: ... safeguards flagged this message ...") and keep
+// refusing within the same session. Such a turn is re-run once on a fresh session (old one
+// handed over), like a prompt-too-long turn. A second refusal is reported as usual.
 
 // isSafeguardRefusal matches Claude Code's text for a classifier refusal.
 func isSafeguardRefusal(text string) bool {

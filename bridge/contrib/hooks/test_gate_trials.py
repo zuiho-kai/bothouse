@@ -1,4 +1,4 @@
-"""#1924 新检查先只记录、回放量过误拦才拦；整条替换回复要带原稿。全部在临时目录里跑，不连线上桥。"""
+"""New checks observe only until replay false-positive thresholds pass; full-reply replacement preserves the original draft."""
 import json
 import os
 from pathlib import Path
@@ -11,13 +11,13 @@ import threading
 import unittest
 
 HERE = Path(__file__).resolve().parent
-# 11-23 18:55 被旧文案检查整条换掉的配图方案原文开头（会话 42cdec13，桥日志 draft_runes=647 replace=true）
-DRAFT_1855 = ("这版稿子我看了。现在的图是拼凑出来的：被 P 掉的人只剩一团马赛克，成员栏里没有 WorkSwarm，派活那张也看不到"
-              "帖子和工作区，几张图之间没有一条连起来的线。下面是方案，你说「做」我再动手。")
+# Synthetic prose draft matching the recorded copy-gate false-positive sample.
+SAMPLE_DRAFT = ("Draft review summary: the composite layout has mismatched panels, missing sidebar items, "
+                "and disconnected captions. Here is the revised plan.")
 FAKE_BLOCK = 'import json\nprint(json.dumps({"decision": "block", "reason": "fake says no"}))\n'
 FAKE_REPLACE = ('import json, sys\np = json.load(sys.stdin)\n'
                 'print(json.dumps({"bothouse_replace": "文案检查没过，草稿没发出。", "draft": %r, '
-                '"bothouse_check": "fake-replace"}, ensure_ascii=False))\n' % DRAFT_1855)
+                '"bothouse_check": "fake-replace"}, ensure_ascii=False))\n' % SAMPLE_DRAFT)
 PASS = "import sys\nsys.stdin.read()\n"
 
 
@@ -74,18 +74,18 @@ class GateTrialsTest(unittest.TestCase):
                                                  "deliver-check", "dispatch-review-guard", "param-source-guard",
                                                  "subagent-ctx-hook", "wiki-context"])
 
-    def test_1855_draft_counted_as_misfire_of_copy_gate(self):
+    def test_copy_gate_misfire_prevents_blocking(self):
         reg = json.loads((HERE / "gate-trials.json").read_text(encoding="utf-8"))
         rec = reg["checks"]["copy-gate"]["replays"][-1]
         self.assertGreaterEqual(rec["wrong"], 1)
-        self.assertTrue(rec["wrong_samples"][0].startswith(DRAFT_1855[:40]))
+        self.assertTrue(rec["wrong_samples"][0].startswith(SAMPLE_DRAFT[:40]))
         sys.path.insert(0, str(HERE))
         import gate_trials
         self.assertFalse(gate_trials.may_block("copy-gate", reg))
 
     def test_replay_tool_counts_hits(self):
         texts = self.dir / "texts.jsonl"
-        texts.write_text("\n".join(json.dumps(t, ensure_ascii=False) for t in ["a", DRAFT_1855]), encoding="utf-8")
+        texts.write_text("\n".join(json.dumps(t, ensure_ascii=False) for t in ["a", SAMPLE_DRAFT]), encoding="utf-8")
         env = dict(self.env, GATE_TRIALS_REGISTRY=str(self.hooks / "gate-trials.json"))
         r = subprocess.run([sys.executable, "-I", str(self.hooks / "gate_trials.py"), "replay", "fake-new", "--hook",
                             str(self.hooks / "fake-new.py"), "--texts", str(texts), "--record", "--wrong", "1"],
@@ -184,14 +184,14 @@ class GateTrialsTest(unittest.TestCase):
         (self.hooks / "deliver-check.py").write_text(FAKE_REPLACE)
         (self.hooks / "choice-ask-guard.py").write_text(PASS)
         got = self.bridge()
-        self.stop("choice-ask-guard", DRAFT_1855)  # 没量过：不替换，原稿照发，只记一行
+        self.stop("choice-ask-guard", SAMPLE_DRAFT)  # 没量过：不替换，原稿照发，只记一行
         self.assertEqual(got, [])
         self.assertIn("fake-replace\tobserve-replace", self.log.read_text(encoding="utf-8"))
         self.registry(**{"fake-replace": (30, 0)})
-        self.stop("choice-ask-guard", DRAFT_1855)
+        self.stop("choice-ask-guard", SAMPLE_DRAFT)
         self.assertEqual(len(got), 1)
         self.assertTrue(got[0]["replace"].startswith("文案检查没过，草稿没发出。"))
-        self.assertIn(DRAFT_1855, got[0]["replace"])  # 用户能看到原稿
+        self.assertIn(SAMPLE_DRAFT, got[0]["replace"])  # 用户能看到原稿
 
 
 if __name__ == "__main__":

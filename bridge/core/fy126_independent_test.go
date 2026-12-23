@@ -1,8 +1,6 @@
 package core
 
-// 来源：交接 /Users/xinyangzhai/agents-demo/notes/review126-deep-resume-20261104.md:31-33
-// 两处待核实阻断；以及 PR980 描述「模型会被静默忽略时：slog.Warn + 设置页显示最近一次」。
-// 本文件用 go test -overlay 注入固定头工作树，不落任何产品源码。
+// Verifies complex-tier stand-in fallback and silent-ignore model warnings.
 
 import (
 	"testing"
