@@ -89,11 +89,20 @@ class DevinEngine(unittest.TestCase):
         self.assertTrue(out.provider_down)
 
     def test_devin_is_a_proposal_route_and_not_claude(self):
-        self.assertEqual(I.family("devin:swe-2-high"), "devin")
-        self.assertFalse(I.is_claude("devin:swe-2-high"))
-        self.assertFalse(I.openai_route(["devin:swe-2-high"]))
-        self.assertEqual(I.model_for_engine("devin"), I.MODELS["devin"])
-        self.assertEqual(I.model_for_engine("devin:swe-2-high"), "swe-2-high")
+        self.assertEqual(I.family("devin:synthetic-high"), "devin")
+        self.assertFalse(I.is_claude("devin:synthetic-high"))
+        self.assertFalse(I.openai_route(["devin:synthetic-high"]))
+        self.assertEqual(I.MODELS["devin"], "")
+        self.assertEqual(I.model_for_engine("devin"), "devin")
+        self.assertEqual(I.model_for_engine("devin:synthetic-high"), "synthetic-high")
+
+    def test_empty_devin_model_omits_model_flag(self):
+        state, bin_ = fake([('{"facts": ["x"]}', 0)])
+        with patch.object(I, "DEVIN", bin_), patch.object(I.budget, "remaining", return_value=None):
+            ok, out = I.devin_json("提取事实", SCHEMA, "ingest abcd1234 facts", "")
+        self.assertTrue(ok)
+        self.assertEqual(out, {"facts": ["x"]})
+        self.assertNotIn("--model", (state / "0.argv").read_text())
 
     def _fake_devin_cwd_aware(self, replies):
         state = ROOT / f"state-{len(list(ROOT.glob('state-*')))}"

@@ -22,24 +22,46 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import forum_llm  # noqa: E402
 
 HOME = os.path.expanduser("~")
-FORUM_DIR = os.environ.get("FORUM_DIR", HOME + "/work/forum-modern-1201/answer")
+FORUM_DIR = os.environ.get("FORUM_DIR", "").strip()
 LOG = os.environ.get("FORUM_DAILY_LOG", HOME + "/.bothouse/logs/forum-daily.log")
 STATE_DIR = os.environ.get("FORUM_DAILY_STATE", HOME + "/.bothouse/forum-daily")
-VOTE_LOG = os.path.join(FORUM_DIR, "vote_log.jsonl")
-# 每晚 6000 条：约 4 万帖回答里的积压按 4-5 晚清完；每条约 600 token，全走 relay 也只是约 $1-2；
-# 12 路并发，免费池实测一条几秒，6000 条约 1 小时内。
+VOTE_LOG = os.path.join(FORUM_DIR, "vote_log.jsonl") if FORUM_DIR else ""
 MAX_JOBS = int(os.environ.get("FORUM_VOTE_MAX", "6000"))
 THREADS = int(os.environ.get("FORUM_VOTE_THREADS", "4"))
 BUDGET_MIN = int(os.environ.get("FORUM_VOTE_MINUTES", "150"))
 PAGE = "page_size=20"
-ROLES = ["橘", "龙娘", "鲸鱼娘", "彩虹猫"]
-DISPLAY = {"橘": "橘姐"}
-LENS = {
-    "橘": "你是项目经理，最看重：照着这条能不能直接做完，步骤和结论是否清楚。",
-    "龙娘": "你是写代码的工程师，最看重：命令、路径、参数是否具体可执行，有没有能直接复制的东西。",
-    "鲸鱼娘": "你是挑剔的读者，最看重：说得是否简洁好懂，有没有废话或者含糊的地方。",
-    "彩虹猫": "你是查资料的人，最看重：内容是否切题，回答的是不是问题问的那件事，有没有跑题。",
-}
+DEFAULT_LENS = "你是认真审阅知识库条目的读者，最看重内容是否准确、具体可执行且切题。"
+
+
+def load_roles(forum_dir=None):
+    """Load voter roles, display-name aliases, and evaluation lenses from config or env.
+
+    Looks for `FORUM_ROLES_JSON` or `<forum_dir>/roles.json` with optional keys
+    `roles` (list), `display` (dict), `lens` (dict), or `FORUM_ROLES` (comma-separated).
+    Returns `([], {}, {})` when unconfigured.
+    """
+    cfg_path = os.environ.get("FORUM_ROLES_JSON", "").strip()
+    if not cfg_path and forum_dir:
+        candidate = os.path.join(forum_dir, "roles.json")
+        if os.path.isfile(candidate):
+            cfg_path = candidate
+    if cfg_path and os.path.isfile(cfg_path):
+        try:
+            data = json.loads(open(cfg_path, encoding="utf-8").read())
+            if isinstance(data, dict):
+                roles = [str(r).strip() for r in (data.get("roles") or []) if str(r).strip()]
+                display = {str(k): str(v) for k, v in (data.get("display") or {}).items()}
+                lens = {str(k): str(v) for k, v in (data.get("lens") or {}).items()}
+                return roles, display, lens
+        except (OSError, ValueError):
+            pass
+    raw = os.environ.get("FORUM_ROLES", "").strip()
+    if raw:
+        return [r.strip() for r in raw.split(",") if r.strip()], {}, {}
+    return [], {}, {}
+
+
+ROLES, DISPLAY, LENS = load_roles(FORUM_DIR)
 ASK = {"answer": ("照着它能不能把问题解决或往前推进一大步", "回答的是不是问题问的那件事"),
        "question": ("是不是别人也会遇到、会去搜的问题", "想问什么说清楚了没有（求教程的说清要做成什么，报错的说清卡在哪）")}
 HTML = re.compile(r"<[^>]+>")
@@ -51,7 +73,8 @@ def plain(md):
 
 def build_prompt(role, kind, title, qbody, body):
     a, b = ASK[kind]
-    head = (f"{LENS[role]}\n像论坛里真来看帖的读者那样判断下面{'回答' if kind == 'answer' else '问题'}："
+    lens = LENS.get(role, DEFAULT_LENS)
+    head = (f"{lens}\n像论坛里真来看帖的读者那样判断下面{'回答' if kind == 'answer' else '问题'}："
             f"甲={a}，乙={b}。只输出 JSON："
             '{"甲":true或false,"乙":true或false,"reason":"一句话理由"}')
     content = f"问题标题：{title}\n问题正文：{plain(qbody)}"
@@ -131,6 +154,8 @@ def gather(post, toks, only=None, cap=MAX_JOBS, done=frozenset(), threads=8):
 
 def run(post, llm, dry=False, use_rules=False, only=None, cap=MAX_JOBS, done=None, vote_log=VOTE_LOG, sleep=time.sleep):
     t0 = time.time()
+    if not ROLES:
+        return dict(questions=0, jobs=0, secs=0, up=0, down=0, none=0, failed=0, skipped=0)
     toks = {r: post.tok(r) for r in ROLES}
     nq, todo = gather(post, toks, only, cap, ledger(vote_log) if done is None else done)
     stats = dict(up=0, down=0, none=0, failed=0, skipped=0)
@@ -186,6 +211,12 @@ def main(argv=None):
     except OSError:
         print("另一轮投票在跑，退出")
         return 0
+    if not FORUM_DIR:
+        print("FORUM_DIR 未配置，跳过论坛投票", file=sys.stderr)
+        return 1
+    if not ROLES:
+        print("未配置投票角色（FORUM_ROLES_JSON / <FORUM_DIR>/roles.json / FORUM_ROLES），跳过论坛投票", file=sys.stderr)
+        return 1
     sys.path.insert(0, FORUM_DIR)
     import post  # noqa: E402  论坛目录里的 post.py（登录、call）
     llm = forum_llm.Llm()

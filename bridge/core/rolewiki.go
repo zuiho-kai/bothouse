@@ -1,19 +1,12 @@
 package core
 
-// Every role gets its own memory wiki and nightly reflection by default (user 2026-10-22 「每个角色单独一个 wiki，
-// 建几个开几个，做成默认」「夜间反思也要，这个是rsi」), whatever CLI runs it; the role turns either off when its user
-// asks in chat (「插件默认全开，别人可关」「用户直接跟机器人说，就可以关了」). The programs are the author's own
-// (bridge/contrib/wiki, README there): this file only does README steps 2–3 for the wizard —
-//   - the programs go to <data_dir>/wiki (unless the config already has an agent.closed hook to a sub-wiki.sh: then
-//     that setup is used as it is);
-//   - no main wiki yet (FindWiki): one is made from the template, holding the shared programs (setup_wiki.py --main;
-//     「记忆就是我们的llmwiki……当然也能独立」);
-//   - the role is added to bots.json (kind = its agent type, so export.py reads its own sessions) and its wiki is
-//     made (setup_wiki.py <project>); the agent.closed hook is added once; the persona gets a short section saying
-//     where the wiki is and how to turn it off.
-//   - the lead (pl.fallback, by project: two roles on one model are two projects) has no wiki of her own: the main
-//     wiki is hers, as ~/wiki is 橘's (review k597g-G16). Only one this wizard made for her (mainWikiLead) is written
-//     to: bots.json points her at it. A main wiki the user had is searched and indexed, never written to.
+// Role-scoped memory wiki provisioning for the setup wizard (backed by bridge/contrib/wiki):
+//   - installs shared wiki scripts under <data_dir>/wiki unless the config already wires a custom sub-wiki.sh hook;
+//   - initializes a main wiki from the bundled template if FindWiki finds none (setup_wiki.py --main);
+//   - registers each role in bots.json, creates its wiki (setup_wiki.py <project>), attaches the agent.closed hook
+//     once, and appends wiki usage/toggle instructions to its persona;
+//   - assigns the main wiki to the lead role when wizard-created (mainWikiLead); pre-existing user wikis remain
+//     read-only during provisioning.
 
 import (
 	"bytes"

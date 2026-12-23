@@ -2550,8 +2550,7 @@ class PersonaDefaults(unittest.TestCase):
             out = json.loads(ingest_with(d, "import json; print(json.dumps([I.ASSISTANT_NAMES, I.TEAMMATES, I.DREAM_PAGE, "
                                             "I.DREAM_NOTIFY, str(I.ROOT), str(I.HOSTS), I.ENGINE, I.AFTER_CODEX, I.CODEX_CHAIN]))"))
         self.assertEqual(out, [["assistant"], [], "tooling/rule-candidates.md",
-                               "", "None", "/nonexistent-wiki-hosts", "haiku", ["agy", "haiku"],
-                               ["gpt-6-luna", "gpt-6.1-sol"]])
+                               "", "None", "/nonexistent-wiki-hosts", "haiku", [], []])
 
     def test_prompts_render_without_personal_identity(self):
         for name in ("SOP_INGEST", "SOP_REVIEW", "SOP_LINT", "SOP_DREAM"):
@@ -2592,7 +2591,7 @@ class TeammateConfig(unittest.TestCase):
         self.assertEqual(out, [["Helper"], ["Peer", "Other"], "misc/rule-candidates.md",
                                "test-project discord:1",
                                str(Path.home() / "sessions/helper"), [], "codex:high",
-                               ["agy", "haiku"],  # same fallback chain as 橘: codex, then agy, then Claude (haiku)
+                               [],
                                str(self.w / ".ingest.sqlite"), str(Path.home() / "wiki-helper")])
 
     def test_prompts_name_her(self):
@@ -2938,7 +2937,7 @@ class CostGateAndDailyReportTests(unittest.TestCase):
             msg2 = I.cost_upgrade_blocked("codex:gpt-6-luna", "codex:gpt-6.1-sol")
             self.assertIn("本批将改用 gpt-6.1-sol", msg2)
             msg3 = I.cost_upgrade_blocked("codex:gpt-6-luna", "haiku")
-            self.assertIn("本批将改用 claude-haiku-5-5", msg3)
+            self.assertIn("本批将改用 haiku", msg3)
             # Explicit override allows upgrade
             with mock.patch.dict(os.environ, {"WIKI_ALLOW_COST_UPGRADE": "1"}):
                 self.assertEqual(I.cost_upgrade_blocked("codex:gpt-6-luna", "codex:gpt-6.1-sol"), "")

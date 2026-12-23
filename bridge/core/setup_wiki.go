@@ -1,12 +1,8 @@
 package core
 
-// The memory wiki (bridge/contrib/wiki, llm-wiki) in the setup wizard: when ~/wiki (or $WIKI_DIR) holds
-// bin/ingest.py, the wizard
-//   - registers the wiki's three scheduled runs as cc-connect cron jobs (muted: nothing is posted), and
-//   - lets the user pick the model of the three kinds of work (daily ingest, night review, page split),
-//     written to the wiki's config.json (*_engine keys of ingest.py DEFAULTS).
-// User 2026-10-22: 「半个小时的总结，还有夜间总结，这两个有吗」「别人也能开包就用」;
-// 「记忆总结用什么模型，拆页程序是不是也有，记忆复核模型配置也要加上，但是不要反人类，要清晰，简单」.
+// Memory wiki (bridge/contrib/wiki, llm-wiki) integration for the setup wizard: when ~/wiki (or $WIKI_DIR) holds
+// bin/ingest.py, the wizard registers scheduled runs as muted cron jobs and lets the user choose engines for daily
+// ingest, night review, and page splitting (written to config.json *_engine keys).
 
 import (
 	"bytes"

@@ -102,7 +102,7 @@ class RoleWiki(unittest.TestCase):
 
     def test_setup_from_template(self):
         self.env["WIKI_ENGINES"] = json.dumps({"ingest_engine": "haiku", "night_engine": "agy",
-                                             "agy_model": "gemini-4-hydrogen-medium", "bogus": 1})
+                                             "agy_model": "synthetic-fast-model", "bogus": 1})
         self.run_py("setup_wiki.py", "--main", str(self.home / "wiki"), "主管")
         self.assertTrue((self.home / "wiki" / "bin" / "ingest.py").exists())
         self.assertIn("exists", self.run_py("setup_wiki.py", "--main", str(self.home / "wiki"), "主管"))
@@ -110,9 +110,9 @@ class RoleWiki(unittest.TestCase):
         self.run_py("setup_wiki.py", "whale")
         w = self.home / "roles" / "whale" / "wiki"
         cfg = json.loads((w / "config.json").read_text())
-        self.assertEqual(cfg["codex_models"], ["gpt-6-luna", "gpt-6.1-sol"])
+        self.assertEqual(cfg["codex_models"], [])
         self.assertEqual((cfg["ingest_engine"], cfg["night_engine"]), ("haiku", "agy"))
-        self.assertEqual(cfg['agy_model'], 'gemini-4-hydrogen-medium')
+        self.assertEqual(cfg['agy_model'], 'synthetic-fast-model')
         self.assertNotIn("bogus", cfg)
         self.assertTrue((w / ".gitignore").exists() and (w / "experiences" / "README.md").exists())
         self.assertIn("exists", self.run_py("setup_wiki.py", "whale"))
