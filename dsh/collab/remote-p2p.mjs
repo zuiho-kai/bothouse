@@ -22,8 +22,9 @@ import { createRequire } from 'node:module';
 import WebSocket from 'ws';
 import { PairError, inviteId, loadJSON, phoneName, saveJSON } from './pairing.mjs';
 
-// 部署在 RackNerd 的中继，固定 IP + Let's Encrypt IP 证书（~/wiki/infra/access/hosts/racknerd.md，#2186 审稿 1）；自建或测试用环境变量换（plugin.mjs）。
-export const DEFAULT_RELAY = 'https://23.94.57.60';
+// Remote signaling relay URL. Empty by default so installations remain LAN-only unless
+// configured via CONEST_COLLAB_PHONE_RELAY or plugin config `phoneRelay`.
+export const DEFAULT_RELAY = '';
 // 公共 STUN（只让两边各自看到自己的公网地址，不经它传数据）：Cloudflare、小米（国内可达）、Google。手机页同一份。
 export const STUN = ['stun:stun.cloudflare.com:3478', 'stun:stun.miwifi.com:3478', 'stun:stun.l.google.com:19302'];
 // 沿用 tunnel-relay CHALLENGE_PREFIX。
@@ -214,7 +215,7 @@ export class PhoneRemote {
     this.host = host;
     this.handler = handler;
     this.identity = loadIdentity(identityFile);
-    this.relay = relay;
+    this.relay = String(relay ?? '').trim();
     this.logger = logger;
     this.rtc = rtc;
     this.ws = undefined;
@@ -231,8 +232,9 @@ export class PhoneRemote {
     this.readyWaiters = [];
   }
 
-  /** Resolves true once signed in to the relay, false after `ms` (#2186 审稿 11). */
+  /** Resolves true once signed in to the relay, false after `ms` (or immediately when no relay is configured). */
   whenReady(ms) {
+    if (!this.relay) return Promise.resolve(false);
     if (this.ready) return Promise.resolve(true);
     return new Promise(resolve => {
       const t = setTimeout(() => { this.readyWaiters = this.readyWaiters.filter(w => w !== done); resolve(false); }, ms);
@@ -256,9 +258,10 @@ export class PhoneRemote {
     }
   }
 
-  /** #2186: a fresh invite link for a friend; none while our server can't be reached (#2186 审稿 9). */
+  /** Fresh invite link for a friend; requires an explicitly configured relay and WebRTC support. */
   async invite() {
-    // #2186 审稿 11: a build without the direct-link library (node-datachannel) can not let a friend in; say so instead of a dead link.
+    if (!this.relay) return { error: '未配置远程中继服务（CONEST_COLLAB_PHONE_RELAY），当前仅支持局域网配对。', code: 'relay-unconfigured' };
+    // A build without the direct-link library (node-datachannel) can not let a friend in; say so instead of a dead link.
     try { await this.rtc(); } catch { return { error: '这个版本还不能邀请朋友（缺直连组件），请用装了 DSH 的完整版。', code: 'no-rtc' }; }
     const { secret, expires_at } = this.host.newInvite();
     this.check();
@@ -378,9 +381,13 @@ export class PhoneRemote {
     return reply(outcome.device.id);
   }
 
-  /** Connect or disconnect to match whether a remembered phone exists. */
+  /** Connect or disconnect to match whether a relay is configured and a remembered phone exists. */
   check() {
     if (this.stopped) return;
+    if (!this.relay) {
+      this.disconnect();
+      return;
+    }
     if (this.wanted()) {
       // #2190 审查 3: load (install once, without DSH) the WebRTC module now, not while a phone waits for its answer.
       this.rtcReady ??= this.rtc().catch(error => { this.rtcReady = undefined; this.logger?.warn?.('conest-collab: phone from outside unavailable: %s', error?.message ?? error); });
@@ -391,7 +398,7 @@ export class PhoneRemote {
 
   connect() {
     this.timer = undefined;
-    if (this.stopped) return;
+    if (this.stopped || !this.relay) return;
     const ws = this.ws = new WebSocket(new URL('/v1/host', this.relay.replace(/^http/, 'ws')));
     // #2186 二审 P1-4: the asks this socket is holding. If it drops, only these are aborted and removed;
     // a controller made by the connection opened next is not in this map, so a late close can not
