@@ -179,13 +179,10 @@ func switchSessionModel(e *Engine, sessionKey, interactiveKey string, agent Agen
 	return from, true
 }
 
-// defaultAcceptModels is the order a workspace handback is accepted on when [team_review]
-// accept_models is not set (user 12-05「现在验收优先改成claude-mythos-5-2-，没有才fable」).
-var defaultAcceptModels = []string{"claude-mythos-5-2", "claude-fable-5-2"}
-
 var acceptModelOrder atomic.Pointer[[]string]
 
-// SetAcceptModels sets the accept order from [team_review] accept_models; empty keeps the default.
+// SetAcceptModels sets the accept model preference order from [team_review] accept_models.
+// An empty slice disables the override.
 func SetAcceptModels(models []string) {
 	var out []string
 	for _, m := range models {
@@ -204,15 +201,14 @@ func acceptModels() []string {
 	if p := acceptModelOrder.Load(); p != nil {
 		return *p
 	}
-	return defaultAcceptModels
+	return nil
 }
 
-// acceptModel is the model a role's chat session accepts a workspace handback on. First the accept
-// order: the first model this role's backend offers (user 12-05: mythos, fable only when there is
-// no mythos). A backend that offers none of them (Codex, DeepSeek...) keeps #2371: the chat tier
-// is the light model the user talks to, and it waved bad work through (#2346), so the review turn
-// runs on a strong model that is not the one that did the work — the [team_review] model of the
-// item's tier when offered, else the task tier; "" when the role has no tiers (its one model).
+// acceptModel selects the model a role's chat session accepts a workspace handback on.
+// When [team_review] accept_models is set, the first model offered by the role's backend wins.
+// Otherwise, a tiered role uses a strong model distinct from the worker's — the [team_review]
+// model of the item's tier when offered, else the task tier; a role without tiers returns ""
+// so it stays on its own model.
 func (t *modelTiers) acceptModel(agent Agent, item *teamTaskBoardItem, worker string) string {
 	if ms, ok := agent.(ModelSwitcher); ok {
 		for _, m := range acceptModels() {

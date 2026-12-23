@@ -3,8 +3,11 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/BurntSushi/toml"
 )
 
 // The settings page sets who verifies each review tier; the values round-trip through config.toml.
@@ -57,5 +60,24 @@ func TestGlobalSettingsReviewModels(t *testing.T) {
 	b, _ := os.ReadFile(path)
 	if !strings.Contains(string(b), "simple_model") {
 		t.Fatalf("config.toml lacks simple_model:\n%s", b)
+	}
+}
+
+func TestTeamReviewAcceptModelsTOML(t *testing.T) {
+	var unset Config
+	if _, err := toml.Decode("", &unset); err != nil {
+		t.Fatalf("decode unset: %v", err)
+	}
+	if len(unset.TeamReview.AcceptModels) != 0 {
+		t.Fatalf("unset accept_models = %v, want empty", unset.TeamReview.AcceptModels)
+	}
+
+	var configured Config
+	if _, err := toml.Decode("[team_review]\naccept_models = [\"model-a\", \"model-b\"]\n", &configured); err != nil {
+		t.Fatalf("decode configured: %v", err)
+	}
+	want := []string{"model-a", "model-b"}
+	if !slices.Equal(configured.TeamReview.AcceptModels, want) {
+		t.Fatalf("configured accept_models = %v, want %v", configured.TeamReview.AcceptModels, want)
 	}
 }
