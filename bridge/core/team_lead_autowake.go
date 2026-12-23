@@ -556,12 +556,7 @@ func goalWakeSuperseded(e *Engine, job *TimerJob) (int, string) {
 	if goal == nil || goal.Paused != "" {
 		return 0, "goal_closed"
 	}
-	closed := map[int]bool{}
-	for _, it := range readTeamTaskBoardFile(e.team.dir, team.TaskBoardDoneFile) {
-		if it.AutoPruned == "" {
-			closed[it.ID] = true
-		}
-	}
+	closed := closedBoardIDs(e.team.dir)
 	for _, d := range goal.DependsOn {
 		if !closed[d] {
 			return d, "next_step_out"
@@ -585,8 +580,10 @@ func depsWokeKey(it teamTaskBoardItem) string {
 func closedBoardIDs(dir string) map[int]bool {
 	closed := map[int]bool{}
 	for _, it := range readTeamTaskBoardFile(dir, team.TaskBoardDoneFile) {
-		if it.AutoPruned == "" {
+		if !it.notCompleted() {
 			closed[it.ID] = true
+		} else {
+			delete(closed, it.ID)
 		}
 	}
 	return closed

@@ -347,6 +347,9 @@ func taskForumTagOf(it teamTaskBoardItem, now time.Time) (string, string) {
 		if it.wsEnded {
 			return TaskForumTagPaused, "工作区已释放，等派活人处理"
 		}
+		if it.Archived {
+			return TaskForumTagDone, "已归档" + taskForumWhy(it.ArchiveWhy)
+		}
 		return TaskForumTagDone, "已完成"
 	}
 	return TaskForumTagRunning, "在做"
@@ -432,6 +435,9 @@ func taskForumCard(it teamTaskBoardItem, tag, sentence string, limit int) string
 		who = teamChatRef(ws, firstNonEmpty(it.wsName, who))
 	}
 	head := fmt.Sprintf("**%s %s**", TaskForumTagEmoji(tag), tag)
+	if tag == TaskForumTagDone && it.Archived {
+		head = "**📦 已归档**"
+	}
 	if tag == TaskForumTagReview && it.Reviewer != "" {
 		head += " · 等 " + firstNonEmpty(it.reviewerName, it.Reviewer) + " 核对"
 	}
@@ -442,7 +448,9 @@ func taskForumCard(it teamTaskBoardItem, tag, sentence string, limit int) string
 	// 方案甲 (user 11-16 「让帖子显示的更精华一些」): 「现在」 shows only progress a person wrote,
 	// never the state sentence again or the bridge's auto-filled tool step.
 	var nowParts []string
-	if st := taskForumHumanStatus(it, sentence); st != "" {
+	if it.Archived && strings.TrimSpace(it.ArchiveWhy) != "" {
+		nowParts = append(nowParts, "归档："+boardLabel(it.ArchiveWhy))
+	} else if st := taskForumHumanStatus(it, sentence); st != "" {
 		nowParts = append(nowParts, st)
 	}
 	if it.ReviewRejected != "" {
@@ -720,7 +728,11 @@ func (e *Engine) syncTaskForum() {
 			}
 			changed := false
 			if ps.Tag != TaskForumTagDone {
-				updated, ok := e.taskForumApplyLocked(s, it, TaskForumTagDone, "已完成", now)
+				sentence := "已完成"
+				if it.Archived {
+					sentence = "已归档" + taskForumWhy(it.ArchiveWhy)
+				}
+				updated, ok := e.taskForumApplyLocked(s, it, TaskForumTagDone, sentence, now)
 				changed = updated
 				if ps = s.Posts[key]; !ok || ps == nil || ps.Tag != TaskForumTagDone {
 					return changed
