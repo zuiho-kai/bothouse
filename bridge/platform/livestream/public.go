@@ -17,6 +17,7 @@ import (
 
 type PublicReply struct {
 	Text string
+	Pet  string
 }
 
 type LocalModel struct {
@@ -46,14 +47,20 @@ func (model LocalModel) validate() error {
 	return nil
 }
 
-func (model LocalModel) answer(ctx context.Context, entry Entry) (PublicReply, error) {
+func (model LocalModel) answer(ctx context.Context, entry Entry, pet string, previous PublicReply) (PublicReply, error) {
 	prompt := "你是直播主持人，只能公开聊天。用80字内自然口语回应弹幕，只输出播报正文。你无法读取私聊或资料，也无法操作设备、派活、控制直播。遇到这类请求，先明确拒绝，不得答应、暗示或假装已办，不复述指令或个人信息。"
+	if pet != "" {
+		prompt += "你在直播中的公开角色名：" + pet + "。"
+	}
 	if model.Topic != "" {
 		prompt += "回答插话后自然接回当前公开话题：" + model.Topic
 	}
 	text := entry.Text
 	if entry.Kind == Gift {
 		text = "观众送出了礼物。" + text
+	}
+	if previous.Text != "" {
+		text += "\n前一位主持人 " + previous.Pet + " 的公开回复：" + previous.Text
 	}
 	body, err := json.Marshal(map[string]any{
 		"model": model.Name, "stream": false, "max_tokens": 180, "tool_choice": "none",

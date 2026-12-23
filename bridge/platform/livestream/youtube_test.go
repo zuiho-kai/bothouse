@@ -74,7 +74,7 @@ func TestYouTubeRoomSkipsHistoryAndAdmitsByChannel(t *testing.T) {
 func TestYouTubeStopsDuringWaitOrRequest(t *testing.T) {
 	t.Setenv("YOUTUBE_API_KEY", "")
 	synctest.Test(t, func(t *testing.T) {
-		for _, duringRequest := range []bool{false, true} {
+		for _, phase := range []string{"poll", "request", "backoff"} {
 			ctx, cancel := context.WithCancel(t.Context())
 			start := time.Now()
 			time.AfterFunc(time.Second, cancel)
@@ -84,7 +84,10 @@ func TestYouTubeStopsDuringWaitOrRequest(t *testing.T) {
 				if request.Header.Get("X-Goog-Api-Key") != "" || request.URL.Query().Has("key") {
 					t.Fatal("unexpected key")
 				}
-				if duringRequest {
+				switch phase {
+				case "backoff":
+					return &http.Response{StatusCode: 429, Header: http.Header{"Retry-After": {"60"}}, Body: http.NoBody}, nil
+				case "request":
 					<-request.Context().Done()
 					return nil, request.Context().Err()
 				}
@@ -93,7 +96,7 @@ func TestYouTubeStopsDuringWaitOrRequest(t *testing.T) {
 			err := source.Run(ctx, func() { ready++ }, func(Message) { t.Fatal("unexpected chat") })
 			cancel()
 			if !errors.Is(err, context.Canceled) || calls != 1 || time.Since(start) != time.Second ||
-				(duringRequest && ready != 0) || (!duringRequest && ready != 1) {
+				(phase != "poll" && ready != 0) || (phase == "poll" && ready != 1) {
 				t.Fatalf("cancellation failed: calls=%d ready=%d err=%v", calls, ready, err)
 			}
 		}
@@ -102,7 +105,7 @@ func TestYouTubeStopsDuringWaitOrRequest(t *testing.T) {
 
 func TestYouTubeFailureCancelsPreviewWithoutLeakingDetails(t *testing.T) {
 	t.Setenv("YOUTUBE_API_KEY", "fixture-only")
-	for _, failure := range []string{"network", "redirect", "denied", "malformed", "no token", "no interval"} {
+	for _, failure := range []string{"redirect", "denied", "malformed", "no token", "no interval"} {
 		t.Run(failure, func(t *testing.T) {
 			calls := 0
 			source := YouTubeSource{ChatID: "chat", transport: youtubeTransport(func(request *http.Request) (*http.Response, error) {
@@ -112,8 +115,6 @@ func TestYouTubeFailureCancelsPreviewWithoutLeakingDetails(t *testing.T) {
 				}
 				response := youtubeResponse("fixture-only")
 				switch failure {
-				case "network":
-					return nil, errors.New("fixture-only")
 				case "redirect":
 					response.StatusCode = http.StatusTemporaryRedirect
 					response.Header = http.Header{"Location": {"https://example.invalid/"}}
@@ -135,4 +136,38 @@ func TestYouTubeFailureCancelsPreviewWithoutLeakingDetails(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestYouTubeRetriesTransientFailuresAtCurrentCursor(t *testing.T) {
+	t.Setenv("YOUTUBE_API_KEY", "fixture-only")
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		calls, ready := 0, 0
+		source := YouTubeSource{ChatID: "chat", transport: youtubeTransport(func(request *http.Request) (*http.Response, error) {
+			calls++
+			if calls == 1 {
+				return youtubeResponse(`{"nextPageToken":"saved","pollingIntervalMillis":3000}`), nil
+			}
+			if request.URL.Query().Get("pageToken") != "saved" {
+				t.Fatal("lost live chat cursor during retry")
+			}
+			switch calls {
+			case 2:
+				return &http.Response{StatusCode: 429, Header: http.Header{"Retry-After": {"7"}}, Body: http.NoBody}, nil
+			case 3:
+				if time.Since(start) < 10*time.Second {
+					t.Fatal("retried before Retry-After")
+				}
+				return &http.Response{StatusCode: 503, Body: http.NoBody}, nil
+			case 4:
+				return nil, errors.New("network unavailable")
+			default:
+				return youtubeResponse(`{"offlineAt":"2026-01-01T00:00:00Z"}`), nil
+			}
+		})}
+		err := source.Run(t.Context(), func() { ready++ }, func(Message) { t.Fatal("unexpected chat") })
+		if err != nil || calls != 5 || ready != 1 || time.Since(start) < 16*time.Second {
+			t.Fatalf("calls=%d ready=%d elapsed=%v err=%v", calls, ready, time.Since(start), err)
+		}
+	})
 }

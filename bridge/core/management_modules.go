@@ -26,6 +26,8 @@ type PlatformModule struct {
 
 // LivestreamRoomConfig exposes a configured room identity without platform credentials.
 type LivestreamRoomConfig struct {
+	Runtime *LivestreamStatus `json:"runtime,omitempty"`
+
 	Project     string `json:"project"`
 	DisplayName string `json:"display_name,omitempty"`
 	Agent       string `json:"agent"`

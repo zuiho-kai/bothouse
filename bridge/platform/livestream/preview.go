@@ -59,6 +59,7 @@ func validViewerID(id string) bool {
 type PreviewOptions struct {
 	AllowFrom     string
 	Pet           string
+	Pets          string
 	Model         LocalModel
 	YouTubeChatID string
 }
@@ -92,7 +93,11 @@ func Preview(ctx context.Context, input io.ReadCloser, preview PreviewOptions, s
 		source = livePreviewSource{Source: YouTubeSource{ChatID: preview.YouTubeChatID}, cancel: cancel}
 		validate = validChannelID
 	}
-	options, err := ParseOptions(source.Name(), map[string]any{"allow_from": preview.AllowFrom}, validate)
+	settings := map[string]any{"allow_from": preview.AllowFrom}
+	if preview.Pets != "" {
+		settings["public_pets"] = preview.Pets
+	}
+	options, err := ParseOptions(source.Name(), settings, validate)
 	if err != nil {
 		return err
 	}
@@ -103,8 +108,14 @@ func Preview(ctx context.Context, input io.ReadCloser, preview PreviewOptions, s
 	if send == nil {
 		return fmt.Errorf("preview: public broadcast required")
 	}
-	err = NewRoom(source, options).Run(ctx, func(ctx context.Context, reply PublicReply) error {
-		return send(ctx, SayCue{Type: "say", Pet: preview.Pet, Text: reply.Text})
+	room := NewRoom(source, options)
+	room.stdinPreview = preview.YouTubeChatID == ""
+	err = room.Run(ctx, func(ctx context.Context, reply PublicReply) error {
+		pet := reply.Pet
+		if pet == "" {
+			pet = preview.Pet
+		}
+		return send(ctx, SayCue{Type: "say", Pet: pet, Text: reply.Text})
 	})
 	if cause := context.Cause(ctx); cause != nil {
 		return cause

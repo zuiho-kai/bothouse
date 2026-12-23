@@ -27,10 +27,11 @@ export function rejectRequest(res: ServerResponse, status: number, error: string
   return false;
 }
 
-/** 无需令牌的只读路径；写操作与敏感路径必须带令牌。 */
-function publicRead(req: IncomingMessage): boolean {
+/** Public reads and playback receipts with their own one-use capability. */
+function publicRequest(req: IncomingMessage): boolean {
   // 插件在分发前会解码路径，鉴权必须用同一种拼写判断。
   const path = decodeURIComponent(new URL(req.url ?? '/', 'http://127.0.0.1').pathname);
+  if (req.method === 'POST' && path === '/live/played') return true;
   if (req.method !== 'GET' && req.method !== 'HEAD') return false;
   if (['/standalone-ai/settings', '/shutdown'].includes(path)) return false;
   if (/^\/dsh-pet-\d+\/(?:whisper|chat)(?:\/|$)/.test(path)) return false;
@@ -110,7 +111,7 @@ export function createRequestSecurity(): RequestSecurity {
         return rejectRequest(res, 403, '不允许跨站请求');
       }
       try {
-        if (publicRead(req) && !fileOrigin) return true;
+        if (publicRequest(req) && !fileOrigin) return true;
       } catch {
         return rejectRequest(res, 400, '请求地址无效');
       }

@@ -173,7 +173,8 @@ async function loadPet(revision: number | undefined): Promise<void> {
 
 let snapshot: PollState | undefined;
 if (location.pathname === '/live') {
-  mountLiveStage(requestedPet || 'main', api, videoA, videoB, subtitle, subtitleText);
+  const stagePets = [...new Set((params.get('pets') ?? '').split(',').map((id) => id.trim()).filter(Boolean))];
+  mountLiveStage(stagePets.length ? stagePets : [requestedPet || 'main'], api, videoA, videoB, subtitle, subtitleText);
 } else void runStatePoll({
   fetch: (wait) => fetchState(api + '/state', wait),
   isAlive: () => alive,

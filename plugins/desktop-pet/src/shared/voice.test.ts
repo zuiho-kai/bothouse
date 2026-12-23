@@ -467,6 +467,42 @@ describe('播放事件 —— 气泡靠它决定何时收起', () => {
     }
   });
 
+  test('queued playback resolves only after audio ends and abort stops the active voice', async () => {
+    const fetchStub = stubFetch();
+    const browser = stubBrowser({ autoEnd: false });
+    try {
+      setSurface('desktop');
+      setVoiceConfig('', 1);
+      const first = new AbortController();
+      let complete = false;
+      const playback = playSayVoice(
+        { text: 'first queued reply', voiceTo: 'desktop', chatReply: true },
+        undefined,
+        first.signal,
+      ).then((played) => {
+        complete = true;
+        return played;
+      });
+      await flush();
+      assert.equal(complete, false);
+      browser.audios[0]!.fire('ended');
+      assert.equal(await playback, true);
+      const second = new AbortController();
+      const interrupted = playSayVoice(
+        { text: 'second queued reply', voiceTo: 'desktop', chatReply: true },
+        undefined,
+        second.signal,
+      );
+      await flush();
+      second.abort();
+      assert.equal(await interrupted, false);
+      assert.equal(browser.audios[1]!.paused, true);
+    } finally {
+      browser.restore();
+      fetchStub.restore();
+    }
+  });
+
   test('开播失败也发 end：气泡不能因为浏览器拒绝播放就永久挂着', async () => {
     const events: VoiceUtteranceEvent[] = [];
     const fetchStub = stubFetch();

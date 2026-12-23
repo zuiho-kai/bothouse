@@ -9,6 +9,30 @@ export interface LivestreamRoom {
   id: string;
   login?: string;
   disabled: boolean;
+  runtime?: LivestreamStatus;
+}
+
+export interface LivestreamEntry {
+  viewer?: string;
+  text: string;
+  kind: 'chat' | 'paid' | 'gift';
+  count: number;
+}
+
+export interface LivestreamStatus {
+  refreshes: number;
+  state: 'connected' | 'connecting' | 'disconnected';
+  problem?: string;
+  broadcast?: string;
+  last_event?: number;
+  received: number;
+  replied: number;
+  failed: number;
+  dropped: number;
+  merged: number;
+  capacity: number;
+  pending?: LivestreamEntry[];
+  current?: LivestreamEntry;
 }
 
 export interface PlatformModule {

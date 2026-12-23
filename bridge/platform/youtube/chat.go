@@ -21,6 +21,7 @@ var ErrNoActiveChat = errors.New("youtube: video has no active live chat")
 
 // Client reads YouTube Live chat with the YouTube Data API.
 type Client struct {
+	retry      func(error)
 	apiKey     string
 	baseURL    string
 	httpClient *http.Client

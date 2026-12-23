@@ -2,6 +2,7 @@
 package twitch
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -51,9 +52,30 @@ func New(opts map[string]any) (core.Platform, error) {
 			return nil, fmt.Errorf("twitch requires refresh_token, access_token, or TWITCH_ACCESS_TOKEN")
 		}
 	}
+	room.ProfileKind, room.ProfileID = "twitch_channel", src.Room()
+	room.ConnectionProblem = twitchProblem
 	room.Reconnect = true
 	room.Broadcast, _ = opts["cc_livestream_broadcast"].(livestream.Broadcast)
 	return livestream.NewRoom(src, room), nil
+}
+
+func twitchProblem(err error) string {
+	var failure *requestFailure
+	switch {
+	case errors.Is(err, errTwitchConfiguration):
+		return "authorization"
+	case errors.Is(err, errTwitchTokenRenewed):
+		return "renewed"
+	case errors.As(err, &failure):
+		switch failure.status {
+		case http.StatusTooManyRequests:
+			return "rateLimited"
+		case http.StatusForbidden, http.StatusUnauthorized, http.StatusBadRequest:
+			return "authorization"
+		}
+		return "service"
+	}
+	return "eventSub"
 }
 
 func newSource(opts map[string]any) (*source, error) {
