@@ -10,7 +10,7 @@ import (
 	"github.com/chenhg5/cc-connect/core"
 )
 
-// handleDumpSignal logs all goroutine stacks on SIGUSR1 without stopping (maomao fork).
+// handleDumpSignal logs all goroutine stacks on SIGUSR1 without stopping.
 func handleDumpSignal() {
 	ch := make(chan os.Signal, 1)
 	signal.Notify(ch, syscall.SIGUSR1)

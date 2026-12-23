@@ -7,16 +7,16 @@ import (
 )
 
 func TestTaskForumQuotesSpeaker(t *testing.T) {
-	names := map[string]string{"zuiho_kai": "瑞凤"}
+	names := map[string]string{"bob_dev": "瑞凤"}
 	who := func(text string) string {
 		if strings.HasPrefix(text, "都做") {
-			return "zuiho_kai"
+			return "bob_dev"
 		}
 		return ""
 	}
-	in := "（上一条橘的回复：三条建议 ③派活按难度分档选模型）\n- [11-16 14:4x] zuiho_kai（回复上条）：「发吧」\n- [11-16 16:0x] zzzx0757：「还有那个原话来源」\n- [11-16 16:1x] zuiho_kai：「帖子里的」\n用户：都做，第三种我有点担心\n用户：查不到的话\n（2026-11-16 15:08，zuiho_kai）\n「查到了：工作区\n修一下」"
+	in := "（上一条橘的回复：三条建议 ③派活按难度分档选模型）\n- [11-16 14:4x] bob_dev（回复上条）：「发吧」\n- [11-16 16:0x] alice_dev：「还有那个原话来源」\n- [11-16 16:1x] bob_dev：「帖子里的」\n用户：都做，第三种我有点担心\n用户：查不到的话\n（2026-11-16 15:08，bob_dev）\n「查到了：工作区\n修一下」"
 	got := taskForumQuotes(in, names, who)
-	want := "（上一条橘的回复：三条建议 ③派活按难度分档选模型）\n- [11-16 14:4x] 瑞凤（回复上条）：「发吧」\n- [11-16 16:0x] zzzx0757：「还有那个原话来源」\n- [11-16 16:1x] 瑞凤：「帖子里的」\n瑞凤：都做，第三种我有点担心\n用户：查不到的话\n（2026-11-16 15:08，zuiho_kai）\n瑞凤：「查到了：工作区\n修一下」"
+	want := "（上一条橘的回复：三条建议 ③派活按难度分档选模型）\n- [11-16 14:4x] 瑞凤（回复上条）：「发吧」\n- [11-16 16:0x] alice_dev：「还有那个原话来源」\n- [11-16 16:1x] 瑞凤：「帖子里的」\n瑞凤：都做，第三种我有点担心\n用户：查不到的话\n（2026-11-16 15:08，bob_dev）\n瑞凤：「查到了：工作区\n修一下」"
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
@@ -35,7 +35,7 @@ func (q *quoteHistoryStub) ChannelHistory(channelID, beforeID string, limit int)
 	if beforeID != "" {
 		return nil, nil
 	}
-	return []ChannelHistoryMessage{{ID: "2", Author: "zuiho_kai", Content: "[回复 Claude橘：笔记] 都做，第三种我有点担心"}}, nil
+	return []ChannelHistoryMessage{{ID: "2", Author: "bob_dev", Content: "[回复 Claude橘：笔记] 都做，第三种我有点担心"}}, nil
 }
 
 func TestTaskForumQuoteWhoRetriesAfterError(t *testing.T) {
@@ -45,8 +45,8 @@ func TestTaskForumQuoteWhoRetriesAfterError(t *testing.T) {
 		t.Fatalf("got %q while not connected", got)
 	}
 	stub.fail = false
-	if got := who("都做，第三种我有点担心"); got != "zuiho_kai" {
-		t.Fatalf("got %q after connecting, want zuiho_kai", got)
+	if got := who("都做，第三种我有点担心"); got != "bob_dev" {
+		t.Fatalf("got %q after connecting, want bob_dev", got)
 	}
 }
 
@@ -65,8 +65,8 @@ func TestTaskForumQuoteWhoKeptOnDisk(t *testing.T) {
 	})
 	taskForumQuoteCacheUse(dir)
 	stub := &quoteHistoryStub{}
-	if got := taskForumQuoteWhoFrom(stub, "discord:disk-test")("都做，第三种我有点担心"); got != "zuiho_kai" {
-		t.Fatalf("got %q, want zuiho_kai", got)
+	if got := taskForumQuoteWhoFrom(stub, "discord:disk-test")("都做，第三种我有点担心"); got != "bob_dev" {
+		t.Fatalf("got %q, want bob_dev", got)
 	}
 	// "Restart": forget memory and the loaded path, load again from the same dir.
 	taskForumQuoteCache.Range(func(k, _ any) bool {
@@ -80,7 +80,7 @@ func TestTaskForumQuoteWhoKeptOnDisk(t *testing.T) {
 	taskForumQuoteDisk.Unlock()
 	taskForumQuoteCacheUse(dir)
 	again := &quoteHistoryStub{fail: true}
-	if got := taskForumQuoteWhoFrom(again, "discord:disk-test")("都做，第三种我有点担心"); got != "zuiho_kai" || again.calls != 0 {
-		t.Fatalf("after restart got %q with %d history reads, want zuiho_kai from disk", got, again.calls)
+	if got := taskForumQuoteWhoFrom(again, "discord:disk-test")("都做，第三种我有点担心"); got != "bob_dev" || again.calls != 0 {
+		t.Fatalf("after restart got %q with %d history reads, want bob_dev from disk", got, again.calls)
 	}
 }

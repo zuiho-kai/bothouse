@@ -90,14 +90,13 @@ Extra usage not enabled
 }
 
 func TestParseClaudeUsageReport_PreservesAllModelWindows(t *testing.T) {
-	// Source: real Claude Code panel captured for task #780 on 2026-11-14.
-	text := "Current session\n18% used\nCurrent week (all models)\n75% used\nCurrent week (Fable)\n34% used\nCurrent week (another model)\n12% used\nExtra usage\nExtra usage not enabled"
+	text := "Current session\n18% used\nCurrent week (all models)\n75% used\nCurrent week (ModelB)\n34% used\nCurrent week (another model)\n12% used\nExtra usage\nExtra usage not enabled"
 	report, err := parseClaudeUsageReport(text, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]int{"Current session": 18, "Current week (all models)": 75, "Current week (Fable)": 34, "Current week (another model)": 12}
-	wantGroups := map[string]string{"Current session": "account", "Current week (all models)": "account", "Current week (Fable)": "model:fable", "Current week (another model)": "model:another model"}
+	want := map[string]int{"Current session": 18, "Current week (all models)": 75, "Current week (ModelB)": 34, "Current week (another model)": 12}
+	wantGroups := map[string]string{"Current session": "account", "Current week (all models)": "account", "Current week (ModelB)": "model:modelb", "Current week (another model)": "model:another model"}
 	if len(report.Buckets[0].Windows) != len(want) {
 		t.Fatalf("windows = %+v, want all %d panel blocks", report.Buckets[0].Windows, len(want))
 	}
@@ -117,18 +116,17 @@ func TestParseClaudeUsageReport_PreservesAllModelWindows(t *testing.T) {
 }
 
 func TestParseClaudeUsageReport_ModelWindowMustBeComplete(t *testing.T) {
-	_, err := parseClaudeUsageReport("Current session\n18% used\nCurrent week (all models)\n75% used\nCurrent week (Fable)\nLoading", time.Now())
-	if err == nil || !strings.Contains(err.Error(), "Fable") {
+	_, err := parseClaudeUsageReport("Current session\n18% used\nCurrent week (all models)\n75% used\nCurrent week (ModelB)\nLoading", time.Now())
+	if err == nil || !strings.Contains(err.Error(), "ModelB") {
 		t.Fatalf("err = %v, want incomplete model window error", err)
 	}
 }
 
 func TestParseClaudeUsageReport_ModelOnlyWindowQuotaGroup(t *testing.T) {
-	// Source: task #771 review found the provider selector Sonnet only was unmatched.
 	for _, tc := range []struct{ selector, wantGroup string }{
 		{"Sonnet only", "model:sonnet"},
 		{"SONNET ONLY", "model:sonnet"},
-		{"Fable only", "model:fable"},
+		{"ModelB only", "model:modelb"},
 		{"Sonnet", "model:sonnet"},
 	} {
 		t.Run(tc.selector, func(t *testing.T) {
@@ -438,11 +436,9 @@ func TestClaudeUsageProbeDir_IsStable(t *testing.T) {
 	}
 }
 
-// The probe on 2026-11-01 captured the trust dialog as
-// "Yes, IGtrust this folder": an extra character of unconfirmed origin
-// appeared inside the option text. Exact matching missed it, the
-// dialog was never answered, and each timed-out probe extended the quota
-// cooldown for cjiang from 16:30 to 16:35 to 16:45.
+// Noisy PTY renders can inject stray characters into the trust dialog option
+// ("Yes, IGtrust this folder"); punctuation-insensitive matching prevents the
+// probe from timing out and extending cooldowns.
 func TestPromptActionForScreen_TrustDialogRenderedNoise(t *testing.T) {
 	screen := claudeTrustDialogScreen("❯ No, exit", "Yes, IGtrust this folder")
 	if !claudeTrustDialogVisible(screen) {
@@ -515,21 +511,20 @@ func TestPromptActionForScreen_TrustDialogRequiresKnownOptions(t *testing.T) {
 	}
 }
 
-// #2279: Claude Code 2.1.332 shows no Current session block; the panel captured in the isolated walk
-// (reply footer stuck on 「额度查询中」) must still parse into its week windows.
+// Newer Claude Code panels may omit the Current session block; week-only panels must still parse.
 func TestParseClaudeUsageReport_WeekOnlyPanel(t *testing.T) {
 	loc := mustLoadLocation(t, "Asia/Tokyo")
 	now := time.Date(2026, time.December, 3, 3, 45, 0, 0, loc)
 	text := "Settings Status Config Usage Stats\nCurrent week (all models)\n67% used\nResets Dec 4 at 1:59pm (Asia/Tokyo)\n" +
-		"Current week (Fable)\n30% used\nResets Dec 4 at 1:59pm (Asia/Tokyo)\nWhat's contributing to your usage?\n" +
+		"Current week (ModelB)\n30% used\nResets Dec 4 at 1:59pm (Asia/Tokyo)\nWhat's contributing to your usage?\n" +
 		"Usage credits\nUsage credits are off · /usage-credits to turn them on"
 	report, err := parseClaudeUsageReport(text, now)
 	if err != nil {
 		t.Fatalf("week-only panel: %v", err)
 	}
 	ws := report.Buckets[0].Windows
-	if len(ws) != 2 || ws[0].UsedPercent != 67 || ws[0].QuotaGroup != "account" || ws[1].UsedPercent != 30 || ws[1].QuotaGroup != "model:fable" {
-		t.Fatalf("windows = %+v, want all-models 67%% (account) and Fable 30%%", ws)
+	if len(ws) != 2 || ws[0].UsedPercent != 67 || ws[0].QuotaGroup != "account" || ws[1].UsedPercent != 30 || ws[1].QuotaGroup != "model:modelb" {
+		t.Fatalf("windows = %+v, want all-models 67%% (account) and ModelB 30%%", ws)
 	}
 	if !usageReady(text) {
 		t.Fatal("usageReady = false for a complete week-only panel")
@@ -539,14 +534,12 @@ func TestParseClaudeUsageReport_WeekOnlyPanel(t *testing.T) {
 	}
 }
 
-// Screens below were captured from the live probe (bothouse.log, 2026-12-02/03,
-// and a local run of Claude Code 2.1.335 on 2026-12-04). The 2.1.335 panels keep
-// only the first lines of the pty frame the probe renders.
+// Synthetic PTY panel fixtures covering week-only, idle-prompt, and refreshing layouts.
 const (
-	claude2132Panel           = "▐▛███▛█CodClaude Code v2.1.332\n▝▜██████▀ Opus 5.5 · Claude Ultra\n▝▝ ▝▝ ~/.bothouse/claude-usage-probe\n\n❯ /usage\n\nSettings Status Config Usage Stats\n\nSession Code\nEstimated cost: $0.0000\nTotal duration (API): 0s\nTotal duration (wall): 0s\nTotal code changes: 0 lines added, 0 lines removed\nUsage: 0 input, 0 output, 0 cache read, 0 cache write\n\nCurrent week (all models)\n██████████████████████████▌ 53% used\nResets Dec 4 at 1:59pm (Asia/Tokyo)\n\nCurrent week (Fable)\n██████████▌ 21% used\nResets Dec 4 at 1:59pm (Asia/Tokyo)\n\nWhat's contributing to your usage?\nApproximate · sessions on this computer only\n\nLast 24h · shares overlap\n\n46% Run fewer sessions at once · up to 7 at once\n37% Start fresh when you switch tasks · run /clear\n32% Save max effort for hard tasks\n20% Turn off skills you don't use · 16k tokens per request\n12% Check which model \"general-purpose\" subagents use\n\nSkills % of usage\n/paper-trade-news-check-scr… 2%\n/paper-trade-judge-layout 1%\n/bothouse-websearch 1%\n/paper-trade-ds-ask 1%\n\nSubagents % of usage\ngeneral-purpose 12%\nlong-task 7%\nbothouse-admin-shot 1%\n\nUsage credits\nUsage credits are off · /usage-credits to turn them on\n\n←/→ to switch · f to fix 2 of 5 · d to show day · w to show week · Esc to close"
-	claude2135IdlePrompt      = "▐▛███▛█ Claude Code v2.1.335\n▝▜██████▀ Opus 5.5 · CVP: Defense Access · Claude Ultra\n▝▝ ▝▝ ~/.bothouse/claude-usage-probe\n\n❯\u00a0 Claude Code\nOpus 5.5 | ~/.bothouse/claude-usage-probe | ctx 0 / 1.0M · 压缩于 ~955.0k (0%)\n⏸ plan mode on (shift+tab to cycle)"
-	claude2135PanelRefreshing = "▝▝ ▝▝ /private/tmp/bh-usage-probe-repro\n\n▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\nSettings Status Config Claude Codes\n\nCurrent week (all models)\n█████████████████████████████████████████▌ 83% used\nResets Dec 4 at 1:59pm (Asia/Tokyo)\n\nCurrent week (Fable)\n█████████████████████ 42% used\nResets Dec 4 at 1:59pm (Asia/Tokyo)\n\nWhat's contributing to your usage?\nApproximate · sessions on this computer only\n\n✻ Scanning local sessions…\n\nUsage credits\nUsage credits are off · /usage-credits to turn them on\n\nRefreshing usage…\n\nSession\nEstimated cost: $0.0000\nTotal duration (API): 0s\nTotal duration (wall): 0s\nTotal code changes: 0 lines added, 0 lines removed\nUsage: 0 input, 0 output, 0 cache read, 0 cache write\n\n←/→ to switch · Esc to close"
-	claude2135PanelDone       = "▝▝ ▝▝ /private/tmp/bh-usage-probe-repro\n\n▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\nSettings Status Config Claude Codes\n\nCurrent week (all models)\n█████████████████████████████████████████▌ 83% used\nResets Dec 4 at 2pm (Asia/Tokyo)\n\nCurrent week (Fable)\n█████████████████████ 42% used\nResets Dec 4 at 2pm (Asia/Tokyo)\n\nWhat's contributing to your usage?\nApproximate · sessions on this computer only\n\n✻ Scanning local sessions…\n\nUsage credits\nUsage credits are off · /usage-credits to turn them on\n\n\nSession\nEstimated cost: $0.0000\nTotal duration (API): 0s\nTotal duration (wall): 0s\nTotal code changes: 0 lines added, 0 lines removed\nUsage: 0 input, 0 output, 0 cache read, 0 cache write\n\n←/→ to switch · Esc to close"
+	claude2132Panel           = "▐▛███▛█CodClaude Code v2.1.332\n▝▜██████▀ Opus 5.5 · Claude Ultra\n▝▝ ▝▝ ~/.bothouse/claude-usage-probe\n\n❯ /usage\n\nSettings Status Config Usage Stats\n\nSession Code\nEstimated cost: $0.0000\nTotal duration (API): 0s\nTotal duration (wall): 0s\nTotal code changes: 0 lines added, 0 lines removed\nUsage: 0 input, 0 output, 0 cache read, 0 cache write\n\nCurrent week (all models)\n██████████████████████████▌ 53% used\nResets Dec 4 at 1:59pm (Asia/Tokyo)\n\nCurrent week (ModelB)\n██████████▌ 21% used\nResets Dec 4 at 1:59pm (Asia/Tokyo)\n\nWhat's contributing to your usage?\nApproximate · sessions on this computer only\n\nLast 24h · shares overlap\n\n46% Run fewer sessions at once · up to 7 at once\n37% Start fresh when you switch tasks · run /clear\n32% Save max effort for hard tasks\n20% Turn off skills you don't use · 16k tokens per request\n12% Check which model \"general-purpose\" subagents use\n\nSkills % of usage\n/demo-skill-alpha 2%\n/demo-skill-beta 1%\n/bothouse-websearch 1%\n/demo-skill-gamma 1%\n\nSubagents % of usage\ngeneral-purpose 12%\nlong-task 7%\nbothouse-admin-shot 1%\n\nUsage credits\nUsage credits are off · /usage-credits to turn them on\n\n←/→ to switch · f to fix 2 of 5 · d to show day · w to show week · Esc to close"
+	claude2135IdlePrompt      = "▐▛███▛█ Claude Code v2.1.335\n▝▜██████▀ Opus 5.5 · Claude Ultra\n▝▝ ▝▝ ~/.bothouse/claude-usage-probe\n\n❯\u00a0 Claude Code\nOpus 5.5 | ~/.bothouse/claude-usage-probe | ctx 0 / 1.0M · 压缩于 ~955.0k (0%)\n⏸ plan mode on (shift+tab to cycle)"
+	claude2135PanelRefreshing = "▝▝ ▝▝ /private/tmp/bh-usage-probe-repro\n\n▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\nSettings Status Config Claude Codes\n\nCurrent week (all models)\n█████████████████████████████████████████▌ 83% used\nResets Dec 4 at 1:59pm (Asia/Tokyo)\n\nCurrent week (ModelB)\n█████████████████████ 42% used\nResets Dec 4 at 1:59pm (Asia/Tokyo)\n\nWhat's contributing to your usage?\nApproximate · sessions on this computer only\n\n✻ Scanning local sessions…\n\nUsage credits\nUsage credits are off · /usage-credits to turn them on\n\nRefreshing usage…\n\nSession\nEstimated cost: $0.0000\nTotal duration (API): 0s\nTotal duration (wall): 0s\nTotal code changes: 0 lines added, 0 lines removed\nUsage: 0 input, 0 output, 0 cache read, 0 cache write\n\n←/→ to switch · Esc to close"
+	claude2135PanelDone       = "▝▝ ▝▝ /private/tmp/bh-usage-probe-repro\n\n▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\nSettings Status Config Claude Codes\n\nCurrent week (all models)\n█████████████████████████████████████████▌ 83% used\nResets Dec 4 at 2pm (Asia/Tokyo)\n\nCurrent week (ModelB)\n█████████████████████ 42% used\nResets Dec 4 at 2pm (Asia/Tokyo)\n\nWhat's contributing to your usage?\nApproximate · sessions on this computer only\n\n✻ Scanning local sessions…\n\nUsage credits\nUsage credits are off · /usage-credits to turn them on\n\n\nSession\nEstimated cost: $0.0000\nTotal duration (API): 0s\nTotal duration (wall): 0s\nTotal code changes: 0 lines added, 0 lines removed\nUsage: 0 input, 0 output, 0 cache read, 0 cache write\n\n←/→ to switch · Esc to close"
 )
 
 // 2.1.332: the /usage panel has no Current session block and a leading Session
@@ -566,9 +559,7 @@ func TestClaudeUsage_Captured2132Panel(t *testing.T) {
 	}
 }
 
-// 2.1.335 draws the idle prompt as "❯" + U+00A0 + placeholder. The probe used
-// to treat that as "nothing rendered yet" and typed nothing until the timeout
-// (115 timeouts in bothouse.log, 2026-12-03 11:37 to 2026-12-04 00:14).
+// Idle prompts containing "❯" + U+00A0 + placeholder must still be recognized as ready for wake/usage.
 func TestNextClaudeUsageProbeAction_Claude2135Prompt(t *testing.T) {
 	screen := normalizeClaudeUsageText(claude2135IdlePrompt)
 	state := &claudeUsageProbeState{}

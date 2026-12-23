@@ -9,7 +9,7 @@ import (
 
 func TestDisplayModelName(t *testing.T) {
 	for in, want := range map[string]string{
-		`["codegoai-deepseek","deepseek-v4.1-flash"]`: "codegoai-deepseek/deepseek-v4.1-flash",
+		`["relay-proxy-deepseek","deepseek-v4.1-flash"]`: "relay-proxy-deepseek/deepseek-v4.1-flash",
 		"claude-opus": "claude-opus",
 		" [not json ": "[not json",
 		`["", "m"]`:   "m",

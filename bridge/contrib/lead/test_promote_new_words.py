@@ -10,7 +10,7 @@ AUTO = """# 论坛第二轮：③达线就全库重做（约 3 小时）
 
 ## 用户原话
 
-zuiho_kai（12-03 11:44，原样）：
+bob_dev（12-03 11:44，原样）：
 <!-- message-body -->
 > 做，十分钟
 
@@ -81,7 +81,7 @@ class PromoteTest(unittest.TestCase):
 
     def test_other_channel_only_cited_words_imported(self):
         now = time.strftime("%Y-%m-%dT%H:%M:%S")
-        p, dump, got = self._append([(now, "zuiho_kai", "agentm 那个 git 授权"), (now, "zuiho_kai", "论坛那件先快测十分钟")], [],
+        p, dump, got = self._append([(now, "bob_dev", "agentm 那个 git 授权"), (now, "bob_dev", "论坛那件先快测十分钟")], [],
                                     "用户在秘书频道说「论坛那件先快测十分钟」")
         self.assertEqual([t for _, _, t in got], ["论坛那件先快测十分钟"])
         t = Path(p).read_text(encoding="utf-8")
@@ -90,7 +90,7 @@ class PromoteTest(unittest.TestCase):
 
     def test_same_channel_uncited_not_promoted(self):
         now = time.strftime("%Y-%m-%dT%H:%M:%S")
-        p, dump, got = self._append([], [(now, "zuiho_kai", "隔壁 agentm 的 git 授权"), (now, "zuiho_kai", "差不多就测一下")],
+        p, dump, got = self._append([], [(now, "bob_dev", "隔壁 agentm 的 git 授权"), (now, "bob_dev", "差不多就测一下")],
                                     "用户 14:17「差不多就测一下」")
         self.assertEqual(len(got), 2)  # 讨论原文照旧全导
         top = Path(p).read_text(encoding="utf-8").split("## 转交结果")[0]
@@ -111,7 +111,7 @@ class TitleMentionsQuoteSection(unittest.TestCase):
     def test_title_with_section_name(self):
         d = tempfile.mkdtemp()
         p = Path(d, "handoff-auto-2.md")
-        p.write_text("# 修根因：用户原话传偏\n\n## 用户原话\n\nzuiho_kai（12-07 17:53，原样）：\n"
+        p.write_text("# 修根因：用户原话传偏\n\n## 用户原话\n\nbob_dev（12-07 17:53，原样）：\n"
                      + _source.AUTO_BODY + "\n> 我们要修问题\n\n## 交回骨架\nx\n", encoding="utf-8")
         self.assertEqual(_source.promote(str(p), [("12-07 17:59", "对的", "")]), 1)
         t = p.read_text(encoding="utf-8")

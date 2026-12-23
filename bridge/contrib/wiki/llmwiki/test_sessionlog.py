@@ -40,10 +40,10 @@ class Base(unittest.TestCase):
 class Record(Base):
     def test_fields_and_validation(self):
         r = S.record(role="橘", runtime="claudecode", dir="in", text="hi", channel="discord:1", session="s",
-                     ts="2026-10-20T00:00:00.000Z", speaker="zuiho_kai")
+                     ts="2026-10-20T00:00:00.000Z", speaker="bob_dev")
         self.assertEqual(r, {"v": 1, "ts": "2026-10-20T00:00:00.000Z", "role": "橘", "channel": "discord:1",
                              "runtime": "claudecode", "session": "s", "dir": "in", "kind": "message", "text": "hi",
-                             "via": "bridge", "speaker": "zuiho_kai"})
+                             "via": "bridge", "speaker": "bob_dev"})
         for bad in ({"role": "", "runtime": "x", "dir": "in"}, {"role": "a", "runtime": "x", "dir": "up"},
                     {"role": "a", "runtime": "x", "dir": "in", "kind": "note"}):
             with self.assertRaises(ValueError):
@@ -55,7 +55,7 @@ class Record(Base):
         self.assertRegex(p.name, r"^[0-9a-f]{8}-discord-155\.jsonl$")
         self.assertIsNotNone(lines(p)[0]["ts"])  # filled in at append
         out = subprocess.run([sys.executable, "-I", S.__file__, "append", "--role", "龙娘", "--runtime", "codex", "--dir",
-                              "in", "--channel", "discord:155", "--speaker", "zuiho_kai"], input="原话",
+                              "in", "--channel", "discord:155", "--speaker", "bob_dev"], input="原话",
                              capture_output=True, text=True, env={**os.environ})
         self.assertEqual(out.stdout.strip(), str(p))
         self.assertEqual([r["text"] for r in lines(p)], ["回复", "原话"])
@@ -63,7 +63,7 @@ class Record(Base):
 
 class Hook(Base):
     ENV = {"CC_HOOK_EVENT": "message.received", "CC_HOOK_PROJECT": "longniang", "CC_HOOK_SESSION_KEY": "discord:155",
-           "CC_HOOK_USER_NAME": "zuiho_kai", "CC_HOOK_USER_ID": "7271", "CC_HOOK_CONTENT": "你好",
+           "CC_HOOK_USER_NAME": "bob_dev", "CC_HOOK_USER_ID": "7271", "CC_HOOK_CONTENT": "你好",
            "CC_HOOK_TIMESTAMP": "2026-10-20T15:04:05+09:00"}
     CFG = {"bridge": {"longniang": {"role": "龙娘", "runtime": "codex"}}}
 
@@ -71,7 +71,7 @@ class Hook(Base):
         r = S.from_cc_connect(self.ENV, self.CFG)
         self.assertEqual((r["role"], r["runtime"], r["channel"], r["dir"], r["text"], r["speaker"], r["speaker_id"],
                           r["ts"], r["session"], r["via"]),
-                         ("龙娘", "codex", "discord:155", "in", "你好", "zuiho_kai", "7271", "2026-10-20T06:04:05.000Z",
+                         ("龙娘", "codex", "discord:155", "in", "你好", "bob_dev", "7271", "2026-10-20T06:04:05.000Z",
                           None, "bridge"))
 
     def test_sent_with_agent_env(self):

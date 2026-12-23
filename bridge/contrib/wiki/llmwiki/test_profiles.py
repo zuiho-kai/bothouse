@@ -24,7 +24,7 @@ class Profiles(unittest.TestCase):
             rec(now, "你这还是现象，我要根因", "1", "owner"), rec(now, "你这还是现象，我要根因", "1", "owner"),  # 两个 bot 各记一份
         ]) + "\n")
         (self.store / "people" / "discord-2.jsonl").write_text(
-            rec(now, "[replying to 橘: 旧话*]\n感觉声音不是很自然 可以用豆包的api", "2", "zzzx0757") + "\n")
+            rec(now, "[replying to 橘: 旧话*]\n感觉声音不是很自然 可以用豆包的api", "2", "alice_dev") + "\n")
 
     def ask(self, prompt):
         self.prompts.append(prompt)
@@ -43,9 +43,9 @@ class Profiles(unittest.TestCase):
         b = (self.wiki / profiles.page_rel("discord-2")).read_text()
         self.assertIn("我要根因", a)
         self.assertNotIn("豆包", a)
-        self.assertIn("# 懂你：zzzx0757", b)
+        self.assertIn("# 懂你：alice_dev", b)
         self.assertNotIn("根因", b)
-        self.assertTrue(all("我要根因" not in p for p in self.prompts if "zzzx0757" in p))  # 他的页只喂他的话
+        self.assertTrue(all("我要根因" not in p for p in self.prompts if "alice_dev" in p))  # 他的页只喂他的话
 
     def test_rewrite_keeps_unmatched_lines(self):
         """现状里被替掉的行（带论坛标注的也算）、别人加的其他「##」节的行，重写后都在「历史」里，不丢。"""

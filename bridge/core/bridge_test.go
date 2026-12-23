@@ -394,7 +394,7 @@ func TestBridge_ReconstructReplyCtx_RequiresCapability(t *testing.T) {
 	conn := dialWS(t, wsURL, nil)
 	register(t, conn, "bridge", []string{"text"})
 
-	_, err := bp.ReconstructReplyCtx("bridge:1491487450722341088:relay")
+	_, err := bp.ReconstructReplyCtx("bridge:1000000000000000104:relay")
 	if err == nil || !strings.Contains(err.Error(), "does not support reconstruct_reply") {
 		t.Fatalf("ReconstructReplyCtx() error = %v, want reconstruct_reply capability error", err)
 	}
@@ -407,7 +407,7 @@ func TestBridge_ReconstructReplyCtx_UsesStructuredPayload(t *testing.T) {
 	conn := dialWS(t, wsURL, nil)
 	register(t, conn, "bridge", []string{"text", "reconstruct_reply"})
 
-	replyCtx, err := bp.ReconstructReplyCtx("bridge:1491487450722341088:relay")
+	replyCtx, err := bp.ReconstructReplyCtx("bridge:1000000000000000104:relay")
 	if err != nil {
 		t.Fatalf("ReconstructReplyCtx() error = %v", err)
 	}
@@ -419,7 +419,7 @@ func TestBridge_ReconstructReplyCtx_UsesStructuredPayload(t *testing.T) {
 	if rc.Platform != "bridge" {
 		t.Fatalf("Platform = %q, want bridge", rc.Platform)
 	}
-	if rc.SessionKey != "bridge:1491487450722341088:relay" {
+	if rc.SessionKey != "bridge:1000000000000000104:relay" {
 		t.Fatalf("SessionKey = %q, want relay session key", rc.SessionKey)
 	}
 
@@ -436,10 +436,10 @@ func TestBridge_ReconstructReplyCtx_UsesStructuredPayload(t *testing.T) {
 	if payload.SenderProject != "advisor-gemini" {
 		t.Fatalf("sender_project = %q, want advisor-gemini", payload.SenderProject)
 	}
-	if payload.TransportChatID != "1491487450722341088" {
-		t.Fatalf("transport_chat_id = %q, want 1491487450722341088", payload.TransportChatID)
+	if payload.TransportChatID != "1000000000000000104" {
+		t.Fatalf("transport_chat_id = %q, want 1000000000000000104", payload.TransportChatID)
 	}
-	if payload.TransportSessionKey != "bridge:1491487450722341088:relay" {
+	if payload.TransportSessionKey != "bridge:1000000000000000104:relay" {
 		t.Fatalf("transport_session_key = %q, want relay session key", payload.TransportSessionKey)
 	}
 }

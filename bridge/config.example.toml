@@ -896,10 +896,10 @@ level = "info" # debug, info, warn, error
 name = "my-backend"
 # public_progress = false  # Optional opt-out: public task cards are on by default; restart required. See docs/PUBLIC_PROGRESS.md.
 # public_progress_thread_archive_mins = 1440  # Archive a finished task card's Discord thread after this many minutes (default 1440; 0 disables). The thread itself is created with Discord's 10080-minute (max) auto-archive, so the bridge scan decides the actual time. Restart required. See docs/PUBLIC_PROGRESS.md.
-# public_progress_result_ready_archive_mins = 4320  # Archive a result_ready card's Discord thread after this many minutes (default 4320 = 3 days, C酱's PR #498 review suggestion; 0 disables; the card state is left as result_ready). Keep it below the thread's 10080-minute Discord auto-archive. Restart required. See docs/PUBLIC_PROGRESS.md.
+# public_progress_result_ready_archive_mins = 4320  # Archive a result_ready card's Discord thread after this many minutes (default 4320 = 3 days; 0 disables; the card state is left as result_ready). Keep it below the thread's 10080-minute Discord auto-archive. Restart required. See docs/PUBLIC_PROGRESS.md.
 #
-# ---- maomao fork: gate / main + subs / team status (see docs/ccm-and-wiki.md) ----
-# ---- maomao 分支：快脑闸门、一主多 sub、队友状态（说明见仓库根目录 docs/ccm-and-wiki.md）----
+# ---- Gate / lead + subs / team status (see docs/ccm-and-wiki.md) ----
+# ---- 快脑闸门、一主多 sub、队友状态（说明见仓库根目录 docs/ccm-and-wiki.md）----
 # All optional; leave them out = upstream behaviour, except gate_local (default on). / 全部可选，不写 = 和上游一样（gate_local 除外，默认开）。
 # gate_url = "http://127.0.0.1:9930/decide"   # Main bot: ask the gate (contrib/gate/gate.py) for every user message.
 #                                             # 主 bot：每条用户消息先问闸门；同一个闸门的 /context 还负责每轮推 wiki 页。
@@ -990,10 +990,8 @@ name = "my-backend"
 #                                  # 只对没 @ 人、没附件、不是命令的消息生效；@ 本 bot、@ 别的角色、私聊/单聊房间、
 #                                  # 命令、队友 bot 都按原来的等待。依赖 gate_url（这一等就在闸门的合并阶段）。
 #                                  # 默认：QQ 项目开，其他平台关。
-#                                  # 来源：石英 cneicy/astrbot_plugin_shrink 的 debounce（AGPL，只借思路）；
-#                                  # 用户 2026-11-09「同一个人连发几条合并成一次回」。
-# gate_sender_silence_ms = 1500     # 停手多久才算说完，默认 1500ms（同上，石英默认 1.5s）。
-# gate_sender_silence_max_ms = 6000 # 从这批第一条算起最多等多久，默认 6000ms，到点必起轮（石英上限 6s）。
+# gate_sender_silence_ms = 1500     # Wait duration after the sender stops typing before dispatching (default 1500ms).
+# gate_sender_silence_max_ms = 6000 # Max wait from the first message in a burst before dispatching (default 6000ms).
 # reply_footer = true              # Master toggle for the per-turn reply footer (default: true)
 #                                   # 每条助手回复底部状态 footer 总开关（默认 false 不显示）
 # show_context_indicator = false   # Hide the footer's first line: model · [effort ·] out/in/cw/cr · ctx % (default: true)
@@ -1069,7 +1067,7 @@ name = "my-backend"
 # disabled_commands = ["*"]                                  # disable all built-in commands
 # rate_limit = { max_messages = 10, window_secs = 60 }
 
-# Cold cache fresh (maomao fork) — on by default / 缓存过期开新会话（maomao 分支）—— 默认开
+# Cold cache fresh — on by default / 缓存过期开新会话 —— 默认开
 # When a session has been idle for idle_mins (the prompt cache has expired) and its
 # context is at least min_tokens, the next message starts a fresh agent session and
 # hands over the old transcript's compaction summary and recent dialogue, instead of
@@ -1475,7 +1473,7 @@ app_secret = "your-feishu-app-secret"
 #                                  # 开启线程隔离后，设为 true 并重启，同一线程内每位成员各自接续会话。回复仍发在该线程。
 # progress_style = "card"  # Progress rendering: legacy | compact | card (default card) / 进度展示方式：legacy | compact | card（默认 card）
 #                            # card = one editable Discord embed progress card / card = 单条可编辑的 Discord 嵌入式进度卡
-# aux_channels = { "123456789012345678" = "234567890123456789" }  # maomao fork: main channel ID → log channel ID / 主频道 ID → 日志频道 ID
+# aux_channels = { "123456789012345678" = "234567890123456789" }  # Main channel ID → log channel ID / 主频道 ID → 日志频道 ID
 #                            # The progress card, the sub-agent table and bothouse notices (♻️ new session, ⏰ cron start, ⏳ capacity cooldown)
 #                            # posted for a listed main channel go to its log channel; replies and cron/timer results stay. Unlisted channels are unchanged.
 #                            # 列出的主频道：进度卡片、子进程表、♻️/⏰/⏳ 通知进日志频道，正文和结果留在主频道；没列的频道照旧

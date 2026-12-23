@@ -163,7 +163,7 @@ class HeldBatchSpeakers(unittest.TestCase):
         start = now - dt.timedelta(hours=2)
         body = (_source.HELD_HEAD + "\n\n1. [bothouse sender_id=2 sender_name=\"Claude二号\" platform=discord chat_id=9]\n"
                 "（频道里你上次看到之后的消息，按时间顺序，都是本条消息之前的旧消息；这是真实记录，先读它再回答）\n"
-                f"[{now:%H:%M}，4 分钟前] zuiho_kai: 都叫你团队智能体，给团队用的\n\n（最新，回这条）\n【Claude二号】我搞反了\n\n"
+                f"[{now:%H:%M}，4 分钟前] bob_dev: 都叫你团队智能体，给团队用的\n\n（最新，回这条）\n【Claude二号】我搞反了\n\n"
                 "2. [bothouse sender_id=timer sender_name=\"timer\" platform=discord chat_id=9]\n（定时任务，回这条）\n验收提示")
         def read():
             out = _source._discussion([(now.isoformat(), "user", body)], [], start)

@@ -466,7 +466,7 @@ class T(unittest.TestCase):
         # #1372：任务板整块推（11-10 agentm 板上写着「已启动 GPU3/6」，折成标题后主角色看不到，用户问进度它去服务器重查）
         body = "本频道的事和等用户的事（接手前先看这里；增改结束用 board 命令）\n" + "\n".join(
             f"#4{i} 两PR联合分析 · 实际双卡任务已启动GPU3/6；远端PID522193；导入初始化中，尚无采样数据" for i in range(3))
-        req = {"key": "discord:1569261647846178877", "bot": "", "epoch": "b1"}
+        req = {"key": "discord:1000000000000000123", "bot": "", "epoch": "b1"}
         item = {"path": "【任务板 bd3c00】", "desc": body}
         got = ctxsvc.only_new({"wiki": [item]}, req)["wiki"]
         self.assertEqual([w["path"] for w in got], ["【任务板 bd3c00】"], "不加【取正文】，不折")

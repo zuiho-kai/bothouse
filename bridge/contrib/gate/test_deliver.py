@@ -14,7 +14,7 @@ sys.path.insert(0, str(HERE))
 import board  # noqa: E402
 import deliver  # noqa: E402
 
-MAIN, OTHER, WS = "discord:1560508467733860372", "discord:1561556710097952888", "discord:1563964848755314753"
+MAIN, OTHER, WS = "discord:1000000000000000114", "discord:1000000000000000115", "discord:1000000000000000118"
 ITEMS = [
     {"id": 1904, "what": "宣传片 v9", "short": "宣传片", "where": "-", "status": "进行中", "who": "工作区1C酱",
      "at": "11-23 10:00", "chat": MAIN, "sk": WS, "ch": WS.split(":")[1], "ws": WS},

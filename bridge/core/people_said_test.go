@@ -16,7 +16,7 @@ func TestPersonKey(t *testing.T) {
 		msg  *Message
 		want string
 	}{
-		{&Message{Platform: "discord", UserID: "1498889779377602672"}, "discord-1498889779377602672"},
+		{&Message{Platform: "discord", UserID: "1000000000000000105"}, "discord-1000000000000000105"},
 		{&Message{Platform: "feishu", UserID: "ou_ab/c"}, "feishu-ou_ab-c"},
 		{&Message{Platform: "qq", UserID: "1234567890"}, "qq-1234567890"},
 		{&Message{Platform: "telegram", UserID: "-1001"}, "telegram--1001"},
@@ -34,7 +34,7 @@ func TestRecordPersonSaid(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("AGENT_SESSIONS_DIR", dir)
 	e := &Engine{name: "maomao"}
-	e.recordPersonSaid(&Message{Platform: "discord", UserID: "42", UserName: "zzzx0757", SessionKey: "discord:9", Content: "声音不是很自然"})
+	e.recordPersonSaid(&Message{Platform: "discord", UserID: "42", UserName: "alice_dev", SessionKey: "discord:9", Content: "声音不是很自然"})
 	e.recordPersonSaid(&Message{Platform: "discord", UserID: "7", FromBot: true, Content: "bot words"})
 	b, err := os.ReadFile(filepath.Join(dir, "people", "discord-42.jsonl"))
 	if err != nil {
@@ -61,7 +61,7 @@ func TestTurnContextSendsSender(t *testing.T) {
 		got <- req["sender"]
 		wiki := []map[string]string{}
 		if req["sender"] == "discord-42" {
-			wiki = append(wiki, map[string]string{"path": "【懂你 zzzx0757 abc123】", "desc": "zzzx0757 的画像"})
+			wiki = append(wiki, map[string]string{"path": "【懂你 alice_dev abc123】", "desc": "alice_dev 的画像"})
 		}
 		b, _ := json.Marshal(map[string]any{"wiki": wiki})
 		_, _ = w.Write(b)
@@ -71,12 +71,12 @@ func TestTurnContextSendsSender(t *testing.T) {
 	defer e.Stop()
 	e.SetGate(srv.URL+"/decide", 1000, "reply")
 	sess := &Session{AgentSessionID: "a1"}
-	msg := &Message{Platform: "discord", UserID: "42", UserName: "zzzx0757"}
+	msg := &Message{Platform: "discord", UserID: "42", UserName: "alice_dev"}
 	out := e.withTurnBlocksRef(sess, "discord:c1", "hi", personKey(msg), "user", "hi", true, nil)
 	if s := <-got; s != "discord-42" {
 		t.Fatalf("sender = %q", s)
 	}
-	if !strings.Contains(out, "zzzx0757 的画像") {
+	if !strings.Contains(out, "alice_dev 的画像") {
 		t.Fatalf("turn content:\n%s", out)
 	}
 	_ = e.withTurnBlocksRef(&Session{AgentSessionID: "a2"}, "discord:c1", "tick", personKey(&Message{Platform: "discord", UserID: "cron"}), "cron", "tick", true, nil)

@@ -1253,7 +1253,7 @@ func TestDuplicateMessage_SameIDDeduped(t *testing.T) {
 		atomic.AddInt32(&calls, 1)
 	})
 
-	const msgID = "1482313396505411717"
+	const msgID = "1000000000000000103"
 
 	// First delivery — must be processed.
 	if !p.simulateHandlerCall(msgID, "user1", "quabug", "ch1", "hello") {
@@ -1363,7 +1363,7 @@ func TestDuplicateInteraction_SameIDDeduped(t *testing.T) {
 		atomic.AddInt32(&calls, 1)
 	})
 
-	const interactionID = "1499999999999999999"
+	const interactionID = "1000000000000000106"
 
 	if !p.simulateInteractionHandlerCall(interactionID, "user1", "quabug", "ch1", "/config thinking_max_len 200") {
 		t.Fatal("first interaction delivery was incorrectly treated as duplicate")

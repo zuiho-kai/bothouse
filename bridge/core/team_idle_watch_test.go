@@ -256,10 +256,10 @@ func TestWatchTurnEnded_WorkDoesNotReviveReportedWatch(t *testing.T) {
 // the failure count at the limit. A later turn that runs tools must leave them reported.
 func TestWatchTurnEnded_LiveStuckRowNotRevived(t *testing.T) {
 	e, p := idleWatchFixture(t)
-	key := "discord:1564106353012777004"
+	key := "discord:1000000000000000119"
 	at := time.Now().Add(-2 * time.Minute)
 	idleWatchSeed(t, e, key, false, TeamHandoff{
-		Chat: "discord:1560508467733860372", At: at, Due: at.Add(time.Minute), Owner: e.name,
+		Chat: "discord:1000000000000000114", At: at, Due: at.Add(time.Minute), Owner: e.name,
 		Sender: "deep", Name: "工作区4", Renewed: 15,
 		Title: "任务板根治A：交回自动绑PR收口、无绑定条目报警、交回自动派非作者验收",
 		Idle:  watchIdleState{Ended: at, Wakes: 1, Fails: 3, Reported: true},

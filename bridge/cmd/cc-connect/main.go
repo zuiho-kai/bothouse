@@ -695,7 +695,7 @@ func runMain() {
 		rt.registerHeartbeat(proj, engines[i], effectiveWorkDirs[i], false)
 	}
 
-	// maomao fork: video links → watchvid once, attachments → NAS media library. Only when
+	// Optional media helper: video links → watchvid once, attachments → media archive. Only when
 	// CONEST_MEDIA_BIN_DIR names the directory with watchvid and mediaarchive; off otherwise.
 	// CONEST_MEDIA_NAS_ROOT: the NAS share it lives on (unset = no NAS).
 	core.EnableMediaLibrary(os.Getenv("CONEST_MEDIA_BIN_DIR"), os.Getenv("CONEST_MEDIA_NAS_ROOT"))
@@ -1125,7 +1125,7 @@ func runMain() {
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(sigCh)
 
-	handleDumpSignal() // maomao fork: `kill -USR1 <pid>` logs goroutine stacks (unix only)
+	handleDumpSignal() // `kill -USR1 <pid>` logs goroutine stacks (unix only)
 
 	var restartReq *core.RestartRequest
 	retire := false
@@ -2759,7 +2759,7 @@ func derefInt(v *int) int {
 	return *v
 }
 
-// wireImageFresh applies [projects.image_fresh] (maomao fork).
+// wireImageFresh applies [projects.image_fresh].
 func wireImageFresh(engine *core.Engine, proj config.ProjectConfig) {
 	c := proj.ImageFresh
 	if c.Enabled == nil || !*c.Enabled {
@@ -2773,11 +2773,9 @@ func wireImageFresh(engine *core.Engine, proj config.ProjectConfig) {
 	engine.SetImageFresh(true, int(mb*1e6))
 }
 
-// coldCacheFreshSettings resolves [projects.cold_cache_fresh] (maomao fork).
-// On unless enabled = false; defaults 60 min idle / 80000 tokens come from the
-// maomao fork settings the user chose on 2026-10-14 (~/.cc-connect/config.toml
-// [projects.cold_cache_fresh]: enabled=true, idle_mins=60, min_tokens=80000).
-// max_context_tokens defaults to 300000 (user 2026-10-29: fresh session at 300k).
+// coldCacheFreshSettings resolves [projects.cold_cache_fresh].
+// Enabled unless enabled = false; defaults: 60 min idle, 80000 min tokens,
+// 300000 max context tokens.
 func coldCacheFreshSettings(c config.ColdCacheFreshConfig) (enabled bool, idleMins, minTokens, maxTokens int) {
 	if c.Enabled != nil && !*c.Enabled {
 		return false, 0, 0, 0
@@ -2795,7 +2793,7 @@ func coldCacheFreshSettings(c config.ColdCacheFreshConfig) (enabled bool, idleMi
 	return true, idleMins, minTokens, maxTokens
 }
 
-// wireColdCacheFresh applies [projects.cold_cache_fresh] (maomao fork).
+// wireColdCacheFresh applies [projects.cold_cache_fresh].
 func wireColdCacheFresh(engine *core.Engine, proj config.ProjectConfig) {
 	enabled, idle, minTokens, maxTokens := coldCacheFreshSettings(proj.ColdCacheFresh)
 	if !enabled {

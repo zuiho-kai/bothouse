@@ -1,5 +1,5 @@
 """#836：聊天频道里 board list 只列本频道派的活，--all 看全表标来源；别的频道的活续办、放行、转交、改板一律拒绝。
-现场：#834 从频道 1561556710097952888 派出，主频道 1560508467733860372 跑 board list 看到它、续办成功。"""
+现场：#834 从频道 1000000000000000115 派出，主频道 1000000000000000114 跑 board list 看到它、续办成功。"""
 import io, json, os, shutil, subprocess, sys, tempfile, unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -11,13 +11,13 @@ sys.path.insert(0, str(HERE))
 import board  # noqa: E402
 import ctxsvc  # noqa: E402
 
-MAIN, OTHER, WS = "discord:1560508467733860372", "discord:1561556710097952888", "discord:1566614057933480026"
+MAIN, OTHER, WS = "discord:1000000000000000114", "discord:1000000000000000115", "discord:1000000000000000120"
 NOTES = os.path.join(TMP, "h834.md")
 ITEMS = [  # 字段照 11-17 现场 #834 / #836
     {"id": 834, "what": "简历梳理", "where": NOTES, "status": "暂停", "who": "工作区7C酱", "at": "11-17 00:58",
      "chat": OTHER, "sk": OTHER, "ch": OTHER.split(":")[1], "ws_was": WS, "paused": "11-17 00:58"},
     {"id": 836, "what": "任务板串活", "where": "-", "status": "进行中", "who": "工作区1C酱", "at": "11-17 01:55",
-     "chat": MAIN, "sk": "discord:1563964848755314753", "ch": "1563964848755314753", "ws": "discord:1563964848755314753"},
+     "chat": MAIN, "sk": "discord:1000000000000000118", "ch": "1000000000000000118", "ws": "discord:1000000000000000118"},
 ]
 
 
@@ -50,7 +50,7 @@ class Channel(unittest.TestCase):
     def test_list_all_marks_source(self):
         out = run("board", "list", "--all").stdout
         self.assertIn("#834 简历梳理", out)
-        self.assertIn("来自 <#1561556710097952888>", out)
+        self.assertIn("来自 <#1000000000000000115>", out)
 
     def test_no_session_key_unchanged(self):
         env = {k: v for k, v in os.environ.items() if k != "CC_SESSION_KEY"}
@@ -69,13 +69,13 @@ class Channel(unittest.TestCase):
                            ("th", ["ok", "834", "x", str(HERE / "board.py")])]:
             r = run(tool, *args)
             self.assertNotEqual(r.returncode, 0, (tool, args))
-            self.assertIn("这件是 <#1561556710097952888> 派的，到那边处理", r.stderr, (tool, args, r.stderr))
+            self.assertIn("这件是 <#1000000000000000115> 派的，到那边处理", r.stderr, (tool, args, r.stderr))
         self.assertTrue(next(i for i in board.items() if i["id"] == 834).get("paused"))  # 板子没动
 
     def test_own_channel_and_own_workspace_pass(self):
         self.assertIsNone(board.foreign_why(board.item_by_id(834), OTHER))
         self.assertIsNone(board.foreign_why(board.item_by_id(834), WS))
-        self.assertIsNone(board.foreign_why(board.item_by_id(836), "discord:1563964848755314753"))
+        self.assertIsNone(board.foreign_why(board.item_by_id(836), "discord:1000000000000000118"))
         self.assertIsNone(board.foreign_why(board.item_by_id(834), ""))
         self.assertEqual(run("board", "update", "836", "做到一半").returncode, 0)
 
@@ -132,7 +132,7 @@ class Channel(unittest.TestCase):
         self.assertIn("工作区已放回池子", r2.stdout)
         cc_calls = log.read_text(encoding="utf-8")
         self.assertIn("workspace transition --board 835 --to closed", cc_calls)
-        self.assertIn("workspace park --session-key discord:202 --chat discord:1561556710097952888 --before 2026-12-09T00:00:00+00:00 --stop --json", cc_calls)
+        self.assertIn("workspace park --session-key discord:202 --chat discord:1000000000000000115 --before 2026-12-09T00:00:00+00:00 --stop --json", cc_calls)
 
     def test_cross_channel_done_keeps_isolation_boundary(self):
         d = Path(tempfile.mkdtemp(prefix="board-cross-iso-"))
@@ -167,7 +167,7 @@ class Channel(unittest.TestCase):
                      ["pause", "834", "--cross-channel", "reason"]):
             r = run("board", *args)
             self.assertNotEqual(r.returncode, 0, args)
-            self.assertIn("这件是 <#1561556710097952888> 派的，到那边处理", r.stderr)
+            self.assertIn("这件是 <#1000000000000000115> 派的，到那边处理", r.stderr)
 
 
 if __name__ == "__main__":

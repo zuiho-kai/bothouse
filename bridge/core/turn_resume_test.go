@@ -1020,7 +1020,7 @@ func TestQueuedHumanMessageEventSurvivesRestartResume(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	msg := &Message{SessionKey: key, Platform: "test", MessageID: "m-3160", UserID: "u-1", UserName: "zuiho_kai",
+	msg := &Message{SessionKey: key, Platform: "test", MessageID: "m-3160", UserID: "u-1", UserName: "bob_dev",
 		Content: content, ReplyCtx: "rc"}
 	if out := e.enqueueForBusySession(p, msg, key, nil); out != queueAccepted {
 		t.Fatalf("queue = %v, want accepted", out)
@@ -1034,7 +1034,7 @@ func TestQueuedHumanMessageEventSurvivesRestartResume(t *testing.T) {
 	if ev.Source != "bridge" || ev.SessionKey != key || ev.Project != "test" || ev.Text != content {
 		t.Fatalf("queued event = %+v", ev)
 	}
-	if ev.Data["human"] != true || ev.Data["trigger"] != TurnTriggerUser || ev.Data["user"] != "zuiho_kai" {
+	if ev.Data["human"] != true || ev.Data["trigger"] != TurnTriggerUser || ev.Data["user"] != "bob_dev" {
 		t.Fatalf("queued event data = %+v", ev.Data)
 	}
 	if ev.Data["request_digest"] != taskRequestDigest(content) {
@@ -1078,7 +1078,7 @@ func TestQueuedHumanMessageEventSurvivesRestartResume(t *testing.T) {
 	emitMessageEvent(e2, &Message{SessionKey: key, Platform: "test", UserID: "timer", UserName: "timer",
 		Content: job.Prompt, turnTrigger: TurnTriggerTimer})
 	humans := humanStreamMessages(readStreamMessages(t, dataDir))
-	if len(humans) != 1 || humans[0].Text != content || humans[0].Data["user"] != "zuiho_kai" {
+	if len(humans) != 1 || humans[0].Text != content || humans[0].Data["user"] != "bob_dev" {
 		t.Fatalf("human events after restart resume = %d (%+v), want the one queued message", len(humans), humans)
 	}
 	if total := len(readStreamMessages(t, dataDir)); total != 2 {

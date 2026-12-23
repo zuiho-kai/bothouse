@@ -36,7 +36,7 @@ func (p *historyPlatform) ChannelHistory(_, beforeID string, limit int) ([]Chann
 }
 
 func TestSnowflakeAfter(t *testing.T) {
-	if !snowflakeAfter("1559180740195778622", "1559180470745301053") {
+	if !snowflakeAfter("1000000000000000110", "1000000000000000109") {
 		t.Fatal("later id should be after")
 	}
 	if snowflakeAfter("999", "1000") {

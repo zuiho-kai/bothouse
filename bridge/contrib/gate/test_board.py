@@ -855,7 +855,7 @@ esac
             board.add("修 QQ 重复回复", "notes/a.md", "已交接", "工作区1肥鱼", ws="discord:201", chat="discord:100")
             with contextlib.redirect_stdout(io.StringIO()):
                 # 15:0x 的写法：「谁」从「工作区N肥鱼」改成「肥鱼 <频道id>」
-                board.main(["update", "1", "在修", "", "肥鱼 1560000000000000201"])
+                board.main(["update", "1", "在修", "", "肥鱼 1000000000000000113"])
                 self.assertEqual(live_ws(), {"discord:201"})
                 self.assertNotIn("ws_was", board.items()[0])
                 # 同一工作区换个写法（名字指回眼下这个工作区）：不收回、不解绑、不问 claim/park

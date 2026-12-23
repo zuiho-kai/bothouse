@@ -33,7 +33,7 @@ func TestSaidNamedObjects(t *testing.T) {
 		"让mythos 看看怎么全都搞过来":                             {"mythos"},
 		"漏了 issue #2609":                                {"#2609"},
 		"好的谢谢，辛苦了":                                      nil,
-		"<@1468663018463301632> 你先跟我对齐一下":               nil,
+		"<@1000000000000000101> 你先跟我对齐一下":               nil,
 		"改成 “黑名单” 就行，用 gpt5 试":                          {"黑名单", "gpt5"},
 	}
 	for q, want := range cases {

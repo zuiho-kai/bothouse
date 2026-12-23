@@ -12,8 +12,8 @@ import (
 	"time"
 )
 
-// relayRefusalText is the line codex logged 12-14 17:03:59 (bothouse.log), the request id cut.
-const relayRefusalText = "unexpected status 403 Forbidden: CC Switch local proxy failed while handling Codex endpoint /responses. Provider: 中转兜底key（12-12）; model: gpt-6.3-astra; upstream_status: HTTP 403; cause: 预扣费额度失败, 用户剩余额度: ＄0.143804, 需要预扣费额度: ＄0.354048, url: http://127.0.0.1:15721/v1/responses"
+// relayRefusalText is a synthetic proxy 403 pre-deduction balance refusal.
+const relayRefusalText = "unexpected status 403 Forbidden: local proxy failed while handling endpoint /responses. Provider: fallback-relay; model: example-model; upstream_status: HTTP 403; cause: 预扣费额度失败, 用户剩余额度: ＄0.143804, 需要预扣费额度: ＄0.354048, url: http://127.0.0.1:15721/v1/responses"
 
 // fakeRelay answers /v1/responses with the relay's 403 for the first refusals requests, then 200.
 type fakeRelay struct {
@@ -58,7 +58,7 @@ func shortRelayTiming(t *testing.T) {
 	t.Cleanup(func() { relayProbeInterval, relayReportAfter, rateLimitBackoffBase = oldProbe, oldReport, oldBackoff })
 }
 
-// The 12-14 17:04 refusal is a transient wait, never a spent quota.
+// A proxy balance refusal is a transient wait, never a spent quota.
 func TestRelayBalance_RefusalIsNotQuota(t *testing.T) {
 	if !isRelayBalanceError(relayRefusalText) {
 		t.Fatal("relay refusal not recognised")
@@ -172,30 +172,30 @@ func TestRelayBalance_TeamNote(t *testing.T) {
 	if got := f.quotaDispatchNote(now); !strings.Contains(got, "额度冷却到") {
 		t.Fatalf("a real quota cooldown lost its wording: %q", got)
 	}
-	if got := relayStandInText(false, "龙娘", "彩虹猫", "停摆唤醒 #3042"); strings.Contains(got, "额度") || strings.Contains(got, "冷却到") {
+	if got := relayStandInText(false, "workerA", "workerB", "停摆唤醒 #3042"); strings.Contains(got, "额度") || strings.Contains(got, "冷却到") {
 		t.Fatalf("stand-in notice = %q", got)
 	}
 }
 
 type relayMentionPlatform struct{ *exitTestPlatform }
 
-func (relayMentionPlatform) SelfMention() string { return "<@1472561359660253256>" }
+func (relayMentionPlatform) SelfMention() string { return "<@1000000000000000101>" }
 
-// 12-14 17:20/17:44/17:54: the handoff's owner is the role's platform id; the held wake of a task
-// still in work was dropped because only names were compared.
+// The handoff's owner can be the role's platform id; a held wake of a task still in work
+// must not be dropped when comparing owner identity.
 func TestRelayBalance_HeldWakeOfIDOwnedTaskIsRedelivered(t *testing.T) {
 	resetTeamTurns(t)
 	as := &inputTestSession{events: make(chan Event, 32), prompts: make(chan string, 32), id: "t1"}
 	ag := &inputTestAgent{session: as, requested: make(chan string, 32)}
 	p := relayMentionPlatform{&exitTestPlatform{inputTestPlatform: inputTestPlatform{stubPlatformEngine: stubPlatformEngine{n: "discord"}}}}
-	e := NewEngine("longniang", ag, []Platform{p}, "", LangEnglish)
+	e := NewEngine("worker-a", ag, []Platform{p}, "", LangEnglish)
 	e.dataDir = t.TempDir()
 	t.Cleanup(func() { e.cancel(); _ = e.Stop() })
-	e.SetTeam(t.TempDir(), "龙娘", true)
-	if err := e.ClaimTeamWorkspaceTask("discord:chatA", "ws1", "工作区1", "<@1472561359660253256>", "#3038", 3038); err != nil {
+	e.SetTeam(t.TempDir(), "workerA", true)
+	if err := e.ClaimTeamWorkspaceTask("discord:chatA", "ws1", "工作区1", "<@1000000000000000101>", "#3038", 3038); err != nil {
 		t.Fatal(err)
 	}
-	if h := handoffsOf(e, "discord:ws1"); len(h) != 1 || watchOwnerID(h[0].Owner) != "1472561359660253256" {
+	if h := handoffsOf(e, "discord:ws1"); len(h) != 1 || watchOwnerID(h[0].Owner) != "1000000000000000101" {
 		t.Fatalf("handoff owner = %+v, want the platform id as live", h)
 	}
 	ref := e.capHandoffAt("discord:ws1")
