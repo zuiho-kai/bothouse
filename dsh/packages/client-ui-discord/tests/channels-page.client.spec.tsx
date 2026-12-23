@@ -1183,6 +1183,18 @@ describe('channels page', () => {
     await act(async () => { fireEvent.click(screen.getByRole('radio', { name: zh.accessFull })) })
     expect(p.setRoomAccess).toHaveBeenCalledExactlyOnceWith(ready.roomId, { level: 'full', member: 'cc' })
   })
+  it('a member card explains why full access is disabled without a channel folder', async () => {
+    const state: ChannelSnapshot = {
+      ...ready, thinking: {},
+      members: [{ id: 'cc', name: 'CC', kind: 'dsh', online: true, cli: 'claude', persona: '', editable: true }],
+    }
+    const folders = { workspace_path: '/w', extra_paths: [], folder_set: false, shared_with: [], access: { level: 'readonly', choice: 'readonly', members: [{ id: 'cc', name: 'CC', mode: 'plan', level: 'readonly', source: 'channel', switchable: true }] } }
+    const p = { ...props(state), roomFolders: vi.fn(async () => folders), setRoomAccess: vi.fn() } as unknown as ChannelsPageProps
+    await act(async () => { render(<ChannelsPage {...p} />) })
+    pickMember('CC')
+    expect((screen.getByRole('radio', { name: zh.accessFull }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByText(zh.accessChooseFolder)).toBeTruthy()
+  })
   it('guides to add a member when the channel has no role members', async () => {
     const p = props({ ...ready, members: [{ id: 'owner', name: '我', kind: 'human', online: true }], messages: [], thinking: {} })
     render(<ChannelsPage {...p} />)

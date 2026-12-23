@@ -1682,6 +1682,13 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
     roomFolders(folderChat).then(data => { if (live) setFolders({ id: folderChat, data }) }).catch(() => { /* the tags wait for the next change */ })
     return () => { live = false }
   }, [folderKey, state.guest]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Refresh folders and access when the dialog opens so stale data (e.g. before the bridge access table loaded) updates.
+  useEffect(() => {
+    if (folderDialog === undefined || state.guest || roomFolders === undefined) return
+    let live = true
+    roomFolders(folderDialog.id).then(data => { if (live) setFolders({ id: folderDialog.id, data }) }).catch(() => { /* keep what is shown */ })
+    return () => { live = false }
+  }, [folderDialog?.id, folderDialog?.asking, state.guest]) // eslint-disable-line react-hooks/exhaustive-deps
   // #2751: a channel the owner just made asks which folder it works in, once.
   useEffect(() => {
     if (!askFolderNext.current || folderChat === undefined || folderRoom?.kind === 'workspace') return

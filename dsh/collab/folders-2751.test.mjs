@@ -453,6 +453,20 @@ test('unbound channels use least access in settings and outgoing tool requests',
     assert.equal(cleared.status, 200);
     assert.equal(cleared.result.folder_set, false);
     assert.deepEqual(gateway.accessOf(1, 'cc'), { access: 'readonly' });
+    // Re-binding a new folder must not silently restore full access from before clearing.
+    const rebound = await call(route, 'PATCH', '/collab/api/rooms/1/settings', { workspace_path: f.docs });
+    assert.equal(rebound.status, 200);
+    assert.equal(rebound.result.access.choice, 'readonly');
+    assert.deepEqual(gateway.accessOf(1, 'cc'), { access: 'readonly' });
+    // Member-level full access is cleared too when the main folder is removed.
+    hub.store.setChannelAccess(1, 'ask');
+    hub.store.setMemberAccess(1, 'cc', 'full');
+    assert.deepEqual(gateway.accessOf(1, 'cc'), { access: 'full' });
+    hub.store.setWorkspacePath(1, null);
+    hub.store.setWorkspacePath(1, f.proj);
+    assert.equal(hub.store.accessChoices(1).channel, 'ask');
+    assert.equal(hub.store.accessChoices(1).members.has('cc'), false);
+    assert.deepEqual(gateway.accessOf(1, 'cc'), { access: 'ask' });
   } finally { hub.store.close(); }
 });
 

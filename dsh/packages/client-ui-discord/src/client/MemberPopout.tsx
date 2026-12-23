@@ -424,6 +424,7 @@ function PermissionField({ member, access, folderSet, onPick, t }: { member: Cha
           />
         : <div>{t(LEVEL_LABEL[access.level])}</div>}
       <div className={css.popoutNote}>{t(LEVEL_HINT[access.level])}</div>
+      {!folderSet && onPick !== undefined && access.switchable === true && <div className={css.popoutNote}>{t('accessChooseFolder')}</div>}
       {fence !== undefined && <div className={css.popoutNote}>{fence}</div>}
       {error !== undefined && <div className="bh-feedback" data-tone="error" role="alert">{error}</div>}
     </div>

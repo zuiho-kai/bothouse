@@ -635,6 +635,11 @@ export class Store {
     this.ensureRoomSettings(roomId);
     this.db.prepare('UPDATE room_settings SET workspace_path = ? WHERE room_id = ?').run(path, roomId);
     this.db.prepare('UPDATE rooms SET workspace_path = ? WHERE id = ?').run(path, roomId);
+    if (!path) {
+      // Clearing the main folder permanently downgrades full access so re-binding another folder never silently restores it.
+      this.db.prepare("UPDATE room_access SET level = 'readonly' WHERE room_id = ? AND member_id = '' AND level = 'full'").run(roomId);
+      this.db.prepare("DELETE FROM room_access WHERE room_id = ? AND member_id != '' AND level = 'full'").run(roomId);
+    }
   }
   workspacePath(roomId, fallback) {
     const saved = this.db.prepare('SELECT workspace_path FROM room_settings WHERE room_id = ?').get(this.settingsRoom(roomId))?.workspace_path;
