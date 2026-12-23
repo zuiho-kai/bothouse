@@ -33,6 +33,10 @@ export interface StandaloneAiPublicSettings {
   maxTokens: number;
   /** 单次请求超时，单位毫秒。 */
   timeoutMs: number;
+  /** 是否在 Anthropic 协议下启用自适应思考与低推理档位；仅用于支持的模型，默认关闭。 */
+  adaptiveThinking: boolean;
+  /** 是否在 Anthropic 第一方接口启用服务端回退 beta；第三方端点始终忽略，默认关闭。 */
+  serverSideFallback: boolean;
   /** 是否已保存密钥，不回传密钥本身。 */
   hasKey: boolean;
 }
@@ -54,6 +58,8 @@ export const DEFAULT_AI_SETTINGS: Readonly<StandaloneAiSettings> = Object.freeze
   whisperIntervalSec: 300,
   maxTokens: 1024,
   timeoutMs: 30_000,
+  adaptiveThinking: false,
+  serverSideFallback: false,
   apiKey: '',
 });
 
@@ -98,6 +104,8 @@ const fields = {
   whisperIntervalSec: z.number().int().min(60).max(86400),
   maxTokens: z.number().int().min(128).max(4096),
   timeoutMs: z.number().int().min(1000).max(60_000),
+  adaptiveThinking: z.boolean(),
+  serverSideFallback: z.boolean(),
   apiKey: z
     .string()
     .max(4096)

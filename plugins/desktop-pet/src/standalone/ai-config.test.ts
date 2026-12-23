@@ -126,6 +126,8 @@ test('旧配置文件缺后加字段：铺默认值后仍可读，不因 strict 
     assert.equal(store.publicSettings().model, 'legacy-model');
     assert.equal(store.publicSettings().hasKey, true);
     assert.equal(store.publicSettings().balanceProvider, '', '缺的新字段用默认值补齐');
+    assert.equal(store.publicSettings().adaptiveThinking, false, '缺的能力开关默认关闭');
+    assert.equal(store.publicSettings().serverSideFallback, false, '缺的回退开关默认关闭');
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
