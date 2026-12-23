@@ -34,9 +34,8 @@ type WorkspaceRouteLane struct {
 	Name             string
 	Provider         string
 	Model            string
-	MaxContextTokens int  // 0 = no context limit enforced by router
-	MaxConcurrency   int  // 0 = unlimited; N = at most N concurrent workspace tasks on this lane
-	LocalOnly        bool // true = marks lane as local-only
+	MaxContextTokens int // 0 = no context limit enforced by router
+	MaxConcurrency   int // 0 = unlimited; N = at most N concurrent workspace tasks on this lane
 }
 
 // WorkspaceRoutingConfig controls automatic task routing across named workspace lanes.
@@ -48,7 +47,8 @@ type WorkspaceRoutingConfig struct {
 	StartTokens        int      // base prompt token overhead added when comparing against lane MaxContextTokens
 }
 
-func normalizeWorkspaceRouting(cfg WorkspaceRoutingConfig) WorkspaceRoutingConfig {
+// NormalizeWorkspaceRouting trims fields, drops lanes without a provider, and defaults blank lane names to the provider name.
+func NormalizeWorkspaceRouting(cfg WorkspaceRoutingConfig) WorkspaceRoutingConfig {
 	out := WorkspaceRoutingConfig{
 		SmallTaskTokens: cfg.SmallTaskTokens,
 		StartTokens:     cfg.StartTokens,
@@ -73,7 +73,6 @@ func normalizeWorkspaceRouting(cfg WorkspaceRoutingConfig) WorkspaceRoutingConfi
 			Model:            strings.TrimSpace(l.Model),
 			MaxContextTokens: l.MaxContextTokens,
 			MaxConcurrency:   l.MaxConcurrency,
-			LocalOnly:        l.LocalOnly,
 		})
 	}
 	return out
@@ -101,6 +100,7 @@ type routeCacheEntry struct {
 	handoff string
 	stamp   string // handoff file size and mtime when the route was decided
 	task    int
+	gen     uint64 // workspaceRoutingGen when cached
 	route   workspaceRoute
 }
 
@@ -142,16 +142,16 @@ var workspaceRouteCache = struct {
 	m map[string]routeCacheEntry
 }{m: map[string]routeCacheEntry{}}
 
-func (e *Engine) workspaceRoutingConfig() WorkspaceRoutingConfig {
+func (e *Engine) workspaceRoutingConfig() (WorkspaceRoutingConfig, uint64) {
 	e.sessionModelsMu.RLock()
 	defer e.sessionModelsMu.RUnlock()
-	return e.workspaceRouting
+	return e.workspaceRouting, e.workspaceRoutingGen
 }
 
-// workspaceRouteFor decides (and caches per handoff stamp) whether the workspace task
-// bound to sessionKey runs directly on the primary model or on a configured split lane.
+// workspaceRouteFor decides (and caches per handoff stamp and routing generation) whether the
+// workspace task bound to sessionKey runs directly on the primary model or on a configured split lane.
 func (e *Engine) workspaceRouteFor(sessionKey string) workspaceRoute {
-	cfg := e.workspaceRoutingConfig()
+	cfg, gen := e.workspaceRoutingConfig()
 	if len(cfg.Lanes) == 0 {
 		return workspaceRoute{reason: "no workspace routing lanes configured, running direct"}
 	}
@@ -162,7 +162,7 @@ func (e *Engine) workspaceRouteFor(sessionKey string) workspaceRoute {
 	key := teamChatKey(sessionKey)
 	stamp := routeHandoffStamp(handoff)
 	workspaceRouteCache.Lock()
-	if c, ok := workspaceRouteCache.m[key]; ok && c.handoff == handoff && c.task == task && c.stamp == stamp {
+	if c, ok := workspaceRouteCache.m[key]; ok && c.gen == gen && c.handoff == handoff && c.task == task && c.stamp == stamp {
 		workspaceRouteCache.Unlock()
 		return c.route
 	}
@@ -187,7 +187,7 @@ func (e *Engine) workspaceRouteFor(sessionKey string) workspaceRoute {
 	}
 
 	workspaceRouteCache.Lock()
-	workspaceRouteCache.m[key] = routeCacheEntry{handoff: handoff, stamp: stamp, task: task, route: r}
+	workspaceRouteCache.m[key] = routeCacheEntry{handoff: handoff, stamp: stamp, task: task, gen: gen, route: r}
 	workspaceRouteCache.Unlock()
 	slog.Info("workspace route: task routed", "session", sessionKey, "task", task, "route", path, "lane", r.lane, "class", r.class, "model", model, "reason", r.reason, "handoff", handoff)
 	e.appendRouteLog(routeLogLine{Event: "route", Task: task, Session: key, Route: path, Lane: r.lane, Class: r.class, Model: model, Reason: r.reason, Handoff: handoff})
@@ -396,7 +396,7 @@ func decideWorkspaceRoute(path string, cfg WorkspaceRoutingConfig) workspaceRout
 		if strings.Contains(ln, "不改") || strings.Contains(strings.ToLower(ln), "do not touch") {
 			continue
 		}
-		if strings.Contains(ln, "改：") || strings.TrimSpace(ln) != "" {
+		if strings.TrimSpace(ln) != "" {
 			doLines = append(doLines, ln)
 		}
 	}
@@ -439,35 +439,47 @@ func decideWorkspaceRoute(path string, cfg WorkspaceRoutingConfig) workspaceRout
 // routeSections extracts the body of each markdown heading, keyed by heading text.
 // Common Chinese and English section prefixes are aggregated under normalized keys.
 func routeSections(text string) map[string]string {
+	type sec struct{ name, body string }
+	var ordered []sec
 	out := map[string]string{}
 	cur := ""
 	for _, ln := range strings.Split(text, "\n") {
 		if strings.HasPrefix(ln, "#") {
 			cur = strings.TrimSpace(strings.TrimLeft(ln, "#"))
+			ordered = append(ordered, sec{name: cur})
 			continue
 		}
 		if cur != "" {
 			out[cur] += ln + "\n"
+			ordered[len(ordered)-1].body += ln + "\n"
 		}
 	}
 	for _, short := range []string{"范围", "总目标", "验收", "参照实现"} {
 		if _, ok := out[short]; ok {
 			continue
 		}
-		for name, body := range out {
-			if strings.Contains(name, short) {
-				out[short] += body
+		var b strings.Builder
+		for _, s := range ordered {
+			if strings.Contains(s.name, short) {
+				b.WriteString(s.body)
 			}
+		}
+		if b.Len() > 0 {
+			out[short] = b.String()
 		}
 	}
 	for _, short := range []string{"scope", "goal", "verification", "reference"} {
 		if _, ok := out[short]; ok {
 			continue
 		}
-		for name, body := range out {
-			if strings.Contains(strings.ToLower(name), short) {
-				out[short] += body
+		var b strings.Builder
+		for _, s := range ordered {
+			if strings.Contains(strings.ToLower(s.name), short) {
+				b.WriteString(s.body)
 			}
+		}
+		if b.Len() > 0 {
+			out[short] = b.String()
 		}
 	}
 	return out

@@ -20,7 +20,7 @@ func testRoutingCfg() WorkspaceRoutingConfig {
 	return WorkspaceRoutingConfig{
 		Lanes: []WorkspaceRouteLane{
 			{Name: "fast-cloud", Provider: "cloud-prov", Model: "fast-model", MaxContextTokens: 200000},
-			{Name: "local-box", Provider: "local-prov", Model: "local-model", MaxContextTokens: 64000, MaxConcurrency: 1, LocalOnly: true},
+			{Name: "local-box", Provider: "local-prov", Model: "local-model", MaxContextTokens: 64000, MaxConcurrency: 1},
 		},
 		DirectToolKeywords: []string{"screenshot", "deploy"},
 		SmallTaskTokens:    2000,
@@ -140,5 +140,57 @@ func TestResolveRouteLane(t *testing.T) {
 		if r.lane != c.wantLane || !strings.Contains(r.reason, c.wantSub) {
 			t.Errorf("%s: got lane=%q reason=%q, want lane=%q containing %q", c.name, r.lane, r.reason, c.wantLane, c.wantSub)
 		}
+	}
+}
+
+func TestRouteSections_DeterministicAggregation(t *testing.T) {
+	doc := "## Scope\nline-a\n## Scope Details\nline-b\n## 范围说明\nline-c"
+	for i := 0; i < 100; i++ {
+		secs := routeSections(doc)
+		if got, want := secs["scope"], "line-a\nline-b\n"; got != want {
+			t.Fatalf("iter %d: scope = %q, want %q", i, got, want)
+		}
+		if got, want := secs["范围"], "line-c\n"; got != want {
+			t.Fatalf("iter %d: 范围 = %q, want %q", i, got, want)
+		}
+	}
+}
+
+func TestWorkspaceRouteFor_ReloadInvalidatesCache(t *testing.T) {
+	stubRouteProbe(t, true)
+	dir := t.TempDir()
+	big := bigRouteFile(t, dir)
+	handoff := filepath.Join(dir, "handoff.md")
+	if err := os.WriteFile(handoff, []byte("## Goal\nRefactor\n## Scope\n- "+big+"\n## Verification\ngo test ./...\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	e := routeTestEngine(t, []teamTaskBoardItem{{ID: 9101, Where: handoff, WS: "discord:ws-reload", Bound: "2026-11-13T11:00:00+09:00"}})
+	e.SetWorkspaceRouting(WorkspaceRoutingConfig{
+		Lanes:           []WorkspaceRouteLane{{Name: "lane-a", Provider: "prov-a", Model: "model-a"}},
+		SmallTaskTokens: 2000,
+		StartTokens:     4000,
+	})
+	r1 := e.workspaceRouteFor("discord:ws-reload")
+	if !r1.cheap || r1.provider != "prov-a" || r1.model != "model-a" {
+		t.Fatalf("initial route = %+v, want prov-a/model-a", r1)
+	}
+
+	// Reload with a different lane: cached prov-a must be invalidated immediately.
+	e.SetWorkspaceRouting(WorkspaceRoutingConfig{
+		Lanes:           []WorkspaceRouteLane{{Name: "lane-b", Provider: "prov-b", Model: "model-b"}},
+		SmallTaskTokens: 2000,
+		StartTokens:     4000,
+	})
+	r2 := e.workspaceRouteFor("discord:ws-reload")
+	if !r2.cheap || r2.provider != "prov-b" || r2.model != "model-b" {
+		t.Fatalf("reloaded route = %+v, want prov-b/model-b", r2)
+	}
+
+	// Reload with empty lanes: must fall back to direct immediately.
+	e.SetWorkspaceRouting(WorkspaceRoutingConfig{})
+	r3 := e.workspaceRouteFor("discord:ws-reload")
+	if r3.cheap || r3.provider != "" {
+		t.Fatalf("cleared route = %+v, want direct", r3)
 	}
 }

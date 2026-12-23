@@ -21,7 +21,6 @@ provider = "cloud-prov"
 model = "fast-model"
 max_context_tokens = 262144
 max_concurrency = 0
-local_only = false
 
 [[workspace_routing.lanes]]
 name = "local-box"
@@ -29,7 +28,6 @@ provider = "local-prov"
 model = "local-model"
 max_context_tokens = 65536
 max_concurrency = 1
-local_only = true
 
 [[projects]]
 name = "alpha"
@@ -54,6 +52,20 @@ small_task_tokens = 5000
 name = "beta-lane"
 provider = "beta-prov"
 model = "beta-model"
+
+[[projects]]
+name = "gamma"
+[projects.agent]
+type = "codex"
+[[projects.platforms]]
+type = "discord"
+[projects.platforms.options]
+token = "x"
+[projects.workspace_routing]
+lanes = []
+direct_tool_keywords = []
+small_task_tokens = 0
+start_tokens = 0
 `
 	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
@@ -66,7 +78,7 @@ model = "beta-model"
 		t.Fatalf("global lanes: %+v", cfg.WorkspaceRouting.Lanes)
 	}
 	alpha := cfg.Projects[0].ResolveWorkspaceRouting(cfg.WorkspaceRouting)
-	if len(alpha.Lanes) != 2 || alpha.Lanes[0].Name != "fast-cloud" || alpha.Lanes[1].MaxConcurrency != 1 || !alpha.Lanes[1].LocalOnly {
+	if len(alpha.Lanes) != 2 || alpha.Lanes[0].Name != "fast-cloud" || alpha.Lanes[1].MaxConcurrency != 1 {
 		t.Fatalf("alpha routing: %+v", alpha)
 	}
 	if alpha.SmallTaskTokens != 2500 || alpha.StartTokens != 1000 || len(alpha.DirectToolKeywords) != 2 {
@@ -76,6 +88,12 @@ model = "beta-model"
 	beta := cfg.Projects[1].ResolveWorkspaceRouting(cfg.WorkspaceRouting)
 	if len(beta.Lanes) != 1 || beta.Lanes[0].Name != "beta-lane" || beta.SmallTaskTokens != 5000 || beta.StartTokens != 1000 {
 		t.Fatalf("beta routing: %+v", beta)
+	}
+
+	// Explicit empty lanes / keywords and 0 thresholds override global settings.
+	gamma := cfg.Projects[2].ResolveWorkspaceRouting(cfg.WorkspaceRouting)
+	if len(gamma.Lanes) != 0 || len(gamma.DirectToolKeywords) != 0 || gamma.SmallTaskTokens != 0 || gamma.StartTokens != 0 {
+		t.Fatalf("gamma explicit zero/empty override failed: %+v", gamma)
 	}
 
 	empty := (ProjectConfig{}).ResolveWorkspaceRouting(WorkspaceRoutingConfig{})

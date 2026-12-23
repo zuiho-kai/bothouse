@@ -378,82 +378,72 @@ type WorkspaceRouteLaneConfig struct {
 	Model            string `toml:"model,omitempty"`
 	MaxContextTokens int    `toml:"max_context_tokens,omitempty"`
 	MaxConcurrency   int    `toml:"max_concurrency,omitempty"`
-	LocalOnly        bool   `toml:"local_only,omitempty"`
 }
 
 // WorkspaceRoutingConfig controls automatic task routing across named workspace lanes.
-// When Lanes is empty, workspace tasks run directly on the primary model.
+// Pointer/nil checks distinguish omitted fields (inherit global) from explicit empty lists or 0.
 type WorkspaceRoutingConfig struct {
 	Lanes              []WorkspaceRouteLaneConfig `toml:"lanes,omitempty"`
 	DirectToolKeywords []string                   `toml:"direct_tool_keywords,omitempty"`
-	SmallTaskTokens    int                        `toml:"small_task_tokens,omitempty"`
-	StartTokens        int                        `toml:"start_tokens,omitempty"`
-}
-
-func (w WorkspaceRoutingConfig) isEmpty() bool {
-	return len(w.Lanes) == 0 && len(w.DirectToolKeywords) == 0 && w.SmallTaskTokens == 0 && w.StartTokens == 0
+	SmallTaskTokens    *int                       `toml:"small_task_tokens,omitempty"`
+	StartTokens        *int                       `toml:"start_tokens,omitempty"`
 }
 
 // ResolveWorkspaceRouting returns the effective workspace routing configuration for this project,
-// preferring per-project [projects.workspace_routing], then global [workspace_routing], and finally
-// synthesizing generic lanes from legacy workspace_provider / workspace_ds_provider fields if set.
+// merging explicit per-project [projects.workspace_routing] overrides over global [workspace_routing].
+// When neither defines lanes (both nil), legacy workspace_provider / workspace_ds_provider fields
+// synthesize basic unlimited lanes; an explicit project `lanes = []` disables routing.
 func (p ProjectConfig) ResolveWorkspaceRouting(global WorkspaceRoutingConfig) core.WorkspaceRoutingConfig {
-	chosen := global
-	if !p.WorkspaceRouting.isEmpty() {
-		chosen = p.WorkspaceRouting
-		if len(chosen.Lanes) == 0 {
-			chosen.Lanes = global.Lanes
-		}
-		if len(chosen.DirectToolKeywords) == 0 {
-			chosen.DirectToolKeywords = global.DirectToolKeywords
-		}
-		if chosen.SmallTaskTokens == 0 {
-			chosen.SmallTaskTokens = global.SmallTaskTokens
-		}
-		if chosen.StartTokens == 0 {
-			chosen.StartTokens = global.StartTokens
-		}
+	lanes := global.Lanes
+	if p.WorkspaceRouting.Lanes != nil {
+		lanes = p.WorkspaceRouting.Lanes
 	}
+	keywords := global.DirectToolKeywords
+	if p.WorkspaceRouting.DirectToolKeywords != nil {
+		keywords = p.WorkspaceRouting.DirectToolKeywords
+	}
+	smallTask := 0
+	if p.WorkspaceRouting.SmallTaskTokens != nil {
+		smallTask = *p.WorkspaceRouting.SmallTaskTokens
+	} else if global.SmallTaskTokens != nil {
+		smallTask = *global.SmallTaskTokens
+	}
+	startTokens := 0
+	if p.WorkspaceRouting.StartTokens != nil {
+		startTokens = *p.WorkspaceRouting.StartTokens
+	} else if global.StartTokens != nil {
+		startTokens = *global.StartTokens
+	}
+
 	out := core.WorkspaceRoutingConfig{
-		DirectToolKeywords: append([]string(nil), chosen.DirectToolKeywords...),
-		SmallTaskTokens:    chosen.SmallTaskTokens,
-		StartTokens:        chosen.StartTokens,
+		DirectToolKeywords: append([]string(nil), keywords...),
+		SmallTaskTokens:    smallTask,
+		StartTokens:        startTokens,
 	}
-	for _, l := range chosen.Lanes {
-		prov := strings.TrimSpace(l.Provider)
-		if prov == "" {
-			continue
-		}
-		name := strings.TrimSpace(l.Name)
-		if name == "" {
-			name = prov
-		}
+	for _, l := range lanes {
 		out.Lanes = append(out.Lanes, core.WorkspaceRouteLane{
-			Name:             name,
-			Provider:         prov,
-			Model:            strings.TrimSpace(l.Model),
+			Name:             l.Name,
+			Provider:         l.Provider,
+			Model:            l.Model,
 			MaxContextTokens: l.MaxContextTokens,
 			MaxConcurrency:   l.MaxConcurrency,
-			LocalOnly:        l.LocalOnly,
 		})
 	}
-	if len(out.Lanes) == 0 {
+	if lanes == nil {
 		if prov := strings.TrimSpace(p.WorkspaceDSProvider); prov != "" {
 			out.Lanes = append(out.Lanes, core.WorkspaceRouteLane{
-				Name:     prov,
 				Provider: prov,
-				Model:    strings.TrimSpace(p.WorkspaceDSModel),
+				Model:    p.WorkspaceDSModel,
 			})
 		}
 		if prov := strings.TrimSpace(p.WorkspaceProvider); prov != "" {
 			out.Lanes = append(out.Lanes, core.WorkspaceRouteLane{
-				Name:     prov,
 				Provider: prov,
-				Model:    strings.TrimSpace(p.WorkspaceModel),
+				Model:    p.WorkspaceModel,
 			})
 		}
 	}
-	return out
+	return core.NormalizeWorkspaceRouting(out)
 }
 
 // ReplyCheckConfig: before a reply goes out, a model compares each factual sentence with what the agent actually read

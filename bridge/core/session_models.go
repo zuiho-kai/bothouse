@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// ---- maomao fork: per-session model overrides ----
+// ---- Per-session model overrides ----
 //
 // [projects.session_models] maps a session key to a model, so one channel can
 // run on a cheaper model while the rest of the project keeps the agent default.
@@ -95,7 +95,7 @@ func (e *Engine) turnModelFor(iKey string) string {
 	return e.turnModels[iKey]
 }
 
-// ---- maomao fork: per-session base instructions ----
+// ---- Per-session base instructions ----
 //
 // [projects.session_instructions] maps a session key to a file that replaces
 // the agent's built-in base instructions, so a chat-only channel can drop the
@@ -168,9 +168,10 @@ func (e *Engine) sessionSettingsFor(sessionKey string) SessionSettings {
 // SetWorkspaceRouting configures named split execution lanes for team workspaces.
 // When cfg.Lanes is empty, workspaces always run directly on the primary model.
 func (e *Engine) SetWorkspaceRouting(cfg WorkspaceRoutingConfig) {
-	norm := normalizeWorkspaceRouting(cfg)
+	norm := NormalizeWorkspaceRouting(cfg)
 	e.sessionModelsMu.Lock()
 	e.workspaceRouting = norm
+	e.workspaceRoutingGen++
 	e.sessionModelsMu.Unlock()
 	if len(norm.Lanes) > 0 {
 		names := make([]string, 0, len(norm.Lanes))

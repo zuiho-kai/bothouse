@@ -39,7 +39,7 @@ func routeTestEngine(t *testing.T, items []teamTaskBoardItem) *Engine {
 	e.workspaceChatForTest = func(string) bool { return true }
 	e.SetWorkspaceRouting(WorkspaceRoutingConfig{
 		Lanes: []WorkspaceRouteLane{
-			{Name: "local-box", Provider: "local-prov", Model: "local-model", MaxContextTokens: 64000, MaxConcurrency: 1, LocalOnly: true},
+			{Name: "local-box", Provider: "local-prov", Model: "local-model", MaxContextTokens: 64000, MaxConcurrency: 1},
 		},
 		SmallTaskTokens: 2000,
 		StartTokens:     4000,

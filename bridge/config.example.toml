@@ -325,7 +325,10 @@ level = "info" # debug, info, warn, error
 # Optional named execution lanes for splitting verifiable team workspace tasks
 # across cheaper or local providers. When no lanes are configured, workspace
 # tasks always run directly on the primary model. Can also be overridden per
-# project via [projects.workspace_routing] and [[projects.workspace_routing.lanes]].
+# project via [projects.workspace_routing] and [[projects.workspace_routing.lanes]]
+# (set `lanes = []` on a project to disable global lanes; legacy workspace_provider
+# / workspace_ds_provider fields synthesize basic unlimited lanes without hardcoded
+# thresholds or keywords—migrate to [[workspace_routing.lanes]] for limits).
 
 # [workspace_routing]
 # direct_tool_keywords = []                 # Keywords in handoff that force direct execution
@@ -338,7 +341,6 @@ level = "info" # debug, info, warn, error
 # model = "my-fast-model"                   # Optional model override on that provider
 # max_context_tokens = 262144               # 0 = no context ceiling enforced by router
 # max_concurrency = 0                       # 0 = unlimited; 1 = at most one active workspace task at a time
-# local_only = false                        # Tag lane as local-only
 
 # =============================================================================
 # Outgoing Rate Limit / 出站速率限制
