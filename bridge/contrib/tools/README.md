@@ -31,7 +31,7 @@ uv run -q --script $T/peek.py <bot> -n 20     # one bot's last 20 steps
 uv run -q --script $T/watchvid.py 'https://www.youtube.com/watch?v=jNQXAC9IVRw'   # last line: index path
 uv run -q --script $T/websearch.py search "query" 5
 uv run -q --script $T/websearch.py fetch https://example.com
-uv run -q --script $T/videoread.py /path/to/video.mp4 --prompt "Summarize scenes and audio"
+uv run -q --script $T/videoread.py /path/to/video.mp4 --model <model> --prompt "Summarize scenes and audio"
 ```
 
 Each script's `--help` (or its docstring) has the details.
@@ -76,7 +76,7 @@ limits. The query or URL is sent to api.keenable.ai.
 ### videoread
 
 Analyzes a local video via Responses API (`--mode auto|server|inline`, default `auto`):
-- `server` (default for non-Gemini models, e.g. `gpt-6.3-astra`): uploads via Files API (`purpose=user_data`), calls Responses API `video_read` (`execution="server"`), and deletes the uploaded file in `finally` (logging redacted cleanup failures to stderr).
+- `server` (default for non-Gemini models): uploads via Files API (`purpose=user_data`), calls Responses API `video_read` (`execution="server"`), and deletes the uploaded file in `finally` (logging redacted cleanup failures to stderr).
 - `inline` (auto-selected for `gemini*` models, or `--mode inline`): sends a base64 `input_video` data URI directly to `/v1/responses` without calling `/v1/files`, for gateways without Files API support.
 
-Reads credentials from `VIDEOREAD_API_KEY`, `OPENAI_API_KEY`, or `~/.config/bothouse/videoread.env` (mode `0600`, optional `API_KEY`, `BASE_URL`, `MODEL`, `MODE`).
+Requires a configured model via `--model`, `VIDEOREAD_MODEL`, or `MODEL` in `~/.config/bothouse/videoread.env`. Reads credentials from `VIDEOREAD_API_KEY`, `OPENAI_API_KEY`, or `~/.config/bothouse/videoread.env` (mode `0600`, optional `API_KEY`, `BASE_URL`, `MODEL`, `MODE`).
