@@ -155,6 +155,36 @@ def test_resolve_aux_reads_toml_and_env_overrides(tmp_path, monkeypatch):
     assert model2 == "env-override"
 
 
+def test_resolve_aux_falls_back_to_bundled_tomli_without_tomllib(tmp_path, monkeypatch):
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(
+        '[aux_models]\n'
+        'base_url = "http://py39.local/v1"\n'
+        'model = "py39-default"\n'
+        'free_providers = ["pool-a"]\n'
+        '[aux_models.tasks.forum_rules]\n'
+        'model = "py39-rules"\n',
+        encoding="utf-8",
+    )
+    for k in ("BOTHOUSE_AUX_BASE_URL", "BOTHOUSE_AUX_MODEL", "BOTHOUSE_AUX_API_KEY",
+              "BOTHOUSE_AUX_FREE_PROVIDERS", "CC_DATA_DIR", "BOTHOUSE_DATA_DIR"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("CC_CONFIG_PATH", str(cfg))
+    monkeypatch.setattr(llmjson, "BASE", "")
+    monkeypatch.setattr(llmjson, "MODEL", "")
+    monkeypatch.setattr(llmjson, "API_KEY", "")
+    monkeypatch.setattr(llmjson, "FREE_PROVIDERS", ())
+    monkeypatch.setitem(sys.modules, "tomllib", None)
+    monkeypatch.setitem(sys.modules, "tomli", None)
+    sys.modules.pop("llmjson_bundled_tomli", None)
+
+    base, model, key, providers = llmjson.resolve_aux("forum_rules")
+    assert base == "http://py39.local/v1"
+    assert model == "py39-rules"
+    assert key == ""
+    assert providers == ("pool-a",)
+
+
 def test_forum_llm_fails_fast_when_unconfigured(tmp_path, monkeypatch):
     import forum_llm
     for k in ("FORUM_LLM_BASE", "FORUM_LLM_MODEL", "FORUM_LLM_API_KEY",

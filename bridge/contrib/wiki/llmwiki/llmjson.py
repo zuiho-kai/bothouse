@@ -157,19 +157,51 @@ def loads(text, want=dict):
 TIMEOUT, NET_TRIES = 600, 4
 
 
-def _toml_aux(task=None):
-    """Read optional [aux_models] / [aux_models.tasks.<task>] from config.toml when env vars are unset."""
+def _toml_reader(data_dir):
+    """Load TOML parser: stdlib tomllib (3.11+), installed tomli, or bundled hooks/third_party/tomli (3.9/3.10)."""
     try:
         import tomllib
+        return tomllib
     except ImportError:
+        pass
+    try:
+        import tomli
+        return tomli
+    except ImportError:
+        pass
+    import importlib.util
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates = [
+        os.path.join(here, "third_party", "tomli"),
+        os.path.normpath(os.path.join(here, "..", "..", "hooks", "third_party", "tomli")),
+        os.path.join(data_dir, "hooks", "third_party", "tomli"),
+    ]
+    for pkg in candidates:
+        init = os.path.join(pkg, "__init__.py")
+        if not os.path.isfile(init):
+            continue
+        mod_name = "llmjson_bundled_tomli"
+        if mod_name in sys.modules:
+            return sys.modules[mod_name]
+        spec = importlib.util.spec_from_file_location(mod_name, init, submodule_search_locations=[pkg])
+        if spec and spec.loader:
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules[mod_name] = mod
+            spec.loader.exec_module(mod)
+            return mod
+    return None
+
+
+def _toml_aux(task=None):
+    """Read optional [aux_models] / [aux_models.tasks.<task>] from config.toml when env vars are unset."""
+    data_dir = os.environ.get("CC_DATA_DIR") or os.environ.get("BOTHOUSE_DATA_DIR") or os.path.expanduser("~/.bothouse")
+    reader = _toml_reader(data_dir)
+    if reader is None:
         return "", "", "", ()
-    cfg_path = os.environ.get("CC_CONFIG_PATH") or os.path.join(
-        os.environ.get("CC_DATA_DIR") or os.environ.get("BOTHOUSE_DATA_DIR") or os.path.expanduser("~/.bothouse"),
-        "config.toml",
-    )
+    cfg_path = os.environ.get("CC_CONFIG_PATH") or os.path.join(data_dir, "config.toml")
     try:
         with open(cfg_path, "rb") as f:
-            cfg = tomllib.load(f)
+            cfg = reader.load(f)
     except (OSError, ValueError):
         return "", "", "", ()
     aux = cfg.get("aux_models")
