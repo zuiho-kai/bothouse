@@ -470,6 +470,39 @@ test('unbound channels use least access in settings and outgoing tool requests',
   } finally { hub.store.close(); }
 });
 
+test('binding an unbound channel clears stale legacy full access rows', async () => {
+  const f = fixture();
+  const hub = makeHub();
+  try {
+    const levels = { readonly: { mode: 'plan', level: 'readonly', fence: 'half' }, ask: { mode: 'default', level: 'ask', fence: 'half' }, full: { mode: 'bypassPermissions', level: 'full' } };
+    const table = new Map([['cc', { own: levels.readonly, levels }], ['ju', { own: levels.readonly, levels }]]);
+    const gateway = new CloudWebGateway(hub, quiet, { token: 'test' });
+    gateway.access = { table: () => table };
+    // Simulate a legacy DB where an unbound channel still holds channel-level full access.
+    hub.store.setChannelAccess(1, 'full');
+    assert.equal(hub.store.boundPath(1), undefined);
+    assert.equal(hub.store.accessChoices(1).channel, 'readonly');
+    hub.store.setWorkspacePath(1, f.proj, '/fallback');
+    assert.equal(hub.store.accessChoices(1).channel, 'readonly');
+    assert.deepEqual(gateway.accessOf(1, 'cc'), { access: 'readonly' });
+
+    // Simulate stale member-level full access beside a channel-level ask on an unbound channel.
+    hub.store.setChannelAccess(2, 'ask');
+    hub.store.setMemberAccess(2, 'cc', 'full');
+    assert.equal(hub.store.boundPath(2), undefined);
+    hub.store.setWorkspacePath(2, f.docs, '/fallback');
+    assert.equal(hub.store.accessChoices(2).channel, 'ask');
+    assert.equal(hub.store.accessChoices(2).members.has('cc'), false);
+    assert.deepEqual(gateway.accessOf(2, 'cc'), { access: 'ask' });
+
+    // Rebinding an already-bound channel preserves a freshly granted full level.
+    hub.store.setChannelAccess(1, 'full');
+    hub.store.setWorkspacePath(1, f.docs, '/fallback');
+    assert.equal(hub.store.accessChoices(1).channel, 'full');
+    assert.deepEqual(gateway.accessOf(1, 'cc'), { access: 'full' });
+  } finally { hub.store.close(); }
+});
+
 test('permission cards cannot grant channel-wide full access without a folder', async () => {
   const hub = makeHub();
   const gw = new CloudWebGateway(hub, { token: 't', logger: quiet });

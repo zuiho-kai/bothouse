@@ -174,7 +174,10 @@ export function FolderDialog({ roomId, folders, asking = false, actions, t, onCl
     onSaved(result)
     if (hadFull) {
       const next = result.access
-      const onlyReadonly = next !== undefined && (next.choice === 'readonly' || (next.members.length > 0 && next.level === 'readonly'))
+      const onlyReadonly = next !== undefined
+        && next.level === 'readonly'
+        && (next.choice == null || next.choice === 'readonly')
+        && next.members.every(member => member.level === 'readonly')
       setNotice(t(onlyReadonly ? 'folderRemovedFullDowngraded' : 'folderRemovedFullCleared'))
       return
     }

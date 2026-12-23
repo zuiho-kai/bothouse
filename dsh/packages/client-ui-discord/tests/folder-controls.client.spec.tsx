@@ -226,6 +226,35 @@ describe('folder dialog', () => {
     expect(screen.getByRole('status').textContent).toBe(zh.folderRemovedFullCleared)
   })
 
+  it('notes full access was revoked rather than read only when a fixed full member remains', async () => {
+    const withFixedFull: RoomFolders = {
+      ...bound,
+      access: {
+        level: 'full',
+        choice: 'full',
+        members: [
+          { id: 'cc', name: 'Claude', mode: 'bypassPermissions', level: 'full', source: 'channel', switchable: true },
+          { id: 'ds', name: 'Deep', mode: 'yolo', level: 'full', source: 'config', switchable: false },
+        ],
+      },
+    }
+    const a = actions()
+    a.setRoomFolders.mockResolvedValueOnce({
+      ...unset,
+      access: {
+        level: 'full',
+        choice: 'readonly',
+        members: [
+          { id: 'cc', name: 'Claude', mode: 'plan', level: 'readonly', source: 'channel', switchable: true },
+          { id: 'ds', name: 'Deep', mode: 'yolo', level: 'full', source: 'config', switchable: false },
+        ],
+      },
+    })
+    await act(async () => { render(<FolderDialog roomId={3} folders={withFixedFull} actions={a} t={t} onClose={() => {}} onSaved={() => {}} />) })
+    await act(async () => { fireEvent.click(screen.getAllByRole('button', { name: zh.folderRemove })[0]!) })
+    expect(screen.getByRole('status').textContent).toBe(zh.folderRemovedFullCleared)
+  })
+
   it('shows the service refusal in its own words', async () => {
     const a = actions()
     a.setRoomFolders.mockRejectedValueOnce(new ServiceError(400, '这是成员 Claude 自己的目录，里面放着它的人设和规则，不能当频道文件夹', 'invalid'))

@@ -1183,6 +1183,48 @@ describe('channels page', () => {
     await act(async () => { fireEvent.click(screen.getByRole('radio', { name: zh.accessFull })) })
     expect(p.setRoomAccess).toHaveBeenCalledExactlyOnceWith(ready.roomId, { level: 'full', member: 'cc' })
   })
+  it('keeps the header folder tag after immediately dismissing the folder dialog on a newly created channel', async () => {
+    const resolvers = new Map<number, Array<(value: unknown) => void>>()
+    const roomFolders = vi.fn((roomId: number) => new Promise(resolve => {
+      const list = resolvers.get(roomId) ?? []
+      list.push(resolve)
+      resolvers.set(roomId, list)
+    }))
+    const folderActions = {
+      roomFolders,
+      setRoomFolders: vi.fn(),
+      setRoomAccess: vi.fn(),
+      pickFolder: vi.fn(async () => ({ cancelled: true })),
+      listFolders: vi.fn(async () => ({ path: '/w', parent: '/', home: '/w', dirs: [] })),
+      recentFolders: vi.fn(async () => []),
+    }
+    const baseState: ChannelSnapshot = { ...ready, thinking: {} }
+    const view = render(<ChannelsPage {...props(baseState)} {...folderActions} />)
+    fireEvent.click(screen.getByRole('button', { name: zh.newRoom }))
+    const input = screen.getByRole('textbox', { name: zh.newRoom })
+    fireEvent.change(input, { target: { value: 'design' } })
+    await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }) })
+
+    const createdState: ChannelSnapshot = {
+      ...baseState,
+      roomId: 2,
+      rooms: [...baseState.rooms, { id: 2, name: 'design', lead_id: null, workspace_path: '/w', kind: 'chat', folder_set: false }],
+    }
+    await act(async () => { view.rerender(<ChannelsPage {...props(createdState)} {...folderActions} />) })
+    expect(screen.getByRole('heading', { name: zh.folderAskTitle })).toBeTruthy()
+    const newRoomResolvers = resolvers.get(2) ?? []
+    expect(newRoomResolvers.length).toBe(2)
+
+    fireEvent.click(screen.getByRole('button', { name: zh.folderSkip }))
+    expect(screen.queryByRole('heading', { name: zh.folderAskTitle })).toBeNull()
+
+    const data = { workspace_path: '/w', extra_paths: [], folder_set: false, shared_with: [], access: { level: 'readonly', choice: 'readonly', members: [] } }
+    await act(async () => {
+      for (const resolve of newRoomResolvers) resolve(data)
+    })
+    expect(screen.getByRole('button', { name: new RegExp(zh.folderChoose) })).toBeTruthy()
+  })
+
   it('a member card explains why full access is disabled without a channel folder', async () => {
     const state: ChannelSnapshot = {
       ...ready, thinking: {},
