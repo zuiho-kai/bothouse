@@ -609,7 +609,9 @@ def compare(nid, product=None, quotes=()):
                 continue
             return add_compare(nid, product, against, diffs, said, judge, same)
         _trial_log("nojudge", f"#{nid} 没有能用的对照模型：" + "；".join(why), product)
-        raise Refused("没有能用的对照模型：" + ("；".join(why) or "[exit_compare] 指定的那家本机没装"))
+        want_cli = str((cfg.get("exit_compare") or {}).get("judge") or "") in CLI_BIN
+        fallback_msg = "[exit_compare] 指定的那家本机没装" if want_cli else "未配置对照模型（请配置 [exit_compare]、[aux_models] 或 BOTHOUSE_AUX_*）"
+        raise Refused("没有能用的对照模型：" + ("；".join(why) or fallback_msg))
     diffs, said = _ask_model(content)
     return add_compare(nid, product, against, diffs, said)
 

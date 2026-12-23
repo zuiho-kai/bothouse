@@ -162,7 +162,8 @@ class Deadline(unittest.TestCase):
 
     def test_free_ask_stops_at_deadline(self):
         import forum_rules
-        with patch("urllib.request.build_opener") as opener:
+        with patch.dict(os.environ, FORUM_THREADS_BASE="http://127.0.0.1:9/v1", FORUM_THREADS_MODEL="dummy-model"), \
+                patch("urllib.request.build_opener") as opener:
             with self.assertRaises(TimeoutError):
                 forum_rules.free_ask("{}", deadline=time.time() - 1)
             opener.return_value.open.assert_not_called()

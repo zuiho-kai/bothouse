@@ -346,8 +346,17 @@ def free_ask(text, timeout=600, tries=3, deadline=None):
     base = (os.environ.get("FORUM_THREADS_BASE") or FREE_BASE or os.environ.get("BOTHOUSE_AUX_BASE_URL", "")).strip()
     model = (os.environ.get("FORUM_THREADS_MODEL") or FREE_MODEL or os.environ.get("BOTHOUSE_AUX_MODEL", "")).strip()
     api_key = (os.environ.get("FORUM_THREADS_API_KEY") or os.environ.get("BOTHOUSE_AUX_API_KEY", "")).strip()
+    if not base or not model or not api_key:
+        try:
+            import llmjson
+            tb, tm, tk, _ = llmjson.resolve_aux("forum_rules")
+            base = base or tb
+            model = model or tm
+            api_key = api_key or tk
+        except ImportError:
+            pass
     if not base or not model:
-        raise RuntimeError("auxiliary model not configured; set FORUM_THREADS_BASE/FORUM_THREADS_MODEL or BOTHOUSE_AUX_BASE_URL/BOTHOUSE_AUX_MODEL")
+        raise RuntimeError("auxiliary model not configured; set [aux_models], FORUM_THREADS_BASE/FORUM_THREADS_MODEL, or BOTHOUSE_AUX_BASE_URL/BOTHOUSE_AUX_MODEL")
     body = {"model": model,
             "response_format": {"type": "json_object"},
             "messages": [{"role": "system", "content": "你只输出 JSON。"}, {"role": "user", "content": text}]}

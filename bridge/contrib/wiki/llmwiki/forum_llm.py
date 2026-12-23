@@ -35,11 +35,12 @@ class Llm:
         self.base = BASE if base is None else base
         self.model = MODEL if model is None else model
         self.api_key = API_KEY if api_key is None else api_key
-        self.relay_fn = relay or self._relay
+        self._builtin_relay = relay is None
+        self.relay_fn = self._relay if relay is None else relay
         self.lock = threading.Lock()
         self.stats = {"free": 0, "relay": 0, "fail": 0, "chars_in": 0, "chars_out": 0, "relay_in": 0, "relay_out": 0}
         self.free = {j: llmjson.free_send(model=self.model or None, base=self.base or None, api_key=self.api_key or None,
-                                          json_mode=j, log_path=log_path, extra={"max_tokens": max_tokens})
+                                          json_mode=j, log_path=log_path, task="forum_llm", extra={"max_tokens": max_tokens})
                      for j in (True, False)}
 
     def _add(self, **kw):
@@ -48,15 +49,15 @@ class Llm:
                 self.stats[k] += v
 
     def _relay(self, messages, json_mode=False):
-        base = (self.base or os.environ.get("FORUM_LLM_BASE") or os.environ.get("BOTHOUSE_AUX_BASE_URL", "")).strip()
-        model = (self.model or os.environ.get("FORUM_LLM_MODEL") or os.environ.get("BOTHOUSE_AUX_MODEL", "")).strip()
-        key = (self.api_key or os.environ.get("FORUM_LLM_API_KEY") or os.environ.get("BOTHOUSE_AUX_API_KEY", "")).strip()
-        return llmjson.http_send(messages, base=base, model=model, api_key=key, json_mode=json_mode,
+        base = (self.base or os.environ.get("FORUM_LLM_BASE") or os.environ.get("BOTHOUSE_AUX_BASE_URL", "")).strip() or None
+        model = (self.model or os.environ.get("FORUM_LLM_MODEL") or os.environ.get("BOTHOUSE_AUX_MODEL", "")).strip() or None
+        key = (self.api_key or os.environ.get("FORUM_LLM_API_KEY") or os.environ.get("BOTHOUSE_AUX_API_KEY", "")).strip() or None
+        return llmjson.http_send(messages, base=base, model=model, api_key=key, json_mode=json_mode, task="forum_llm",
                                  extra={"max_tokens": self.max_tokens}, net_tries=1)
 
     def sender(self, json_mode):
         def _call_relay(messages):
-            if self.relay_fn is self._relay:
+            if self._builtin_relay:
                 return self._relay(messages, json_mode=json_mode)
             return self.relay_fn(messages)
 
@@ -69,6 +70,9 @@ class Llm:
                         out = _call_relay(messages)
                         self._add(relay=1, chars_in=cin, chars_out=len(out), relay_in=cin, relay_out=len(out))
                         return out
+                    except ValueError:
+                        self._add(fail=1)
+                        raise
                     except Exception as e:
                         err = e
                         if n < len(self.backoff):
@@ -80,12 +84,18 @@ class Llm:
                     out = self.free[json_mode](messages)
                     self._add(free=1, chars_in=cin, chars_out=len(out))
                     return out
+                except ValueError as e:
+                    err = e
+                    break
                 except Exception as e:
                     err = e
                     if n < len(self.backoff):
                         self.sleep(self.backoff[n])
             try:
                 out = _call_relay(messages)
+            except ValueError:
+                self._add(fail=1)
+                raise
             except Exception as e:
                 self._add(fail=1)
                 raise RuntimeError(f"免费池和主端点都不通：免费={repr(err)[:120]} 主端点={repr(e)[:120]}")

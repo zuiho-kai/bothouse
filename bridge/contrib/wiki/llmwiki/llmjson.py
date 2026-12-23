@@ -14,7 +14,7 @@
 
 用法：
     import os, sys; sys.path.insert(0, os.path.expanduser("~/wiki/bin")); import llmjson
-    obj = llmjson.ask("……只输出一个 JSON 对象……", label="题 17")           # 默认走本机 magpie 号池的免费 DS
+    obj = llmjson.ask("……只输出一个 JSON 对象……", label="题 17")           # 走 [aux_models] 或 BOTHOUSE_AUX_* 显式配置
     obj = llmjson.ask(prompt, check=lambda o: "" if "answer" in o else "缺 answer 字段")
     obj = llmjson.ask(prompt, parse=my_parser)  # 非 JSON 的固定格式：my_parser(文本) 解不了就抛 ValueError("哪里不对")
     obj = llmjson.ask(messages, send=my_send)    # 自己的路由：my_send(messages) -> 回答原文
@@ -157,17 +157,71 @@ def loads(text, want=dict):
 TIMEOUT, NET_TRIES = 600, 4
 
 
+def _toml_aux(task=None):
+    """Read optional [aux_models] / [aux_models.tasks.<task>] from config.toml when env vars are unset."""
+    try:
+        import tomllib
+    except ImportError:
+        return "", "", "", ()
+    cfg_path = os.environ.get("CC_CONFIG_PATH") or os.path.join(
+        os.environ.get("CC_DATA_DIR") or os.environ.get("BOTHOUSE_DATA_DIR") or os.path.expanduser("~/.bothouse"),
+        "config.toml",
+    )
+    try:
+        with open(cfg_path, "rb") as f:
+            cfg = tomllib.load(f)
+    except (OSError, ValueError):
+        return "", "", "", ()
+    aux = cfg.get("aux_models")
+    if not isinstance(aux, dict):
+        return "", "", "", ()
+    tasks = aux.get("tasks") if isinstance(aux.get("tasks"), dict) else {}
+    sources = [tasks.get(task) if task else None, aux]
+    base = model = key = ""
+    provs = ()
+    for src in sources:
+        if not isinstance(src, dict):
+            continue
+        base = base or str(src.get("base_url") or "").strip()
+        model = model or str(src.get("model") or "").strip()
+        if not key:
+            key = str(src.get("api_key") or "").strip()
+            if not key and src.get("api_key_env"):
+                key = os.environ.get(str(src["api_key_env"]).strip(), "").strip()
+        if not provs and isinstance(src.get("free_providers"), list):
+            provs = tuple(str(p).strip() for p in src["free_providers"] if str(p).strip())
+    return base, model, key, provs
+
+
+def resolve_aux(task=None, base=None, model=None, api_key=None, providers=None):
+    """Resolve (base_url, model, api_key, free_providers) from explicit args -> env -> config.toml [aux_models]."""
+    b = (base if base is not None else (BASE or os.environ.get("BOTHOUSE_AUX_BASE_URL", ""))).strip()
+    m = (model if model is not None else (MODEL or os.environ.get("BOTHOUSE_AUX_MODEL", ""))).strip()
+    k = (api_key if api_key is not None else (API_KEY or os.environ.get("BOTHOUSE_AUX_API_KEY", ""))).strip()
+    if providers is not None:
+        p = tuple(str(x).strip() for x in providers if str(x).strip())
+    else:
+        p = FREE_PROVIDERS or tuple(
+            x.strip() for x in os.environ.get("BOTHOUSE_AUX_FREE_PROVIDERS", "").split(",") if x.strip()
+        )
+    if not b or not m or not k or not p:
+        tb, tm, tk, tp = _toml_aux(task)
+        b = b or tb
+        m = m or tm
+        k = k or tk
+        p = p or tp
+    return b, m, k, p
+
+
 def http_send(messages, base=None, model=None, json_mode=True, timeout=TIMEOUT, headers=None, extra=None,
-              net_tries=NET_TRIES, meta=None, api_key=None):
+              net_tries=NET_TRIES, meta=None, api_key=None, task=None):
     """OpenAI 兼容 /chat/completions，返回回答原文。429、5xx、超时、断连退避重试（网络错不算格式错）。
-    未显式配置 base/model（参数或 BOTHOUSE_AUX_BASE_URL / BOTHOUSE_AUX_MODEL）时立即抛错，不静默连本机代理或第三方。"""
+    未显式配置 base/model（参数、BOTHOUSE_AUX_* 或 config.toml [aux_models]）时立即抛错，不静默连本机代理或第三方。"""
     import urllib.error
     import urllib.request
-    base = (base if base is not None else (BASE or os.environ.get("BOTHOUSE_AUX_BASE_URL", ""))).strip()
-    model = (model if model is not None else (MODEL or os.environ.get("BOTHOUSE_AUX_MODEL", ""))).strip()
-    key = (api_key if api_key is not None else (API_KEY or os.environ.get("BOTHOUSE_AUX_API_KEY", ""))).strip()
+    base, model, key, _ = resolve_aux(task=task, base=base, model=model, api_key=api_key)
     if not base or not model:
-        raise ValueError("auxiliary model endpoint not configured; set BOTHOUSE_AUX_BASE_URL and BOTHOUSE_AUX_MODEL or pass base/model")
+        raise ValueError("auxiliary model endpoint not configured; set [aux_models] or BOTHOUSE_AUX_BASE_URL/BOTHOUSE_AUX_MODEL")
     hdrs = {"Content-Type": "application/json", **(headers or {})}
     if key and not any(k.lower() == "authorization" for k in hdrs):
         hdrs["Authorization"] = f"Bearer {key}"
@@ -202,26 +256,26 @@ def http_send(messages, base=None, model=None, json_mode=True, timeout=TIMEOUT, 
 FREE_PROVIDERS = tuple(p.strip() for p in os.environ.get("BOTHOUSE_AUX_FREE_PROVIDERS", "").split(",") if p.strip())
 
 
-def free_send(model=None, providers=None, log_path=None, **http):
+def free_send(model=None, providers=None, log_path=None, task=None, **http):
     """返回 send(messages)->原文，只在显式配置的 providers 里依次试（429/5xx/断连换下一个 provider，全不通抛最后一个错）。
     log_path：每次调用追加一行 JSON {t, provider, ok, status/err, ms}。"""
     import urllib.error
     state = {"i": 0}
 
     def send(messages):
-        provs = tuple(providers) if providers is not None else (
-            FREE_PROVIDERS or tuple(p.strip() for p in os.environ.get("BOTHOUSE_AUX_FREE_PROVIDERS", "").split(",") if p.strip())
+        base_opt, mdl, key_opt, provs = resolve_aux(
+            task=task, base=http.get("base"), model=model, api_key=http.get("api_key"), providers=providers
         )
-        mdl = (model if model is not None else (MODEL or os.environ.get("BOTHOUSE_AUX_MODEL", ""))).strip()
-        if not provs or not mdl:
-            raise ValueError("free_send requires configured providers and model (BOTHOUSE_AUX_FREE_PROVIDERS / BOTHOUSE_AUX_MODEL)")
+        if not base_opt or not provs or not mdl:
+            raise ValueError("free_send requires configured endpoint, providers and model ([aux_models] or BOTHOUSE_AUX_*)")
+        call_http = {**http, "base": base_opt, "api_key": key_opt}
         last = None
         for k in range(len(provs)):
             prov = provs[(state["i"] + k) % len(provs)]
             meta, t0 = {}, time.time()
             rec = {"t": time.strftime("%F %T"), "asked": prov}
             try:
-                out = http_send(messages, model=f"{prov}/{mdl}", net_tries=1, meta=meta, **http)
+                out = http_send(messages, model=f"{prov}/{mdl}", net_tries=1, meta=meta, **call_http)
                 rec.update(provider=meta.get("provider", prov), ok=True, empty=not out.strip(), ms=int((time.time() - t0) * 1000))
                 state["i"] = (state["i"] + k) % len(provs)
                 return out

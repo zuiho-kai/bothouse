@@ -89,10 +89,16 @@ class Sweep(unittest.TestCase):
         self.assertEqual((stat["asked"], stat["left"]), (0, 1))
 
     def test_default_route_requires_explicit_config(self):
+        import os
+        from unittest.mock import patch
         self.assertEqual(R.FREE_MODEL, "")
         self.assertEqual(R.FREE_BASE, "")
-        with self.assertRaises(RuntimeError):
-            R.free_ask("ping")
+        clean_env = {k: "" for k in ("FORUM_THREADS_BASE", "FORUM_THREADS_MODEL",
+                                     "BOTHOUSE_AUX_BASE_URL", "BOTHOUSE_AUX_MODEL",
+                                     "CC_CONFIG_PATH", "CC_DATA_DIR", "BOTHOUSE_DATA_DIR")}
+        with patch.dict(os.environ, clean_env, clear=False):
+            with self.assertRaises(RuntimeError):
+                R.free_ask("ping")
 
 
 if __name__ == "__main__":

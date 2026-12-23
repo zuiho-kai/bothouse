@@ -192,16 +192,33 @@ def move(t, cid, to):
 
 
 def ask(prompt):
-    if BASE:
+    base = (os.environ.get("FORUM_THREADS_BASE") or BASE or os.environ.get("BOTHOUSE_AUX_BASE_URL", "")).strip()
+    model = (os.environ.get("FORUM_THREADS_MODEL") or MODEL or os.environ.get("BOTHOUSE_AUX_MODEL", "")).strip()
+    api_key = (os.environ.get("FORUM_THREADS_API_KEY") or os.environ.get("BOTHOUSE_AUX_API_KEY", "")).strip()
+    if not base or not model or not api_key:
+        try:
+            llmjson = fs.wiki_module("llmjson")
+            tb, tm, tk, _ = llmjson.resolve_aux("forum_threads")
+            base = base or tb
+            model = model or tm
+            api_key = api_key or tk
+        except Exception:
+            pass
+    if base:
+        if not model:
+            raise RuntimeError("auxiliary model not configured; set FORUM_THREADS_MODEL, BOTHOUSE_AUX_MODEL, or [aux_models]")
         import urllib.error
         import urllib.request
-        body = {"model": MODEL, "response_format": {"type": "json_object"},
+        body = {"model": model, "response_format": {"type": "json_object"},
                 "messages": [{"role": "system", "content": "你只输出 JSON。"}, {"role": "user", "content": prompt}]}
-        if os.environ.get("FORUM_THREADS_EFFORT"):  # DS 默认想很久（一页 4–5 分钟），批量归帖压低
+        if os.environ.get("FORUM_THREADS_EFFORT"):
             body["reasoning_effort"] = os.environ["FORUM_THREADS_EFFORT"]
-        req = urllib.request.Request(BASE.rstrip("/") + "/chat/completions", headers={"Content-Type": "application/json"},
+        headers = {"Content-Type": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        req = urllib.request.Request(base.rstrip("/") + "/chat/completions", headers=headers,
                                      data=json.dumps(body).encode())
-        for n in range(6):  # 号池 key 按分钟限次数（429，约 1 分钟恢复）：等一分钟再试，不当失败（#1978 全量 8 并发撞满 125 页）
+        for n in range(6):
             try:
                 with urllib.request.urlopen(req, timeout=ASK_TIMEOUT) as r:
                     txt = json.load(r)["choices"][0]["message"]["content"]
@@ -213,9 +230,11 @@ def ask(prompt):
             except TimeoutError as e:
                 raise subprocess.TimeoutExpired("ask", ASK_TIMEOUT) from e
         return json.loads(re.search(r"\{.*\}", txt, re.S).group(0)), 0.0
-    r = subprocess.run([os.environ.get("CLAUDE_BIN", "claude"), "-p", "--model", MODEL, "--output-format", "json", "--tools", "",
-                        "--system-prompt", "你只输出 JSON。", "--setting-sources", ""],
-                       input=prompt, capture_output=True, text=True, cwd=tempfile.gettempdir(), timeout=ASK_TIMEOUT)
+    if os.environ.get("FORUM_THREADS_USE_CLI") != "1":
+        raise RuntimeError("auxiliary model not configured; set [aux_models], FORUM_THREADS_BASE/FORUM_THREADS_MODEL, or FORUM_THREADS_USE_CLI=1")
+    cmd = [os.environ.get("CLAUDE_BIN", "claude"), "-p", *(["--model", model] if model else []),
+           "--output-format", "json", "--tools", "", "--system-prompt", "你只输出 JSON。", "--setting-sources", ""]
+    r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, cwd=tempfile.gettempdir(), timeout=ASK_TIMEOUT)
     j = json.loads(r.stdout)
     m = re.search(r"\{.*\}", j.get("result", ""), re.S)
     return json.loads(m.group(0)), j.get("total_cost_usd", 0)

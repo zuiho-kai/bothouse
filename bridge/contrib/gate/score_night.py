@@ -480,12 +480,10 @@ def _ds(text, schema):
     未配置或没有 llmjson 时抛 ImportError，让调用方照旧保留主路径 codex 错误。"""
     import forum_scores  # 同目录；wiki_module 只从 wiki 程序目录取 llmjson（全系统一份源）
     llmjson = forum_scores.wiki_module("llmjson")
-    base = (os.environ.get("SCORE_AUX_BASE") or llmjson.BASE or os.environ.get("BOTHOUSE_AUX_BASE_URL", "")).strip()
-    model = (os.environ.get("SCORE_AUX_MODEL") or llmjson.MODEL or os.environ.get("BOTHOUSE_AUX_MODEL", "")).strip()
-    api_key = (os.environ.get("SCORE_AUX_API_KEY") or llmjson.API_KEY or os.environ.get("BOTHOUSE_AUX_API_KEY", "")).strip()
-    providers = llmjson.FREE_PROVIDERS or tuple(
-        p.strip() for p in os.environ.get("BOTHOUSE_AUX_FREE_PROVIDERS", "").split(",") if p.strip()
-    )
+    base = (os.environ.get("SCORE_AUX_BASE") or llmjson.BASE or os.environ.get("BOTHOUSE_AUX_BASE_URL", "")).strip() or None
+    model = (os.environ.get("SCORE_AUX_MODEL") or llmjson.MODEL or os.environ.get("BOTHOUSE_AUX_MODEL", "")).strip() or None
+    api_key = (os.environ.get("SCORE_AUX_API_KEY") or llmjson.API_KEY or os.environ.get("BOTHOUSE_AUX_API_KEY", "")).strip() or None
+    base, model, api_key, providers = llmjson.resolve_aux("score_night", base=base, model=model, api_key=api_key)
     if not base or not model:
         raise ImportError("auxiliary fallback model not configured")
 

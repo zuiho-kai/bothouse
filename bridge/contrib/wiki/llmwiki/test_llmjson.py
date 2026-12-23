@@ -96,7 +96,7 @@ def test_http_send_and_free_send_require_config(monkeypatch):
     with pytest.raises(ValueError, match="not configured"):
         llmjson.http_send([{"role": "user", "content": "x"}])
     send = llmjson.free_send()
-    with pytest.raises(ValueError, match="configured providers"):
+    with pytest.raises(ValueError, match="configured"):
         send([{"role": "user", "content": "x"}])
 
 
@@ -113,10 +113,78 @@ def test_free_send_skips_busy_provider_never_relay(tmp_path, monkeypatch):
 
     monkeypatch.setattr(llmjson, "http_send", fake)
     log = tmp_path / "calls.jsonl"
-    send = llmjson.free_send(model="fast-model", providers=("pool-a", "pool-b"), log_path=str(log))
+    send = llmjson.free_send(model="fast-model", base="http://mock.local/v1", providers=("pool-a", "pool-b"), log_path=str(log))
     assert send([{"role": "user", "content": "x"}]) == '{"a": 1}'
     assert asked == ["pool-a/fast-model", "pool-b/fast-model"]
     recs = [json.loads(l) for l in log.read_text().splitlines()]
     assert [(r["asked"], r["ok"]) for r in recs] == [("pool-a", False), ("pool-b", True)]
     assert recs[0]["status"] == 429 and recs[1]["provider"] == "pool-b"
     assert all("relay" not in m for m in asked)
+
+
+def test_resolve_aux_reads_toml_and_env_overrides(tmp_path, monkeypatch):
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(
+        '[aux_models]\n'
+        'base_url = "http://toml.local/v1"\n'
+        'model = "toml-default"\n'
+        'api_key_env = "TEST_AUX_KEY"\n'
+        'free_providers = ["pool-x", "pool-y"]\n'
+        '[aux_models.tasks.forum_llm]\n'
+        'model = "toml-forum"\n',
+        encoding="utf-8",
+    )
+    for k in ("BOTHOUSE_AUX_BASE_URL", "BOTHOUSE_AUX_MODEL", "BOTHOUSE_AUX_API_KEY",
+              "BOTHOUSE_AUX_FREE_PROVIDERS", "CC_DATA_DIR", "BOTHOUSE_DATA_DIR"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("CC_CONFIG_PATH", str(cfg))
+    monkeypatch.setenv("TEST_AUX_KEY", "secret-from-env")
+    monkeypatch.setattr(llmjson, "BASE", "")
+    monkeypatch.setattr(llmjson, "MODEL", "")
+    monkeypatch.setattr(llmjson, "API_KEY", "")
+    monkeypatch.setattr(llmjson, "FREE_PROVIDERS", ())
+
+    base, model, key, providers = llmjson.resolve_aux("forum_llm")
+    assert base == "http://toml.local/v1"
+    assert model == "toml-forum"
+    assert key == "secret-from-env"
+    assert providers == ("pool-x", "pool-y")
+
+    monkeypatch.setenv("BOTHOUSE_AUX_MODEL", "env-override")
+    _, model2, _, _ = llmjson.resolve_aux("forum_llm")
+    assert model2 == "env-override"
+
+
+def test_forum_llm_fails_fast_when_unconfigured(tmp_path, monkeypatch):
+    import forum_llm
+    for k in ("FORUM_LLM_BASE", "FORUM_LLM_MODEL", "FORUM_LLM_API_KEY",
+              "BOTHOUSE_AUX_BASE_URL", "BOTHOUSE_AUX_MODEL", "BOTHOUSE_AUX_API_KEY",
+              "BOTHOUSE_AUX_FREE_PROVIDERS", "CC_CONFIG_PATH", "CC_DATA_DIR", "BOTHOUSE_DATA_DIR"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("CC_CONFIG_PATH", str(tmp_path / "missing.toml"))
+    monkeypatch.setattr(llmjson, "BASE", "")
+    monkeypatch.setattr(llmjson, "MODEL", "")
+    monkeypatch.setattr(llmjson, "API_KEY", "")
+    monkeypatch.setattr(llmjson, "FREE_PROVIDERS", ())
+
+    sleeps = []
+    client = forum_llm.Llm(sleep=sleeps.append, backoff=(30, 90, 270), use_free=False, base="", model="", api_key="")
+    with pytest.raises(ValueError, match="not configured"):
+        client.sender(True)([{"role": "user", "content": "hi"}])
+    assert sleeps == []
+    assert client.stats["fail"] == 1
+
+
+def test_forum_llm_builtin_relay_forwards_json_mode(monkeypatch):
+    import forum_llm
+    seen = []
+
+    def fake_http(messages, **kw):
+        seen.append(kw.get("json_mode"))
+        return '{"ok": true}'
+
+    monkeypatch.setattr(llmjson, "http_send", fake_http)
+    client = forum_llm.Llm(use_free=False, base="http://mock.local/v1", model="mock-model")
+    assert client.sender(True)([{"role": "user", "content": "hi"}]) == '{"ok": true}'
+    assert client.sender(False)([{"role": "user", "content": "hi"}]) == '{"ok": true}'
+    assert seen == [True, False]
