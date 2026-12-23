@@ -1,11 +1,11 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ChevronDown, RefreshCw } from 'lucide-react';
-import { type Room, savePublicSettings, listPublicModels, savePublicModel, testPublicModel } from '@/api/livestreams';
+import { ChevronDown } from 'lucide-react';
+import { type Room, savePublicSettings, savePublicModel, testPublicModel } from '@/api/livestreams';
 import type { LivestreamRoom } from '@/api/modules';
 import { Button, Input } from '@/components/ui';
 
-type Action = 'catalog' | 'test' | 'save';
+type Action = 'test' | 'save';
 
 export default function PublicModel({ room, onSaved }: { room: LivestreamRoom | Room; onSaved?: () => void }) {
   const { t } = useTranslation();
@@ -16,7 +16,6 @@ export default function PublicModel({ room, onSaved }: { room: LivestreamRoom | 
   const [topic, setTopic] = useState(native?.public_topic ?? '');
   const stageValid = !native || (pet.trim() && /^\d+$/.test(stagePort) && Number(stagePort) > 0 && Number(stagePort) <= 65535);
   const [draft, setDraft] = useState<{ name: string; port: string }>();
-  const [models, setModels] = useState<string[]>();
   const [busy, setBusy] = useState<Action>();
   const [error, setError] = useState('');
   const [reply, setReply] = useState('');
@@ -29,7 +28,6 @@ export default function PublicModel({ room, onSaved }: { room: LivestreamRoom | 
     (native && (pet !== native.public_pet || topic !== native.public_topic || Number(stagePort) !== native.public_pet_port));
 
   function edit(nextName: string, nextPort = port) {
-    if (nextPort !== port) setModels(undefined);
     setDraft({ name: nextName, port: nextPort });
     setError('');
     setReply('');
@@ -40,10 +38,7 @@ export default function PublicModel({ room, onSaved }: { room: LivestreamRoom | 
     setError('');
     setReply('');
     try {
-      if (action === 'catalog') {
-        setModels(undefined);
-        setModels((await listPublicModels(Number(port))).models);
-      } else if (action === 'test') {
+      if (action === 'test') {
         setReply((await testPublicModel(model, Number(port))).reply);
       } else {
         const result = 'name' in room
@@ -79,19 +74,16 @@ export default function PublicModel({ room, onSaved }: { room: LivestreamRoom | 
                 disabled={!!busy} onChange={e => edit(name, e.target.value)} aria-invalid={!validPort} />
             </div>
           </div>
-          <Button variant="secondary" loading={busy === 'catalog'} disabled={!!busy || !validPort} onClick={() => run('catalog')}>
-            <RefreshCw size={14} aria-hidden />{label('catalog')}
-          </Button>
+          <div className="min-w-0 flex-[1_1_14rem]">
+            <Input label={label('name')} aria-label={label('name')} maxLength={256}
+              value={name} disabled={!!busy} onChange={e => edit(e.target.value)} />
+          </div>
+          <Button variant="secondary" loading={busy === 'test'} disabled={!!busy || !valid} onClick={() => run('test')}>{label('test')}</Button>
         </div>
-        {models && <div role="status" className="flex flex-wrap items-center gap-2 text-xs text-ink-soft">
-          {label(models.length ? 'installed' : 'empty')}
-          {models.map(item => (
-            <Button key={item} size="sm" variant="secondary" className="max-w-full" disabled={!!busy}
-              aria-pressed={model === item} onClick={() => edit(item)}>
-              <span className="truncate">{item}</span>
-            </Button>
-          ))}
-        </div>}
+        {(!validPort || (model && !valid) || error === 'testError') && <p role="alert" className="text-red-700 dark:text-red-400">
+          {label(!validPort ? 'invalidPort' : error || 'invalidName')}
+        </p>}
+        {reply && <p role="status" className="break-words text-ink">{label('sample')} {reply}</p>}
         {native && <fieldset disabled={!!busy} className="grid gap-3 sm:grid-cols-2">
           <Input label={t('livestreams.pet')} aria-label={t('livestreams.pet')} value={pet} maxLength={64} onChange={e => setPet(e.target.value)} />
           <Input label={t('livestreams.stagePort')} aria-label={t('livestreams.stagePort')} value={stagePort} inputMode="numeric" onChange={e => setStagePort(e.target.value)} />
@@ -100,18 +92,10 @@ export default function PublicModel({ room, onSaved }: { room: LivestreamRoom | 
             <p className="mt-2 text-xs text-ink-soft">{t('livestreams.stageHint')}</p>
           </div>
         </fieldset>}
-        <div className="flex flex-wrap items-end gap-2">
-          <div className="min-w-0 flex-[1_1_14rem]">
-            <Input label={label('name')} aria-label={label('name')} placeholder="qwen2.5:1.5b" maxLength={256}
-              value={name} disabled={!!busy} onChange={e => edit(e.target.value)} />
-          </div>
-          <Button variant="secondary" loading={busy === 'test'} disabled={!!busy || !valid} onClick={() => run('test')}>{label('test')}</Button>
+        <div className="flex justify-end">
           <Button loading={busy === 'save'} disabled={!!busy || !valid || !stageValid || !changed} onClick={() => run('save')}>{native ? t('livestreams.savePublic') : label('save')}</Button>
         </div>
-        {(!validPort || (model && !valid) || error) && <p role="alert" className="text-red-700 dark:text-red-400">
-          {label(!validPort ? 'invalidPort' : error || 'invalidName')}
-        </p>}
-        {reply && <p role="status" className="break-words text-ink">{label('sample')} {reply}</p>}
+        {error === 'saveError' && <p role="alert" className="text-red-700 dark:text-red-400">{label(error)}</p>}
         {restart && <p role="status" className="font-medium text-ink">{native ? t('livestreams.restartRoom') : label('restart')}</p>}
       </div>
     </details>

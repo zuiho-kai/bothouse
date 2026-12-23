@@ -29,22 +29,22 @@ async function render(props: LivestreamRoom) {
   return { host, input, button, change, click: (name: string) => act(async () => button(name).click()), close: () => act(() => root.unmount()) };
 }
 
-it('discovers local models and tests one without saving or broadcasting', async () => {
-  const post = vi.spyOn(api, 'post').mockResolvedValueOnce({ models: ['qwen2.5:1.5b'] }).mockResolvedValueOnce({ reply: 'Welcome!' });
+it('tests a manually entered model and port without a provider catalog or save', async () => {
+  const post = vi.spyOn(api, 'post').mockResolvedValueOnce({ reply: 'Welcome!' });
   const ui = await render(room);
   try {
     expect(ui.input('port').value).toBe('11434');
     expect(ui.button('save').disabled).toBe(true);
-    await ui.click('catalog');
-    await ui.click('qwen2.5:1.5b');
+    expect(ui.button('catalog')).toBeUndefined();
+    ui.change('port', '1234');
+    ui.change('name', 'local-chat');
     await ui.click('test');
     expect(ui.host.textContent).toContain('Welcome!');
     expect(post.mock.calls).toEqual([
-      ['/livestreams/model', { action: 'catalog', port: 11434 }],
-      ['/livestreams/model', { action: 'test', model: 'qwen2.5:1.5b', port: 11434 }],
+      ['/livestreams/model', { action: 'test', model: 'local-chat', port: 1234 }],
     ]);
     ui.change('port', '65536');
-    expect(ui.button('catalog').disabled).toBe(true);
+    expect(ui.button('save').disabled).toBe(true);
     expect(ui.button('test').disabled).toBe(true);
     expect(ui.host.textContent).not.toContain('Welcome!');
   } finally {
@@ -56,8 +56,8 @@ it('retains manual settings while offline and saves only the selected YouTube ro
   const post = vi.spyOn(api, 'post').mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ restart_required: true });
   const ui = await render({ ...room, kind: 'youtube_video', public_model: 'saved', public_model_port: 8080 });
   try {
-    await ui.click('catalog');
-    expect(ui.host.textContent).toContain('catalogError');
+    await ui.click('test');
+    expect(ui.host.textContent).toContain('testError');
     expect(ui.input('name').value).toBe('saved');
     expect(ui.input('port').value).toBe('8080');
     ui.change('name', '   ');

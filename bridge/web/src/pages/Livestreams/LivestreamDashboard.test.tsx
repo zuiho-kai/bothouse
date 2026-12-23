@@ -15,7 +15,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('creates a room without a role and saves public settings to that room', async () => {
+it('creates a room without a role and keeps public settings through a platform setup visit before saving', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const host = document.createElement('div');
   document.body.appendChild(host);
@@ -39,15 +39,20 @@ it('creates a room without a role and saves public settings to that room', async
     expect(host.textContent).toContain('Twitch');
     expect(host.textContent).toContain('YouTube Live');
     expect(host.querySelector('select')).toBeNull();
-    change('name', 'qwen');
+    change('name', 'local-chat');
+    change('port', '8080');
     change('stagePort', '65536');
     expect(button('savePublic').disabled).toBe(true);
     change('stagePort', '4400');
     change('pet', 'speaker');
     change('topic', 'Music');
+    const youtube = Array.from(host.querySelectorAll('button')).find(b => b.textContent?.includes('YouTube Live'))!;
+    await act(async () => youtube.click());
+    await act(async () => button('Back').click());
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="port"]')?.value).toBe('8080');
     await act(async () => button('savePublic').click());
     expect(post).toHaveBeenLastCalledWith('/livestreams/rooms', {
-      action: 'public', name: 'Studio', public_model: 'qwen', public_model_port: 11434,
+      action: 'public', name: 'Studio', public_model: 'local-chat', public_model_port: 8080,
       public_pet: 'speaker', public_pet_port: 4400, public_topic: 'Music',
     });
     expect(host.textContent).toContain('restartRoom');

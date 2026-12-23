@@ -6,10 +6,6 @@ const retryDelay = 3000;
 
 const modelPath = '/livestreams/model';
 
-export function listPublicModels(port: number) {
-  return api.post<{ models: string[] }>(modelPath, { action: 'catalog', port });
-}
-
 export function testPublicModel(model: string, port: number) {
   return api.post<{ reply: string }>(modelPath, { action: 'test', model, port });
 }

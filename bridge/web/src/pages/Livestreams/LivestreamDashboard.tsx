@@ -16,13 +16,9 @@ const platforms = [
 function RoomPanel({ room, reload }: { room: Room; reload: () => void }) {
   const { t, i18n } = useTranslation();
   const [editing, setEditing] = useState<'youtube' | 'twitch'>();
-  if (editing) {
-    const props = { lang: i18n.language, room: room.name, onBack: () => { setEditing(undefined); reload(); } };
-    return editing === 'twitch' ? <TwitchSetup {...props} />
-      : <YouTubeSetup {...props} target={room.inputs.find(entry => entry.type === 'youtube')?.id} />;
-  }
-  return (
-    <Card className="min-w-0 space-y-4">
+  const props = { lang: i18n.language, room: room.name, onBack: () => { setEditing(undefined); reload(); } };
+  const panel = (
+    <Card className={editing ? 'hidden' : 'min-w-0 space-y-4'}>
       <h2 className="break-words text-lg font-semibold text-ink">{room.name}</h2>
       <div className="divide-y divide-hairline">
         {platforms.map(({ name, label, color, icon: Icon }) => {
@@ -44,6 +40,13 @@ function RoomPanel({ room, reload }: { room: Room; reload: () => void }) {
       </div>
       <PublicModel room={room} onSaved={reload} />
     </Card>
+  );
+  return (
+    <>
+      {editing === 'twitch' && <TwitchSetup {...props} />}
+      {editing === 'youtube' && <YouTubeSetup {...props} target={room.inputs.find(entry => entry.type === 'youtube')?.id} />}
+      {panel}
+    </>
   );
 }
 

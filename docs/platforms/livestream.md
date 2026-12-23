@@ -13,7 +13,7 @@ Each save makes a timestamped `config.toml.bak-*` beside the file. Saving may no
 ### Choose a public model
 
 1. In **Livestreams**, expand **Public settings** in the selected room. Use a dedicated local server on the computer running Bothouse. The host is fixed to `127.0.0.1`.
-2. Enter the server port. For Ollama, the default is `11434`. **Find Ollama models** reads the installed catalog from `/api/tags`. Select an installed model such as `qwen2.5:1.5b`, or type the model name if the server has no catalog. Bothouse does not install or download models.
+2. Enter the port your local server listens on and the model name it accepts. The port defaults to `11434`. The server must support `POST /v1/chat/completions` with streaming and tools disabled. Bothouse does not install or download models.
 3. **Test model** asks for a short greeting. It uses the public chat request with streaming and tools disabled. The answer appears only in the panel. Testing leaves the room settings unchanged and requires no broadcast.
 4. Enter the pet ID and stage port below. Optionally set a short public topic. **Save public settings** saves these values and the model selection for this room. You can save while the server is offline.
 
