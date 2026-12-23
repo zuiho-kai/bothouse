@@ -25,8 +25,8 @@ import (
 const (
 	maxEngineGoLines  = 3000 // engine.go is a 2234-line core; topics live in engine_<topic>.go
 	wantEngineFields  = 199
-	wantEngineMethods = 1187
-	wantEngineSetters = 101
+	wantEngineMethods = 1185
+	wantEngineSetters = 100
 )
 
 func TestEngineShapeRatchet(t *testing.T) {

@@ -7,19 +7,11 @@ import (
 	"sync"
 )
 
-// ---- maomao fork: a cheap workspace that failed moves to the lead model (#1562) ----
-//
-// User 11-13 「为什么搞一个小时都啥都没搞，这个怎么解决以后」: #1546 and #1548 ran on the local
-// Qwen, outgrew its context after 12 and 7 minutes of work, then every request answered
-// "Context size has been exceeded" for 45 minutes; the turn ended with an API error, the bridge
-// only noted the turn as over, and the lead's forward went into the same broken session.
-//
-// Now a workspace turn on a cheap lane (DS or Qwen) that ends with an API error — including the
-// provider proxy's stop after two context-exceeded answers in a row (providerproxy.go) — is
-// re-run once on a fresh agent session on the lead model, carrying only the handoff file (no
-// summary of the broken session), and a line in the chat the task came from says so.
-// A forward (th say) into a workspace whose last turn ended with an API error also starts a
-// fresh session instead of appending to the old one.
+// Split-lane workspace failover: when a workspace turn running on a split lane ends
+// with an API error (including context-exceeded stops from providerproxy.go), the bridge
+// retries the turn once on a fresh agent session using the primary model and the handoff
+// file only. A forwarded message into a workspace whose last turn ended with an API error
+// also starts a fresh session.
 
 // workspaceTurnFailed: workspace chat → the API error its last turn ended with ("" or absent:
 // the last turn ended normally).
@@ -49,9 +41,7 @@ func isAPIErrorResult(event Event) bool {
 	return strings.HasPrefix(text, "API Error") || (isErr && (IsLocalContextExceededError(text) || isCLIRequestTooLarge(text)))
 }
 
-// isCLIRequestTooLarge: Claude Code's own wording for a 413 (the provider proxy's stop after two
-// context-exceeded answers, providerproxy.go), which replaces the upstream message. Source: claude
-// 2.1.323 against the proxy, 11-13: "Request too large (max 32MB). Accumulated images ...".
+// isCLIRequestTooLarge detects Claude Code's 413 message emitted after a context-limit stop.
 func isCLIRequestTooLarge(text string) bool {
 	return strings.HasPrefix(strings.TrimSpace(text), "Request too large")
 }
@@ -146,7 +136,7 @@ func (e *Engine) retryOnLeadAfterCheapFailure(p Platform, msg Message, errMsg st
 	r, _ := cachedWorkspaceRoute(msg.SessionKey)
 	lane := routeLaneName(r.lane)
 	label := cheapFailureLabel(errMsg)
-	forceWorkspaceRouteDirect(r.task, fmt.Sprintf("上一轮在%s上%s，换贵模型重做（#1562）", lane, label))
+	forceWorkspaceRouteDirect(r.task, fmt.Sprintf("previous turn on %s hit %s, switched to primary model", lane, label))
 	workspaceRouteCache.Lock()
 	delete(workspaceRouteCache.m, key)
 	workspaceRouteCache.Unlock()

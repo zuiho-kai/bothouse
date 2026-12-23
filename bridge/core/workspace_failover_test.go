@@ -14,7 +14,6 @@ import (
 	teampkg "github.com/chenhg5/cc-connect/core/team"
 )
 
-// routeTestEngine: an engine whose team board binds the given tasks (id → workspace, handoff).
 func routeTestEngine(t *testing.T, items []teamTaskBoardItem) *Engine {
 	t.Helper()
 	workspaceRouteCache.Lock()
@@ -38,14 +37,20 @@ func routeTestEngine(t *testing.T, items []teamTaskBoardItem) *Engine {
 	}
 	e := &Engine{dataDir: t.TempDir(), team: &teamState{dir: team}}
 	e.workspaceChatForTest = func(string) bool { return true }
-	e.SetWorkspaceExec("local-qwen", "qwen27b")
+	e.SetWorkspaceRouting(WorkspaceRoutingConfig{
+		Lanes: []WorkspaceRouteLane{
+			{Name: "local-box", Provider: "local-prov", Model: "local-model", MaxContextTokens: 64000, MaxConcurrency: 1},
+		},
+		SmallTaskTokens: 2000,
+		StartTokens:     4000,
+	})
 	return e
 }
 
 func bigRouteFile(t *testing.T, dir string) string {
 	t.Helper()
 	big := filepath.Join(dir, "big.go")
-	if err := os.WriteFile(big, []byte(strings.Repeat("x", (routeSmallTokens+5000)*routeBytesPerToken)), 0o600); err != nil {
+	if err := os.WriteFile(big, []byte(strings.Repeat("x", 5000*routeBytesPerToken)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return big
@@ -57,37 +62,34 @@ func stubRouteProbe(t *testing.T, up bool) {
 	t.Cleanup(func() { routeProbe = old })
 }
 
-// #1562: 11-13 11:46 the lead added 「执行路由：直接写」 to the same handoff file; the cache
-// compared only the path and kept the Qwen route.
 func TestWorkspaceRouteRecomputedWhenHandoffEdited(t *testing.T) {
 	stubRouteProbe(t, true)
 	dir := t.TempDir()
 	big := bigRouteFile(t, dir)
 	handoff := filepath.Join(dir, "h.md")
-	body := "## 范围\n- 改：" + big + " 读私有仓库，跑测试\n"
+	body := "## Scope\n- " + big + " refactor and run go test\n"
 	if err := os.WriteFile(handoff, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	e := routeTestEngine(t, []teamTaskBoardItem{{ID: 7, Where: handoff, WS: "discord:ws1", Bound: "2026-11-13T11:00:00+09:00"}})
-	if r := e.workspaceRouteFor("discord:ws1", "qwen27b"); !r.cheap || r.lane != routeLaneQwen {
+	if r := e.workspaceRouteFor("discord:ws1"); !r.cheap || r.lane != "local-box" {
 		t.Fatalf("first route: %+v", r)
 	}
-	if err := os.WriteFile(handoff, []byte(body+"执行路由：直接写\n"), 0o600); err != nil {
+	if err := os.WriteFile(handoff, []byte(body+"route: direct\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if r := e.workspaceRouteFor("discord:ws1", "qwen27b"); r.cheap || !strings.Contains(r.reason, "直接写") {
+	if r := e.workspaceRouteFor("discord:ws1"); r.cheap || !strings.Contains(r.reason, "direct") {
 		t.Fatalf("edited handoff kept the old route: %+v", r)
 	}
 }
 
-// #1562: the local Qwen takes one workspace at a time; a second one goes to the lead model.
-func TestQwenLaneHeldByAnotherWorkspaceGoesDirect(t *testing.T) {
+func TestLaneMaxConcurrencyDirectFallback(t *testing.T) {
 	stubRouteProbe(t, true)
 	dir := t.TempDir()
 	big := bigRouteFile(t, dir)
 	h1, h2 := filepath.Join(dir, "a.md"), filepath.Join(dir, "b.md")
 	for _, h := range []string{h1, h2} {
-		if err := os.WriteFile(h, []byte("## 范围\n- 改："+big+" 读私有仓库，跑测试\n"), 0o600); err != nil {
+		if err := os.WriteFile(h, []byte("## Scope\n- "+big+" refactor and run go test\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -95,33 +97,32 @@ func TestQwenLaneHeldByAnotherWorkspaceGoesDirect(t *testing.T) {
 		{ID: 1, Where: h1, WS: "discord:ws1", Bound: "2026-11-13T09:54:00+09:00"},
 		{ID: 2, Where: h2, WS: "discord:ws2", Bound: "2026-11-13T10:02:00+09:00"},
 	})
-	if r := e.workspaceRouteFor("discord:ws1", "qwen27b"); r.lane != routeLaneQwen {
+	if r := e.workspaceRouteFor("discord:ws1"); r.lane != "local-box" {
 		t.Fatalf("ws1: %+v", r)
 	}
-	r := e.workspaceRouteFor("discord:ws2", "qwen27b")
-	if r.cheap || !strings.Contains(r.reason, "占用") {
-		t.Fatalf("ws2 should go direct while ws1 holds Qwen: %+v", r)
+	r := e.workspaceRouteFor("discord:ws2")
+	if r.cheap || !strings.Contains(r.reason, "busy") {
+		t.Fatalf("ws2 should go direct while ws1 holds exclusive lane: %+v", r)
 	}
 }
 
-// #1562: the Qwen window is shared by its parallel slots.
-func TestRouteUsesQwenSlotWindow(t *testing.T) {
+func TestRouteRespectsLaneMaxContextTokens(t *testing.T) {
 	dir := t.TempDir()
-	mid := filepath.Join(dir, "mid.go") // fits 131072, not 65536 (with the 25632 start)
-	if err := os.WriteFile(mid, []byte(strings.Repeat("x", 50000*routeBytesPerToken)), 0o600); err != nil {
+	mid := filepath.Join(dir, "mid.go")
+	if err := os.WriteFile(mid, []byte(strings.Repeat("x", 70000*routeBytesPerToken)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	h := filepath.Join(dir, "h.md")
-	if err := os.WriteFile(h, []byte("## 范围\n- 改："+mid+" 重构，跑测试\n"), 0o600); err != nil {
+	if err := os.WriteFile(h, []byte("## Scope\n- "+mid+" refactor and run go test\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	r := decideWorkspaceRoute(h)
-	if r.class != routeClassDS || !strings.Contains(r.reason, "每路") {
-		t.Fatalf("got %+v", r)
+	cfg := testRoutingCfg()
+	r := decideWorkspaceRoute(h, cfg)
+	if !r.cheap || len(r.eligible) != 1 || r.eligible[0] != "fast-cloud" {
+		t.Fatalf("expected only fast-cloud eligible, got %+v", r)
 	}
 }
 
-// #1562: a turn that ended with an API error is not a turn that ended in the window.
 func TestFailedTurnIsNotWatchProgress(t *testing.T) {
 	since := time.Now().Add(-time.Second)
 	end := beginTeamTurn(teamTurnFact{Chat: "discord:wsfail"})
@@ -137,7 +138,6 @@ func TestFailedTurnIsNotWatchProgress(t *testing.T) {
 	}
 }
 
-// #1562: the second context-exceeded answer in a row becomes a 400 the CLI does not retry.
 func TestSystemFoldProxyStopsSecondContextExceeded(t *testing.T) {
 	fail := true
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -180,18 +180,16 @@ func TestSystemFoldProxyStopsSecondContextExceeded(t *testing.T) {
 	}
 }
 
-// #1562: a cheap-lane workspace turn ending with an API error is taken for a re-run on the lead
-// model; a direct one, or one already moved, is not.
 func TestTakeCheapLaneFailure(t *testing.T) {
 	e := routeTestEngine(t, nil)
 	ev := Event{Type: EventResult, Done: true, Content: "API Error: 400 " + LocalContextExceededText, Metadata: map[string]any{MetaResultIsError: true}}
 	workspaceRouteCache.Lock()
-	workspaceRouteCache.m["discord:ws1"] = routeCacheEntry{task: 9, route: workspaceRoute{cheap: true, lane: routeLaneQwen, task: 9}}
+	workspaceRouteCache.m["discord:ws1"] = routeCacheEntry{task: 9, route: workspaceRoute{cheap: true, lane: "local-box", task: 9}}
 	workspaceRouteCache.m["discord:ws2"] = routeCacheEntry{task: 10, route: workspaceRoute{task: 10}}
 	workspaceRouteCache.Unlock()
 	st := &interactiveState{}
 	if !e.takeCheapLaneFailure(st, nil, ev, nil, "discord:ws1") {
-		t.Fatal("cheap lane failure not taken")
+		t.Fatal("split lane failure not taken")
 	}
 	if msg, _ := st.takeCheapFailed(); !IsLocalContextExceededError(msg) || cheapFailureLabel(msg) != "上下文超限" {
 		t.Fatalf("recorded %q", msg)
@@ -211,11 +209,9 @@ func TestTakeCheapLaneFailure(t *testing.T) {
 	if !isAPIErrorResult(tooLarge) || cheapFailureLabel(tooLarge.Content) != "上下文超限" {
 		t.Fatal("CLI 413 wording not taken as the context stop")
 	}
-	// the forced task now routes direct
 	if why, ok := forcedWorkspaceRoute(9); !ok || why != "moved" {
 		t.Fatal("not forced")
 	}
-	// the outcome note: a failed workspace turn is remembered for forwards
 	e.noteWorkspaceTurnOutcome("discord:ws1", ev)
 	if workspaceLastTurnError("discord:ws1") == "" {
 		t.Fatal("failure not remembered")
@@ -224,30 +220,32 @@ func TestTakeCheapLaneFailure(t *testing.T) {
 	if workspaceLastTurnError("discord:ws1") != "" {
 		t.Fatal("success did not clear it")
 	}
-	if got := sessionOfInteractiveKey("/Users/x/work:discord:ws1"); got != "discord:ws1" {
+	if got := sessionOfInteractiveKey("/tmp/work:discord:ws1"); got != "discord:ws1" {
 		t.Fatalf("interactive key: %q", got)
 	}
 }
 
-// #1562 replay through the engine: a Qwen workspace turn ends with the proxy's context stop; the
-// bridge re-runs it once on a fresh session on the lead model with the handoff file only, and
-// says so in the workspace.
 func TestCheapLaneFailoverRerunsOnLeadModel(t *testing.T) {
 	stubRouteProbe(t, true)
 	dir := t.TempDir()
 	big := bigRouteFile(t, dir)
 	handoff := filepath.Join(dir, "h.md")
-	if err := os.WriteFile(handoff, []byte("## 范围\n- 改："+big+" 读私有仓库，跑测试\n"), 0o600); err != nil {
+	if err := os.WriteFile(handoff, []byte("## Scope\n- "+big+" refactor and run go test\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	p := &stubPlatformEngine{n: "test"}
 	e, a := newTooLongEngine(t, p, "toolarge", "second")
-	tmp := routeTestEngine(t, []teamTaskBoardItem{{ID: 1546, Short: "模拟盘进出场", Where: handoff, WS: "test:c1", Chat: "test:main", Bound: "2026-11-13T09:54:00+09:00"}})
+	tmp := routeTestEngine(t, []teamTaskBoardItem{{ID: 42, Short: "refactor routing", Where: handoff, WS: "test:c1", Chat: "test:main", Bound: "2026-11-13T09:54:00+09:00"}})
 	e.team, e.dataDir = &teamState{dir: tmp.team.dir, seen: map[string]*teamSession{}}, tmp.dataDir
 	e.workspaceChatForTest = func(s string) bool { return teamChatKey(s) == "test:c1" }
-	e.SetWorkspaceExec("local-qwen", "qwen27b")
+	e.SetWorkspaceRouting(WorkspaceRoutingConfig{
+		Lanes: []WorkspaceRouteLane{
+			{Name: "local-box", Provider: "local-prov", Model: "local-model", MaxContextTokens: 64000, MaxConcurrency: 1},
+		},
+		SmallTaskTokens: 2000,
+	})
 
-	e.handleMessage(p, &Message{SessionKey: "test:c1", Platform: "test", UserID: "u", UserName: "u", Content: "开工", ReplyCtx: "ctx"})
+	e.handleMessage(p, &Message{SessionKey: "test:c1", Platform: "test", UserID: "u", UserName: "u", Content: "start", ReplyCtx: "ctx"})
 	waitFor(t, "re-run reply", func() bool { return strings.Contains(joined(p), "reply:second") })
 
 	sent, by, starts := a.snapshot()
@@ -257,14 +255,14 @@ func TestCheapLaneFailoverRerunsOnLeadModel(t *testing.T) {
 	a.mu.Lock()
 	settings := append([]SessionSettings(nil), a.settings...)
 	a.mu.Unlock()
-	if len(settings) != 2 || settings[0].Provider != "local-qwen" || settings[1].Provider != "" {
-		t.Fatalf("providers per start: %+v, want local-qwen then the lead model", settings)
+	if len(settings) != 2 || settings[0].Provider != "local-prov" || settings[1].Provider != "" {
+		t.Fatalf("providers per start: %+v, want local-prov then primary model", settings)
 	}
-	if !strings.Contains(sent[1], handoff) || !strings.HasSuffix(sent[1], "开工") || strings.Contains(sent[1], handoffHead) {
+	if !strings.Contains(sent[1], handoff) || !strings.HasSuffix(sent[1], "start") || strings.Contains(sent[1], handoffHead) {
 		t.Fatalf("re-run prompt must carry the handoff file and the message, no old-session handoff:\n%s", sent[1])
 	}
 	out := joined(p)
-	if !strings.Contains(out, "千问上上下文超限") || !strings.Contains(out, "#1546") {
+	if !strings.Contains(out, "local-box上上下文超限") || !strings.Contains(out, "#42") {
 		t.Fatalf("no visible failover notice:\n%s", out)
 	}
 	if r, _ := cachedWorkspaceRoute("test:c1"); r.cheap {

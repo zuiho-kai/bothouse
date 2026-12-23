@@ -318,7 +318,7 @@ type Engine struct {
 	sessionModelsMu   sync.RWMutex
 	sessionModels     map[string]string
 	turnModels        map[string]string // interactive key → model one scheduled side turn starts on
-	workspaceExec     workspaceExec     // team workspaces start on this provider/model (session_models.go)
+	workspaceRouting    WorkspaceRoutingConfig // named split execution lanes for team workspaces (workspace_route.go)
 	sessionSelections map[string]sessionModelSelection
 	handoffModelBases map[string]sessionModelSelection // projectState nil: see projectStateData.HandoffModelBases
 	// Per-session base-instruction files (maomao fork, see session_models.go)

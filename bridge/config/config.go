@@ -118,7 +118,9 @@ type Config struct {
 	// TeamReview: who verifies handbacks per tier.
 	TeamReview TeamReviewConfig `toml:"team_review"`
 	// AuxModels: optional OpenAI-compatible auxiliary model endpoints for background tasks (digest, judge, etc.).
-	AuxModels  AuxModelsConfig  `toml:"aux_models"`
+	AuxModels AuxModelsConfig `toml:"aux_models"`
+	// WorkspaceRouting: optional named execution lanes for splitting verifiable team workspace tasks.
+	WorkspaceRouting WorkspaceRoutingConfig `toml:"workspace_routing,omitempty"`
 	Webhook    WebhookConfig    `toml:"webhook"`
 	Bridge     BridgeConfig     `toml:"bridge"`
 	Management ManagementConfig `toml:"management"`
@@ -367,6 +369,81 @@ func resolveAuxKey(raw, envName string) string {
 		return strings.TrimSpace(os.Getenv(name))
 	}
 	return ""
+}
+
+// WorkspaceRouteLaneConfig configures one named split execution lane for team workspaces.
+type WorkspaceRouteLaneConfig struct {
+	Name             string `toml:"name"`
+	Provider         string `toml:"provider"`
+	Model            string `toml:"model,omitempty"`
+	MaxContextTokens int    `toml:"max_context_tokens,omitempty"`
+	MaxConcurrency   int    `toml:"max_concurrency,omitempty"`
+}
+
+// WorkspaceRoutingConfig controls automatic task routing across named workspace lanes.
+// Pointer/nil checks distinguish omitted fields (inherit global) from explicit empty lists or 0.
+type WorkspaceRoutingConfig struct {
+	Lanes              []WorkspaceRouteLaneConfig `toml:"lanes,omitempty"`
+	DirectToolKeywords []string                   `toml:"direct_tool_keywords,omitempty"`
+	SmallTaskTokens    *int                       `toml:"small_task_tokens,omitempty"`
+	StartTokens        *int                       `toml:"start_tokens,omitempty"`
+}
+
+// ResolveWorkspaceRouting returns the effective workspace routing configuration for this project,
+// merging explicit per-project [projects.workspace_routing] overrides over global [workspace_routing].
+// When neither defines lanes (both nil), legacy workspace_provider / workspace_ds_provider fields
+// synthesize basic unlimited lanes; an explicit project `lanes = []` disables routing.
+func (p ProjectConfig) ResolveWorkspaceRouting(global WorkspaceRoutingConfig) core.WorkspaceRoutingConfig {
+	lanes := global.Lanes
+	if p.WorkspaceRouting.Lanes != nil {
+		lanes = p.WorkspaceRouting.Lanes
+	}
+	keywords := global.DirectToolKeywords
+	if p.WorkspaceRouting.DirectToolKeywords != nil {
+		keywords = p.WorkspaceRouting.DirectToolKeywords
+	}
+	smallTask := 0
+	if p.WorkspaceRouting.SmallTaskTokens != nil {
+		smallTask = *p.WorkspaceRouting.SmallTaskTokens
+	} else if global.SmallTaskTokens != nil {
+		smallTask = *global.SmallTaskTokens
+	}
+	startTokens := 0
+	if p.WorkspaceRouting.StartTokens != nil {
+		startTokens = *p.WorkspaceRouting.StartTokens
+	} else if global.StartTokens != nil {
+		startTokens = *global.StartTokens
+	}
+
+	out := core.WorkspaceRoutingConfig{
+		DirectToolKeywords: append([]string(nil), keywords...),
+		SmallTaskTokens:    smallTask,
+		StartTokens:        startTokens,
+	}
+	for _, l := range lanes {
+		out.Lanes = append(out.Lanes, core.WorkspaceRouteLane{
+			Name:             l.Name,
+			Provider:         l.Provider,
+			Model:            l.Model,
+			MaxContextTokens: l.MaxContextTokens,
+			MaxConcurrency:   l.MaxConcurrency,
+		})
+	}
+	if lanes == nil {
+		if prov := strings.TrimSpace(p.WorkspaceDSProvider); prov != "" {
+			out.Lanes = append(out.Lanes, core.WorkspaceRouteLane{
+				Provider: prov,
+				Model:    p.WorkspaceDSModel,
+			})
+		}
+		if prov := strings.TrimSpace(p.WorkspaceProvider); prov != "" {
+			out.Lanes = append(out.Lanes, core.WorkspaceRouteLane{
+				Provider: prov,
+				Model:    p.WorkspaceModel,
+			})
+		}
+	}
+	return core.NormalizeWorkspaceRouting(out)
 }
 
 // ReplyCheckConfig: before a reply goes out, a model compares each factual sentence with what the agent actually read
@@ -796,18 +873,11 @@ type ProjectConfig struct {
 	// listed keep the built-in prompt. Only core.SessionInstructionsInjector
 	// agents (codex) honor it.
 	SessionInstructions map[string]string `toml:"session_instructions,omitempty"`
-	// WorkspaceProvider / WorkspaceModel (maomao fork): team workspace channels
-	// (the ones the lead hands big jobs to) start their agent on this provider
-	// from [[projects.agent.providers]] and this model, so the lead (expensive
-	// model) writes the plan and checks the [report] while a cheap model does
-	// the work. A model picked by hand in the workspace (bothouse model set)
-	// still wins. Empty provider = workspaces run like the lead (old behavior).
-	WorkspaceProvider string `toml:"workspace_provider,omitempty"`
-	WorkspaceModel    string `toml:"workspace_model,omitempty"`
-	// WorkspaceDSProvider / WorkspaceDSModel (maomao fork, #1455): a second provider
-	// for split workspace tasks — the free domestic DeepSeek through magpie. Split
-	// tasks too big for the cheap provider's context go here, private ones never do,
-	// the rest default here and fall back to workspace_provider when it is down.
+	// WorkspaceRouting: optional per-project override for named workspace execution lanes.
+	WorkspaceRouting WorkspaceRoutingConfig `toml:"workspace_routing,omitempty"`
+	// Legacy single/dual workspace provider fields (prefer [[workspace_routing.lanes]]).
+	WorkspaceProvider   string `toml:"workspace_provider,omitempty"`
+	WorkspaceModel      string `toml:"workspace_model,omitempty"`
 	WorkspaceDSProvider string `toml:"workspace_ds_provider,omitempty"`
 	WorkspaceDSModel    string `toml:"workspace_ds_model,omitempty"`
 	// ResetOnIdleMins automatically rotates to a new cc-connect session after
