@@ -1,8 +1,8 @@
 /**
- * 形象包（#609）单元测试：读包里的动画表、挑哪一段、ffmpeg 参数、转换缓存与失败退回；
- * 外加内置清单 skins.json 的角色别名（大豆包 gjiang 认彩虹猫，同一别名只在一处）。
+ * Skin pack unit tests: action parsing, animation selection, ffmpeg args, cache/fallback,
+ * and neutral alias invariants in skins.json.
  *
- * 跑法：node --experimental-strip-types --test src/host/skin-pack.test.ts
+ * Run: node --experimental-strip-types --test src/host/skin-pack.test.ts
  */
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
@@ -15,7 +15,7 @@ import { mouseReactionAnim } from '../shared/mouse-gestures.ts';
 import type { Animations } from '../shared/types.ts';
 import { readJsonc } from './config/jsonc.ts';
 import { ffmpegArgs, packAnimationFile, pickPackAnimation, readPackAnimations } from './skin-pack.ts';
-import { stateForAnimation } from './skins.ts';
+import { matchSkinForRole, stateForAnimation } from './skins.ts';
 
 test('默认动作池里的摸头、戳脸和快甩分别落到形象包里的三个独立视频', () => {
   const assets = fileURLToPath(new URL('../../assets/', import.meta.url));
@@ -107,7 +107,7 @@ describe('skin-pack', () => {
     }));
 });
 
-describe('skins.json 角色别名', () => {
+describe('skins.json neutral defaults and alias uniqueness', () => {
   const m = JSON.parse(
     readFileSync(join(import.meta.dirname, '..', '..', 'assets', 'roles', 'skins.json'), 'utf8'),
   ) as {
@@ -117,25 +117,38 @@ describe('skins.json 角色别名', () => {
   const owner = (alias: string): string[] =>
     m.builtin.filter((s) => (s.aliases ?? []).some((a) => a.toLowerCase() === alias.toLowerCase())).map((s) => s.id);
 
-  test('大豆包（gjiang）认彩虹猫，不再挂在 Gemini 模型形象下', () => {
-    assert.deepEqual(owner('gjiang'), ['caihongmao']);
-    assert.deepEqual(owner('大豆包'), ['caihongmao']);
-  });
-
-  test('橘 仍只认小人版，新 Q 版形象要在「换形象」里手选', () => {
-    assert.deepEqual(owner('橘'), ['maomao']);
-    assert.deepEqual(owner('cjiang'), ['maomao']);
-    assert.deepEqual(owner('C酱'), ['maomao']);
-    assert.equal(m.default, 'maomao');
+  test('uses neutral model default and maps model aliases cleanly', () => {
+    assert.equal(m.default, 'claude');
+    assert.deepEqual(owner('Claude'), ['claude']);
+    assert.deepEqual(owner('Codex'), ['gpt']);
+    assert.deepEqual(owner('DeepSeek'), ['deepseek']);
+    assert.deepEqual(owner('Gemini'), ['gemini']);
+    assert.deepEqual(owner('Grok'), ['grok-ai']);
     assert.ok(m.builtin.some((s) => s.id === 'maomao-q'));
   });
 
-  test('同一别名只出现在一个形象里', () => {
+  test('shipped aliases are neutral ASCII identifiers without personal nicknames', () => {
+    assert.deepEqual(owner('custom-bot'), []);
+    for (const s of m.builtin) {
+      for (const a of s.aliases ?? []) {
+        assert.match(a, /^[a-z0-9._-]+$/i, a + ' should be a neutral model/CLI identifier');
+      }
+    }
+  });
+
+  test('exact skin id takes precedence over aliases regardless of manifest order', () => {
+    assert.equal(matchSkinForRole('grok', m.builtin), 'grok');
+    assert.equal(matchSkinForRole('Grok', m.builtin), 'grok-ai');
+    assert.equal(matchSkinForRole('Codex', m.builtin), 'gpt');
+    assert.equal(matchSkinForRole('maomao-q', m.builtin), 'maomao-q');
+  });
+
+  test('every alias appears in at most one skin', () => {
     const seen = new Map<string, string>();
     for (const s of m.builtin) {
       for (const a of s.aliases ?? []) {
         const k = a.toLowerCase();
-        assert.equal(seen.get(k), undefined, a + ' 同时在 ' + seen.get(k) + ' 和 ' + s.id);
+        assert.equal(seen.get(k), undefined, a + ' appears in both ' + seen.get(k) + ' and ' + s.id);
         seen.set(k, s.id);
       }
     }
