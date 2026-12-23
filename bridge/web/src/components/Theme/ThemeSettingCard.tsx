@@ -3,6 +3,7 @@ import { Card } from '@/components/ui';
 import { cn } from '@/lib/utils';
 import { useThemeStore, THEMES } from '@/store/theme';
 import { THEME_ICONS } from './themeIcons';
+import CustomPaletteEditor from './CustomPaletteEditor';
 
 /** Settings-page picker for the panel style. Applies instantly and is stored in this browser (cc_theme). */
 export default function ThemeSettingCard() {
@@ -37,6 +38,7 @@ export default function ThemeSettingCard() {
           );
         })}
       </div>
+      <CustomPaletteEditor />
     </Card>
   );
 }
