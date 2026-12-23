@@ -6,12 +6,12 @@ func init() {
 	environment := map[string]any{"type": "string", "enum": []string{"offline", "session"}, "description": "Required for proposals, confirm and revise. Can implementation AND verification finish in a fresh directory using only provided inputs and named read-only references? Choose offline. If live access or changes to existing projects are needed, choose session and handle there with existing permissions."}
 	RegisterTapTool(TapTool{
 		Name:        "follow_work",
-		Description: "Interpret an explicit follow-up to a listed Next item from the current human turn. Never use for scheduled tasks. Do not approve on the person's behalf. Ask a question if ambiguous.",
+		Description: "Only for the current sender's explicit Next follow-up. Use lookup to read this ticket's slots unless replying to a specific receipt. Ignore quotes, examples, negations and schedules. Ask if ambiguous.",
 		InputSchema: map[string]any{"type": "object", "additionalProperties": false, "required": []string{"ticket", "action"}, "properties": map[string]any{
 			"environment": environment,
 			"ticket":      map[string]string{"type": "string"},
-			"action":      map[string]any{"type": "string", "enum": []string{"confirm", "discard", "progress", "result", "revise", "cancel", "accept", "reject"}, "description": "confirm or discard a proposal. progress lists tasks. result reads a receipt. revise applies the person's change or request to redo. cancel stops work. accept or reject records an explicit human verdict only."},
-			"slot":        map[string]string{"type": "integer", "description": "Current target slot. Omit only for general progress."},
+			"action":      map[string]any{"type": "string", "enum": []string{"lookup", "confirm", "discard", "progress", "result", "revise", "cancel", "accept", "reject"}, "description": "lookup privately lists slots. confirm or discard a proposal. progress lists tasks. result reads a receipt. revise applies a change or redo. cancel stops work. accept or reject records an explicit human verdict only."},
+			"slot":        map[string]string{"type": "integer", "description": "Current target slot. Omit for lookup or general progress."},
 		}},
 		Handle: followNextWork,
 	})
