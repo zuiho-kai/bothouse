@@ -26,6 +26,16 @@ export interface AiRequest {
 export type AiTransportEvent = { text?: string; refusal?: boolean };
 /** SDK 的静默 logger，避免把请求细节写进日志。 */
 const quiet = { debug() {}, info() {}, warn() {}, error() {} };
+/** Anthropic 第一方接口源；服务端回退 beta 仅在此源生效。 */
+const ANTHROPIC_FIRST_PARTY_ORIGIN = 'https://api.anthropic.com';
+/** Anthropic 服务端回退 beta 标识。 */
+const ANTHROPIC_SERVER_FALLBACK_BETA = 'server-side-fallback-2026-07-01';
+
+/** 仅当显式开启 serverSideFallback 且命中 Anthropic 第一方端点时启用回退 beta。 */
+function usesFirstPartyFallbackBeta(settings: Readonly<StandaloneAiSettings>): boolean {
+  if (settings.protocol !== 'anthropic' || !settings.serverSideFallback) return false;
+  return new URL(settings.baseUrl.replace(/\/+$/, '')).origin === ANTHROPIC_FIRST_PARTY_ORIGIN;
+}
 
 /**
  * 重建请求目标与鉴权头的 fetch 包装。
@@ -38,10 +48,7 @@ export function isolatedFetch(settings: Readonly<StandaloneAiSettings>, fetcher:
   const base = settings.baseUrl.replace(/\/+$/, '');
   const expected = base + (settings.protocol === 'anthropic' ? '/v1/messages' : '/chat/completions');
   return async (url, init) => {
-    const beta =
-      settings.protocol === 'anthropic' &&
-      new URL(base).origin === 'https://api.anthropic.com' &&
-      settings.model === 'claude-opus-5-5';
+    const beta = usesFirstPartyFallbackBeta(settings);
     const urlStr = String(url);
     const validOpenAi =
       settings.protocol === 'openai-compatible' &&
@@ -57,9 +64,9 @@ export function isolatedFetch(settings: Readonly<StandaloneAiSettings>, fetcher:
     if (settings.protocol === 'anthropic') {
       headers.set('x-api-key', settings.apiKey);
       headers.set('anthropic-version', '2023-06-01');
-      if (new URL(base).origin === 'https://api.anthropic.com' && settings.model === 'claude-opus-5-5') {
-        // 只有第一方 Opus 才启用服务端回退 beta，第三方端点不应收到这个头。
-        headers.set('anthropic-beta', 'server-side-fallback-2026-07-01');
+      if (beta) {
+        // 只有第一方端点且显式开启时才附带服务端回退 beta，第三方端点不收此头。
+        headers.set('anthropic-beta', ANTHROPIC_SERVER_FALLBACK_BETA);
       }
     } else headers.set('authorization', `Bearer ${settings.apiKey}`);
     return fetcher(url, { method: 'POST', body: init?.body, headers, signal: init?.signal, redirect: 'error' });
@@ -110,23 +117,22 @@ export async function* sdkTextStream(
   }
   // 显式置空 authToken，阻断 SDK 从环境、OAuth 或配置目录解析凭据。
   const client = new Anthropic({ ...shared, authToken: null, webhookKey: null });
-  const opus = settings.model === 'claude-opus-5-5';
-  const firstParty = new URL(settings.baseUrl).origin === 'https://api.anthropic.com';
   const parameters = {
     model: settings.model,
     max_tokens: settings.maxTokens,
     system: request.system,
     messages: request.messages,
     stream: true as const,
-    ...(opus ? { thinking: { type: 'adaptive' as const }, output_config: { effort: 'low' as const } } : {}),
+    ...(settings.adaptiveThinking
+      ? { thinking: { type: 'adaptive' as const }, output_config: { effort: 'low' as const } }
+      : {}),
   };
-  const stream =
-    opus && firstParty
-      ? await client.beta.messages.create(
-          { ...parameters, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' },
-          { signal },
-        )
-      : await client.messages.create(parameters, { signal });
+  const stream = usesFirstPartyFallbackBeta(settings)
+    ? await client.beta.messages.create(
+        { ...parameters, betas: [ANTHROPIC_SERVER_FALLBACK_BETA], fallbacks: 'default' },
+        { signal },
+      )
+    : await client.messages.create(parameters, { signal });
   for await (const event of stream) {
     if (event.type === 'message_delta' && event.delta.stop_reason === 'refusal') yield { refusal: true };
     // 只转发增量文本：累计内容与思考块重复转发会让调用方拿到重复文本。

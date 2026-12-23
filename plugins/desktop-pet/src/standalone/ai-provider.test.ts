@@ -245,12 +245,17 @@ test('wall-clock timeout also bounds a transport ignoring cancellation', async (
   );
 });
 
-test('Anthropic protocol uses explicit key, adaptive Opus without sampling, ignores thinking and refuses cleanly', async () => {
+test('Anthropic protocol honors capability flags, ignores thinking deltas and refuses cleanly', async () => {
   for (const refused of [false, true]) {
     await fixture(
       async (ai) => {
-        await ai.saveSettings({ baseUrl: 'https://api.anthropic.com', model: 'claude-opus-5-5' });
-        const stream = ai.stream({ ...options, model: 'claude-opus-5-5' });
+        await ai.saveSettings({
+          baseUrl: 'https://api.anthropic.com',
+          model: 'custom-anthropic-model',
+          adaptiveThinking: true,
+          serverSideFallback: true,
+        });
+        const stream = ai.stream({ ...options, model: 'custom-anthropic-model' });
         if (refused) await assert.rejects(collect(stream), /could not answer/);
         else assert.equal(await collect(stream), 'hello');
       },
@@ -262,6 +267,7 @@ test('Anthropic protocol uses explicit key, adaptive Opus without sampling, igno
         assert.equal(body.fallbacks, 'default');
         const headers = new Headers(init?.headers);
         assert.equal(headers.get('x-api-key'), 'test-secret');
+        assert.equal(headers.get('anthropic-beta'), 'server-side-fallback-2026-07-01');
         assert.equal(headers.has('authorization'), false);
         const events = [
           { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
@@ -273,6 +279,36 @@ test('Anthropic protocol uses explicit key, adaptive Opus without sampling, igno
             delta: { stop_reason: refused ? 'refusal' : 'end_turn' },
             usage: { output_tokens: 5 },
           },
+        ];
+        return new Response(events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(''), {
+          headers: { 'content-type': 'text/event-stream' },
+        });
+      },
+      'anthropic',
+    );
+  }
+});
+
+test('Anthropic protocol omits adaptive thinking and beta headers by default and on third-party endpoints', async () => {
+  for (const cfg of [
+    { baseUrl: 'https://api.anthropic.com', model: 'any-model', adaptiveThinking: false, serverSideFallback: false },
+    { baseUrl: 'https://relay.example.test', model: 'any-model', adaptiveThinking: false, serverSideFallback: true },
+  ]) {
+    await fixture(
+      async (ai) => {
+        await ai.saveSettings(cfg);
+        assert.equal(await collect(ai.stream({ ...options, model: cfg.model })), 'ok');
+      },
+      async (url, init) => {
+        assert.equal(String(url), `${cfg.baseUrl}/v1/messages`);
+        const body = JSON.parse(String(init?.body));
+        assert.equal(body.thinking, undefined);
+        assert.equal(body.fallbacks, undefined);
+        const headers = new Headers(init?.headers);
+        assert.equal(headers.has('anthropic-beta'), false);
+        const events = [
+          { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'ok' } },
+          { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 1 } },
         ];
         return new Response(events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(''), {
           headers: { 'content-type': 'text/event-stream' },
