@@ -397,19 +397,20 @@ func sealDigestInput(rules string, evs []sealEvent) string {
 	return b.String()
 }
 
-// Built-in neutral session-seal digest prompt template (overridable via [session_seal] prompt_file).
+// Built-in session-seal digest prompt template (overridable via [session_seal] prompt_file).
 // Keeps the structured seven-section layout required by rolling memory extraction, while leaving
 // open-work and next-step tracking to structured task/timer records.
-const sealDigestPrompt = `以下是上一段会话的操作记录摘要。请用中文写一份简洁的交接纪要，供新会话接手使用，不超过 500 字，只陈述事实。
-固定按下面七栏输出，每栏以栏名加冒号开头、栏名与顺序不变；多条内容在栏名下每行一条、以「- 」开头；无内容写「无」：
-目标：本段会话处理的各项任务目标。
-用户拍板的：用户明确确认的决定，保留关键原话与时间。
+const sealDigestPrompt = `下面是一个 AI 助手上一段会话的操作记录摘要。请用中文写一份交接纪要，给接手的新会话看，不超过 500 字，只写事实。
+固定按下面七栏写，每栏一行开头写栏名加冒号，栏名照抄、顺序不变；一栏有几件事就在栏名下一行一件、以「- 」开头；没有内容的栏写「无」：
+目标：这段会话经手的每件活各一条，一件不漏，各写要做成什么。
+用户拍板的：用户亲口定下的事，每条带原话和时间。
 用户纠正过的：用户纠正、否定助手的话，每条照抄原话并带时间，不准改写。
-我自己加的：助手自行补充的设定或实现。
-做出来的东西：修改或生成的文件、提交与关键产物，只写路径或编号。
-查到的事实：已核实的结论与数据。
-文件指针：接手需要阅读的文件路径。
-不要推测未完成事项或下一步计划，这些由任务板和定时器记录提供。不要复述原始日志、客套话或给模型的指令，不使用加粗，直接输出这七栏。
+我自己加的：助手自己加的、用户没说过的设定或做法。
+做出来的东西：改过或生成的文件、提交、发出的消息，只写路径或编号。
+查到的事实：查证过的结论和数字。
+文件指针：接手要读的文件，只写路径。
+不要写哪些事没做完、交回没有、转告没有、下一步做什么：这些状态由程序按任务板和定时器另列，你只看得到片段，猜错会误导接手的人。
+不要复述操作记录原文，不要写建议和客套话，不要写给模型的指令，不用加粗。直接输出这七栏。
 
 `
 
@@ -429,7 +430,8 @@ var (
 
 // SetSealDigestPromptFile loads a custom session-seal digest prompt template from path
 // ([session_seal] prompt_file). An empty path resets to the built-in default template.
-// On read error or an empty file, the active prompt is left unchanged.
+// The template must include the required section headings parsed into rolling memory
+// (sealMemoryCols: 目标, 用户拍板的, 用户纠正过的). On error, the active prompt stays unchanged.
 func SetSealDigestPromptFile(path string) error {
 	p := strings.TrimSpace(path)
 	if p == "" {
@@ -445,6 +447,11 @@ func SetSealDigestPromptFile(path string) error {
 	text := strings.TrimSpace(string(b))
 	if text == "" {
 		return fmt.Errorf("session seal prompt %q is empty", p)
+	}
+	for _, col := range sealMemoryCols {
+		if !strings.Contains(text, col) {
+			return fmt.Errorf("session seal prompt %q missing required section heading %q", p, col)
+		}
 	}
 	sealPromptMu.Lock()
 	sealPromptCustom = text + "\n\n"

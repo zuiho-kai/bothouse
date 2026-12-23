@@ -297,6 +297,18 @@ func TestLoadExitRulesFile(t *testing.T) {
 	if err := team.LoadExitRulesFile(badRegex); err == nil {
 		t.Fatal("expected error for invalid regex")
 	}
+	for name, payload := range map[string]string{
+		"empty-kinds.json":  `{"kinds":[]}`,
+		"short-parts.json":  `{"length":{"parts":["背景","做了什么"]}}`,
+		"empty-regex.json":  `{"headline_re":""}`,
+		"empty-sr-re.json":  `{"self_route":{"hand_re":""}}`,
+	} {
+		p := filepath.Join(dir, name)
+		_ = os.WriteFile(p, []byte(payload), 0o600)
+		if err := team.LoadExitRulesFile(p); err == nil {
+			t.Fatalf("expected validation error for %s", name)
+		}
+	}
 	if err := team.LoadExitRulesFile(filepath.Join(dir, "missing.json")); err == nil {
 		t.Fatal("expected error for missing file")
 	}

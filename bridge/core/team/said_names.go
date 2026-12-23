@@ -117,29 +117,29 @@ func saidNamedOf(quote string) []saidNamed {
 // saidNamedProblems: for each row answered with a real answer (not 无关/没做/still blank), the
 // named objects of the user's words that the answer does not mention. Rows are matched like
 // SaidRowsReportProblems does; a missing row is reported there, not here.
-func saidNamedProblems(rows []SaidRow, answers map[string]string, before string) []string {
+func (r *teamExitRules) saidNamedProblems(rows []SaidRow, answers map[string]string, before string) []string {
 	bn := saidNorm(before)
 	var parts []string
-	for _, r := range rows {
-		a, ok := saidAnswerOf(answers, r.Quote)
-		if !ok || strings.Contains(a, ReportBlank) || ActiveExitRules().saidSkip.MatchString(a) || saidSameRe.MatchString(a) {
+	for _, row := range rows {
+		a, ok := saidAnswerOf(answers, row.Quote)
+		if !ok || strings.Contains(a, ReportBlank) || r.saidSkip.MatchString(a) || saidSameRe.MatchString(a) {
 			continue
 		}
 		an := saidNorm(a)
 		var miss []string
-		for _, o := range saidNamedOf(r.Quote) {
+		for _, o := range saidNamedOf(row.Quote) {
 			if !saidMentions(an, saidNorm(o.Text)) && (o.Strict || !saidMentions(bn, saidNorm(o.Text))) {
 				miss = append(miss, o.Text)
 			}
 		}
 		if miss != nil {
-			parts = append(parts, saidShort(r.Quote)+"缺："+strings.Join(miss, "、"))
+			parts = append(parts, r.saidShort(row.Quote)+"缺："+strings.Join(miss, "、"))
 		}
 	}
 	if parts == nil {
 		return nil
 	}
-	return []string{strings.ReplaceAll(ActiveExitRules().Said.NamedMissing, "{rows}", strings.Join(parts, ActiveExitRules().Said.Sep))}
+	return []string{strings.ReplaceAll(r.Said.NamedMissing, "{rows}", strings.Join(parts, r.Said.Sep))}
 }
 
 // saidMentions: the answer (normalized) says the object, or the first half of it (at least 3

@@ -292,7 +292,7 @@ func TestSetSealDigestPromptFile(t *testing.T) {
 
 	dir := t.TempDir()
 	customPath := filepath.Join(dir, "seal-prompt.txt")
-	const customText = "Custom digest prompt header."
+	const customText = "Custom digest prompt.\n目标：task goals.\n用户拍板的：decisions.\n用户纠正过的：corrections."
 	if err := os.WriteFile(customPath, []byte("  "+customText+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -344,6 +344,13 @@ func TestSetSealDigestPromptFile(t *testing.T) {
 	}
 	if err := SetSealDigestPromptFile(filepath.Join(dir, "missing.txt")); err == nil {
 		t.Fatal("expected error for missing prompt file")
+	}
+	missingHeadingPath := filepath.Join(dir, "missing-heading.txt")
+	if err := os.WriteFile(missingHeadingPath, []byte("目标：only one heading"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetSealDigestPromptFile(missingHeadingPath); err == nil {
+		t.Fatal("expected error for prompt file missing required headings")
 	}
 	if got := activeSealDigestPrompt(); got != customText+"\n\n" {
 		t.Fatalf("active prompt changed after error: %q", got)

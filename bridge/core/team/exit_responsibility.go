@@ -5,10 +5,9 @@ import (
 	"strings"
 )
 
-// ResponsibilityReportProblems: a [report] that says the result is useless, no improvement or does
-// not work must answer three questions about it before going out, instead of stopping there and
-// leaving the next step to the user (user 11-17 「根因是他召回的效果不好，或者说他不能更加自主」;
-// Fable's method 2: 这周 31 件被骂的活里 11 件是「结果摆出来就停，等你追问」).
+// ResponsibilityReportProblems: a [report] stating that a result does not work or showed no
+// improvement must answer three follow-up questions before delivery instead of stopping without
+// next steps:
 //
 // The three questions:
 //  1. 原因是什么、下一步做了哪步（「原因：」「下一步：」）

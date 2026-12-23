@@ -487,6 +487,7 @@ func runMain() {
 	}
 
 	setupLogger(cfg.Log.Level, logWriter)
+	applyGlobalRuntimeSettings(cfg)
 
 	// Restore missing stores before any scheduler or usage ledger can load or
 	// create empty files in the newly selected default data directory.
@@ -2291,6 +2292,18 @@ func configuredLeadCandidates(dataDir string, projs []config.ProjectConfig) []co
 	return out
 }
 
+// applyGlobalRuntimeSettings applies process-global hot-reloadable settings once at startup
+// and once per config reload (not per project).
+func applyGlobalRuntimeSettings(cfg *config.Config) {
+	core.SetAuxDigestEndpoint(cfg.AuxModels.Resolve("digest"))
+	if err := team.LoadExitRulesFile(cfg.Team.ExitRulesFile); err != nil {
+		slog.Warn("config: failed to load [team] exit_rules_file; keeping previous rules", "path", cfg.Team.ExitRulesFile, "error", err)
+	}
+	if err := core.SetSealDigestPromptFile(cfg.SessionSeal.PromptFile); err != nil {
+		slog.Warn("config: failed to load [session_seal] prompt_file; keeping previous prompt", "path", cfg.SessionSeal.PromptFile, "error", err)
+	}
+}
+
 // applyProjectSettings applies every setting that may change while the bridge runs. buildProject
 // calls it once at startup and reloadConfigEntries calls it on every reload, so a setting cannot be
 // wired in one path and forgotten in the other. Each value is set unconditionally (an option
@@ -2403,13 +2416,6 @@ func applyProjectSettings(engine *core.Engine, cfg *config.Config, proj config.P
 	core.SetTeamReviewModels(cfg.TeamReview.SimpleModel, cfg.TeamReview.ComplexModel)
 	core.SetModelAliases(cfg.ModelAliases) // bridge-wide [model_aliases]; each load re-applies
 	core.SetAcceptModels(cfg.TeamReview.AcceptModels)
-	core.SetAuxDigestEndpoint(cfg.AuxModels.Resolve("digest"))
-	if err := team.LoadExitRulesFile(cfg.Team.ExitRulesFile); err != nil {
-		slog.Warn("config: failed to load [team] exit_rules_file; keeping previous rules", "path", cfg.Team.ExitRulesFile, "error", err)
-	}
-	if err := core.SetSealDigestPromptFile(cfg.SessionSeal.PromptFile); err != nil {
-		slog.Warn("config: failed to load [session_seal] prompt_file; keeping previous prompt", "path", cfg.SessionSeal.PromptFile, "error", err)
-	}
 
 	// Session lifetime and context.
 	if proj.AutoCompress.Enabled != nil && *proj.AutoCompress.Enabled {
@@ -2482,6 +2488,7 @@ func reloadConfigEntries(configPath, projName string, engine *core.Engine, start
 	result := &core.ConfigReloadResult{}
 
 	// Re-apply process-global hot-reloadable settings.
+	applyGlobalRuntimeSettings(cfg)
 	core.SetLocalGatePort(cfg.Gate.Port)
 	if err := syncConfiguredGateTeam(cfg); err != nil {
 		return nil, fmt.Errorf("reload gate team: %w", err)

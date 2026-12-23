@@ -20,19 +20,23 @@ type SaidRow struct {
 // SaidRows reads the checklist rows from a handoff (notes "" or no 「用户原话逐条：」: nil).
 // Only the first list counts: the one in the handoff's 「交回骨架」.
 func SaidRows(notes string) []SaidRow {
+	return ActiveExitRules().saidRows(notes)
+}
+
+func (r *teamExitRules) saidRows(notes string) []SaidRow {
 	var rows []SaidRow
 	in := false
 	for _, ln := range strings.Split(strings.ReplaceAll(notes, "\r\n", "\n"), "\n") {
 		if !in {
-			in = ActiveExitRules().saidList.MatchString(ln)
+			in = r.saidList.MatchString(ln)
 			continue
 		}
 		t := strings.TrimSpace(ln)
-		if m := ActiveExitRules().saidRow.FindStringSubmatch(ln); m != nil {
+		if m := r.saidRow.FindStringSubmatch(ln); m != nil {
 			rows = append(rows, SaidRow{Quote: m[1]})
 			continue
 		}
-		if rows != nil && ActiveExitRules().saidBounce.MatchString(ln) {
+		if rows != nil && r.saidBounce.MatchString(ln) {
 			rows[len(rows)-1].Bounces = append(rows[len(rows)-1].Bounces, t)
 			continue
 		}
@@ -42,10 +46,10 @@ func SaidRows(notes string) []SaidRow {
 }
 
 // saidBefore is the report above its 「用户原话逐条」 list.
-func saidBefore(body string) string {
+func (r *teamExitRules) saidBefore(body string) string {
 	var b []string
 	for _, ln := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
-		if ActiveExitRules().saidList.MatchString(ln) {
+		if r.saidList.MatchString(ln) {
 			break
 		}
 		b = append(b, ln)
@@ -66,15 +70,15 @@ func saidNorm(s string) string {
 }
 
 // reportSaidAnswers lists the answered rows of a report's 「用户原话逐条」: normalized quote → answer.
-func reportSaidAnswers(body string) map[string]string {
+func (r *teamExitRules) reportSaidAnswers(body string) map[string]string {
 	out := map[string]string{}
 	in := false
 	for _, ln := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
 		if !in {
-			in = ActiveExitRules().saidList.MatchString(ln)
+			in = r.saidList.MatchString(ln)
 			continue
 		}
-		if m := ActiveExitRules().saidRow.FindStringSubmatch(ln); m != nil {
+		if m := r.saidRow.FindStringSubmatch(ln); m != nil {
 			out[saidKey(m[1])] = strings.TrimSpace(m[2])
 		}
 	}
@@ -140,51 +144,55 @@ func saidAnswerOf(answers map[string]string, quote string) (string, bool) {
 	return "", false
 }
 
-func saidShort(q string) string {
-	r := []rune(strings.Join(strings.Fields(q), " "))
-	if n := ActiveExitRules().Said.QuoteRunes; n > 0 && len(r) > n {
-		return "「" + string(r[:n]) + "…」"
+func (r *teamExitRules) saidShort(q string) string {
+	runes := []rune(strings.Join(strings.Fields(q), " "))
+	if n := r.Said.QuoteRunes; n > 0 && len(runes) > n {
+		return "「" + string(runes[:n]) + "…」"
 	}
-	return "「" + string(r) + "」"
+	return "「" + string(runes) + "」"
 }
 
 // SaidRowsReportProblems: why a [report] does not answer the handoff's checklist (nil: it does, or
 // the handoff has none). A report waiting on something outside (「等外部：」) is not done and not checked.
 func SaidRowsReportProblems(notes, body string) []string {
-	rows := SaidRows(notes)
+	return ActiveExitRules().saidRowsReportProblems(notes, body)
+}
+
+func (r *teamExitRules) saidRowsReportProblems(notes, body string) []string {
+	rows := r.saidRows(notes)
 	if rows == nil {
 		return nil
 	}
 	if _, _, waiting := WaitExternalOf(body); waiting {
 		return nil
 	}
-	answers := reportSaidAnswers(body)
+	answers := r.reportSaidAnswers(body)
 	var missing, bare, ignored []string
-	for _, r := range rows {
-		a, ok := saidAnswerOf(answers, r.Quote)
+	for _, row := range rows {
+		a, ok := saidAnswerOf(answers, row.Quote)
 		switch {
-		case !ok && len(r.Bounces) == 0 && saidFromBot(r.Quote):
+		case !ok && len(row.Bounces) == 0 && saidFromBot(row.Quote):
 		case !ok:
-			missing = append(missing, saidShort(r.Quote))
+			missing = append(missing, r.saidShort(row.Quote))
 		case strings.Contains(a, ReportBlank):
 			// still blank: ReportPreflight names it already
-		case len(r.Bounces) > 0 && ActiveExitRules().saidIrrelevant.MatchString(a):
-			ignored = append(ignored, saidShort(r.Quote))
-		case ActiveExitRules().saidSkip.MatchString(a):
-		case !ActiveExitRules().saidEvidence.MatchString(a):
-			bare = append(bare, saidShort(r.Quote))
+		case len(row.Bounces) > 0 && r.saidIrrelevant.MatchString(a):
+			ignored = append(ignored, r.saidShort(row.Quote))
+		case r.saidSkip.MatchString(a):
+		case !r.saidEvidence.MatchString(a):
+			bare = append(bare, r.saidShort(row.Quote))
 		}
 	}
 	var problems []string
-	sep := ActiveExitRules().Said.Sep
+	sep := r.Said.Sep
 	if missing != nil {
-		problems = append(problems, strings.ReplaceAll(ActiveExitRules().Said.Missing, "{rows}", strings.Join(missing, sep)))
+		problems = append(problems, strings.ReplaceAll(r.Said.Missing, "{rows}", strings.Join(missing, sep)))
 	}
 	if ignored != nil {
-		problems = append(problems, strings.ReplaceAll(ActiveExitRules().Said.BouncedIgnore, "{rows}", strings.Join(ignored, sep)))
+		problems = append(problems, strings.ReplaceAll(r.Said.BouncedIgnore, "{rows}", strings.Join(ignored, sep)))
 	}
 	if bare != nil {
-		problems = append(problems, strings.ReplaceAll(ActiveExitRules().Said.NoEvidence, "{rows}", strings.Join(bare, sep)))
+		problems = append(problems, strings.ReplaceAll(r.Said.NoEvidence, "{rows}", strings.Join(bare, sep)))
 	}
-	return append(problems, saidNamedProblems(rows, answers, saidBefore(body))...)
+	return append(problems, r.saidNamedProblems(rows, answers, r.saidBefore(body))...)
 }
