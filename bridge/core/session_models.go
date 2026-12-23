@@ -170,8 +170,8 @@ func (e *Engine) sessionSettingsFor(sessionKey string) SessionSettings {
 func (e *Engine) SetWorkspaceRouting(cfg WorkspaceRoutingConfig) {
 	norm := NormalizeWorkspaceRouting(cfg)
 	e.sessionModelsMu.Lock()
+	norm.gen = e.workspaceRouting.gen + 1
 	e.workspaceRouting = norm
-	e.workspaceRoutingGen++
 	e.sessionModelsMu.Unlock()
 	if len(norm.Lanes) > 0 {
 		names := make([]string, 0, len(norm.Lanes))

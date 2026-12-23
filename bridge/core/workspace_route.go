@@ -45,6 +45,7 @@ type WorkspaceRoutingConfig struct {
 	DirectToolKeywords []string // case-insensitive keywords that keep a task on the primary model
 	SmallTaskTokens    int      // tasks at or below this estimated token count run directly (0 = disabled)
 	StartTokens        int      // base prompt token overhead added when comparing against lane MaxContextTokens
+	gen                uint64   // bumped on each SetWorkspaceRouting to invalidate cached routes
 }
 
 // NormalizeWorkspaceRouting trims fields, drops lanes without a provider, and defaults blank lane names to the provider name.
@@ -145,7 +146,7 @@ var workspaceRouteCache = struct {
 func (e *Engine) workspaceRoutingConfig() (WorkspaceRoutingConfig, uint64) {
 	e.sessionModelsMu.RLock()
 	defer e.sessionModelsMu.RUnlock()
-	return e.workspaceRouting, e.workspaceRoutingGen
+	return e.workspaceRouting, e.workspaceRouting.gen
 }
 
 // workspaceRouteFor decides (and caches per handoff stamp and routing generation) whether the
