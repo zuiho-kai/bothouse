@@ -343,6 +343,18 @@ level = "info" # debug, info, warn, error
 # max_concurrency = 0                       # 0 = unlimited; 1 = at most one active workspace task at a time
 
 # =============================================================================
+# Team Exit Rules & Session Seal Templates / 团队交回规则与会话纪要模板覆盖
+# =============================================================================
+# Optional file overrides for the built-in neutral workspace exit rules JSON and
+# session-seal digest prompt template. Leave unset to use the embedded defaults.
+
+# [team]
+# exit_rules_file = ""                      # Path to JSON file overriding bridge/core/team_rules/team-exit-rules.json (partial JSON supported)
+
+# [session_seal]
+# prompt_file = ""                          # Path to text/markdown file overriding the built-in session-seal digest prompt template
+
+# =============================================================================
 # Outgoing Rate Limit / 出站速率限制
 # Throttle how fast messages are sent TO platforms.
 # Prevents account bans on platforms with strict API rate limits (e.g. WeChat Work).

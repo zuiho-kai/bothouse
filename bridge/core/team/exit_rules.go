@@ -2,9 +2,12 @@ package team
 
 import (
 	"encoding/json"
+	"fmt"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	teamrules "github.com/chenhg5/cc-connect/core/team_rules"
 )
@@ -131,7 +134,9 @@ type teamExitRules struct {
 	sentenceEnd                                                                        *regexp.Regexp
 }
 
-// ExitRules is read once from the embedded file (core/team_rules/team-exit-rules.json); a broken file fails every test that touches it.
+// ExitRules holds the immutable built-in rules parsed from the embedded JSON file
+// (core/team_rules/team-exit-rules.json). Runtime checks read ActiveExitRules(), which defaults
+// to ExitRules and can be overridden via LoadExitRulesFile.
 var ExitRules = func() *teamExitRules {
 	r, err := parseTeamExitRules(teamrules.ExitRules)
 	if err != nil {
@@ -140,10 +145,59 @@ var ExitRules = func() *teamExitRules {
 	return r
 }()
 
+var activeExitRules atomic.Pointer[teamExitRules]
+
+func init() {
+	activeExitRules.Store(ExitRules)
+}
+
+// ActiveExitRules returns the active exit rules (embedded defaults or the loaded override file).
+func ActiveExitRules() *teamExitRules {
+	if r := activeExitRules.Load(); r != nil {
+		return r
+	}
+	return ExitRules
+}
+
+// ResetExitRules restores the active exit rules to the embedded defaults.
+func ResetExitRules() {
+	activeExitRules.Store(ExitRules)
+}
+
+// LoadExitRulesFile loads a custom exit-rules JSON file ([team] exit_rules_file) on top of the
+// embedded defaults, allowing partial overrides without duplicating the entire rule set.
+// An empty path resets to the embedded defaults. On error, the currently active rules stay intact.
+func LoadExitRulesFile(path string) error {
+	p := strings.TrimSpace(path)
+	if p == "" {
+		ResetExitRules()
+		return nil
+	}
+	b, err := os.ReadFile(ExpandHome(p))
+	if err != nil {
+		return fmt.Errorf("read team exit rules %q: %w", p, err)
+	}
+	r, err := parseTeamExitRulesWithOverride(teamrules.ExitRules, b)
+	if err != nil {
+		return fmt.Errorf("parse team exit rules %q: %w", p, err)
+	}
+	activeExitRules.Store(r)
+	return nil
+}
+
 func parseTeamExitRules(b []byte) (*teamExitRules, error) {
+	return parseTeamExitRulesWithOverride(b, nil)
+}
+
+func parseTeamExitRulesWithOverride(base, override []byte) (*teamExitRules, error) {
 	r := &teamExitRules{}
-	if err := json.Unmarshal(b, &r.teamExitRulesDoc); err != nil {
+	if err := json.Unmarshal(base, &r.teamExitRulesDoc); err != nil {
 		return nil, err
+	}
+	if len(override) > 0 {
+		if err := json.Unmarshal(override, &r.teamExitRulesDoc); err != nil {
+			return nil, err
+		}
 	}
 	for _, c := range []struct {
 		dst **regexp.Regexp
@@ -180,8 +234,8 @@ func parseTeamExitRules(b []byte) (*teamExitRules, error) {
 // ParseExitKind reads an [ask] / [report] marker on the reply's first line.
 func ParseExitKind(text string) (kind, body string, ok bool) {
 	t := strings.TrimLeft(text, " \t\r\n")
-	for _, k := range ExitRules.Kinds {
-		tag := strings.ReplaceAll(ExitRules.Mark, "{kind}", k)
+	for _, k := range ActiveExitRules().Kinds {
+		tag := strings.ReplaceAll(ActiveExitRules().Mark, "{kind}", k)
 		if len(t) >= len(tag) && strings.EqualFold(t[:len(tag)], tag) {
 			body = strings.TrimSpace(t[len(tag):])
 			if body == "" {
@@ -196,30 +250,29 @@ func ParseExitKind(text string) (kind, body string, ok bool) {
 // ExitHeadline reads body's first line board id and the part for the user after it (ExitSplit).
 func ExitHeadline(body string) (id int, line string, problems []string) {
 	first := strings.TrimSpace(strings.SplitN(body, "\n", 2)[0])
-	m := ExitRules.headline.FindStringSubmatch(first)
+	m := ActiveExitRules().headline.FindStringSubmatch(first)
 	if m == nil {
-		problems = append(problems, ExitRules.Headline.MissingID)
+		problems = append(problems, ActiveExitRules().Headline.MissingID)
 		if first == "" || strings.HasPrefix(first, "#") {
-			problems = append(problems, ExitRules.Headline.MissingLine)
+			problems = append(problems, ActiveExitRules().Headline.MissingLine)
 		}
 		return 0, "", problems
 	}
 	id, _ = strconv.Atoi(m[1])
 	line, _ = ExitSplit(body)
 	if line == "" {
-		problems = append(problems, ExitRules.Headline.MissingLine)
+		problems = append(problems, ActiveExitRules().Headline.MissingLine)
 	}
 	return id, line, problems
 }
 
-// ExitSplit splits a marked body, after its first line's #id, into the part posted for the user
+// ExitSplit splits a marked body, after its first line's #id, into the user-facing summary
 // (background, what was done, what the user is to do, what the agent added on its own: up to and
-// including the 「我加的：」 line, else the 「要你做的：」 line) and the details after it, which go under that post (user 10-30 「太多事我都忘记了。背景，例如复盘
-// 问题12345有什么xxx，我做了125 xxx，已经上线了」; 10-30 「别忘了你自己加的东西，那个很重要」). Without either line the part for the user is the
-// first paragraph. A 「细节：」 line opening the details only separates them and is dropped.
+// including the 「我加的：」 line, else the 「要你做的：」 line) and the details after it. Without either
+// line the summary is the first paragraph. A 「细节：」 separator line opening the details is dropped.
 func ExitSplit(body string) (summary, detail string) {
 	lines := strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n")
-	if m := ExitRules.headline.FindStringSubmatch(strings.TrimSpace(lines[0])); m != nil {
+	if m := ActiveExitRules().headline.FindStringSubmatch(strings.TrimSpace(lines[0])); m != nil {
 		lines[0] = m[2]
 	}
 	for len(lines) > 0 && strings.TrimSpace(lines[0]) == "" {
@@ -227,20 +280,20 @@ func ExitSplit(body string) (summary, detail string) {
 	}
 	end := -1
 	for i, l := range lines {
-		if ExitRules.todo.MatchString(l) {
+		if ActiveExitRules().todo.MatchString(l) {
 			end = i
 			break
 		}
 	}
 	for i := end + 1; end >= 0 && i < len(lines); i++ {
-		if ExitRules.added.MatchString(lines[i]) {
+		if ActiveExitRules().added.MatchString(lines[i]) {
 			end = i
 			break
 		}
 	}
-	// #1982: 「给你的：」 goes to the user with the four parts, also when written after 「我加的：」.
+	// 「给你的：」 goes to the user with the four parts, also when written after 「我加的：」.
 	for i := end + 1; end >= 0 && i < len(lines) && i <= end+2; i++ {
-		if ExitRules.give.MatchString(lines[i]) {
+		if ActiveExitRules().give.MatchString(lines[i]) {
 			end = giveBlockEnd(lines, i) - 1
 			break
 		}
@@ -262,7 +315,7 @@ func ExitSplit(body string) (summary, detail string) {
 	for len(rest) > 0 && strings.TrimSpace(rest[0]) == "" {
 		rest = rest[1:]
 	}
-	if len(rest) > 0 && ExitRules.detail.MatchString(strings.TrimSpace(rest[0])) {
+	if len(rest) > 0 && ActiveExitRules().detail.MatchString(strings.TrimSpace(rest[0])) {
 		rest = rest[1:]
 	}
 	return summary, strings.TrimSpace(strings.Join(rest, "\n"))
@@ -273,12 +326,12 @@ func ExitSplit(body string) (summary, detail string) {
 func summaryProblems(summary string) []string {
 	lines := strings.Split(summary, "\n")
 	var problems []string
-	if !ExitRules.background.MatchString(strings.TrimSpace(lines[0])) {
-		problems = append(problems, ExitRules.Summary.MissingBackground)
+	if !ActiveExitRules().background.MatchString(strings.TrimSpace(lines[0])) {
+		problems = append(problems, ActiveExitRules().Summary.MissingBackground)
 	}
 	todo := -1
 	for i, l := range lines {
-		if ExitRules.todo.MatchString(l) {
+		if ActiveExitRules().todo.MatchString(l) {
 			todo = i
 			break
 		}
@@ -287,24 +340,24 @@ func summaryProblems(summary string) []string {
 	for i := 1; i < len(lines) && !done; i++ {
 		l := lines[i]
 		if i == todo {
-			l = l[:ExitRules.todo.FindStringIndex(l)[0]]
+			l = l[:ActiveExitRules().todo.FindStringIndex(l)[0]]
 		} else if todo >= 0 && i > todo {
 			break
 		}
 		done = strings.TrimSpace(l) != ""
 	}
 	if !done {
-		problems = append(problems, ExitRules.Summary.MissingDone)
+		problems = append(problems, ActiveExitRules().Summary.MissingDone)
 	}
 	if todo < 0 {
-		problems = append(problems, ExitRules.Summary.MissingTodo)
+		problems = append(problems, ActiveExitRules().Summary.MissingTodo)
 	}
 	added := false
 	for _, l := range lines {
-		added = added || ExitRules.added.MatchString(l)
+		added = added || ActiveExitRules().added.MatchString(l)
 	}
 	if !added {
-		problems = append(problems, ExitRules.Summary.MissingAdded)
+		problems = append(problems, ActiveExitRules().Summary.MissingAdded)
 	}
 	return problems
 }
@@ -320,9 +373,9 @@ func isGiveItemLine(line string) bool {
 		strings.HasPrefix(t, ">") || strings.HasPrefix(t, "```") {
 		return false
 	}
-	if ExitRules.detail.MatchString(t) || ExitRules.added.MatchString(t) ||
-		ExitRules.todo.MatchString(t) || ExitRules.background.MatchString(t) ||
-		ExitRules.give.MatchString(t) || ExitRules.entryLabel.MatchString(t) {
+	if ActiveExitRules().detail.MatchString(t) || ActiveExitRules().added.MatchString(t) ||
+		ActiveExitRules().todo.MatchString(t) || ActiveExitRules().background.MatchString(t) ||
+		ActiveExitRules().give.MatchString(t) || ActiveExitRules().entryLabel.MatchString(t) {
 		return false
 	}
 	rest := strings.TrimSpace(giveListPrefixRe.ReplaceAllString(t, ""))
@@ -360,7 +413,7 @@ func (g *GiveBlock) Accept(line string) bool {
 	if g.allowNone {
 		g.allowNone = false
 		trimmed := strings.TrimSpace(giveListPrefixRe.ReplaceAllString(t, ""))
-		if ExitRules.giveNone.MatchString(t) || ExitRules.giveNone.MatchString(trimmed) {
+		if ActiveExitRules().giveNone.MatchString(t) || ActiveExitRules().giveNone.MatchString(trimmed) {
 			g.allowMore = false
 			return true
 		}
@@ -375,7 +428,7 @@ func (g *GiveBlock) Accept(line string) bool {
 
 // giveBlockEnd returns the exclusive end line index of the 「给你的：」 block starting at start.
 func giveBlockEnd(lines []string, start int) int {
-	loc := ExitRules.give.FindStringIndex(lines[start])
+	loc := ActiveExitRules().give.FindStringIndex(lines[start])
 	first := ""
 	if loc != nil {
 		first = lines[start][loc[1]:]
@@ -393,7 +446,7 @@ func giveBlockEnd(lines []string, start int) int {
 func GiveLine(summary string) (string, bool) {
 	lines := strings.Split(strings.ReplaceAll(summary, "\r\n", "\n"), "\n")
 	for i, l := range lines {
-		loc := ExitRules.give.FindStringIndex(l)
+		loc := ActiveExitRules().give.FindStringIndex(l)
 		if loc == nil {
 			continue
 		}
@@ -418,7 +471,7 @@ func withoutGive(summary string) string {
 	lines := strings.Split(strings.ReplaceAll(summary, "\r\n", "\n"), "\n")
 	var keep []string
 	for i := 0; i < len(lines); {
-		if ExitRules.give.MatchString(lines[i]) {
+		if ActiveExitRules().give.MatchString(lines[i]) {
 			i = giveBlockEnd(lines, i)
 			continue
 		}
@@ -428,28 +481,27 @@ func withoutGive(summary string) string {
 	return strings.Join(keep, "\n")
 }
 
-// GiveProblems: a report's part for the user has no 「给你的：」 block, or one that names neither a
-// link nor a file path nor 「无」 (#1982, user 11-25 「加一个栏目就是返回给用户的东西没有可以填无」).
+// GiveProblems checks that a report's user-facing summary includes a 「给你的：」 block naming a
+// link, a file path, or 「无」.
 func GiveProblems(summary string) []string {
 	v, ok := GiveLine(summary)
 	if !ok {
-		return []string{ExitRules.Summary.MissingGive}
+		return []string{ActiveExitRules().Summary.MissingGive}
 	}
 	trimmed := strings.TrimSpace(strings.TrimLeft(v, "-*•"))
-	if ExitRules.giveNone.MatchString(v) || (!strings.Contains(v, "\n") && ExitRules.giveNone.MatchString(trimmed)) ||
-		ExitRules.giveItem.MatchString(" "+v) {
+	if ActiveExitRules().giveNone.MatchString(v) || (!strings.Contains(v, "\n") && ActiveExitRules().giveNone.MatchString(trimmed)) ||
+		ActiveExitRules().giveItem.MatchString(" "+v) {
 		return nil
 	}
-	return []string{strings.ReplaceAll(ExitRules.Summary.BadGive, "{v}", v)}
+	return []string{strings.ReplaceAll(ActiveExitRules().Summary.BadGive, "{v}", v)}
 }
 
-// LengthProblems: a part for the user over the sentence limit (user 11-10「为什么回复那么长」「把这个太长也
-// 处理一下」: a 6–7 sentence 背景/做了什么 reached the chat channel as written). It goes back to be
-// rewritten, never cut. Parts: line 0 背景; then 做了什么 up to the 「要你做的：」 match; 要你做的 up to the
-// 「我加的：」 line; 我加的 to the end.
+// LengthProblems checks that each user-facing summary section stays within the configured sentence
+// limit; over-limit reports are bounced for rewriting rather than truncated. Parts: line 0 背景;
+// then 做了什么 up to the 「要你做的：」 match; 要你做的 up to 「我加的：」; 我加的 to the end.
 func LengthProblems(summary string) []string {
-	max := ExitRules.Length.MaxSentences
-	if max <= 0 || len(ExitRules.Length.Parts) < 4 {
+	max := ActiveExitRules().Length.MaxSentences
+	if max <= 0 || len(ActiveExitRules().Length.Parts) < 4 {
 		return nil
 	}
 	texts := make([]string, 4)
@@ -459,12 +511,12 @@ func LengthProblems(summary string) []string {
 			part = 1
 		}
 		if part < 2 {
-			if loc := ExitRules.todo.FindStringIndex(l); loc != nil {
+			if loc := ActiveExitRules().todo.FindStringIndex(l); loc != nil {
 				texts[part] += " " + l[:loc[0]]
 				part, l = 2, l[loc[0]:]
 			}
 		}
-		if part < 3 && ExitRules.added.MatchString(l) {
+		if part < 3 && ActiveExitRules().added.MatchString(l) {
 			part = 3
 		}
 		texts[part] += " " + l
@@ -472,8 +524,8 @@ func LengthProblems(summary string) []string {
 	var problems []string
 	for i, t := range texts {
 		if n := sentenceCount(t); n > max {
-			problems = append(problems, strings.NewReplacer("{part}", ExitRules.Length.Parts[i],
-				"{n}", strconv.Itoa(n), "{max}", strconv.Itoa(max)).Replace(ExitRules.Length.Msg))
+			problems = append(problems, strings.NewReplacer("{part}", ActiveExitRules().Length.Parts[i],
+				"{n}", strconv.Itoa(n), "{max}", strconv.Itoa(max)).Replace(ActiveExitRules().Length.Msg))
 		}
 	}
 	return problems
@@ -482,7 +534,7 @@ func LengthProblems(summary string) []string {
 // sentenceCount: sentences in s, split at sentence ends; a tail with no end counts as one.
 func sentenceCount(s string) int {
 	n := 0
-	for _, seg := range ExitRules.sentenceEnd.Split(s, -1) {
+	for _, seg := range ActiveExitRules().sentenceEnd.Split(s, -1) {
 		if strings.TrimSpace(seg) != "" {
 			n++
 		}
@@ -494,25 +546,25 @@ func sentenceCount(s string) int {
 func AskEvidenceProblems(body string) []string {
 	var problems []string
 	cat := ""
-	if loc := ExitRules.category.FindStringIndex(body); loc != nil {
+	if loc := ActiveExitRules().category.FindStringIndex(body); loc != nil {
 		cat = strings.TrimSpace(strings.SplitN(body[loc[1]:], "\n", 2)[0])
 	}
 	check := ""
-	if loc := ExitRules.selfCheck.FindStringIndex(body); loc != nil {
+	if loc := ActiveExitRules().selfCheck.FindStringIndex(body); loc != nil {
 		rest := body[loc[1]:]
-		if next := ExitRules.category.FindStringIndex(rest); next != nil {
+		if next := ActiveExitRules().category.FindStringIndex(rest); next != nil {
 			rest = rest[:next[0]]
 		}
 		check = strings.TrimSpace(rest)
 	}
 	if check == "" {
-		problems = append(problems, ExitRules.Ask.MissingSelfCheck)
+		problems = append(problems, ActiveExitRules().Ask.MissingSelfCheck)
 	}
 	if cat == "" {
-		problems = append(problems, ExitRules.Ask.MissingCategory)
+		problems = append(problems, ActiveExitRules().Ask.MissingCategory)
 	}
-	if check != "" && cat != "" && ExitRules.noCheck.MatchString(check) && !ExitRules.exempt.MatchString(cat) {
-		problems = append(problems, ExitRules.Ask.NoCheckNotExempt)
+	if check != "" && cat != "" && ActiveExitRules().noCheck.MatchString(check) && !ActiveExitRules().exempt.MatchString(cat) {
+		problems = append(problems, ActiveExitRules().Ask.NoCheckNotExempt)
 	}
 	return problems
 }
@@ -522,27 +574,25 @@ func AskEvidenceProblems(body string) []string {
 // report must name a side-by-side image of the references and the result, and a local one must
 // exist. notes is the handoff text ("" when there is none: nothing to check).
 func ArtReportProblems(notes, body string, exists func(string) bool) []string {
-	if notes == "" || !ExitRules.artNotes.MatchString(notes) {
+	if notes == "" || !ActiveExitRules().artNotes.MatchString(notes) {
 		return nil
 	}
-	for _, m := range ExitRules.artCompare.FindAllStringSubmatch(body, -1) {
+	for _, m := range ActiveExitRules().artCompare.FindAllStringSubmatch(body, -1) {
 		path := strings.Trim(m[1], "`'\"「」<>()（）")
-		if !ExitRules.artImage.MatchString(path) {
+		if !ActiveExitRules().artImage.MatchString(path) {
 			continue
 		}
 		if strings.HasPrefix(path, "http://") || strings.HasPrefix(path, "https://") || exists(path) {
 			return nil
 		}
-		return []string{strings.ReplaceAll(ExitRules.Art.MissingFile, "{path}", path)}
+		return []string{strings.ReplaceAll(ActiveExitRules().Art.MissingFile, "{path}", path)}
 	}
-	return []string{ExitRules.Art.MissingCompare}
+	return []string{ActiveExitRules().Art.MissingCompare}
 }
 
-// ScopeReportProblems: a [report] that mentions none of the handoff's 「## 范围」「改」 items
-// anywhere (summary and details) goes back naming them (user 11-01 「我们要提取优秀基因，但是也要
-// 对我们的错误进行一个深刻的检讨和规避」: a handoff item was not done and nobody noticed on return).
-// Each item's key is its text up to the first punctuation, at most key_runes runes; it and the
-// body are compared without whitespace, case-folded. notes "" or no 改 items: nothing to check.
+// ScopeReportProblems checks that a [report] mentions every 「改」 item listed in the handoff's
+// 「## 范围」 section (in summary or details). Each item's key is its text up to the first
+// punctuation, capped at key_runes runes, compared case-insensitively without whitespace.
 func ScopeReportProblems(notes, body string) []string {
 	norm := func(s string) string {
 		return strings.ToLower(strings.Join(strings.Fields(s), ""))
@@ -557,7 +607,7 @@ func ScopeReportProblems(notes, body string) []string {
 	if missing == nil {
 		return nil
 	}
-	return []string{strings.ReplaceAll(ExitRules.Scope.Missing, "{items}", strings.Join(missing, ExitRules.Scope.Sep))}
+	return []string{strings.ReplaceAll(ActiveExitRules().Scope.Missing, "{items}", strings.Join(missing, ActiveExitRules().Scope.Sep))}
 }
 
 // scopeItem is one 「改」 item of a handoff's 「## 范围」: Text as written after 「改：」, Key what a
@@ -570,32 +620,30 @@ func scopeChangeItems(notes string) []scopeItem {
 	in := false
 	for _, ln := range strings.Split(strings.ReplaceAll(notes, "\r\n", "\n"), "\n") {
 		if strings.HasPrefix(strings.TrimSpace(ln), "#") {
-			in = ExitRules.scopeSection.MatchString(strings.TrimSpace(ln))
+			in = ActiveExitRules().scopeSection.MatchString(strings.TrimSpace(ln))
 			continue
 		}
-		m := ExitRules.scopeItem.FindStringSubmatch(ln)
+		m := ActiveExitRules().scopeItem.FindStringSubmatch(ln)
 		if !in || m == nil {
 			continue
 		}
 		key := m[2]
-		if loc := ExitRules.scopeKeyStop.FindStringIndex(key); loc != nil {
+		if loc := ActiveExitRules().scopeKeyStop.FindStringIndex(key); loc != nil {
 			key = key[:loc[0]]
 		}
-		key = strings.TrimSpace(strings.Trim(strings.TrimSpace(key), ExitRules.Scope.KeyTrim))
-		if r := []rune(key); ExitRules.Scope.KeyRunes > 0 && len(r) > ExitRules.Scope.KeyRunes {
-			key = string(r[:ExitRules.Scope.KeyRunes])
+		key = strings.TrimSpace(strings.Trim(strings.TrimSpace(key), ActiveExitRules().Scope.KeyTrim))
+		if r := []rune(key); ActiveExitRules().Scope.KeyRunes > 0 && len(r) > ActiveExitRules().Scope.KeyRunes {
+			key = string(r[:ActiveExitRules().Scope.KeyRunes])
 		}
 		items = append(items, scopeItem{Text: strings.TrimSpace(m[2]), Key: key})
 	}
 	return items
 }
 
-// EntryReportProblems: a [report] must carry evidence that the work was walked through where the
-// user actually uses it (user 11-10 「都做」 on 「交回前必须在你实际用的入口走一遍并带证据，没有就交不出去」).
-// The evidence is on a 「入口自验：」 line or the lines right after it (up to a blank line, a fenced
-// block that opens there runs to its close): a screenshot / recording / deliverable path (local
-// ones must exist), a link, or command output in a ``` block. A bare 「已验」 is not evidence. A
-// report waiting on something outside (「等外部：」) has not delivered yet and is not checked.
+// EntryReportProblems checks that a [report] carries evidence from walking through the real
+// user-facing entry point. Evidence lives on a 「入口自验：」 line or the lines immediately following
+// it: an existing local path, a URL, or fenced command output. Reports waiting on external input
+// (「等外部：」) are exempt.
 func EntryReportProblems(body string, exists func(string) bool) []string {
 	if _, _, waiting := WaitExternalOf(body); waiting {
 		return nil
@@ -604,7 +652,7 @@ func EntryReportProblems(body string, exists func(string) bool) []string {
 	found := false
 	var missing []string
 	for i := 0; i < len(lines); i++ {
-		loc := ExitRules.entryLabel.FindStringIndex(lines[i])
+		loc := ActiveExitRules().entryLabel.FindStringIndex(lines[i])
 		if loc == nil {
 			continue
 		}
@@ -625,12 +673,12 @@ func EntryReportProblems(body string, exists func(string) bool) []string {
 			block = append(block, lines[j])
 		}
 		for _, ln := range block {
-			if ExitRules.entryURL.MatchString(ln) {
+			if ActiveExitRules().entryURL.MatchString(ln) {
 				found = true
 			}
-			for _, p := range ExitRules.entryPath.FindAllString(ExitRules.entryURL.ReplaceAllString(ln, " "), -1) {
+			for _, p := range ActiveExitRules().entryPath.FindAllString(ActiveExitRules().entryURL.ReplaceAllString(ln, " "), -1) {
 				p = strings.TrimRight(p, ".:：。")
-				if !ExitRules.entryFile.MatchString(p) {
+				if !ActiveExitRules().entryFile.MatchString(p) {
 					continue
 				}
 				if exists(p) {
@@ -642,10 +690,10 @@ func EntryReportProblems(body string, exists func(string) bool) []string {
 		}
 	}
 	if len(missing) > 0 {
-		return []string{strings.ReplaceAll(ExitRules.Entry.MissingFile, "{path}", missing[0])}
+		return []string{strings.ReplaceAll(ActiveExitRules().Entry.MissingFile, "{path}", missing[0])}
 	}
 	if !found {
-		return []string{ExitRules.Entry.Missing}
+		return []string{ActiveExitRules().Entry.Missing}
 	}
 	return nil
 }
@@ -658,14 +706,14 @@ func entrySectionBoundary(line string) bool {
 		return true
 	}
 	for _, re := range []*regexp.Regexp{
-		ExitRules.entryLabel,
-		ExitRules.saidList,
-		ExitRules.detail,
-		ExitRules.todo,
-		ExitRules.added,
-		ExitRules.give,
-		ExitRules.background,
-		ExitRules.srEnd,
+		ActiveExitRules().entryLabel,
+		ActiveExitRules().saidList,
+		ActiveExitRules().detail,
+		ActiveExitRules().todo,
+		ActiveExitRules().added,
+		ActiveExitRules().give,
+		ActiveExitRules().background,
+		ActiveExitRules().srEnd,
 	} {
 		if re != nil && re.MatchString(line) {
 			return true
@@ -675,32 +723,28 @@ func entrySectionBoundary(line string) bool {
 		strings.HasPrefix(t, WaitExternalWhy) || strings.HasPrefix(t, "再看：") || strings.HasPrefix(t, "再看:")
 }
 
-// GenericReportProblems: a [report] whose 「我加的：」 line says a product capability was made for
-// Claude Code only (只给/只装/只做/仅 Claude Code or cc) goes back unless the same line gives a
-// 「来源：」 for why another CLI cannot have it (task #875: bothouse capabilities must work on every CLI).
+// GenericReportProblems checks that a [report]'s 「我加的：」 line does not restrict a product
+// capability to Claude Code only unless the same line cites a 「来源：」 explaining the limitation.
 func GenericReportProblems(body string) []string {
 	for _, ln := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
-		loc := ExitRules.added.FindStringIndex(ln)
+		loc := ActiveExitRules().added.FindStringIndex(ln)
 		if loc == nil {
 			continue
 		}
 		rest := ln[loc[1]:]
-		if hit := ExitRules.ccOnly.FindString(rest); hit != "" && !ExitRules.ccSource.MatchString(rest) {
-			return []string{strings.ReplaceAll(ExitRules.Generic.Msg, "{hit}", strings.TrimSpace(hit))}
+		if hit := ActiveExitRules().ccOnly.FindString(rest); hit != "" && !ActiveExitRules().ccSource.MatchString(rest) {
+			return []string{strings.ReplaceAll(ActiveExitRules().Generic.Msg, "{hit}", strings.TrimSpace(hit))}
 		}
 	}
 	return nil
 }
 
-// SelfRouteProblems: the 「要你做的」 part of an [ask]/[report] (or a reply to the user) hands the user
-// work the agent could do itself: put a file somewhere, run a command, change a setting (user 11-10
-// 「你自己搞，你忘了我跟你说的事情了么」; the plan he approved: what can be undone, the agent does; only
-// real money, publishing, deleting and a change of direction go to him). The reason names the hit
-// and the other routes to try. Things only the user can do (scan a code, a verification code,
-// paying, hands on hardware) pass. nil: nothing to send back.
+// SelfRouteProblems checks whether the 「要你做的」 part of an [ask]/[report] (or a direct reply)
+// delegates work the agent can do itself (moving files, running commands, changing settings).
+// Genuinely human-only actions (QR scan, OTP, payment, physical hardware) pass.
 func SelfRouteProblems(body string) []string {
 	if hit := selfRouteHit(body); hit != "" {
-		return []string{strings.ReplaceAll(ExitRules.SelfRoute.Msg, "{hit}", hit)}
+		return []string{strings.ReplaceAll(ActiveExitRules().SelfRoute.Msg, "{hit}", hit)}
 	}
 	return nil
 }
@@ -725,7 +769,7 @@ func selfRouteHit(body string) string {
 			if isDetailStart(ln) {
 				break
 			}
-			if ExitRules.srAskLine.MatchString(ln) {
+			if ActiveExitRules().srAskLine.MatchString(ln) {
 				if hit := handHit(ln); hit != "" {
 					return hit
 				}
@@ -746,7 +790,7 @@ func selfRouteHit(body string) string {
 // quoted user words, never the report's 「要你做的」.
 func isDetailStart(ln string) bool {
 	trim := strings.TrimSpace(ln)
-	if ExitRules.detail.MatchString(trim) {
+	if ActiveExitRules().detail.MatchString(trim) {
 		return true
 	}
 	if !strings.HasPrefix(trim, "细节") {
@@ -810,7 +854,7 @@ func inQuotesAt(ln string, pos int) bool {
 
 // todoHeaderIndex returns the first unquoted 「要你做的」/「要你定的」 header match in ln.
 func todoHeaderIndex(ln string) []int {
-	for _, loc := range ExitRules.srTodo.FindAllStringIndex(ln, -1) {
+	for _, loc := range ActiveExitRules().srTodo.FindAllStringIndex(ln, -1) {
 		if !inQuotesAt(ln, loc[0]) {
 			return loc
 		}
@@ -836,7 +880,7 @@ func todoSections(body string) (parts []string, hasTodo bool) {
 		if inFence {
 			continue
 		}
-		if isDetailStart(ln) || (hasTodo && ExitRules.added.MatchString(ln)) {
+		if isDetailStart(ln) || (hasTodo && ActiveExitRules().added.MatchString(ln)) {
 			break
 		}
 		if strings.HasPrefix(trim, ">") {
@@ -848,13 +892,13 @@ func todoSections(body string) (parts []string, hasTodo bool) {
 		}
 		hasTodo = true
 		first := ln[loc[1]:]
-		if ExitRules.srNone.MatchString(first) {
+		if ActiveExitRules().srNone.MatchString(first) {
 			continue
 		}
 		sec := []string{first}
 		for i+1 < len(lines) {
 			next := lines[i+1]
-			if ExitRules.srEnd.MatchString(next) || isDetailStart(next) {
+			if ActiveExitRules().srEnd.MatchString(next) || isDetailStart(next) {
 				break
 			}
 			i++
@@ -865,34 +909,34 @@ func todoSections(body string) (parts []string, hasTodo bool) {
 	return parts, hasTodo
 }
 
-// handHit: the hand-off phrase in s, "" when s has none or names something only the user can do. A
-// phrase after 「我就/我再/我来……」 is the agent's own next step, not the user's (11-07 「回「发」我就合主干……
-// 再实装一次」); one right after 「不用/无需/别」 is negated (10-31 「接上就生效，不用再重启」).
+// handHit finds the first delegatable hand-off phrase in s, returning "" when none matches or when
+// s describes a human-only action. Phrases preceded by first-person next-step markers or negation
+// are ignored.
 func handHit(s string) string {
-	if ExitRules.srOnlyUser.MatchString(s) {
+	if ActiveExitRules().srOnlyUser.MatchString(s) {
 		return ""
 	}
-	for _, loc := range ExitRules.srHand.FindAllStringIndex(s, -1) {
-		if pre := s[:loc[0]]; !ExitRules.srMine.MatchString(pre) && !ExitRules.srNeg.MatchString(pre) {
+	for _, loc := range ActiveExitRules().srHand.FindAllStringIndex(s, -1) {
+		if pre := s[:loc[0]]; !ActiveExitRules().srMine.MatchString(pre) && !ActiveExitRules().srNeg.MatchString(pre) {
 			return strings.TrimSpace(s[loc[0]:loc[1]])
 		}
 	}
 	return ""
 }
 
-// JargonProblems: the part for the user names board/PR numbers, workspaces, branches, paths or
-// code identifiers, or holds a table (user 10-30 复盘「汇报堆编号、表格、工作区代号，要追问才知道进度」).
+// JargonProblems checks whether the user-facing summary contains internal numbers, workspace IDs,
+// branch names, file paths, code identifiers, or Markdown tables.
 func JargonProblems(line string) []string {
 	var problems []string
 	var hits []string
-	for _, m := range ExitRules.jargonLine.FindAllString(ExitRules.jargonURL.ReplaceAllString(line, " "), -1) {
+	for _, m := range ActiveExitRules().jargonLine.FindAllString(ActiveExitRules().jargonURL.ReplaceAllString(line, " "), -1) {
 		hits = append(hits, strings.TrimLeftFunc(m, jargonLead))
 	}
 	if len(hits) > 0 {
-		problems = append(problems, strings.ReplaceAll(ExitRules.Jargon.Line, "{hits}", strings.Join(hits, "、")))
+		problems = append(problems, strings.ReplaceAll(ActiveExitRules().Jargon.Line, "{hits}", strings.Join(hits, "、")))
 	}
-	if ExitRules.jargonTable.MatchString(line) {
-		problems = append(problems, ExitRules.Jargon.Table)
+	if ActiveExitRules().jargonTable.MatchString(line) {
+		problems = append(problems, ActiveExitRules().Jargon.Table)
 	}
 	return problems
 }
@@ -907,9 +951,9 @@ func jargonLead(r rune) bool {
 func ExitBounceText(kind string, problems []string) string {
 	return strings.NewReplacer(
 		"{kind}", kind,
-		"{problems}", strings.Join(problems, ExitRules.Bounce.Sep),
-		"{extra}", ExitRules.Bounce.Extra[kind],
-	).Replace(ExitRules.Bounce.Text)
+		"{problems}", strings.Join(problems, ActiveExitRules().Bounce.Sep),
+		"{extra}", ActiveExitRules().Bounce.Extra[kind],
+	).Replace(ActiveExitRules().Bounce.Text)
 }
 
 // ExitVerdict is how a marked workspace reply is judged.
@@ -932,9 +976,9 @@ func JudgeExit(kind, body string, auto bool, known func(int) bool, bounces int) 
 	}
 	var hp []string
 	if auto {
-		hp = []string{ExitRules.Headline.MissingMarker}
+		hp = []string{ActiveExitRules().Headline.MissingMarker}
 	} else if v.ID, v.Line, hp = ExitHeadline(body); hp == nil && !known(v.ID) {
-		hp = []string{strings.ReplaceAll(ExitRules.Headline.UnknownID, "{id}", strconv.Itoa(v.ID))}
+		hp = []string{strings.ReplaceAll(ActiveExitRules().Headline.UnknownID, "{id}", strconv.Itoa(v.ID))}
 	} else if hp == nil {
 		plain := withoutGive(v.Line)
 		hp = append(append(summaryProblems(plain), JargonProblems(plain)...), LengthProblems(plain)...)
@@ -942,9 +986,9 @@ func JudgeExit(kind, body string, auto bool, known func(int) bool, bounces int) 
 			hp = append(hp, GiveProblems(v.Line)...)
 		}
 	}
-	// Format goes back only while bounces still wake the bot; after that the chat lead rewrites it
-	// (user 10-30: not posted as written any more). A missing [ask] self-check always goes back.
-	if hp != nil && v.Problems == nil && bounces >= ExitRules.Bounce.WakeLimit {
+	// Format issues bounce while bounces still wake the bot; past wake_limit the chat lead rewrites
+	// the summary. A missing [ask] self-check always bounces.
+	if hp != nil && v.Problems == nil && bounces >= ActiveExitRules().Bounce.WakeLimit {
 		v.Legacy = true
 	} else {
 		v.Problems = append(v.Problems, hp...)
@@ -981,7 +1025,7 @@ func ExitTaskPick(named int, items []ExitTaskCand) int {
 // ExitBounceNote is what goes with an answer forwarded although the check found problems (no
 // repair turn could follow the bounce): the user sees the answer and what it lacks.
 func ExitBounceNote(problems []string) string {
-	return "（系统核对：" + strings.Join(problems, ExitRules.Bounce.Sep) + "）"
+	return "（系统核对：" + strings.Join(problems, ActiveExitRules().Bounce.Sep) + "）"
 }
 
 // UserTodo is the 「要你做的」 part of a report, "" when it has none or says 没有 (same bounds as

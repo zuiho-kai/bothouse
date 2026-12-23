@@ -24,6 +24,7 @@ import (
 	ccconnect "github.com/chenhg5/cc-connect"
 	"github.com/chenhg5/cc-connect/config"
 	"github.com/chenhg5/cc-connect/core"
+	"github.com/chenhg5/cc-connect/core/team"
 	"github.com/chenhg5/cc-connect/daemon"
 	"github.com/chenhg5/cc-connect/scope"
 	// Agent and platform imports are in separate plugin_*.go files
@@ -2403,6 +2404,12 @@ func applyProjectSettings(engine *core.Engine, cfg *config.Config, proj config.P
 	core.SetModelAliases(cfg.ModelAliases) // bridge-wide [model_aliases]; each load re-applies
 	core.SetAcceptModels(cfg.TeamReview.AcceptModels)
 	core.SetAuxDigestEndpoint(cfg.AuxModels.Resolve("digest"))
+	if err := team.LoadExitRulesFile(cfg.Team.ExitRulesFile); err != nil {
+		slog.Warn("config: failed to load [team] exit_rules_file; keeping previous rules", "path", cfg.Team.ExitRulesFile, "error", err)
+	}
+	if err := core.SetSealDigestPromptFile(cfg.SessionSeal.PromptFile); err != nil {
+		slog.Warn("config: failed to load [session_seal] prompt_file; keeping previous prompt", "path", cfg.SessionSeal.PromptFile, "error", err)
+	}
 
 	// Session lifetime and context.
 	if proj.AutoCompress.Enabled != nil && *proj.AutoCompress.Enabled {

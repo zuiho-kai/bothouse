@@ -5,11 +5,9 @@ import (
 	"strings"
 )
 
-// Pre-send check of a workspace [ask]/[report] (`bothouse report check`, reflection 11-04: reports
-// went back from six sessions for a missing first-line [report] or unmentioned scope items). It runs
-// the same checks forwardWorkspaceExitContext runs on the reply, minus the board lookup (the id is
-// taken as known) and the bounce count (a draft is never let through as legacy), plus one rule of
-// its own: a skeleton blank (ReportSkeleton) still in the draft.
+// Pre-send check of a workspace [ask]/[report] (`bothouse report check`). It runs the same checks
+// forwardWorkspaceExitContext runs on the reply, minus the board lookup and bounce count, plus
+// rejecting unfilled ReportSkeleton placeholders.
 
 // ReportBlank marks a part of ReportSkeleton still to fill in.
 const ReportBlank = "（待填"
@@ -20,7 +18,7 @@ func ReportPreflight(draft, notes string) []string {
 	draft = StripFillerLines(draft)
 	kind, body, ok := ParseExitKind(draft)
 	if !ok {
-		return []string{ExitRules.Headline.MissingMarker}
+		return []string{ActiveExitRules().Headline.MissingMarker}
 	}
 	problems := JudgeExit(kind, body, false, func(int) bool { return true }, 0).Problems
 	if kind == ExitKindReport {

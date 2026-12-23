@@ -5,26 +5,21 @@ import (
 	"strings"
 )
 
-// The text a lead writes to the user with an attachment (th ok "<逐条>" <成品>) reaches the chat as
-// written; only a workspace [report] went through JudgeExit before (#2410: the user still got
-// reports he could not read, 「看不懂」). UserTextProblems and FoldUserText hold that text to the
-// same rules as the part of a report for the user: no board/PR number, path or English identifier
-// or table (JargonProblems), at most Length.MaxSentences sentences per paragraph (the rest moves
-// under 「细节：」 like FoldReportDraft does), the same sentence limit on 「要你做的」/「我加的」/
-// 「给你的」 lines, which are never moved out of sight.
+// UserTextProblems and FoldUserText apply the same plain-language and sentence-limit rules used
+// for workspace reports to direct user-facing summaries written by a lead role.
 
 // userTextExempt: a line the sentence fold leaves alone: a decision/extra/give label, a list item,
 // a quote, a path or link line.
 func userTextExempt(l string) bool {
 	t := strings.TrimSpace(l)
-	return ExitRules.todo.MatchString(l) || ExitRules.added.MatchString(l) || ExitRules.give.MatchString(l) ||
+	return ActiveExitRules().todo.MatchString(l) || ActiveExitRules().added.MatchString(l) || ActiveExitRules().give.MatchString(l) ||
 		strings.HasPrefix(t, ">") || giveListPrefixRe.MatchString(t) || isGiveItemLine(t)
 }
 
 // cutSentences splits text after its first max sentences: kept, rest.
 func cutSentences(text string, max int) (kept, rest string) {
 	n, start := 0, 0
-	for _, loc := range ExitRules.sentenceEnd.FindAllStringIndex(text, -1) {
+	for _, loc := range ActiveExitRules().sentenceEnd.FindAllStringIndex(text, -1) {
 		if n++; n == max {
 			start = loc[1]
 			return text[:start], text[start:]
@@ -37,7 +32,7 @@ func cutSentences(text string, max int) (kept, rest string) {
 // tail and returns one note per fold. Fenced code, quotes, list items, label lines and an existing
 // 「细节」 part are left as they are.
 func FoldUserText(text string) (string, []string) {
-	max := ExitRules.Length.MaxSentences
+	max := ActiveExitRules().Length.MaxSentences
 	if max <= 0 {
 		return text, nil
 	}
@@ -118,10 +113,10 @@ func UserTextProblems(text string) []string {
 			break
 		}
 		shown = append(shown, l)
-		if ExitRules.todo.MatchString(l) || ExitRules.added.MatchString(l) || ExitRules.give.MatchString(l) {
-			if n := sentenceCount(l); ExitRules.Length.MaxSentences > 0 && n > ExitRules.Length.MaxSentences {
+		if ActiveExitRules().todo.MatchString(l) || ActiveExitRules().added.MatchString(l) || ActiveExitRules().give.MatchString(l) {
+			if n := sentenceCount(l); ActiveExitRules().Length.MaxSentences > 0 && n > ActiveExitRules().Length.MaxSentences {
 				problems = append(problems, strings.NewReplacer("{part}", strings.SplitN(t, "：", 2)[0], "{n}", strconv.Itoa(n),
-					"{max}", strconv.Itoa(ExitRules.Length.MaxSentences)).Replace(ExitRules.Length.Msg))
+					"{max}", strconv.Itoa(ActiveExitRules().Length.MaxSentences)).Replace(ActiveExitRules().Length.Msg))
 			}
 		}
 	}
