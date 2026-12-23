@@ -1,6 +1,6 @@
 package main
 
-// maomao fork: `cc-connect model …` lets an agent switch its own model / reasoning effort.
+// `cc-connect model …` lets an agent switch its own model / reasoning effort.
 // CC_PROJECT, CC_SESSION_KEY and CC_DATA_DIR are injected into the agent's environment.
 
 import (

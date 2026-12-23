@@ -79,14 +79,13 @@ func TestBgrunName(t *testing.T) {
 	}
 }
 
-// 修法第 1 条: the progress post obeys the switch and the chat's level even while [proactive]
-// enabled is off (live 12-07: level 关 and the posts went on).
+// The progress post obeys the switch and the chat's level even while [proactive] enabled is off.
 func TestHoldProgressSwitchAndLevel(t *testing.T) {
 	e := newTestEngine()
 	o := newProactiveOutbox()
 	o.levelsPath = filepath.Join(t.TempDir(), "levels.json")
 	e.proactive = o
-	chat := "discord:1183801673097957449"
+	chat := "discord:1000000000000000138"
 	if why := e.holdProgress(chat); why == "" {
 		t.Fatal("off by default")
 	}

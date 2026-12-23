@@ -39,7 +39,7 @@ func TestWizardCloudWebConfigKeepsDiscordAndLoads(t *testing.T) {
 	old := config.ConfigPath
 	config.ConfigPath = filepath.Join(dir, "config.toml")
 	defer func() { config.ConfigPath = old }()
-	discordToken := base64.RawStdEncoding.EncodeToString([]byte("1999999999999999002")) + ".abc.def"
+	discordToken := base64.RawStdEncoding.EncodeToString([]byte("1000000000000000002")) + ".abc.def"
 	work := filepath.Join(dir, "juzi")
 	cfgText := `data_dir = "` + filepath.ToSlash(dir) + `"
 
@@ -91,7 +91,7 @@ allow_from = "199999999999999011"
 	if discord == nil || discord["token"] != discordToken || discord["guild_id"] != "900" || discord["allow_from"] != "199999999999999011" {
 		t.Fatalf("Discord section changed: %v", discord)
 	}
-	if cw == nil || !strings.Contains(cw["ws_url"].(string), "?bot=juzi&name=%E6%A9%98&mention_id=1999999999999999002") {
+	if cw == nil || !strings.Contains(cw["ws_url"].(string), "?bot=juzi&name=%E6%A9%98&mention_id=1000000000000000002") {
 		t.Fatalf("cloud_web section: %v", cw)
 	}
 	for _, name := range []string{"juzi", "whale"} {

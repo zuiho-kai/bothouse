@@ -80,8 +80,8 @@ class QuoteMustBeInRecord(unittest.TestCase):
         with patch.object(I, "lesson_pages", lambda root=None: [page]), patch.object(I, "WIKI", d), \
                 patch.object(I, "log", logs.append), patch.object(I, "said_anywhere", lambda: []):
             done = I._lesson_write([
-                {"内容": "关键的才找人确认", "来源": "12-03 23:51 zzzx0757「只有一些很关键的才值得找人确认」"},
-                {"内容": "所有记忆都要人审", "来源": "12-03 23:52 zzzx0757「每条记忆都要我亲自审」"},
+                {"内容": "关键的才找人确认", "来源": "12-03 23:51 alice_dev「只有一些很关键的才值得找人确认」"},
+                {"内容": "所有记忆都要人审", "来源": "12-03 23:52 alice_dev「每条记忆都要我亲自审」"},
                 {"内容": "回填的引文照写", "来源": "12-03 abcd1234「只有一些很关键的」"},
             ], "2026-12-04", fill, pack)
         text = page.read_text(encoding="utf-8")
@@ -98,7 +98,7 @@ class QuoteFoundInEarlierRecord(unittest.TestCase):
     def test_said_on_another_day_is_kept_made_up_is_dropped(self):
         pack = "USER [12-03 23:51] U3: 今晚的话"
         said = lambda: [I.flat(I.MENTION.sub(" ", t)) for t in
-                        ["这个也重新生一下 有点混乱", "胳膊穿过被子了", "<@1558553439942737962> 我这只能看到黑屏"]]
+                        ["这个也重新生一下 有点混乱", "胳膊穿过被子了", "<@1000000000000000107> 我这只能看到黑屏"]]
         line = "  - 12-03 #general「这个也重新生一下 有点混乱；胳膊穿过被子了」"
         self.assertEqual(I.unfound_quotes(line, pack, said), [])
         self.assertEqual(I.unfound_quotes("  - 12-03 「@Claude橘 我这只能看到黑屏」", pack, said), [])

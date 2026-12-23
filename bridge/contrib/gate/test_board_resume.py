@@ -41,7 +41,7 @@ class CompletedTaskResume(unittest.TestCase):
         self.record = {"id": 779, "what": "任务帖返工", "who": "G哥",
                        "status": "已完成", "done_at": "11-15 00:30",
                        "where": str(self.root / "handoff.md"),
-                       "chat": "discord:1560508467733860372",
+                       "chat": "discord:1000000000000000114",
                        "post": "https://discord.com/channels/guild/original-post"}
 
     def cli(self, *args):

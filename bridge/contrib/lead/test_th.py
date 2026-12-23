@@ -1490,7 +1490,7 @@ class DispatchUrgencyTest(unittest.TestCase):
                         time=now.isoformat(), text=text,
                         data={'human': True, 'trigger': 'user', 'user': user})
 
-        events = [event('可以，快速去做', 'zuiho_kai')]
+        events = [event('可以，快速去做', 'bob_dev')]
         events += [event(f'（{user} 注入）重启前在做：上一轮', user)
                    for user in ('timer', 'cron', 'system', 'bridge')]
         (data / 'events.jsonl').write_text(

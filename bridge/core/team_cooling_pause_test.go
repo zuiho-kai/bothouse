@@ -21,20 +21,18 @@ func boardItemJSON(t *testing.T, raw string) teamTaskBoardItem {
 	return it
 }
 
-// #2086 11-27: handed to workspace 1575759756881301614 at 16:15, the timer held that handoff until the
-// 18:40 Claude reset (bridge log 16:15:26 「timer: delaying job until provider cooldown ends」 job
-// e1134ace), the lead paused it 16:32. Before #2095 it was 「②停了…卡在：Claude 额度耗尽到 18:40」.
-// Now the timer's mark turns that pause into a wait until the reset (board wait): 在等 with 18:40.
+// When a handoff is held until a provider cooldown reset and paused meanwhile,
+// the timer's mark turns that pause into a wait until the reset (在等 with 18:40).
 func TestCoolingPauseBecomesWaitNotStop2086(t *testing.T) {
 	e, _, _, _ := watchFixture(t, "", "别的活")
 	now := time.Date(2026, 11, 27, 16, 32, 40, 0, jst)
 	reset := time.Date(2026, 11, 27, 18, 40, 0, 0, jst)
-	ws := "discord:1575759756881301614"
-	paused := `{"id": 2086, "what": "参加 Delphi Agent 比赛：自建钱包、注册、挖证据提交，防 skill 注入", "short": "Delphi 比赛挖证据赚奖金",
-		"status": "已交接", "who": "工作区8橘", "at": "11-27 16:32", "dispatcher": "` + e.name + `", "chat": "discord:1183801673097957449",
+	ws := "discord:1000000000000000129"
+	paused := `{"id": 2086, "what": "示例任务：运行验证并提交结果", "short": "示例验证任务",
+		"status": "已交接", "who": "工作区8角色A", "at": "11-27 16:32", "dispatcher": "` + e.name + `", "chat": "discord:1000000000000000138",
 		"ws_was": "` + ws + `", "bound": "2026-11-27T07:15:20.961000+00:00",
-		"paused": "11-27 16:32", "paused_at": "2026-11-27T07:32:20.552750+00:00", "paused_by": "maomao", "halted": true,
-		"pause_why": "Claude 额度耗尽到 18:40；工作区派不进去，先由主角色子任务用 9347 浏览器试登录"}`
+		"paused": "11-27 16:32", "paused_at": "2026-11-27T07:32:20.552750+00:00", "paused_by": "lead-a", "halted": true,
+		"pause_why": "Claude 额度耗尽到 18:40；工作区派不进去，先由主角色继续尝试"}`
 	it := boardItemJSON(t, paused)
 	if stamp, _, text := chatStopOf(it, now.Add(time.Minute)); stamp == "" || !strings.Contains(text, "②停了") {
 		t.Fatalf("setup: the 16:32 row as it was is a ② under the plain-pause rule, got %q", text)
@@ -93,10 +91,8 @@ func TestCoolingPauseBecomesWaitNotStop2086(t *testing.T) {
 	}
 }
 
-// 10-28 #684 (board-done.jsonl): paused 00:03 「橘额度死了（工作区4 停摆），用户 00:00 要求不在工作区搞，
-// 鲸鱼娘在本频道自己做」 while the Claude quota was out. A stop made for its own sake, not a handoff
-// the bridge held: it stays a pause (a ②) and is not handed back when the cooldown ends, though the
-// dispatcher is cooling and the reason names the quota. A real stop with nothing held stays a ② too.
+// A manual pause made for its own sake (not a handoff held by the bridge) stays a pause (a ②)
+// even when the dispatcher is cooling and the reason mentions quota.
 func TestCoolingPauseLeavesOtherPauses(t *testing.T) {
 	e, _, _, _ := watchFixture(t, "", "别的活")
 	now := time.Date(2026, 10, 28, 0, 3, 30, 0, jst)
@@ -108,9 +104,9 @@ func TestCoolingPauseLeavesOtherPauses(t *testing.T) {
 	e.capUntil = now.Add(3 * time.Hour)
 	e.capMu.Unlock()
 	t.Cleanup(func() { e.capMu.Lock(); e.capUntil = time.Time{}; e.capMu.Unlock() })
-	row684 := boardItemJSON(t, `{"id": 684, "what": "用户点名 H3 加速对比片：同一 fox 提示词，左右 h3-metal(18.20s) vs MLX(134.6s) 真跑分屏秒表，竖屏发 X，先交 8 秒样片给用户认",
-		"where": "/tmp/handoff/h3-metal-video-1027.md", "status": "已交接", "who": "工作区4橘", "at": "10-28 00:03", "ch": "1558868087456014521",
-		"dispatcher": "`+e.name+`", "paused": "10-28 00:03", "pause_why": "橘额度死了（工作区4 停摆），用户 00:00 要求不在工作区搞，鲸鱼娘在本频道自己做"}`)
+	row684 := boardItemJSON(t, `{"id": 684, "what": "示例对比任务：生成分屏对比样片",
+		"where": "/tmp/handoff/demo-compare.md", "status": "已交接", "who": "工作区4角色A", "at": "10-28 00:03", "ch": "1000000000000000108",
+		"dispatcher": "`+e.name+`", "paused": "10-28 00:03", "pause_why": "额度用尽（工作区4 停摆），改在本频道由角色B自行处理"}`)
 	// another workspace's handoff is held meanwhile: it does not make #684 a wait
 	noteHandoffQuotaHeld(e, "discord:other-ws", now.Add(-10*time.Minute), 3*time.Hour)
 	for _, at := range []time.Time{now, now.Add(time.Hour), now.Add(4 * time.Hour)} {
@@ -142,13 +138,11 @@ func TestCoolingPauseLeavesOtherPauses(t *testing.T) {
 	}
 }
 
-// #2069 11-27 17:24: held for the 16:24 release, nobody left to resume it, the mark cleared. Before:
-// 「②停了…卡在：工作区已释放，任务暂停」. Now board.py unhold --landed moves it to 待上线验收 for
-// its dispatcher: no ②.
+// A task held for a release and moved via board.py unhold --landed to 待上线验收 is no longer a ② stop.
 func TestReleaseLandedNoStop2069(t *testing.T) {
 	now := time.Date(2026, 11, 27, 17, 25, 30, 0, jst)
-	base := `{"id": 2069, "short": "桥重启后别再丢盘前判断", "what": "桥重启后新开会话的定时被误丢，修根因", "status": "修完待装，12:00 装完复验",
-		"who": "工作区7橘", "at": "11-27 17:24", "dispatcher": "maomao", "chat": "discord:1559487673729687685", "ws": "discord:1575320258237956127",
+	base := `{"id": 2069, "short": "重启后保留新会话定时任务", "what": "重启后新开会话的定时被误丢，修根因", "status": "修完待装，装完复验",
+		"who": "工作区7角色A", "at": "11-27 17:24", "dispatcher": "lead-a", "chat": "discord:1000000000000000111", "ws": "discord:1000000000000000128",
 		"bound": "2026-11-27T02:15:11.564400+00:00", "watch_pr": ["https://github.com/zuiho-kai/bothouse/pull/2302"]`
 	before := boardItemJSON(t, base+`}`)
 	before.wsEnded = true
@@ -157,7 +151,7 @@ func TestReleaseLandedNoStop2069(t *testing.T) {
 	} else {
 		t.Logf("before: %s", text)
 	}
-	after := boardItemJSON(t, base+`, "returned_at": "2026-11-27T08:24:27+00:00", "reviewer": "maomao",
+	after := boardItemJSON(t, base+`, "returned_at": "2026-11-27T08:24:27+00:00", "reviewer": "lead-a",
 		"deployed": {"commit": "a395e8e49", "at": "2026-11-27T08:24:27+00:00"}, "status": "待上线验收：为发布暂停的活已随 a395e8e4 上线，没有交接可续"}`)
 	after.wsEnded = true
 	if stamp, _, text := chatStopOf(after, now); stamp != "" {

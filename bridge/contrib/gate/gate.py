@@ -37,7 +37,7 @@ LOG = Path(os.environ.get("GATE_LOG") or datadir.setup_dir() / "gate.jsonl")
 SETUP_DIR = datadir.setup_dir()  # GATE_SETUP_DIR，不设 = 产品数据目录（datadir.py）
 # 团队成员：GATE_TEAM=<json 文件>；不设就用向导写的 <SETUP_DIR>/gate-team.json（lead = 向导里选的兜底角色），
 # 再没有就用同目录的 team.example.json（占位名字，复制一份改成你自己的角色）。格式：
-# {"lead": {"name": "C酱", "aliases": ["Claude"]}, "subs": {"gge": {"name": "G哥", "aliases": ["Codex"]}}}
+# {"lead": {"name": "Lead", "aliases": ["Claude"]}, "subs": {"worker": {"name": "Worker", "aliases": ["Codex"]}}}
 # subs 的 key 就是 cc-connect 里 gate_url 的 ?bot=<key>。
 _team_file = os.environ.get("GATE_TEAM") or (SETUP_DIR / "gate-team.json" if (SETUP_DIR / "gate-team.json").exists()
                                               else Path(__file__).with_name("team.example.json"))
@@ -81,16 +81,16 @@ def _member_text(k):
 
 SUFFIX = "{name}{state}。\n{history}用户刚发：「{msg}」\n\n判断（A 不回 / B 插入 / C 回复 / D 打断）："  # 末尾重提选项：不加的话偏向 A
 
-ACTIONS = ["silent", "insert", "reply", "abort"]  # abort：忙时叫停/暂停/换事 → cc-connect 先取消当前一轮再按 reply 投递（用户原话「我说暂停，还要等个40分钟」）
-# 忙时整句只是停止词就叫停：词表照 core/gate_local.go:33 的 localStopWords（停、暂停、停一下、别做了、stop、pause），
-# 去掉首尾空白和 isLocalStopWord 那组标点后整句匹配、不分大小写（用户原话「我说暂停，还要等个40分钟」）
+ACTIONS = ["silent", "insert", "reply", "abort"]  # abort：忙时叫停/暂停/换事 → cc-connect 先取消当前一轮再按 reply 投递
+# 忙时整句只是停止词就叫停：词表照 core/gate_local.go 的 localStopWords（停、暂停、停一下、别做了、stop、pause），
+# 去掉首尾空白和 isLocalStopWord 那组标点后整句匹配、不分大小写
 STOP_WORDS = re.compile(r"[\s　。.!！~～、,，…]*(?:停|暂停|停一下|别做了|stop|pause)[\s　。.!！~～、,，…]*", re.IGNORECASE)
 # 「别做了，改做X」：照 core/gate_local.go:46 localRedirectRe，从开头匹配；abort 后 cc-connect 先取消这一轮再按 reply 开新的一轮
 REDIRECT = re.compile(r"(?:先)?别做(?:这个|了)[，,、；;]?\s*改(?:做|成)\s*\S")
 # 措辞同向导 jev 一步（web/src/pages/Setup/texts.ts jevQ）和 docs/connect-discord-feishu.md 第 5 节的推荐
 NO_JEV = """gate 已启动，没填判断模型（jev，{path} 不存在，或向导测试时没拿到概率）：每轮 wiki/任务板（/context）和 /lead 照常，
 只是不判谁回（/decide 回 503，只有被 @ 的角色回，其余只听）。这样也能用；想让没点名的话也有人接，再填判断模型（gate 不会自己下载模型）：
-  本机起我们在用的 Qwen3.5-4B（Apple 芯片，先 uv tool install mlx-lm）：mlx_lm.server --model mlx-community/Qwen3.5-4B-MLX-4bit --host 127.0.0.1 --port 9941，
+  本机可运行 Qwen3.5-4B（Apple 芯片，先 uv tool install mlx-lm）：mlx_lm.server --model mlx-community/Qwen3.5-4B-MLX-4bit --host 127.0.0.1 --port 9941，
   再在管理面板「闸门」页或向导的判断模型页点「一键填」，填好后重启 gate。LM Studio 不给概率，当不了 jev。"""
 
 
@@ -122,8 +122,6 @@ scorer, SCORER_KIND = make_scorer()
 tasks = {k: scorer.prepare(_member_text(k), options=["A", "B", "C", "D"], prefill="答案：") for k in lead.KEYS}
 
 # 忙时这句要她怎样（sub 和主角色忙时被叫都用这份）：按意思分四种，再看她这一轮插不插得进话合成动作（busy_action）。
-# 用户 2026-10-30「现在除非明确暂停，才会暂停，这个是规则化的，我给你用jev，就是让你智能化」：
-# 「怎么那么简单功能改那么久」旧提示词判成插入，鲸鱼娘这一轮插不进话，只能排队到她干完。
 SUB_PROMPT_TEMPLATE = """一个 AI 成员正在处理派给她的任务，这时群里有人发了新消息。看发消息的人想要她怎样：
 A 无关：普通群聊、和她手上的任务无关，先记着，等她下次开口时再一起看
 B 补充：和她手上的任务相关的新信息、补充要求、更正，她知道了接着做就行，不用马上回话
@@ -141,7 +139,7 @@ current_task = {}  # (bot, session_key) → 她这一轮在做的事：空闲时
 
 
 def _set_task(req, bot, content):
-    """空闲时被叫 = 开始新的一轮，记下这句；忙时被叫是在插话，留着她手上那件（用户 2026-10-30 定位：插话把任务描述冲掉，模型看不到真任务）。"""
+    """空闲时被叫 = 开始新的一轮，记下这句；忙时被叫是在插话，保留当前任务描述不被插话覆盖。"""
     key = (bot, req.get("session_key") or "")
     if not req.get("busy") or not current_task.get(key):
         current_task[key] = content[-500:]
@@ -153,12 +151,12 @@ def busy_action(req, bot, content, addressed):
     没在跟她说时按意思（SUB_PROMPT）：要她停 → abort；等她回话 → 这一轮插得进就插（addressed 走 reply，否则 insert），插不进（cc-connect 发 no_insert）就打断后回；
     补充 → 插入（插不进时 cc-connect 排队，不打断）；无关 → 不改（addressed 照 reply，否则记作增量）。"""
     key = (bot, req.get("session_key") or "")
-    body = re.sub(r"^(?:\s*<@!?&?\d+>)+", "", content)  # 「@她 暂停」「龙娘，暂停」：去掉开头的 @ 和名字再认停止词
+    body = re.sub(r"^(?:\s*<@!?&?\d+>)+", "", content)  # 去掉开头的 @ 和名字再认停止词
     body = LEADING.sub("", body, count=1).lstrip(" \t　,，、:：")
     if addressed and any(STOP_WORDS.fullmatch(t) or REDIRECT.match(t) for t in (content, body)):
         current_task[key] = content[-500:]
         return "abort", "busy rule: 停止或改做", None
-    if addressed:  # 在跟她说：谁来接话不用模型（#2677 用户「我倾向于把这个工位给干掉」），照 reply，cc-connect 插入或排队
+    if addressed:  # 已确定在跟她说，直接按规则回复/插入/排队，不额外调模型
         return "reply", "busy rule: 叫她，插入或排队", None
     try:
         sc = sub_task.score(SUB_SUFFIX.format(name=lead.NAME[bot], task=current_task.get(key, "")[:500], msg=content[:1500]))
@@ -181,14 +179,14 @@ def busy_action(req, bot, content, addressed):
         current_task[key] = content[-500:]  # 打断后新的一轮做的是这句
     return action, f"busy model: {why}", sc
 
-# 点名：消息开头就是名字（"龙娘，帮我…" / "龙娘鲸鱼娘你们看看"）= 在叫她，直接回；
-# 名字出现在句中（"龙娘刚才写的有 bug"）可能只是在说她，交给她自己的 4B 判断。
+# 点名：消息开头就是名字（"Alice，帮我…" / "Alice Bob 你们看看"）= 在叫她，直接回；
+# 名字出现在句中（"Alice 刚才写的有 bug"）可能只是在说她，交给她自己的 4B 判断。
 _ALL_NAMES = sorted((n for ns in NAMES.values() for n in ns), key=len, reverse=True)
 _NAME = "(?:" + "|".join(_ALL_NAMES) + ")"
-# 名字后面得是标点、结尾或呼唤词（你/帮/来…），"龙娘刚才写的…"不算叫她
+# 名字后面得是标点、结尾或呼唤词（你/帮/来…），"Alice 刚才写的…"不算叫她
 LEADING = re.compile(r"^\s*" + _NAME + r"(?:[\s，,、和跟与/]*" + _NAME + r")*"
                      r"(?=$|[\s，,、:：!！?？~～.。]|你|帮|来|去|看|在|呢|快|给|说|过来|出来|有空)")
-NAMED_THRESHOLD = 0.7  # 句中提到她时，4B 判"叫她"的概率要过这个线才开口（宁可漏，不和橘抢话）
+NAMED_THRESHOLD = 0.7  # 句中提到她时，4B 判"叫她"的概率要过这个线才开口（宁可漏，不和主角色抢话）
 NAMED_PROMPT_TEMPLATE = """群里有人发了一条消息，里面提到了某个 AI 成员的名字。判断这句话是不是在叫她回话或干活：
 A 只是提到她：在跟别人说她、转述她、评价她，并没有要她回应
 B 在叫她：问她、要她做事、要她表态
@@ -313,12 +311,11 @@ def _decide_sub(req, bot):
     return busy_action(req, bot, content, addressed=False)
 
 
-# ---------- 没 @ 的消息该归谁（用户 2026-10-22「核心要区分一下，让jev判断，是给谁回的」）----------
+# ---------- 没 @ 的消息该归谁 ----------
 # 用户发的、没 @、没回复谁、开头没点名的消息：读频道最近几条消息、本频道谁刚干完活，让 jev 判是说给谁的。
 # 判给谁，谁就按主角色那套规则（_decide_lead）定回/插入/不回，其他成员只收作上下文。每个 bot 各自来问同一条：
 # 第一个请求算，其余等它的结果（_addr_cache），所以只会有一位回。jev 判不出（超时、看不出、出错、收件人不在线）时，
 # 接着用户正在说话的那位（_talking）；也没有才照旧交给主角色。
-# 用户 2026-10-23「没艾特他，怎么他在说话」：用户刚回复橘，下一句没 @、jev 超时，归了主角色鲸鱼娘，她攒满条数抢答（本机 gate.jsonl 09:26:52）。
 #
 # 读的都是 cc-connect 现有的配置（<SETUP_DIR>/config.toml，没有就不读）：
 # - 各 bot 的 discord token：拉频道历史（任一位的都行，主角色优先）；

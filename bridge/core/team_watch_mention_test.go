@@ -6,10 +6,10 @@ func TestWatchMention_CloudWebNumericIDUsesAngleBrackets(t *testing.T) {
 	cases := []struct {
 		plat, owner, want string
 	}{
-		{"cloud_web", "1574104789376172052", "<@1574104789376172052>"},
+		{"cloud_web", "1000000000000000126", "<@1000000000000000126>"},
 		{"cloud_web", "arjimitan", "@arjimitan"},
-		{"cloud_web", "<@1574104789376172052>", "<@1574104789376172052>"},
-		{"discord", "1574104789376172052", "<@1574104789376172052>"},
+		{"cloud_web", "<@1000000000000000126>", "<@1000000000000000126>"},
+		{"discord", "1000000000000000126", "<@1000000000000000126>"},
 		{"feishu", "ou_123", `<at user_id="ou_123"></at>`},
 	}
 	for _, tc := range cases {

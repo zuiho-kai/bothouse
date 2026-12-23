@@ -274,7 +274,7 @@ func TestWatchInterruptedScheduledTurnCountsNothing(t *testing.T) {
 }
 
 // 2026-11-06 05:22:09 and 05:55:34 the main bridge stopped two of its own routine turns after
-// 30m (run=heartbeat:discord:1560508467733860372, then a review timer) and the agent answered
+// 30m (run=heartbeat:discord:1000000000000000114, then a review timer) and the agent answered
 // each stop with an error. The watch counted both as #170's consecutive errors — its
 // script_watches row ended at 05:55:34 with fails=2, reported=true — stopped resuming the item
 // and told the primary role to reassign it, though #170 itself never failed. A cron/timer/

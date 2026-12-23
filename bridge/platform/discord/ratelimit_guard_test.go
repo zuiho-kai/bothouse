@@ -9,8 +9,8 @@ import (
 	"github.com/bwmarrin/discordgo"
 )
 
-// A guild's channel bucket closed for hours (agentm 11-24: 18 h after a full category's create
-// storm) must fail the call at once instead of sleeping with the task forum lock held.
+// A guild's channel bucket closed for hours must fail the call at once instead of sleeping with
+// the task forum lock held.
 func TestRateGuardedSessionFailsFastOnLongClosedBucket(t *testing.T) {
 	s, err := discordgo.New("Bot test")
 	if err != nil {
@@ -20,7 +20,7 @@ func TestRateGuardedSessionFailsFastOnLongClosedBucket(t *testing.T) {
 		t.Error("no request may be sent while the bucket is closed")
 		return nil, http.ErrHandlerTimeout
 	})}
-	const guild = "1183801673097957446"
+	const guild = "1000000000000000139"
 	b := s.Ratelimiter.LockBucket(discordgo.EndpointGuildChannels(guild))
 	h := http.Header{}
 	h.Set("X-RateLimit-Remaining", "0")

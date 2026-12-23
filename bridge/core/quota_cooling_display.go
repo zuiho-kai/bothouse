@@ -15,9 +15,9 @@ var quotaCoolingNow = time.Now
 // chat sees it: local wall clock, the UTC offset spelled out, and nothing that
 // needs a machine to decode.
 //
-// 来源：用户 2026-11-04「本角色额度冷却至 2026-11-04T17:20:00+08:00。 没有正确显示什么时候恢复 派个肥鱼修」
-// ——RFC3339 的 T 与 +08:00 对人不友好，而且不同机器的本地时区不同，所以要显式带上偏移量。
-// 布局沿用仓库里已有的本地时间写法 "2006-01-02 15:04"（lead_handoff.go:1023、read_frequency.go:408）。
+// RFC3339 timestamps with T and numeric offsets are hard to scan in chat, and machines
+// may run in different time zones, so display local wall-clock time with explicit UTC offset.
+// Layout matches the repository's local time format "2006-01-02 15:04".
 func quotaCoolingWhen(until time.Time) string {
 	at := until.Local()
 	_, offset := at.Zone()

@@ -6,7 +6,7 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent.parent / "gate")]
 import episodes, search, lint, wiki_search  # noqa: E402
 
-TEXT = "zuiho_kai: 我要搬去东京了。工作调动\n\nCLAUDE: 好的，什么时候？\n\n[Bash] ls\n\nzuiho_kai: 下周看「急」房"
+TEXT = "bob_dev: 我要搬去东京了。工作调动\n\nCLAUDE: 好的，什么时候？\n\n[Bash] ls\n\nbob_dev: 下周看「急」房"
 
 
 def fake(cut=2):

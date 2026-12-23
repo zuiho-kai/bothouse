@@ -39,7 +39,7 @@ Commands:
   status   Show whether it is running, its port and log file
   skin [<role> [<look>]]
            Which look each role's pet wears. No arguments lists the bindings; <role> is the project name
-           (cjiang) or role key (bridge:cjiang); <look> is a pet skin id (maomao, longniang, caihongmao,
+           (worker) or role key (bridge:worker); <look> is a pet skin id (claude, codex, gemini,
            dsh-pet-whale…) or an avatar pack downloaded on the plugin page; "-" clears it. Kept in the data
            directory (plugins/role-bindings.json, the same binding the plugin page writes), so upgrades keep it.
 

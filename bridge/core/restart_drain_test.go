@@ -72,8 +72,8 @@ func TestTurnJournalHoldAppendsPerChatAndResumesVerbatim(t *testing.T) {
 // (one timer turn) still says who wrote each part.
 func TestHeldMessageKeepsSender(t *testing.T) {
 	e := &Engine{injectSender: true}
-	got := heldWithSender(e, "【Claude二号】我搞反了", "1579153805545574473", "Claude二号", "discord", "discord:1566735536247537724", "")
-	if !strings.HasPrefix(got, `[bothouse sender_id=1579153805545574473 sender_name="Claude二号"`) || !strings.HasSuffix(got, "\n【Claude二号】我搞反了") {
+	got := heldWithSender(e, "【Claude二号】我搞反了", "1000000000000000131", "Claude二号", "discord", "discord:1000000000000000121", "")
+	if !strings.HasPrefix(got, `[bothouse sender_id=1000000000000000131 sender_name="Claude二号"`) || !strings.HasSuffix(got, "\n【Claude二号】我搞反了") {
 		t.Fatalf("held message lost its sender: %q", got)
 	}
 	if again := heldWithSender(e, got, "timer", "timer", "discord", "discord:1", ""); again != got {

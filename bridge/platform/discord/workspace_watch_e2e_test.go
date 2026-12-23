@@ -228,7 +228,7 @@ func TestDiscordWorkspaceWatchEndToEnd(t *testing.T) {
 		t.Fatalf("create body sets its own permissions; the category's must be inherited: %v", c)
 	}
 
-	const owner = "1472561359660253256"
+	const owner = "1000000000000000102"
 	if err := e.ClaimTeamWorkspaceFor("discord:100", "103", "工作区1", owner, "G39 串测"); err != nil {
 		t.Fatal(err)
 	}

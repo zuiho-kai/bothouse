@@ -58,14 +58,14 @@ func TestMessageSentHook_CarriesTriggerMessageID(t *testing.T) {
 	e.interactiveStates[sessionKey] = state
 
 	as.events <- Event{Type: EventResult, Content: "回板子的话", Done: true}
-	e.processInteractiveEvents(state, session, e.sessions, sessionKey, "1560000000000000001", time.Now(), nil, nil, nil)
+	e.processInteractiveEvents(state, session, e.sessions, sessionKey, "1000000000000000112", time.Now(), nil, nil, nil)
 
 	evs := got()
 	if len(evs) != 1 {
 		t.Fatalf("message.sent hooks = %d, want 1", len(evs))
 	}
-	if ids := triggerIDs(t, evs[0]); len(ids) != 1 || ids[0] != "1560000000000000001" {
-		t.Fatalf("trigger_message_ids = %v, want [1560000000000000001]", ids)
+	if ids := triggerIDs(t, evs[0]); len(ids) != 1 || ids[0] != "1000000000000000112" {
+		t.Fatalf("trigger_message_ids = %v, want [1000000000000000112]", ids)
 	}
 	if evs[0].Content != "回板子的话" || evs[0].SessionKey != sessionKey {
 		t.Fatalf("hook = %+v", evs[0])

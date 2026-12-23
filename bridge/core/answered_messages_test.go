@@ -16,8 +16,8 @@ func TestHeldMessageAcrossInstalls(t *testing.T) {
 	old := handoverTakeoverEvery
 	handoverTakeoverEvery = time.Hour
 	t.Cleanup(func() { handoverTakeoverEvery = old })
-	const key, id = "test:c1:u1", "1579455846793093265"
-	const unanswered = "1579455846793093999"
+	const key, id = "test:c1:u1", "1000000000000000136"
+	const unanswered = "1000000000000000137"
 
 	dataDir := t.TempDir()
 	held := TurnJournalEntry{Project: "test", SessionKey: key, InteractiveKey: key, Platform: "test", Trigger: TurnTriggerUser,
@@ -80,7 +80,7 @@ func TestHeldMessageAcrossInstalls(t *testing.T) {
 	e := NewEngine("test", &resultAgent{session: as2}, []Platform{p}, "", LangEnglish)
 	e.SetDataDir(dataDir)
 	t.Cleanup(func() { _ = e.Stop() })
-	e.sessions.GetOrCreateActive(key).SetLastSeenMsgID("1579455846793000000")
+	e.sessions.GetOrCreateActive(key).SetLastSeenMsgID("1000000000000000135")
 	p.posts = []*Message{{SessionKey: key, Platform: "test", ChannelID: "c1", MessageID: id, UserID: "u1", Content: "18089", ReplyCtx: "rc"}}
 	e.catchUpMissed(p, map[string]bool{})
 	time.Sleep(200 * time.Millisecond)
