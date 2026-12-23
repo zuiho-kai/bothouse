@@ -4449,9 +4449,9 @@ type TeamReviewConfig struct {
 	Complex      string `toml:"complex,omitempty"`
 	SimpleModel  string `toml:"simple_model,omitempty"`
 	ComplexModel string `toml:"complex_model,omitempty"`
-	// AcceptModels: the models a workspace handback is accepted on, first one the acceptor's backend
-	// offers wins (user 12-05「现在验收优先改成claude-mythos-5-2-，没有才fable」). Empty = the default
-	// order in core (defaultAcceptModels).
+	// AcceptModels: optional model preference order for workspace handback acceptance turns.
+	// The first model offered by the acceptor's backend wins; empty disables the override and
+	// falls back to the role's tier/review model selection in core.
 	AcceptModels []string `toml:"accept_models,omitempty"`
 }
 
