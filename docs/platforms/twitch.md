@@ -2,7 +2,7 @@
 
 Viewer chat uses the room’s public model without project tools or private conversations. Set `allow_from` to trusted account IDs, or use `all` to allow everyone in chat.
 
-BotHouse reads chat, Bits cheers, and subscription gifts from one Twitch channel. It queues messages from allowed viewers and sends replies from a dedicated local public-chat model to the desktop pet stage. Twitch chat can run while the broadcast is offline.
+BotHouse reads chat, Bits cheers, and subscription gifts from one Twitch channel. It queues messages from allowed viewers and sends replies from a dedicated public-chat model to the desktop pet stage. Twitch chat can run while the broadcast is offline.
 
 ## Connect from the management panel
 

@@ -851,7 +851,7 @@ func runMain() {
 			mgmtSrv.SetBridgeServer(bridgeSrv)
 		}
 		mgmtSrv.SetSetupFeishuSave(saveFeishuSetup)
-		wireLivestreamRooms(mgmtSrv, configPath)
+		wireLivestreamRooms(mgmtSrv, configPath, cfg.DataDir)
 		// 接入应用 (#150): read config.toml per request so a `module add|disable` run outside
 		// the service shows up without a restart; a read error keeps the last good rows.
 		mgmtSrv.SetPlatformModules(func() map[string]core.PlatformModule {

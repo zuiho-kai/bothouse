@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 	"maps"
 
@@ -27,6 +28,7 @@ func livestreamInputs(cfg *config.Config) []roomInput {
 			opts := map[string]any{}
 			maps.Copy(opts, p.Options)
 			opts["public_model"], opts["public_model_port"] = room.Model, room.ModelPort
+			opts["public_model_url"], opts["public_model_headers"] = room.ModelURL, room.ModelHeaders
 			opts["public_pet"], opts["public_pet_port"] = room.Pet, room.PetPort
 			opts["public_topic"] = room.Topic
 			p.Options = opts
@@ -97,7 +99,9 @@ func listRooms(path string) ([]core.RoomView, error) {
 	}
 	rows := make([]core.RoomView, 0, len(cfg.LivestreamRooms))
 	for _, room := range cfg.LivestreamRooms {
-		row := core.RoomView{Name: room.Name, Model: room.Model, ModelPort: room.ModelPort, Pet: room.Pet, PetPort: room.PetPort, Topic: room.Topic, Inputs: []core.RoomInput{}}
+		row := core.RoomView{Name: room.Name, Model: room.Model, ModelPort: room.ModelPort,
+			ModelURL: room.ModelURL, HasModelHeaders: len(room.ModelHeaders) > 0,
+			Pet: room.Pet, PetPort: room.PetPort, Topic: room.Topic, Inputs: []core.RoomInput{}}
 		for _, input := range room.Platforms {
 			kind, id := config.LivestreamRoomID(input)
 			row.Inputs = append(row.Inputs, core.RoomInput{Type: input.Type, ID: id, Kind: kind, Disabled: input.Disabled})
@@ -107,13 +111,33 @@ func listRooms(path string) ([]core.RoomView, error) {
 	return rows, nil
 }
 
-func wireLivestreamRooms(srv *core.ManagementServer, path string) {
+func wireLivestreamRooms(srv *core.ManagementServer, path, dataDir string) {
 	srv.SetLivestreamModels(core.LivestreamModelActions{
 		Catalog: livestream.InstalledModels, Test: livestream.TestPublicModel, Save: config.SaveLivestreamModel,
 	})
 	srv.SetLivestreamRooms(core.RoomActions{
 		List:   func() ([]core.RoomView, error) { return listRooms(path) },
 		Store:  func(name string) core.WizardStore { return config.RoomStore{Name: name} },
-		Update: config.UpdateLivestreamRoom,
+		Update: func(change core.RoomEdit) error { return config.UpdateLivestreamRoom(change, dataDir) },
+		Test: func(ctx context.Context, change core.RoomEdit) (string, error) {
+			return testRoomModel(ctx, path, change)
+		},
 	})
+}
+
+func testRoomModel(ctx context.Context, path string, change core.RoomEdit) (string, error) {
+	model := livestream.LocalModel{Name: change.Model, URL: change.ModelURL, Port: change.ModelPort, Headers: change.ModelHeaders}
+	if change.ModelHeaders == nil && change.ModelURL != "" {
+		cfg, err := config.LoadPermissive(path)
+		if err != nil {
+			return "", err
+		}
+		for _, room := range cfg.LivestreamRooms {
+			if room.Name == change.Name && room.ModelURL == change.ModelURL {
+				model.Headers = room.ModelHeaders
+				break
+			}
+		}
+	}
+	return model.Test(ctx)
 }

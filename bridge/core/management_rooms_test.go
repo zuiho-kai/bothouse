@@ -10,6 +10,12 @@ import (
 func TestLivestreamRoomSettingsValidation(t *testing.T) {
 	var saved []RoomEdit
 	m := &ManagementServer{token: "fixture", rooms: RoomActions{
+		Test: func(_ context.Context, c RoomEdit) (string, error) {
+			if c.ModelURL != "https://example.test/custom?version=1" || c.ModelHeaders["Authorization"] != "Bearer demo" {
+				t.Error("incorrect request settings")
+			}
+			return "sample", nil
+		},
 		List:   func() ([]RoomView, error) { return []RoomView{}, nil },
 		Update: func(c RoomEdit) error { saved = append(saved, c); return nil },
 	}}
@@ -26,6 +32,24 @@ func TestLivestreamRoomSettingsValidation(t *testing.T) {
 	}
 	if post(good) != 200 || len(saved) != 1 || saved[0].Name != "studio" {
 		t.Fatal("valid edit failed")
+	}
+	const endpoint = `{"action":"public","name":"studio","public_model":"chat","public_model_url":"https://example.test/custom?version=1","public_model_headers":{"Authorization":"Bearer demo"},"public_pet":"host","public_pet_port":4000}`
+	if post(strings.Replace(endpoint, `"public"`, `"test"`, 1)) != 200 || len(saved) != 1 {
+		t.Fatal("sample must not save")
+	}
+	if post(endpoint) != 200 {
+		t.Fatal("direct model URL rejected")
+	}
+	for _, bad := range []string{
+		strings.Replace(endpoint, "https://", "file://", 1),
+		strings.Replace(endpoint, "https://", "https://user:pass@", 1),
+		strings.Replace(endpoint, "Authorization", "Content-Length", 1),
+		strings.Replace(endpoint, "Authorization", "Bad Name", 1),
+		strings.Replace(endpoint, "Bearer demo", `bad\r\nextra`, 1),
+	} {
+		if post(bad) != 400 {
+			t.Error("invalid URL or header accepted")
+		}
 	}
 	m.token = ""
 	if post(good) != 403 {

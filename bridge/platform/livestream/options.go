@@ -23,6 +23,8 @@ func ParseOptions(platform string, opts map[string]any, validViewer func(string)
 		Queue: Config{Capacity: 32, ViewerCooldown: 5 * time.Second, DuplicateWindow: 2 * time.Second},
 	}
 	o.Model.Name, _ = opts["public_model"].(string)
+	o.Model.URL, _ = opts["public_model_url"].(string)
+	o.Model.Headers, _ = opts["public_model_headers"].(map[string]string)
 	o.Model.Topic, _ = opts["public_topic"].(string)
 	switch port := opts["public_model_port"].(type) {
 	case int:

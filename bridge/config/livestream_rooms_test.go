@@ -41,15 +41,15 @@ public_topic = "music"
 `
 	roomFixture(t, raw)
 	move := core.RoomEdit{Action: "move", Name: "studio", Project: "host", Kind: "twitch_channel", ID: "41"}
-	if UpdateLivestreamRoom(move) == nil {
+	if UpdateLivestreamRoom(move, filepath.Dir(ConfigPath)) == nil {
 		t.Fatal("moved a stale selection")
 	}
 	move.ID = "42"
-	if err := UpdateLivestreamRoom(move); err != nil {
+	if err := UpdateLivestreamRoom(move, filepath.Dir(ConfigPath)); err != nil {
 		t.Fatal(err)
 	}
 	move.Name = "second"
-	if UpdateLivestreamRoom(move) == nil {
+	if UpdateLivestreamRoom(move, filepath.Dir(ConfigPath)) == nil {
 		t.Fatal("moved the same source twice")
 	}
 	backups, _ := filepath.Glob(ConfigPath + ".bak-*")
@@ -90,7 +90,7 @@ public_topic = "music"
 func TestLivestreamRoomWithoutProject(t *testing.T) {
 	roomFixture(t, "[management]\nenabled=true\n")
 	for _, change := range []core.RoomEdit{{Action: "create", Name: "studio"}, {Action: "public", Name: "studio", Model: "local", ModelPort: 11434, Pet: "main", PetPort: 9876}} {
-		if err := UpdateLivestreamRoom(change); err != nil {
+		if err := UpdateLivestreamRoom(change, filepath.Dir(ConfigPath)); err != nil {
 			t.Fatal(err)
 		}
 	}

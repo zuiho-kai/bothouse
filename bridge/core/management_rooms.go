@@ -1,33 +1,42 @@
 package core
 
 import (
+	"context"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/net/http/httpguts"
 )
 
 type RoomEdit struct {
-	Action    string `json:"action"`
-	Name      string `json:"name"`
-	Project   string `json:"project"`
-	Kind      string `json:"kind"`
-	ID        string `json:"id"`
-	Model     string `json:"public_model"`
-	ModelPort int    `json:"public_model_port"`
-	Pet       string `json:"public_pet"`
-	PetPort   int    `json:"public_pet_port"`
-	Topic     string `json:"public_topic"`
+	Action       string            `json:"action"`
+	Name         string            `json:"name"`
+	Project      string            `json:"project"`
+	Kind         string            `json:"kind"`
+	ID           string            `json:"id"`
+	Model        string            `json:"public_model"`
+	ModelPort    int               `json:"public_model_port"`
+	ModelURL     string            `json:"public_model_url"`
+	ModelHeaders map[string]string `json:"public_model_headers"`
+	Pet          string            `json:"public_pet"`
+	PetPort      int               `json:"public_pet_port"`
+	Topic        string            `json:"public_topic"`
 }
 
 type RoomView struct {
-	Name      string      `json:"name"`
-	Model     string      `json:"public_model"`
-	ModelPort int         `json:"public_model_port"`
-	Pet       string      `json:"public_pet"`
-	PetPort   int         `json:"public_pet_port"`
-	Topic     string      `json:"public_topic"`
-	Inputs    []RoomInput `json:"inputs"`
+	Name            string      `json:"name"`
+	Model           string      `json:"public_model"`
+	ModelPort       int         `json:"public_model_port"`
+	ModelURL        string      `json:"public_model_url,omitempty"`
+	HasModelHeaders bool        `json:"has_model_headers,omitempty"`
+	Pet             string      `json:"public_pet"`
+	PetPort         int         `json:"public_pet_port"`
+	Topic           string      `json:"public_topic"`
+	Inputs          []RoomInput `json:"inputs"`
 }
 
 type RoomInput struct {
@@ -38,12 +47,44 @@ type RoomInput struct {
 }
 
 type RoomActions struct {
+	Test   func(context.Context, RoomEdit) (string, error)
 	List   func() ([]RoomView, error)
 	Update func(RoomEdit) error
 	Store  func(name string) WizardStore
 }
 
 func (m *ManagementServer) SetLivestreamRooms(rooms RoomActions) { m.rooms = rooms }
+
+// ValidModelEndpoint checks user-supplied endpoints. The HTTP client controls
+// routing and message framing, including the Host and Content-Length fields.
+func ValidModelEndpoint(endpoint string, headers map[string]string) bool {
+	u, err := url.Parse(endpoint)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil ||
+		strings.ContainsAny(endpoint, "#\\") || strings.Contains(endpoint, "${") || strings.IndexFunc(endpoint, unicode.IsSpace) >= 0 || strings.HasSuffix(u.Host, ":") {
+		return false
+	}
+	if port := u.Port(); port != "" {
+		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+			return false
+		}
+	}
+	seen := map[string]bool{}
+	for key, value := range headers {
+		if !httpguts.ValidHeaderFieldName(key) || !httpguts.ValidHeaderFieldValue(value) || strings.TrimSpace(value) == "" {
+			return false
+		}
+		name := http.CanonicalHeaderKey(key)
+		switch name {
+		case "Host", "Content-Length", "Transfer-Encoding", "Connection", "Proxy-Authorization", "Proxy-Connection", "Upgrade", "Trailer", "Te", "Keep-Alive":
+			return false
+		}
+		if seen[name] {
+			return false
+		}
+		seen[name] = true
+	}
+	return true
+}
 
 func ValidRoomName(name string) bool {
 	return name != "" && strings.TrimSpace(name) == name && utf8.RuneCountInString(name) <= 64 && !strings.Contains(name, "${") && strings.IndexFunc(name, unicode.IsControl) < 0
@@ -86,9 +127,24 @@ func (m *ManagementServer) handleRooms(w http.ResponseWriter, r *http.Request) {
 				mgmtError(w, 400, "missing connection")
 				return
 			}
-		case "public":
+		case "public", "test":
 			change.Model = strings.TrimSpace(change.Model)
-			if !ValidPublicModelName(change.Model) || change.ModelPort < 1 || change.ModelPort > 65535 || change.PetPort < 1 || change.PetPort > 65535 ||
+			change.ModelURL = strings.TrimSpace(change.ModelURL)
+			legacy := change.ModelURL == "" && change.ModelPort >= 1 && change.ModelPort <= 65535 && len(change.ModelHeaders) == 0
+			if !ValidPublicModelName(change.Model) || (!legacy && !ValidModelEndpoint(change.ModelURL, change.ModelHeaders)) {
+				mgmtError(w, 400, "invalid model, API URL or headers")
+				return
+			}
+			if change.Action == "test" {
+				reply, err := m.rooms.Test(r.Context(), change)
+				if err != nil {
+					mgmtError(w, 502, "model test failed")
+					return
+				}
+				mgmtJSON(w, 200, map[string]string{"reply": reply})
+				return
+			}
+			if change.PetPort < 1 || change.PetPort > 65535 ||
 				change.Pet == "" || strings.ContainsAny(change.Pet, "/\\:,") || strings.IndexFunc(change.Pet, unicode.IsSpace) >= 0 ||
 				!ValidRoomName(change.Pet) || strings.Contains(change.Topic, "${") || utf8.RuneCountInString(change.Topic) > 72 || strings.IndexFunc(change.Topic, unicode.IsControl) >= 0 {
 				mgmtError(w, 400, "invalid public settings")

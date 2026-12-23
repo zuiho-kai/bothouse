@@ -2355,7 +2355,10 @@ app_secret = "your-feishu-app-secret"
 # [[livestream_rooms]]
 # name = "studio"
 # public_model = "qwen2.5:1.5b"
-# public_model_port = 11434
+# public_model_url = "http://127.0.0.1:11434/v1/chat/completions"
+# Optional request headers. Keep secret values in the secret store.
+# public_model_headers = { Authorization = "${secret:stream-authorization}" }
+# Legacy public_model_port is still supported when public_model_url is absent.
 # public_pet_port = 18453
 # public_pet = "main"
 # public_topic = "Music"

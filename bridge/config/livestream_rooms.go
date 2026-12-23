@@ -1,6 +1,7 @@
 package config
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"maps"
@@ -15,13 +16,15 @@ import (
 // LivestreamRoom owns the shared public settings. Viewer IDs and authorization
 // remain specific to each input. Never serialize Platforms into a web response.
 type LivestreamRoom struct {
-	Name      string           `toml:"name"`
-	Model     string           `toml:"public_model"`
-	ModelPort int              `toml:"public_model_port"`
-	Pet       string           `toml:"public_pet"`
-	PetPort   int              `toml:"public_pet_port"`
-	Topic     string           `toml:"public_topic"`
-	Platforms []PlatformConfig `toml:"platforms"`
+	Name         string            `toml:"name"`
+	Model        string            `toml:"public_model"`
+	ModelPort    int               `toml:"public_model_port,omitempty"`
+	ModelURL     string            `toml:"public_model_url,omitempty"`
+	ModelHeaders map[string]string `toml:"public_model_headers,omitempty"`
+	Pet          string            `toml:"public_pet"`
+	PetPort      int               `toml:"public_pet_port"`
+	Topic        string            `toml:"public_topic"`
+	Platforms    []PlatformConfig  `toml:"platforms"`
 }
 
 func IsLivestream(t string) bool { return t == "twitch" || t == "youtube" }
@@ -33,6 +36,9 @@ func (c *Config) validateRooms() error {
 			return fmt.Errorf("invalid or duplicate livestream room %q", room.Name)
 		}
 		seen[room.Name] = true
+		if (room.ModelURL != "" || len(room.ModelHeaders) > 0) && !core.ValidModelEndpoint(room.ModelURL, room.ModelHeaders) {
+			return fmt.Errorf("invalid model endpoint or headers for room %q", room.Name)
+		}
 		inputs := map[string]bool{}
 		for _, p := range room.Platforms {
 			if !IsLivestream(p.Type) || inputs[p.Type] {
@@ -91,7 +97,8 @@ func roomByName(rooms []map[string]any, name string) (map[string]any, error) {
 	return nil, errors.New("livestream room not found")
 }
 
-func UpdateLivestreamRoom(change core.RoomEdit) error {
+func UpdateLivestreamRoom(change core.RoomEdit, dataDir string) error {
+	var undo []func() error
 	_, err := editRooms(func(doc map[string]any, rooms []map[string]any) error {
 		room, err := roomByName(rooms, change.Name)
 		switch change.Action {
@@ -110,7 +117,34 @@ func UpdateLivestreamRoom(change core.RoomEdit) error {
 			if err != nil {
 				return err
 			}
-			room["public_model"], room["public_model_port"] = change.Model, change.ModelPort
+			room["public_model"] = change.Model
+			// Omitted headers keep the saved set only for the exact same URL.
+			// An explicit empty set clears it. Backups retain their original references.
+			if change.ModelHeaders != nil || room["public_model_url"] != change.ModelURL {
+				delete(room, "public_model_headers")
+			}
+			if change.ModelURL == "" {
+				delete(room, "public_model_url")
+				room["public_model_port"] = change.ModelPort
+			} else {
+				room["public_model_url"] = change.ModelURL
+				delete(room, "public_model_port")
+			}
+			if len(change.ModelHeaders) > 0 {
+				refs := map[string]string{}
+				for key, value := range change.ModelHeaders {
+					name := "livestream-" + rand.Text()
+					rollback, err := core.PutSecret(core.SecretStorePath(dataDir), name, core.SecretEntry{
+						Value: value, Desc: "Livestream model header for " + change.Name, SavedAt: time.Now(),
+					})
+					if err != nil {
+						return fmt.Errorf("save model header: %w", err)
+					}
+					undo = append(undo, rollback)
+					refs[key] = core.SecretRef(name)
+				}
+				room["public_model_headers"] = refs
+			}
 			room["public_pet"], room["public_pet_port"] = change.Pet, change.PetPort
 			room["public_topic"] = change.Topic
 		default:
@@ -118,6 +152,11 @@ func UpdateLivestreamRoom(change core.RoomEdit) error {
 		}
 		return nil
 	})
+	if err != nil {
+		for _, rollback := range undo {
+			err = errors.Join(err, rollback())
+		}
+	}
 	return err
 }
 
@@ -150,7 +189,7 @@ func moveInput(doc, room map[string]any, change core.RoomEdit) error {
 				return errors.New("ambiguous input")
 			}
 			found = true
-			for _, k := range []string{"public_model", "public_model_port", "public_pet", "public_pet_port", "public_topic"} {
+			for _, k := range []string{"public_model", "public_model_port", "public_model_url", "public_model_headers", "public_pet", "public_pet_port", "public_topic"} {
 				if v, ok := opts[k]; ok {
 					room[k] = v
 					delete(opts, k)

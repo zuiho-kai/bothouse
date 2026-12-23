@@ -1,6 +1,7 @@
 package livestream
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -68,5 +69,29 @@ func TestInstalledModelsRejectsRedirect(t *testing.T) {
 	defer server.Close()
 	if _, err := InstalledModels(t.Context(), server.Listener.Addr().(*net.TCPAddr).Port); err == nil {
 		t.Error("accepted redirect")
+	}
+}
+
+func TestLivestreamPublicEndpointForBroadcast(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" || r.URL.RequestURI() != "/gateway/chat?api-version=2" || r.Header.Get("Authorization") != "Bearer test" || r.Header.Get("X-Project") != "show" {
+			t.Error("live request did not use the configured endpoint and headers")
+		}
+		var req struct {
+			Messages   []publicTurn
+			ToolChoice string `json:"tool_choice"`
+			Stream     bool
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Messages) != 2 || !strings.Contains(req.Messages[0].Content, "music") || req.Messages[1].Content != "hello" || req.Stream || req.ToolChoice != "none" {
+			t.Error("unexpected public request", err)
+		}
+		fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Hi!"}}]}`)
+	}))
+	defer server.Close()
+	model := LocalModel{Name: "chat", URL: server.URL + "/gateway/chat?api-version=2", Headers: map[string]string{"Authorization": "Bearer test", "X-Project": "show"}}
+	var reply string
+	err := broadcastTurn(t.Context(), model, "music", Entry{Message: Message{Text: "hello"}}, func(_ context.Context, r PublicReply) error { reply = r.Text; return nil })
+	if err != nil || reply != "Hi!" {
+		t.Fatal("missing public response", err)
 	}
 }

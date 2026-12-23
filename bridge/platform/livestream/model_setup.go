@@ -54,7 +54,10 @@ func InstalledModels(ctx context.Context, port int) ([]string, error) {
 // TestPublicModel exercises the normal stateless request and reply validation.
 // The sample has no room, viewer, topic, tools or playback destination.
 func TestPublicModel(ctx context.Context, name string, port int) (string, error) {
-	model := LocalModel{Name: name, Port: port}
+	return (LocalModel{Name: name, Port: port}).Test(ctx)
+}
+
+func (model LocalModel) Test(ctx context.Context) (string, error) {
 	reply, err := model.answer(ctx, Entry{Message: Message{Text: "Greet the audience in one short sentence."}})
 	return reply.Text, err
 }

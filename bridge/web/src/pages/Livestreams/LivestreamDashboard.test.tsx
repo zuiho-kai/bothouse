@@ -40,7 +40,7 @@ it('creates a room without a role and keeps public settings through a platform s
     expect(host.textContent).toContain('YouTube Live');
     expect(host.querySelector('select')).toBeNull();
     change('name', 'local-chat');
-    change('port', '8080');
+    change('url', 'https://model.example/custom');
     change('stagePort', '65536');
     expect(button('savePublic').disabled).toBe(true);
     change('stagePort', '4400');
@@ -49,10 +49,10 @@ it('creates a room without a role and keeps public settings through a platform s
     const youtube = Array.from(host.querySelectorAll('button')).find(b => b.textContent?.includes('YouTube Live'))!;
     await act(async () => youtube.click());
     await act(async () => button('Back').click());
-    expect(host.querySelector<HTMLInputElement>('input[aria-label="port"]')?.value).toBe('8080');
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="url"]')?.value).toBe('https://model.example/custom');
     await act(async () => button('savePublic').click());
     expect(post).toHaveBeenLastCalledWith('/livestreams/rooms', {
-      action: 'public', name: 'Studio', public_model: 'local-chat', public_model_port: 8080,
+      action: 'public', name: 'Studio', public_model: 'local-chat', public_model_url: 'https://model.example/custom',
       public_pet: 'speaker', public_pet_port: 4400, public_topic: 'Music',
     });
     expect(host.textContent).toContain('restartRoom');

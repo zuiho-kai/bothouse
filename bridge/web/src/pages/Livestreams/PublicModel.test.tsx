@@ -2,19 +2,19 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import api from '@/api/client';
-import type { LivestreamRoom } from '@/api/modules';
+import type { Room } from '@/api/livestreams';
 import PublicModel from './PublicModel';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key.split('.').pop() }) }));
 
-const room: LivestreamRoom = { project: 'host', agent: 'fixture', disabled: false, kind: 'twitch_channel', id: '42' };
+const room: Room = { name: 'host', public_model: '', public_model_port: 11434, public_pet: 'main', public_pet_port: 9876, public_topic: '', inputs: [] };
 
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
-async function render(props: LivestreamRoom) {
+async function render(props: Room) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const host = document.createElement('div');
   const root = createRoot(host);
@@ -29,47 +29,67 @@ async function render(props: LivestreamRoom) {
   return { host, input, button, change, click: (name: string) => act(async () => button(name).click()), close: () => act(() => root.unmount()) };
 }
 
-it('tests a manually entered model and port without a provider catalog or save', async () => {
-  const post = vi.spyOn(api, 'post').mockResolvedValueOnce({ reply: 'Welcome!' });
+it('tests a full URL and masked headers without first saving or querying a catalog', async () => {
+  const post = vi.spyOn(api, 'post').mockResolvedValue({ reply: 'Welcome!' });
   const ui = await render(room);
   try {
-    expect(ui.input('port').value).toBe('11434');
-    expect(ui.button('save').disabled).toBe(true);
+    expect(ui.input('url').value).toBe('http://127.0.0.1:11434/v1/chat/completions');
+    expect(ui.button('savePublic').disabled).toBe(true);
     expect(ui.button('catalog')).toBeUndefined();
-    ui.change('port', '1234');
-    ui.change('name', 'local-chat');
+    const url = 'https://gateway.example:8443/chat?version=1';
+    ui.change('url', url);
+    ui.change('name', 'chat');
+    await ui.click('add');
+    ui.change('header', 'Authorization');
+    expect(ui.input('value').type).toBe('password');
+    ui.change('value', 'Bearer fixture');
     await ui.click('test');
     expect(ui.host.textContent).toContain('Welcome!');
-    expect(post.mock.calls).toEqual([
-      ['/livestreams/model', { action: 'test', model: 'local-chat', port: 1234 }],
-    ]);
-    ui.change('port', '65536');
-    expect(ui.button('save').disabled).toBe(true);
+    expect(post.mock.calls).toEqual([['/livestreams/rooms', {
+      action: 'test', name: 'host', public_model: 'chat', public_model_url: url,
+      public_model_headers: { Authorization: 'Bearer fixture' },
+    }]]);
+    ui.change('header', 'Host');
     expect(ui.button('test').disabled).toBe(true);
     expect(ui.host.textContent).not.toContain('Welcome!');
-  } finally {
-    ui.close();
-  }
+    ui.change('header', 'X-Key');
+    ui.change('url', 'file:///bad');
+    expect(ui.button('savePublic').disabled).toBe(true);
+    expect(ui.button('test').disabled).toBe(true);
+  } finally { ui.close(); }
 });
 
-it('retains manual settings while offline and saves only the selected YouTube room', async () => {
+it('retains a port-only room and saves manual settings when the model is offline', async () => {
   const post = vi.spyOn(api, 'post').mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ restart_required: true });
-  const ui = await render({ ...room, kind: 'youtube_video', public_model: 'saved', public_model_port: 8080 });
+  const ui = await render({ ...room, public_model: 'saved', public_model_port: 8080 });
   try {
     await ui.click('test');
     expect(ui.host.textContent).toContain('testError');
     expect(ui.input('name').value).toBe('saved');
-    expect(ui.input('port').value).toBe('8080');
+    expect(ui.input('url').value).toBe('http://127.0.0.1:8080/v1/chat/completions');
     ui.change('name', '   ');
-    expect(ui.button('save').disabled).toBe(true);
+    expect(ui.button('savePublic').disabled).toBe(true);
     ui.change('name', 'manual');
-    await ui.click('save');
-    expect(post).toHaveBeenLastCalledWith('/livestreams/model', {
-      action: 'save', project: 'host', kind: 'youtube_video', id: '42', model: 'manual', port: 8080,
+    await ui.click('savePublic');
+    expect(post).toHaveBeenLastCalledWith('/livestreams/rooms', {
+      action: 'public', name: 'host', public_model: 'manual', public_model_url: 'http://127.0.0.1:8080/v1/chat/completions',
+      public_pet: 'main', public_pet_port: 9876, public_topic: '',
     });
-    expect(ui.host.textContent).toContain('restart');
-    expect(ui.input('name').value).toBe('manual');
-  } finally {
-    ui.close();
-  }
+    expect(ui.host.textContent).toContain('restartRoom');
+  } finally { ui.close(); }
+});
+
+it('allows clearing saved headers without displaying their values', async () => {
+  const post = vi.spyOn(api, 'post').mockResolvedValue({ restart_required: true });
+  const ui = await render({ ...room, public_model: 'chat', public_model_url: 'https://gateway.example/chat', has_model_headers: true });
+  try {
+    expect(ui.host.textContent).toContain('savedHeaders');
+    expect(ui.input('value')).toBeNull();
+    ui.change('url', 'https://other.example/chat');
+    expect(ui.host.textContent).toContain('changedURL');
+    ui.change('url', 'https://gateway.example/chat');
+    await ui.click('clear');
+    await ui.click('savePublic');
+    expect(post).toHaveBeenCalledWith('/livestreams/rooms', expect.objectContaining({ public_model_headers: {} }));
+  } finally { ui.close(); }
 });

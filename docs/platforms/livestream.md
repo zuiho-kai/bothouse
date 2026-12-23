@@ -2,7 +2,7 @@
 
 ## Livestream dashboard
 
-Open **Livestreams**, enter a room name and select **Create room**. Choose [Twitch](twitch.md) or [YouTube Live](youtube.md) in the room to authorize the connection, choose allowed viewers, test and save. Each room can have one of each source. Each input filters and queues its own chat. Both use the same local model, public topic and pet stage. You can set up a room without a project or agent.
+Open **Livestreams**, enter a room name and select **Create room**. Choose [Twitch](twitch.md) or [YouTube Live](youtube.md) in the room to authorize the connection, choose allowed viewers, test and save. Each room can have one of each source. Each input filters and queues its own chat. Both use the same model endpoint, public topic and pet stage. You can set up a room without a project or agent.
 
 ### Move an existing connection
 
@@ -12,10 +12,12 @@ Each save makes a timestamped `config.toml.bak-*` beside the file. Saving may no
 
 ### Choose a public model
 
-1. In **Livestreams**, expand **Public settings** in the selected room. Use a dedicated local server on the computer running Bothouse. The host is fixed to `127.0.0.1`.
-2. Enter the port your local server listens on and the model name it accepts. The port defaults to `11434`. The server must support `POST /v1/chat/completions` with streaming and tools disabled. Bothouse does not install or download models.
-3. **Test model** asks for a short greeting. It uses the public chat request with streaming and tools disabled. The answer appears only in the panel. Testing leaves the room settings unchanged and requires no broadcast.
-4. Enter the pet ID and stage port below. Optionally set a short public topic. **Save public settings** saves these values and the model selection for this room. You can save while the server is offline.
+1. In **Livestreams**, expand **Public settings**. Enter the model name and the full HTTP or HTTPS URL for a Chat Completions request. Bothouse uses this URL as entered, including its path and query, and never follows redirects. Existing port-only rooms still use `http://127.0.0.1:<port>/v1/chat/completions`.
+2. Select **Add header** if your server needs authentication or routing information. For example, enter `Authorization` and the complete value `Bearer <token>`. You can add more headers. The default content type is `application/json`. Bothouse manages transport headers such as `Host` and `Content-Length`.
+3. Select **Test model** to ask for a sample greeting. The bridge sends the current URL, model and headers without saving, broadcasting, or sending viewer chat. The API must accept non-streaming Chat Completions requests with `tool_choice=none` and return assistant text.
+4. Enter the pet ID, stage port and optional public topic. Select **Save public settings** and restart Bothouse to apply them. You can save while the server is offline.
+
+Choose a trusted endpoint. Live requests send admitted viewer messages and the public topic to this server. Use HTTPS for remote servers. Keep credentials out of the URL because it is visible in the dashboard and config. Header values go into the Bothouse secret store. The dashboard can replace or clear the full set without displaying saved values. Changing the URL drops existing headers from the room. Old secret references remain usable by configuration backups.
 
 ### Deliver public replies to a pet stage
 
@@ -25,7 +27,7 @@ Find the local stage port with `bothouse pet status` and enter the ID of the pet
 [[livestream_rooms]]
 name = "studio"
 public_model = "local-chat"
-public_model_port = 8080
+public_model_url = "http://127.0.0.1:8080/v1/chat/completions"
 public_pet_port = 18453
 public_pet = "main"
 ~~~
@@ -34,7 +36,7 @@ Select the pet, start its public stage and restart Bothouse to load the saved se
 
 ## Local preview
 
-Use a dedicated, stateless local inference server with no tools, retrieval, private memory, or upstream forwarding. It must support `POST /v1/chat/completions`, `tool_choice=none` and non-streaming assistant text. Choose its model name and port explicitly. The bridge connects only to `127.0.0.1` without proxies, redirects or model credentials. A loopback address alone cannot guarantee how a server processes data.
+Use a dedicated, stateless local inference server with no tools, retrieval, private memory, or upstream forwarding. It must support `POST /v1/chat/completions`, `tool_choice=none` and non-streaming assistant text. Choose its model name and port explicitly. The command-line preview connects only to `127.0.0.1` without proxies, redirects or model credentials. A loopback address alone cannot guarantee how a server processes data.
 
 From `bridge/`, replace `local-chat` and `8080` with the local model name and port. This command reads JSON lines from stdin and prints desktop pet `say` cues to stdout. It does not open a listener, start a show or publish to a streaming platform.
 
@@ -67,7 +69,7 @@ The first page establishes a cursor and skips recent history. Each subsequent re
 
 ## Existing room adapters
 
-Use `NewRoom(source, options)` for a fixed room or `NewFollowingRoom` for successive broadcasts. Set `Options.Model` using `public_model`, `public_model_port` and optional `public_topic` in `ParseOptions`. Supply `Options.Broadcast` as a dedicated public text sink. `Start` requires both and ignores the engine message handler. Adapters remain responsible for verified viewer IDs and paid event kinds. The local preview uses the same queue and model path.
+Use `NewRoom(source, options)` for a fixed room or `NewFollowingRoom` for successive broadcasts. Set `Options.Model` using `public_model`, `public_model_url` (or legacy `public_model_port`), optional `public_model_headers` and `public_topic` in `ParseOptions`. Supply `Options.Broadcast` as a dedicated public text sink. `Start` requires both and ignores the engine message handler. Adapters remain responsible for verified viewer IDs and paid event kinds. The local preview uses the same queue and model path.
 
 ## Viewer access and queue settings
 

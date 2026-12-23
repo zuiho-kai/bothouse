@@ -4,16 +4,6 @@ import { withBase } from '@/lib/basePath';
 
 const retryDelay = 3000;
 
-const modelPath = '/livestreams/model';
-
-export function testPublicModel(model: string, port: number) {
-  return api.post<{ reply: string }>(modelPath, { action: 'test', model, port });
-}
-
-export function savePublicModel({ project, kind, id }: LivestreamRoom, model: string, port: number) {
-  return api.post<{ restart_required: boolean }>(modelPath, { action: 'save', project, kind, id, model, port });
-}
-
 /** Each connection starts with the current rooms, including after a bridge restart. */
 export function subscribeLivestreams(onSnapshot: (modules: PlatformModule[]) => void, onDisconnect: () => void) {
   let stream: EventSource;
@@ -49,6 +39,8 @@ export type Room = {
   name: string;
   public_model: string;
   public_model_port: number;
+  public_model_url?: string;
+  has_model_headers?: boolean;
   public_pet: string;
   public_pet_port: number;
   public_topic: string;
@@ -67,6 +59,15 @@ export function createRoom(name: string, source?: LivestreamRoom) {
     : { action: 'create', name });
 }
 
-export function savePublicSettings(settings: Omit<Room, 'inputs'>) {
+type ModelSettings = Pick<Room, 'name' | 'public_model'> & {
+  public_model_url: string;
+  public_model_headers?: Record<string, string>;
+};
+
+export function testPublicModel(settings: ModelSettings) {
+  return api.post<{ reply: string }>(roomsPath, { action: 'test', ...settings });
+}
+
+export function savePublicSettings(settings: ModelSettings & Pick<Room, 'public_pet' | 'public_pet_port' | 'public_topic'>) {
   return api.post<{ restart_required: boolean }>(roomsPath, { action: 'public', ...settings });
 }
