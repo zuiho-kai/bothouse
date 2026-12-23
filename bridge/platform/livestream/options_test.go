@@ -57,3 +57,16 @@ func TestParseOptionsQueueSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestParsePublicStagePets(t *testing.T) {
+	valid := func(string) bool { return true }
+	options, err := ParseOptions("fixture", map[string]any{"allow_from": "all", "public_pets": "main, other, main"}, valid)
+	if err != nil || !reflect.DeepEqual(options.PublicPets, []string{"main", "other"}) {
+		t.Fatalf("public pets = %v, error = %v", options.PublicPets, err)
+	}
+	for _, value := range []any{"", "main,", "main,../other", "a b", 3} {
+		if _, err := ParseOptions("fixture", map[string]any{"allow_from": "all", "public_pets": value}, valid); err == nil {
+			t.Errorf("public_pets = %#v: expected validation error", value)
+		}
+	}
+}

@@ -7,8 +7,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strconv"
 	"time"
+
+	"github.com/chenhg5/cc-connect/platform/livestream"
 )
 
 type apiError struct {
@@ -84,7 +85,7 @@ func (c *Client) getOnce(ctx context.Context, path string, query url.Values, out
 				} `json:"errors"`
 			} `json:"error"`
 		}
-		apiErr := &apiError{status: resp.StatusCode, retryAfter: retryAfter(resp.Header.Get("Retry-After"))}
+		apiErr := &apiError{status: resp.StatusCode, retryAfter: livestream.RetryAfterDelay(resp.Header.Get("Retry-After"))}
 		// HTTP status still determines retry eligibility if the response has no
 		// YouTube error body (for example, an empty 429 from a gateway).
 		if err := json.NewDecoder(resp.Body).Decode(&body); err == nil && len(body.Error.Errors) != 0 {
@@ -96,16 +97,6 @@ func (c *Client) getOnce(ctx context.Context, path string, query url.Values, out
 		return fmt.Errorf("decode response: %w", err)
 	}
 	return nil
-}
-
-func retryAfter(value string) time.Duration {
-	if seconds, err := strconv.ParseUint(value, 10, 32); err == nil {
-		return time.Duration(seconds) * time.Second
-	}
-	if at, err := http.ParseTime(value); err == nil {
-		return max(0, time.Until(at))
-	}
-	return 0
 }
 
 func waitContext(ctx context.Context, delay time.Duration) error {

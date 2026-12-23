@@ -1,70 +1,49 @@
-import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { isValidPetId } from '../../host/config.ts';
+import { normalizeBroadcastText } from '../../host/broadcast.ts';
 import { readBody } from '../../host/http.ts';
 import type { LiveActor, LiveEvent } from '../../shared/live.ts';
 import { liveVoice } from './live-voice.ts';
 import type { StandaloneServerOptions } from './options.ts';
+import { createReplyPlaybackQueue } from './reply-playback.ts';
 import { sendJson } from './respond.ts';
 
-function writeEvent(output: ServerResponse, event: LiveEvent): void {
-  if (!output.write(`data: ${JSON.stringify(event)}\n\n`)) output.destroy();
-}
-
-export function createLiveStage(resolveActor: StandaloneServerOptions['liveActor']) {
-  const outputs = new Map<ServerResponse, string>();
-  let actor: LiveActor | undefined;
-  let synthesis: AbortController | undefined;
-  let audio: { id: string; wav: Buffer } | undefined;
-  let expiry: NodeJS.Timeout | undefined;
-
-  function cut(): void {
-    synthesis?.abort();
-    synthesis = undefined;
-    clearTimeout(expiry);
-    audio = undefined;
-  }
-
-  function broadcast(pet: string, event: LiveEvent): number {
-    let receivers = 0;
-    for (const [output, target] of outputs) {
-      if (target !== pet || output.destroyed) continue;
-      writeEvent(output, event);
-      if (!output.destroyed) receivers++;
-    }
-    return receivers;
-  }
+export function createReplyPlaybackRoutes(
+  resolveActor: StandaloneServerOptions['liveActor'],
+  queue = createReplyPlaybackQueue(liveVoice),
+) {
+  let actors = new Map<string, LiveActor>();
 
   return async (req: IncomingMessage, res: ServerResponse, path: string): Promise<void> => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const desktop = path.startsWith('/replies/');
+    const destination = desktop ? 'desktop' : 'live';
     const fail = (status: number, error: string) => sendJson(res, status, { ok: false, error });
-    if (path === '/live/events') {
+    if (path === '/live/events' || path === '/replies/events') {
       if (req.method !== 'GET') return fail(405, 'expected-get');
       const pet = url.searchParams.get('pet') || 'main';
       if (!isValidPetId(pet)) return fail(400, 'invalid-pet');
-      if (outputs.size >= 16) return fail(503, 'too-many-outputs');
-      res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' });
-      outputs.set(res, pet);
-      const heartbeat = setInterval(() => {
-        if (!res.write(': live\n\n')) res.destroy();
-      }, 15000);
-      heartbeat.unref();
-      res.once('close', () => {
-        clearInterval(heartbeat);
-        outputs.delete(res);
-        if (actor?.id === pet && !Array.from(outputs.values()).includes(pet)) cut();
-      });
-      writeEvent(res, actor?.id === pet ? { type: 'start', actor } : { type: 'stop' });
+      const playback = url.searchParams.get('playback') === '1';
+      const actor = actors.get(pet);
+      const initial = desktop
+        ? { type: 'ready' as const, pet }
+        : actor?.id === pet
+          ? { type: 'start' as const, actor }
+          : { type: 'stop' as const };
+      if (!queue.connect(res, { pet, destination, playback }, initial)) return fail(503, 'too-many-outputs');
       return;
     }
     if (path === '/live/audio') {
       if (req.method !== 'GET' && req.method !== 'HEAD') return fail(405, 'expected-get');
-      if (!audio || audio.id !== url.searchParams.get('id')) return fail(404, 'expired');
-      res.writeHead(200, { 'content-type': 'audio/wav', 'content-length': audio.wav.length });
-      res.end(req.method === 'HEAD' ? undefined : audio.wav);
+      const wav = queue.liveAudio(url.searchParams.get('id'));
+      if (!wav) return fail(404, 'expired');
+      res.writeHead(200, { 'content-type': 'audio/wav', 'content-length': wav.length });
+      res.end(req.method === 'HEAD' ? undefined : wav);
       return;
     }
-    if (path !== '/live/cue') return fail(404, 'not-found');
+    if (!['/live/cue', '/live/played', '/replies/queue', '/replies/played', '/replies/interrupt'].includes(path)) {
+      return fail(404, 'not-found');
+    }
     if (req.method !== 'POST') return fail(405, 'expected-post');
     let input: unknown;
     try {
@@ -73,47 +52,64 @@ export function createLiveStage(resolveActor: StandaloneServerOptions['liveActor
       return fail(400, 'invalid-json');
     }
     if (!input || typeof input !== 'object') return fail(400, 'invalid-cue');
-    const { type, pet = 'main', text = '' } = input as Record<string, unknown>;
+    if (path === '/live/played' || path === '/replies/played') {
+      const { ack, played } = input as Record<string, unknown>;
+      if (typeof ack !== 'string' || typeof played !== 'boolean') return fail(400, 'invalid-playback-receipt');
+      if (!queue.acknowledge(destination, ack, played)) return fail(409, 'expired-playback-receipt');
+      return sendJson(res, 200, { ok: true });
+    }
+    const { type, pet = 'main', pets, text = '' } = input as Record<string, unknown>;
     if (typeof pet !== 'string' || !isValidPetId(pet)) return fail(400, 'invalid-pet');
+    const submit = (line: string) => {
+      const receipt = queue.enqueue({ pet, destination, text: line });
+      if (!receipt.ok) return fail(receipt.error === 'reply-queue-full' ? 429 : 409, receipt.error);
+      sendJson(res, 200, { ...receipt, type: 'say', pet });
+    };
+    if (path === '/replies/interrupt') {
+      queue.cut(pet, 'desktop', 'interrupt');
+      const receivers = queue.broadcast(pet, 'desktop', { type: 'interrupt' });
+      return sendJson(res, 200, { ok: true, type: 'interrupt', pet, receivers });
+    }
+    if (path === '/replies/queue') {
+      const line = normalizeBroadcastText(text);
+      if (!line) return fail(400, 'invalid-text');
+      return submit(line);
+    }
     if (typeof text !== 'string' || text.length > 240) return fail(400, 'invalid-text');
-    const publish = (event: LiveEvent) => {
-      const receivers = broadcast(pet, event);
+    const publish = (event: LiveEvent, actorIds: Iterable<string>) => {
+      let receivers = 0;
+      for (const id of actorIds) receivers += queue.broadcast(id, 'live', event);
       sendJson(res, 200, { ok: true, type, pet, receivers });
     };
     if (type === 'start') {
-      const selected = resolveActor?.(pet);
-      if (!selected) return fail(404, 'unknown-pet');
-      cut();
-      if (actor && actor.id !== pet) broadcast(actor.id, { type: 'stop' });
-      actor = selected;
-      return publish({ type, actor });
+      const ids = pets === undefined ? [pet] : pets;
+      if (!Array.isArray(ids) || !ids.length || ids.some((id) => typeof id !== 'string' || !isValidPetId(id))) {
+        return fail(400, 'invalid-pets');
+      }
+      const selected = new Map<string, LiveActor>();
+      for (const id of ids) {
+        const actor = resolveActor?.(id);
+        if (!actor) return fail(404, 'unknown-pet');
+        selected.set(id, actor);
+      }
+      if (actors.size) queue.cut(undefined, 'live', 'stage-started');
+      for (const id of actors.keys()) {
+        if (!selected.has(id)) queue.broadcast(id, 'live', { type: 'stop' });
+      }
+      actors = selected;
+      let receivers = 0;
+      for (const actor of actors.values()) receivers += queue.broadcast(actor.id, 'live', { type, actor });
+      return sendJson(res, 200, { ok: true, type, pet, receivers });
     }
-    if (actor?.id !== pet) return fail(409, 'off-air');
     if (type === 'stop' || type === 'interrupt' || type === 'transition') {
-      cut();
-      if (type === 'stop') actor = undefined;
-      return publish(type === 'transition' ? { type, text: text.trim() } : { type });
+      if (!actors.size) return fail(409, 'off-air');
+      queue.cut(undefined, 'live', type);
+      const actorIds = actors.keys();
+      if (type === 'stop') actors = new Map();
+      return publish(type === 'transition' ? { type, text: text.trim() } : { type }, actorIds);
     }
+    if (!actors.has(pet)) return fail(409, 'off-air');
     if (type !== 'say' || !text.trim()) return fail(400, 'invalid-cue');
-    if (!Array.from(outputs.values()).includes(pet)) return fail(409, 'no-output');
-    cut();
-    broadcast(pet, { type: 'interrupt' });
-    const pending = new AbortController();
-    synthesis = pending;
-    try {
-      const wav = await liveVoice(text.trim(), pending.signal);
-      if (pending.signal.aborted) return fail(409, 'interrupted');
-      audio = { id: randomUUID(), wav };
-      expiry = setTimeout(() => {
-        audio = undefined;
-      }, 120000);
-      expiry.unref();
-      return publish({ type, text: text.trim(), audio: `/live/audio?id=${audio.id}` });
-    } catch {
-      if (pending.signal.aborted) return fail(409, 'interrupted');
-      return fail(503, 'local-voice-unavailable');
-    } finally {
-      if (synthesis === pending) synthesis = undefined;
-    }
+    submit(text.trim());
   };
 }

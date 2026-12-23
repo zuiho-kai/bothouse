@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,11 +25,11 @@ type Room struct {
 	busy      func(string) bool
 	lifecycle core.PlatformLifecycleHandler
 
-	monitor monitor
-	preview bool
-	mu      sync.Mutex
-	cancel  context.CancelFunc
-	done    chan struct{}
+	monitor      monitor
+	stdinPreview bool
+	mu           sync.Mutex
+	cancel       context.CancelFunc
+	done         chan struct{}
 }
 
 func NewRoom(src Source, o Options) *Room {
@@ -270,13 +272,19 @@ func (r *Room) dispatch(ctx context.Context, room string, queue *Queue, broadcas
 			}
 			continue
 		}
+		pets := r.publicTargets(entry.Text)
+		if len(pets) == 0 {
+			r.monitor.dropCurrent()
+			continue
+		}
 		turn, topic, finish := livestage.Turn(ctx, r.options.Model.Topic)
-		err := broadcastTurn(turn, r.options.Model, topic, entry, broadcast)
+		err := broadcastTurn(turn, r.options.Model, topic, entry, pets, broadcast)
 		interrupted := turn.Err() != nil
 		finish()
 		r.monitor.finish(err, interrupted)
 		if err != nil && !interrupted {
-			if !r.preview || errors.Is(err, errPublicToolCall) {
+			// A failed model request or stage cue affects only this turn.
+			if !r.stdinPreview || errors.Is(err, errPublicToolCall) {
 				slog.Warn("livestream skipped a failed reply", "platform", r.Name(), "error", err)
 				continue
 			}
@@ -286,19 +294,47 @@ func (r *Room) dispatch(ctx context.Context, room string, queue *Queue, broadcas
 	}
 }
 
-func broadcastTurn(ctx context.Context, model LocalModel, topic string, entry Entry, broadcast Broadcast) error {
+// publicTargets selects addressed public characters in mention order, or the room default.
+func (r *Room) publicTargets(text string) []string {
+	if len(r.options.PublicPets) == 0 {
+		return []string{""}
+	}
+	var targets []string
+	mentioned := false
+	for _, word := range strings.Fields(text) {
+		if !strings.HasPrefix(word, "@") {
+			continue
+		}
+		mentioned = true
+		id := strings.TrimRight(strings.TrimPrefix(word, "@"), ",:，：.!?。！？")
+		if slices.Contains(r.options.PublicPets, id) && !slices.Contains(targets, id) {
+			targets = append(targets, id)
+		}
+	}
+	if !mentioned {
+		return r.options.PublicPets[:1]
+	}
+	return targets
+}
+
+func broadcastTurn(ctx context.Context, model LocalModel, topic string, entry Entry, pets []string, broadcast Broadcast) error {
 	if topic != model.Topic {
 		model.Topic = topic
 		if err := model.validate(); err != nil {
 			return err
 		}
 	}
-	reply, err := model.answer(ctx, entry)
-	if err != nil || ctx.Err() != nil {
-		return err
-	}
-	if err := broadcast(ctx, reply); err != nil {
-		return fmt.Errorf("livestream public broadcast: %w", err)
+	var previous PublicReply
+	for _, pet := range pets {
+		reply, err := model.answer(ctx, entry, pet, previous)
+		if err != nil || ctx.Err() != nil {
+			return err
+		}
+		reply.Pet = pet
+		if err := broadcast(ctx, reply); err != nil {
+			return fmt.Errorf("livestream public broadcast: %w", err)
+		}
+		previous = reply
 	}
 	return nil
 }

@@ -436,8 +436,9 @@ func pruneRetiredHooks(cli, workDir string) {
 }
 
 // startSetupWizard serves only the setup wizard for a config without projects
-// (writing the first-run config when there is none). lock is already held. True: go on starting the bridge.
-func startSetupWizard(configPath string, release func()) bool {
+// (writing the first-run config when there is none). The config lock is already
+// held. On in-process continuation the caller inherits the data directory lock.
+func startSetupWizard(configPath string, release func()) (bool, *core.DataDirLock) {
 	if _, err := os.Stat(configPath); os.IsNotExist(err) {
 		if err := bootstrapSetupConfig(configPath); err != nil {
 			fmt.Fprintf(os.Stderr, "Error creating config: %v\n", err)
@@ -452,11 +453,25 @@ func startSetupWizard(configPath string, release func()) bool {
 		release()
 		os.Exit(1)
 	}
+	dataDirLock, err := core.AcquireDataDirLock(pc.DataDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		release()
+		os.Exit(1)
+	}
+	releaseAll := func() {
+		dataDirLock.Release()
+		release()
+	}
 	config.ConfigPath = configPath
 	// #1727: this path returns into the wizard instead of continuing through main.go's startup,
 	// so the upgrade refresh of installed hook scripts has to happen here too.
 	refreshInstalledHookScripts(pc.DataDir)
-	return runSetupOnlyFn(pc, configPath, release)
+	if runSetupOnlyFn(pc, configPath, releaseAll) {
+		return true, dataDirLock
+	}
+	dataDirLock.Release()
+	return false, nil
 }
 
 // runSetupOnlyFn is the blocking wizard server; swapped in tests.

@@ -92,6 +92,13 @@ func (m *monitor) pop(q *Queue) (Entry, bool) {
 	return entry, ok
 }
 
+func (m *monitor) dropCurrent() {
+	m.Lock()
+	defer m.Unlock()
+	m.status.Current = nil
+	m.status.Dropped++
+}
+
 func (m *monitor) finish(err error, interrupted bool) {
 	m.Lock()
 	defer m.Unlock()

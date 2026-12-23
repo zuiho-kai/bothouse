@@ -2,6 +2,8 @@ package livestream
 
 import (
 	"context"
+	"net/http"
+	"strconv"
 	"time"
 )
 
@@ -44,4 +46,15 @@ func RetryAfter(err error, delay time.Duration) error {
 		return nil
 	}
 	return retryError{error: err, delay: delay}
+}
+
+// RetryAfterDelay accepts either seconds or an HTTP date from a Retry-After header.
+func RetryAfterDelay(value string) time.Duration {
+	if seconds, err := strconv.ParseUint(value, 10, 32); err == nil {
+		return time.Duration(seconds) * time.Second
+	}
+	if at, err := http.ParseTime(value); err == nil {
+		return max(0, time.Until(at))
+	}
+	return 0
 }

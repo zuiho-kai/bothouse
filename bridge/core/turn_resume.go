@@ -801,7 +801,7 @@ func (e *Engine) takeResumeFirstError(state *interactiveState, errMsg string, ch
 // bridge keeps the turn for the next start; capacity and prompt-too-long have
 // their own retries (runTurnWithCapacityRetry / retryFreshOnPromptTooLong).
 func (e *Engine) resumeErrorExcluded(errMsg string) bool {
-	return e.isStoppingForJournal() || isModelCapacityError(errMsg) || isPromptTooLongError(errMsg) || isIncompleteUpstreamStream(errMsg)
+	return e.isStoppingForJournal() || isModelCapacityError(errMsg) || isPromptTooLongError(errMsg) || isIncompleteUpstreamStream(errMsg) || isNoPublicAnswerError(errMsg)
 }
 
 func (s *interactiveState) takeResumeFailed() (string, *queuedMessage) {

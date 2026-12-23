@@ -131,10 +131,7 @@ func NewAPIServer(dataDir string) (*APIServer, error) {
 	}
 	sockPath := filepath.Join(sockDir, "api.sock")
 
-	// Remove stale socket
-	os.Remove(sockPath)
-
-	listener, err := net.Listen("unix", sockPath)
+	listener, err := listenOwnedUnixSocket(sockPath)
 	if err != nil {
 		return nil, fmt.Errorf("listen unix socket: %w", err)
 	}
@@ -300,13 +297,12 @@ func (s *APIServer) Stop() {
 		if err := s.server.Close(); err != nil && err != http.ErrServerClosed {
 			slog.Debug("api server close failed", "error", err)
 		}
+	} else if s.listener != nil {
+		_ = s.listener.Close()
 	}
 	s.stopIdentitySocket()
 	s.stopMemberSocket()
 	stopTapBrowsersForDataDir(s.dataDir)
-	if err := os.Remove(s.socketPath); err != nil && !os.IsNotExist(err) {
-		slog.Debug("api server remove socket failed", "error", err)
-	}
 }
 
 func apiJSON(w http.ResponseWriter, status int, v any) {

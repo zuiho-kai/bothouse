@@ -215,6 +215,7 @@ const bridge = createBridge({
   prefix: BRIDGE_PREFIX,
   origin: ORIGIN,
   token: APP_TOKEN,
+  standaloneReplySite: BRIDGE && OPEN_TARGET === 'standalone' ? process.env.DSH_PET_SITE_URL : undefined,
   systemLanguage,
 });
 

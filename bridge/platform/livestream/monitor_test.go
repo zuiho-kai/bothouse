@@ -125,3 +125,25 @@ func TestRefreshTerminalListenerAndStop(t *testing.T) {
 		}
 	})
 }
+
+func TestMonitorClearsUnknownCharacterTurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		room := NewRoom(fixtureSource(func(ctx context.Context, ready func(), emit func(Message)) error {
+			ready()
+			emit(Message{ViewerID: "first", Text: "@main hello"})
+			emit(Message{ViewerID: "next", Text: "@unknown hello"})
+			<-ctx.Done()
+			return ctx.Err()
+		}), Options{AllowAll: true, Queue: Config{Capacity: 2}, PublicPets: []string{"main", "other"}})
+		if err := startFixture(t, room, discardBroadcast); err != nil {
+			t.Fatal(err)
+		}
+		defer room.Stop()
+		time.Sleep(time.Second)
+		synctest.Wait()
+		s := room.LivestreamStatus()
+		if s.State != "connected" || s.Received != 2 || s.Dropped != 1 || s.Replied != 1 || s.Failed != 0 || s.Current != nil {
+			t.Fatalf("unexpected status after unknown mention: %+v", s)
+		}
+	})
+}

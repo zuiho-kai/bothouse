@@ -2,7 +2,9 @@ package livestream
 
 import (
 	"context"
+	"errors"
 	"io"
+	"net/http"
 	"strings"
 	"testing"
 )
@@ -37,5 +39,18 @@ func TestPreviewRejectsControlFieldsAndMissingModel(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "model unavailable") {
 		t.Fatalf("expected missing model error, got %v", err)
+	}
+}
+
+func TestStdinPreviewReportsRejectedCue(t *testing.T) {
+	original := publicHTTP
+	publicHTTP = &http.Client{Transport: fixtureModel{}}
+	defer func() { publicHTTP = original }()
+	failure := errors.New("stage full")
+	input := io.NopCloser(strings.NewReader(`{"viewer_id":"viewer","text":"hello"}`))
+	options := PreviewOptions{AllowFrom: "all", Model: LocalModel{Name: "fixture", Port: 1234}}
+	err := Preview(t.Context(), input, options, func(context.Context, SayCue) error { return failure })
+	if !errors.Is(err, failure) {
+		t.Fatalf("lost preview error: %v", err)
 	}
 }
