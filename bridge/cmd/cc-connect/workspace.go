@@ -40,6 +40,7 @@ func runWorkspace(args []string) {
 	why := fs.String("why", "", "transition: the reason recorded with it")
 	reopen := fs.Bool("reopen", false, "transition: take a closed task back for rework (closed → paused)")
 	archive := fs.Bool("archive", false, "transition: audited retirement of an obsolete or superseded task (closed only, requires --why)")
+	crossChannel := fs.String("cross-channel", "", "transition: explicit authorization reason for cross-channel archive")
 	file := fs.String("file", "", "exit: the report draft (its first line 「[report] #id 背景：…」); - reads stdin")
 	_ = parseWorkspaceFlags(fs, rest)
 	if *session == "" && sub != "transition" {
@@ -190,9 +191,9 @@ func runWorkspace(args []string) {
 		// #699 D: board.py's done / reject / wait change the task's state here; a bridge that is not
 		// running is an error (the board does not record a state of its own).
 		if *boardID <= 0 || *to == "" {
-			workspaceFail(fmt.Errorf("usage: bothouse workspace transition --board <id> --to closed|paused|returned|failed [--why <reason>] [--archive]"))
+			workspaceFail(fmt.Errorf("usage: bothouse workspace transition --board <id> --to closed|paused|returned|failed [--why <reason>] [--archive] [--cross-channel <reason>]"))
 		}
-		body, _ := json.Marshal(map[string]any{"id": *boardID, "to": *to, "why": *why, "reopen": *reopen, "archive": *archive, "by": "board:" + *project, "project": *project, "session_key": *session, "handoff": *handoff})
+		body, _ := json.Marshal(map[string]any{"id": *boardID, "to": *to, "why": *why, "reopen": *reopen, "archive": *archive, "cross_channel_why": *crossChannel, "by": "board:" + *project, "project": *project, "session_key": *session, "handoff": *handoff})
 		resp, err := apiPost(sock, "/team/task/transition", body)
 		if err != nil {
 			workspaceFail(err)

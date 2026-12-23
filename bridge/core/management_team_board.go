@@ -133,11 +133,14 @@ func (m *ManagementServer) handleTeamBoard(w http.ResponseWriter, r *http.Reques
 			for i := len(done) - 1; i >= 0; i-- {
 				it := done[i]
 				// Auto-pruned or archived items are not completed work; a reopened item is listed open;
-				// the last line of an item is its newest close.
-				if seen[it.ID] || it.notCompleted() {
+				// the last line of an item is its newest close, so mark seen before skipping.
+				if seen[it.ID] {
 					continue
 				}
 				seen[it.ID] = true
+				if it.notCompleted() {
+					continue
+				}
 				if at, ok := teamTaskBoardLocal(it.DoneAt, now); ok && sameDay(at, now) {
 					today = append(today, it)
 				}

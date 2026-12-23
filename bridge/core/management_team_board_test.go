@@ -39,7 +39,8 @@ func TestTeamBoardListsChatsAndState(t *testing.T) {
 	)
 	writeBoardRows(t, f.e.team.dir, team.TaskBoardDoneFile,
 		map[string]any{"id": 5, "what": "做完了", "status": "完成", "who": "龙娘", "sk": "cloud_web:room-3", "done_at": now.Format("01-02 15:04")},
-		map[string]any{"id": 6, "what": "作废了", "status": "已归档", "who": "龙娘", "sk": "cloud_web:room-3", "done_at": now.Format("01-02 15:04"), "archived": true, "archive_why": "已替代"},
+		map[string]any{"id": 6, "what": "先完成", "status": "完成", "who": "龙娘", "sk": "cloud_web:room-3", "done_at": now.Format("01-02 15:04")},
+		map[string]any{"id": 6, "what": "后归档", "status": "已归档", "who": "龙娘", "sk": "cloud_web:room-3", "done_at": now.Format("01-02 15:04"), "archived": true, "archive_why": "已替代"},
 		map[string]any{"id": 4, "what": "昨天的", "status": "完成", "who": "龙娘", "sk": "cloud_web:room-3", "done_at": now.Add(-48 * time.Hour).Format("01-02 15:04")},
 	)
 	read := func(path string) map[int]map[string]any {

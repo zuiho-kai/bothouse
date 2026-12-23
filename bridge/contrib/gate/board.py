@@ -2985,8 +2985,11 @@ def _unlink_archived_refs(rows, nid):
 
     Pop empty depends_on rather than leaving [] so queued step_pending items
     are not falsely treated as ready when their prerequisite is archived.
+    Returns IDs of queued step_pending items whose references were detached.
     """
+    affected_queued = []
     for other in rows:
+        detached = False
         deps = other.get("depends_on")
         if isinstance(deps, list) and nid in deps:
             new_deps = [d for d in deps if d != nid]
@@ -2994,6 +2997,7 @@ def _unlink_archived_refs(rows, nid):
                 other["depends_on"] = new_deps
             else:
                 other.pop("depends_on", None)
+            detached = True
         steps = other.get("goal_steps")
         if isinstance(steps, list) and nid in steps:
             other["goal_steps"] = [s for s in steps if s != nid]
@@ -3002,8 +3006,13 @@ def _unlink_archived_refs(rows, nid):
                 other.pop("whole_task", None)
         if other.get("step_goal") == nid:
             other.pop("step_goal", None)
+            detached = True
         if other.get("split_anchor") == nid:
             other.pop("split_anchor", None)
+            detached = True
+        if detached and other.get("step_pending"):
+            affected_queued.append(other["id"])
+    return affected_queued
 
 
 def archive(nid, why, superseded_by=None, cross_channel_why=None, transition=False):
@@ -3023,12 +3032,11 @@ def archive(nid, why, superseded_by=None, cross_channel_why=None, transition=Fal
         if unreturned_in_workspace(hit):
             sys.exit(NO_SILENT_ARCHIVE.format(nid=nid))
         if transition:
-            state_why = transition if isinstance(transition, str) else f"归档：{note}"
-            task_state(nid, "closed", state_why, archive=True)
+            task_state(nid, "closed", f"归档：{note}", archive=True, cross_channel_why=cross_channel_why)
         rest = [i for i in cur if i["id"] != nid]
         if hit.get("goal"):
             _retire_step_questions(rest, hit, [])
-        _unlink_archived_refs(rest, nid)
+        affected_queued = _unlink_archived_refs(rest, nid)
         _retire_ask(hit, f"已归档：{reason}")
         _wake_dependents(rest, nid, f"已归档（{reason}）")
         _write(rest)
@@ -3060,6 +3068,9 @@ def archive(nid, why, superseded_by=None, cross_channel_why=None, transition=Fal
         if isinstance(occ, dict) and occ.get("machine"):
             event(nid, "release", hit, occ["machine"])
     _del_timer(tid)
+    if affected_queued:
+        ids = "、".join(f"#{i}" for i in affected_queued)
+        print(f"提示：已摘除受影响排队步骤引用 {ids}（保持排队未唤醒，请确认是否继续或一并归档）")
     return hit
 
 
@@ -3488,7 +3499,7 @@ def _cc_bin():  # 同 ../lead/later：CC_BIN，否则 PATH 里的 bothouse / cc-
     return os.environ.get("CC_BIN") or shutil.which("bothouse") or shutil.which("cc-connect")
 
 
-def task_state(nid, to, why="", in_workspace_ok=False, reopen=False, archive=False):
+def task_state(nid, to, why="", in_workspace_ok=False, reopen=False, archive=False, cross_channel_why=None):
     """#699 D：这件活的状态只归桥（core/team_task_api.go POST /team/task/transition）。done / archive / reject / wait / pause
     先改桥里的状态，再写板；桥没起、或桥拒绝，命令直接报错退出，板一个字不动（设计第 7.1 条）。
     in_workspace_ok：活还在工作区里时桥回 409，由随后的 workspace park 去暂停（停轮、放回在同一次提交里）。
@@ -3496,10 +3507,15 @@ def task_state(nid, to, why="", in_workspace_ok=False, reopen=False, archive=Fal
     cc = _cc_bin()
     if not cc:
         sys.exit("board: 找不到 bothouse 命令，状态归桥，没改")
+    project = os.environ.get("CC_PROJECT", "").strip()
+    session = (os.environ.get("CC_SESSION_KEY") or os.environ.get("CC_SESSION") or "").strip()
     args = ([cc, "workspace", "transition", "--board", str(nid), "--to", to]
             + (["--why", why] if why else [])
+            + (["--project", project] if project else [])
+            + (["--session-key", session] if session else [])
             + (["--reopen"] if reopen else [])
-            + (["--archive"] if archive else []))
+            + (["--archive"] if archive else [])
+            + (["--cross-channel", cross_channel_why] if cross_channel_why else []))
     try:
         p = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=WS_TIMEOUT)
     except (OSError, subprocess.SubprocessError) as e:
@@ -3788,10 +3804,10 @@ def main(argv):
             if hint:
                 print(hint)
         elif cmd == "archive":
-            if len(argv) != 3 or not argv[2].strip():
+            if len(argv) != 3:
                 sys.exit('用法：board archive <编号> "<理由>" [--superseded-by <替代编号或依据>] [--cross-channel "<授权理由>"]')
             nid = int(argv[1].lstrip("#"))
-            ended = archive(nid, argv[2].strip(), superseded_by=superseded_by, cross_channel_why=cross_why, transition=True)
+            ended = archive(nid, argv[2], superseded_by=superseded_by, cross_channel_why=cross_why, transition=True)
             if not ended:
                 sys.exit(f"没有 #{nid}，先跑 board 看编号")
             print("已归档")

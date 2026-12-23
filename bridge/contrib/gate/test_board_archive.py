@@ -126,6 +126,8 @@ class BoardArchiveTest(unittest.TestCase):
         for call in bridge_calls:
             self.assertIn("workspace transition", call)
             self.assertIn("--to closed", call)
+            self.assertIn("--project leadbot", call)
+            self.assertIn(f"--session-key {MAIN}", call)
             self.assertIn("--archive", call)
 
     def test_archive_rejects_missing_reason_and_invalid_options(self):
@@ -192,6 +194,10 @@ class BoardArchiveTest(unittest.TestCase):
         self.assertEqual(done_rows[0]["cross_channel_why"], "operator cleanup")
         self.assertEqual(done_rows[0]["cross_channel_by"], "leadbot")
         self.assertEqual(done_rows[0]["cross_channel_from"], MAIN)
+        bridge_calls = self.log.read_text(encoding="utf-8")
+        self.assertIn("--project leadbot", bridge_calls)
+        self.assertIn(f"--session-key {MAIN}", bridge_calls)
+        self.assertIn("--cross-channel operator cleanup", bridge_calls)
 
     def test_archive_cleans_workspace_timer_occupy_ask_and_references(self):
         (self.state / "asks").mkdir(parents=True, exist_ok=True)
@@ -252,8 +258,11 @@ class BoardArchiveTest(unittest.TestCase):
         self.assertEqual(open_by_id[42]["goal_version"], 3)
         self.assertNotIn("whole_task", open_by_id[42])
 
-        # Queued step_pending had depends_on popped (not []) so it does not falsely become ready.
+        # Queued step_pending had depends_on popped (not []) so it does not falsely become ready,
+        # and the affected queued item ID is surfaced to the operator.
         self.assertNotIn("depends_on", open_by_id[43])
+        self.assertIn("#43", r.stdout)
+        self.assertIn("保持排队未唤醒", r.stdout)
 
         # Waiter woken with wait_news.
         self.assertNotIn("wait_task", open_by_id[44])
@@ -317,6 +326,25 @@ class BoardArchiveTest(unittest.TestCase):
         self.assertIn("板也没动", r.stderr)
         self.assertEqual([r["id"] for r in self.read_jsonl("board.jsonl")], [60])
         self.assertEqual(self.read_jsonl("board-done.jsonl"), [])
+
+    def test_wiki_gaps_board_done_excludes_archived(self):
+        self.write_board([
+            {"id": 70, "done_at": "12-01 10:00"},
+            {"id": 71, "done_at": "12-01 10:01", "archived": True, "archive_why": "obsolete"},
+            {"id": 72, "done_at": "12-01 10:02"},
+            {"id": 72, "done_at": "12-01 10:05", "archived": True, "archive_why": "reopened then archived"},
+        ], name="board-done.jsonl")
+        gaps_path = HERE.parent / "wiki" / "llmwiki" / "gaps.py"
+        code = (
+            "import importlib.util, json\n"
+            f"spec = importlib.util.spec_from_file_location('gaps', {str(gaps_path)!r})\n"
+            "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
+            "print(json.dumps(m.board_done()))\n"
+        )
+        r = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, env=self.base_env, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        done_map = json.loads(r.stdout)
+        self.assertEqual(list(done_map.keys()), ["70"])
 
 
 if __name__ == "__main__":
