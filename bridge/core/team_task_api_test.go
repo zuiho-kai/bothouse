@@ -209,9 +209,18 @@ func TestTeamTaskTransitionAPIArchive(t *testing.T) {
 	if code, body, _ := call(`{"id":7,"to":"closed","why":"obsolete","archive":true,"project":"unknown","session_key":"discord:chatA"}`); code != http.StatusForbidden {
 		t.Fatalf("archive with unknown project = %d %q, want 403", code, body)
 	}
-	// Missing session_key is rejected with 409.
-	if code, body, _ := call(`{"id":7,"to":"closed","why":"obsolete","archive":true,"project":"` + e.name + `"}`); code != http.StatusConflict {
-		t.Fatalf("archive without session_key = %d %q, want 409", code, body)
+	// Missing, blank, or bare-prefix session_key is rejected with 409 even with cross_channel_why.
+	for _, badSession := range []string{
+		`{"id":7,"to":"closed","why":"obsolete","archive":true,"project":"` + e.name + `","cross_channel_why":"bypass"}`,
+		`{"id":7,"to":"closed","why":"obsolete","archive":true,"project":"` + e.name + `","session_key":"   ","cross_channel_why":"bypass"}`,
+		`{"id":7,"to":"closed","why":"obsolete","archive":true,"project":"` + e.name + `","session_key":"discord:","cross_channel_why":"bypass"}`,
+	} {
+		if code, body, _ := call(badSession); code != http.StatusConflict || !strings.Contains(body, "session_key is required for archive") {
+			t.Fatalf("archive with invalid session_key (%s) = %d %q, want 409 session_key is required for archive", badSession, code, body)
+		}
+		if task, known, err := e.TeamTask(7); err != nil || !known || task.State != TeamTaskDispatched {
+			t.Fatalf("invalid session_key mutated task = %+v known=%t err=%v", task, known, err)
+		}
 	}
 	// Active workspace cannot self-archive its own in-work task (even with cross_channel_why).
 	if code, body, _ := call(`{"id":7,"to":"closed","why":"give up","archive":true,"project":"` + e.name + `","session_key":"discord:ws1"}`); code != http.StatusConflict {

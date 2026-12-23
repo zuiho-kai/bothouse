@@ -95,8 +95,11 @@ func (s *APIServer) handleTeamTaskTransition(w http.ResponseWriter, r *http.Requ
 		item = e.boardItemByID(req.ID)
 	}
 	if req.Archive {
-		archiveKey = teamChatKey(req.SessionKey)
-		if archiveKey == "" {
+		rawSession := strings.TrimSpace(req.SessionKey)
+		if rawSession != "" {
+			archiveKey = teamChatKey(rawSession)
+		}
+		if rawSession == "" || strings.TrimSpace(teamChannelID(archiveKey)) == "" {
 			http.Error(w, "session_key is required for archive", http.StatusConflict)
 			return
 		}
