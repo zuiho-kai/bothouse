@@ -9,7 +9,7 @@ import { join } from 'node:path';
 test('invitation preflight never installs; explicit preparation loads the dependency', async () => {
   const calls = [];
   let installed = false;
-  const remote = { rtc: async options => {
+  const remote = { relay: 'http://relay.test', rtc: async options => {
     calls.push(options);
     if (options.install === false && !installed) throw new Error('missing');
     installed = true;
@@ -24,7 +24,7 @@ test('invitation preflight never installs; explicit preparation loads the depend
 });
 
 test('preparation errors retain the installation failure and leave invitations unavailable', async () => {
-  const remote = { rtc: async () => { throw new Error('download failed'); } };
+  const remote = { relay: 'http://relay.test', rtc: async () => { throw new Error('download failed'); } };
   const result = await PhoneRemote.prototype.inviteStatus.call(remote, { install: true });
   assert.equal(result.available, false);
   assert.match(result.error, /download failed/);

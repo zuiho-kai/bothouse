@@ -169,7 +169,8 @@ export function resolveConfig(config, env = process.env) {
   // #105 侧栏「bothouse」：读这份主桥配置的 [management] 段，在服务端转发管理面板（令牌不进浏览器）。
   const bridgeConfig = String(c.bridgeConfig ?? '').trim() || defaultBridgeConfig(env);
   if (!isAbsolute(bridgeConfig)) throw Error('conest-collab: bridgeConfig must be an absolute path');
-  return { dataDir: c.dataDir, workspacePath: c.workspacePath, leadFile, fallbackLead, boardDir, teamStatusDir, wikiDir, bridgeConfig, rooms, dshMembers: members, maxRelay, maxUploadBytes, botTokenEnv, botToken, botPort, ownerName: c.ownerName ?? '我',
+  const phoneRelay = String(c.phoneRelay ?? env.CONEST_COLLAB_PHONE_RELAY ?? '').trim() || DEFAULT_RELAY;
+  return { dataDir: c.dataDir, workspacePath: c.workspacePath, leadFile, fallbackLead, boardDir, teamStatusDir, wikiDir, bridgeConfig, phoneRelay, rooms, dshMembers: members, maxRelay, maxUploadBytes, botTokenEnv, botToken, botPort, ownerName: c.ownerName ?? '我',
     // #2185: run by standalone.mjs (no DSH): no DSH member, the members are local CLIs only.
     standalone: c.standalone === true };
 }
@@ -545,14 +546,13 @@ export async function apply(ctx, rawConfig) {
   });
   // #2186: remembered phones reach this machine from outside the home Wi-Fi: our server only
   // introduces them, the chat runs phone <-> computer directly (remote-p2p.mjs).
-  const phoneRelay = String(process.env.CONEST_COLLAB_PHONE_RELAY ?? '').trim() || DEFAULT_RELAY;
+  const phoneRelay = config.phoneRelay;
   const phoneRemote = r.phoneRemote = new PhoneRemote({
     host: pairHost, relay: phoneRelay, identityFile: join(config.dataDir, 'phone-remote.json'), logger: ctx.logger, name: computerName(),
     handler: hostHandler({ host: pairHost, name: computerName(), route: (req, res) => browserRoute(req, res), allowLoopback: true, lan }),
   });
-  // #2186 审稿 11: only send a freshly paired phone to the outside page when our server answers;
-  // otherwise it stays on the home-Wi-Fi page that already works. 等多久：沿用 pairing.mjs 手机页探 .local 名的量级。
   const phoneOutside = async (token, device) => {
+    if (!phoneRelay) return undefined;
     phoneRemote.check();
     if (!await phoneRemote.whenReady(3000)) return undefined;
     return outsideURL({ relay: phoneRelay, hostId: phoneRemote.hostId, device, token, name: computerName() });
