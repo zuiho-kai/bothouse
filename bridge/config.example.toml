@@ -290,6 +290,10 @@ level = "info" # debug, info, warn, error
 #                           # fresh session on it. Empty = the role's own model.
 #                           # 可选：简单档角色模型列表里的一个模型，审核开新会话用它跑；空 = 角色自己的模型
 # complex_model = ""        # same for the complex tier / 复杂档同上
+# accept_models = []        # optional ordered list of model IDs for workspace handback acceptance;
+#                           # first model offered by the acceptor wins. Empty = no forced override
+#                           # (falls back to the role's tier/review model selection).
+#                           # 可选：工作区交回验收按序尝试的模型 ID 列表，命中首个即用；空 = 不强切，按档位或角色默认模型
 
 # =============================================================================
 # Outgoing Rate Limit / 出站速率限制
