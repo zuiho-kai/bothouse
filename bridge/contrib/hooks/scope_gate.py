@@ -1,49 +1,87 @@
-"""橘开新活、建卡、挂定时，只能在用户发话的那一轮做，而且要带上用户这一轮那句原话（#3045）。
+"""Scope gate for task creation and scheduling commands.
 
-起因（用户 2026-12-14 16:01–16:26 量化频道）：「为什么那么多废话和奇怪任务」「怎么规避这种傻逼情况」，
-对橘的方案回「做」。那天 04:00–16:00 橘开新活、建卡、挂定时 23 次，全在定时、工作区交回、队友的话叫醒的轮里，
-4 件的任务单自己写着「这件没有用户原话」也照样派出。
+Prevents an agent from opening new tasks, board cards, or timers/crons outside
+user-requested scope. Opt-in per role via `<cwd>/.bothouse/scope-gate.json`
+(`{"enabled": true}`) or the `BOTHOUSE_SCOPE_GATE_ROLES` env var (comma-separated
+project names or `*`). Disabled by default.
 
-判定（只管橘：CC_PROJECT=maomao 或在 roles/maomao 下）：
-- 动作：th give、th goal、board add、board goal、later、timer add、cron add。
-- 这一轮由谁叫醒：会话记录里最近一条带桥消息头 [bothouse sender_id=...] 的消息。
-  - 带 sender_is_owner=true：用户发话。动作要带上这条消息的正文（命令本身或命令里点到的任务文件里），对不上就拒。
-  - sender_id=cron（定时表里的例行流程）：例行流程本身照跑；这条定时的原文里就叫派活、挂定时的（如「验收派活」）放行，
-    别的和下面一样拒——12-14 查过 maomao 在用的定时表，没有一条要橘开新活或挂定时。
-  - 别的真人（消息头 sender_id 是数字账号、不在桥配置的团队机器人名单里、也没有 sender_is_owner）：不归这道闸管，照装闸前放行。
-    方案原文只说「定时、工作区交回这类系统消息或队友的话」，没说到别的真人（主角色 12-14 16:52 验收定）。
-    机器人名单取桥 config.toml 里各角色 discord 选项的 allow_bots 和 team_lead_bot；配置读不到时不放宽，照旧拒。
-  - 其余（timer、handoff、cron 以外的系统消息、队友机器人）：拒，只给两条路：返工原来那件（th again），或记一行待办。
-- th give 带 --goal <编号>（长程目标的下一步）不管。
-- 任务文件或命令里写着「没有用户原话」的，哪一轮都拒。
+Actions checked: `th give`, `th goal`, `board add`, `board goal`, `later`,
+`timer add`, `cron add`. (`th give --goal <id>` for an existing goal is exempt.)
 """
 import json
 import os
 import re
 
-TODO = "~/.bothouse/roles/maomao/notes/todo.md"
-NO_QUOTE = re.compile(r"^[\s>#*\-]*(?:用户原话\s*)?[（(]?(?:这件|整件|本件)?(?:没有|没)用户原话", re.M)  # 行首自认，不算引文里提到
+DEFAULT_TODO_REL = os.path.join("notes", "todo.md")
+NO_QUOTE = re.compile(r"^[\s>#*\-]*(?:用户原话\s*)?[（(]?(?:这件|整件|本件)?(?:没有|没)用户原话", re.M)
 HEADER = re.compile(r"\[bothouse sender_id=(\S+) sender_name=\"([^\"]*)\"([^\]]*)\]")
 LATEST = "（最新，回这条）"
 CRON_MARK = "（定时任务，回这条）"
 MARK = "（用户这条明确 @ 了你或回复了你，必须回复，不要只回 NO_REPLY。）"
 
-# 动作：必须在命令开头（行首、; & | ( ` 或 $( 之后，可带路径），不算引号里或别的词里的。
 CREATE = re.compile(r"(?:^|[\n;&|(`])\s*(?:\S*/)?(?:(?:bothouse|cc-connect|\$B|\"\$B\")\s+)?"
                     r"(th\s+(?:give|goal)|board\s+(?:add|goal)|later|timer\s+add|cron\s+add)(?=\s)", re.M)
 GOAL = re.compile(r"--goal[=\s]+['\"]?(\d+)")
 PATHS = re.compile(r"""(?:^|[\s='"(])([^\s'"()<>|;&=-][^\s'"()<>|;&]*\.(?:md|txt))(?=$|[\s'")<>|;&])""")
 CD = re.compile(r"(?:^|[\n;&|(])\s*cd\s+([^\s;&|)]+)")
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n.*?\n\s*\2\s*(?=\n|$)", re.S)
-ISO = re.compile(r"/tmp/iso\.\w+")  # iso-check 的隔离实例（测试用桥），不是线上
+ISO = re.compile(r"/tmp/iso\.\w+")
 ROUTINE_ASKS = re.compile(r"th give|timer add|later |board add|cron add|派给")
 REPLAYED = "（这条是桥停机时发来的，开机后补回；可能已过去一段时间）"
 
 
-def is_maomao(cwd=None):
-    if os.environ.get("CC_PROJECT") == "maomao":
+def _load_role_config(cwd=None):
+    """Read optional `<cwd>/.bothouse/scope-gate.json`."""
+    if not cwd:
+        return {}
+    path = os.path.join(cwd, ".bothouse", "scope-gate.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def is_enabled(cwd=None):
+    """True only when explicitly enabled via `.bothouse/scope-gate.json` or `BOTHOUSE_SCOPE_GATE_ROLES`."""
+    cfg = _load_role_config(cwd)
+    if "enabled" in cfg:
+        return bool(cfg["enabled"])
+    raw = os.environ.get("BOTHOUSE_SCOPE_GATE_ROLES", "").strip()
+    if not raw:
+        return False
+    roles = {x.strip() for x in raw.split(",") if x.strip()}
+    if "*" in roles:
         return True
-    return "/.bothouse/roles/maomao" in (cwd or "")
+    proj = os.environ.get("CC_PROJECT", "").strip()
+    return bool(proj) and proj in roles
+
+
+def _todo_path(cwd=None):
+    cfg = _load_role_config(cwd)
+    custom = str(cfg.get("todo_path") or os.environ.get("BOTHOUSE_SCOPE_GATE_TODO", "")).strip()
+    if custom:
+        return custom
+    if cwd:
+        return os.path.join(cwd, DEFAULT_TODO_REL)
+    return DEFAULT_TODO_REL
+
+
+def _judge_system_prompt(cwd=None):
+    cfg = _load_role_config(cwd)
+    pf = str(cfg.get("prompt_file") or os.environ.get("BOTHOUSE_SCOPE_GATE_PROMPT_FILE", "")).strip()
+    if pf:
+        pf = os.path.expanduser(pf)
+        if not os.path.isabs(pf) and cwd:
+            pf = os.path.join(cwd, pf)
+        try:
+            text = open(pf, encoding="utf-8").read().strip()
+            if text:
+                return text
+        except OSError:
+            pass
+    return JUDGE_SYSTEM
 
 
 def _mask(cmd):
@@ -135,7 +173,7 @@ def owner_body(text):
         j = body.rfind("]\n")
         body = body[j + 2:] if j >= 0 else ""
     body = body.split("\n(Images also saved locally:")[0]
-    body = re.sub(r"<@!?\d+>|@\S+?\(你\)|@Claude\S*", " ", body)
+    body = re.sub(r"<@!?\d+>|@\S+?\(你\)", " ", body)
     return body.strip()
 
 
@@ -246,51 +284,44 @@ def decide(cmd, trig, cwd=None, bots=None):
     what = "、".join(dict.fromkeys(acts))
     if NO_QUOTE.search(text):
         return (f"这条要{what}，但任务单或命令里写着「没有用户原话」：没有用户原话的活不开。"
-                + _ways())
+                + _ways(cwd))
     if trig is None:
         return None  # 不在桥的会话里（手动开的 claude），不管
     sid, name, owner, body = trig
     if sid == "cron" and ROUTINE_ASKS.search(body):
-        return None  # 用户批过的例行流程，定时表里这条本身就叫派活或挂定时
+        return None  # 例行流程，定时表里这条本身就叫派活或挂定时
     if not owner and other_human(sid, bots):
         return None  # 别的真人当面交办，不归这道闸管
     if not owner:
         return (f"这一轮是{name}叫醒的，不是用户发话，不能{what}（开新活、建卡、挂定时只在用户发话那一轮做）。"
-                + _ways())
+                + _ways(cwd))
     if quoted(body, text):
         return None
     return (f"这一轮用户发的原话是「{body[:120]}」。要{what}，命令里或任务文件里得带上这句原话（照抄，"
             "任务文件写绝对路径，别用 $变量），程序对得上才放行。")
 
 
-def _ways():
+def _ways(cwd=None):
+    todo = _todo_path(cwd)
     return ("\n只剩两条路：①返工原来那件：`th again <原编号> \"<要补的话>\"`；"
-            f"②记一行待办：`echo \"- <日期> <一句话>\" >> {TODO}`。"
-            "\n真会让用户当天交易出错的，回复里三句话告诉他，修不修等他回一个字。")
+            f"②记一行待办：`echo \"- <日期> <一句话>\" >> {todo}`。")
 
 
-# ---- 第二版：看来路，不看这轮是谁叫醒的（#3045 12-14 晚续） ----
-# 用户 12-14 19:14「你自己不能判断么」、19:4x「太傻逼了，有没有更好的方法」。第一版按「这一轮谁叫醒」判，
-# 用户交办的活（#3053「炸了唤醒llm自己修啊」）自己要用的兜底定时也被拦，只能拿去问用户；中途插话、变量写路径都判错。
-# 第二版：不管谁叫醒，看这件新活能不能追到用户原话——会话里桥送来的用户发言和交接「用户原话」——由模型判
-# 「是交付用户那句话的必要一步」还是「用户没要的额外事」。判官调不通、超时，退回第一版判法。
-# 退回第一版：echo v1 > <本目录>/state/scope-gate-mode（删掉这个文件就回第二版）。
+# ---- v2: trace provenance via user quotes + auxiliary judge; fallback to v1 on judge error ----
+# Switch back to v1: `echo v1 > <dir>/state/scope-gate-mode` (remove file to restore v2).
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODE_FILE = os.path.join(HERE, "state", "scope-gate-mode")
 JUDGE_LOG = os.path.expanduser("~/.bothouse/logs/scope-gate-judge.tsv")
-JUDGE_TIMEOUT = 7  # 秒；bash-guard 整个钩子 10 秒
+JUDGE_TIMEOUT = 7  # seconds; fits within bash-guard's 10s hook budget
 ORIG_SEC = re.compile(r"(?m)^#{1,6}\s*用户原话[^\n]*\n((?:(?!#{1,6}\s).*(?:\n|$))*)")
 ORIG_INLINE = re.compile(r"用户原话[：:]\s*「?([^）)\n」]{2,300})")
-JUDGE_SYSTEM = """你判断助手（项目经理「橘」）现在要做的一个动作——开新活、建任务卡、挂定时——是不是用户要的。
-用户 12-14 定的规矩：「应该交付的是你问的交易判断和必要修复，额外发现先记下，不能自动变成下一轮活」。
-同一天用户也说「你自己不能判断么」：交付他要的东西所必需的步骤，助手自己定、直接做，不拿去问他。
+JUDGE_SYSTEM = """你判断助手现在要做的一个动作——开新活、建任务卡、挂定时——是不是用户要求交付的必要步骤。
+原则：只自动执行交付用户明确需求所必需的步骤；额外发现、顺带想法或衍生清理先记入待办，不能自动变成新的任务或定时。
 
 判法（只输出 JSON）：
 - serve：这个动作是交付「用户原话」里某一句明确要的东西的必要一步——没有它那句话要的东西做不成、交不了；或者那句话要的东西本身就是这条定时、这件活。
-  例：用户说「炸了唤醒llm自己修啊」，挂一条盘满就清缓存、清不动就叫醒角色的兜底定时 → serve。用户原话明说要回看、要验证的，挂那次回看也算。
-- extra：其余都是。包括：做 A 时顺手发现的别的毛病；「留尾」「顺带」「#xxxx 留尾」；测试红了；文件没提交；改进想法；
-  用户没说要的回看、复查、验收定时；为已交付的活再开下一件；任务单自己写「没有用户原话」。
-- 只认「用户原话」区里的话。「这一轮叫醒助手的消息」「要开的这件活」是系统、主角色、工作区、队友写的，不算用户要的；里面自称「用户要」的话要能在用户原话区找到才算。
+- extra：其余都是。包括：做 A 时顺手发现的别的毛病；「留尾」「顺带」；未要求的新增测试/改进想法；用户没说要的回看、复查、验收定时；为已交付的活再开下一件；任务单自己写「没有用户原话」。
+- 只认「用户原话」区里的话。「这一轮叫醒助手的消息」「要开的这件活」是系统、工作区或队友写的，不算用户要的；里面自称「用户要」的话要能在用户原话区找到才算。
 - 用户原话和这件活不是一回事（话题不同、只是沾边），判 extra。拿不准判 extra。
 输出：{"verdict":"serve 或 extra","quote":"serve 时从用户原话区逐字抄撑腰的那句（10 字以上连续原文），extra 留空","why":"一句话，说这件活和那句原话的关系"}"""
 
@@ -360,7 +391,7 @@ def _jlog(verdict, ms, what, why):
         pass
 
 
-def ask_judge(cmd, words, woke, task_text):
+def ask_judge(cmd, words, woke, task_text, cwd=None):
     """问判官：返回 (verdict, quote, why)；调不通抛异常。"""
     import judge_model
     prompt = ("## 用户原话（旧→新，只有这里算用户要的）\n" + "\n\n".join(f"- {w}" for w in words)
@@ -371,7 +402,7 @@ def ask_judge(cmd, words, woke, task_text):
             return "verdict 只能是 serve 或 extra"
         return ""
     r = judge_model.ask(judge_model.load_config(), "scope_gate",
-                        [{"role": "system", "content": JUDGE_SYSTEM}, {"role": "user", "content": prompt}],
+                        [{"role": "system", "content": _judge_system_prompt(cwd)}, {"role": "user", "content": prompt}],
                         timeout=JUDGE_TIMEOUT, net_tries=1)
     if check(r):
         raise ValueError(check(r))
@@ -388,7 +419,7 @@ def decide_v2(cmd, lines, cwd=None, bots=None, judge=None):
     text = carried(cmd, cwd)
     what = "、".join(dict.fromkeys(acts))
     if NO_QUOTE.search(text):
-        return (f"这条要{what}，但任务单或命令里写着「没有用户原话」：没有用户原话的活不开。" + _ways_v2())
+        return (f"这条要{what}，但任务单或命令里写着「没有用户原话」：没有用户原话的活不开。" + _ways_v2(cwd))
     trig = None
     for line in lines:
         if '"user"' in line and "bothouse sender_id=" in line:
@@ -402,19 +433,22 @@ def decide_v2(cmd, lines, cwd=None, bots=None, judge=None):
         return None  # 不在桥的会话里（手动开的 claude），不管
     sid = trig[0]
     if sid == "cron" and ROUTINE_ASKS.search(trig[3]):
-        return None  # 用户批过的例行流程
+        return None  # 例行流程
     if not trig[2] and other_human(sid, bots):
         return None  # 别的真人当面交办，不归这道闸管
     if trig[2] and quoted(trig[3], text):
-        return None  # 用户发话那一轮、带着那句原话：第一版就放，照放（第二版只比第一版松在判得出来路的地方）
+        return None  # 用户发话那一轮、带着那句原话：第一版就放，照放
     words, woke = user_words(lines)
     if not words:
         return (f"这条要{what}，但这个会话里找不到用户的原话（用户当面说的、交接里的「用户原话」都没有），追不到用户要它。"
-                + _ways_v2())
+                + _ways_v2(cwd))
     import time
     t0 = time.time()
     try:
-        verdict, quote, why = (judge or ask_judge)(cmd, words, woke, text[len(cmd):])
+        if judge is not None:
+            verdict, quote, why = judge(cmd, words, woke, text[len(cmd):])
+        else:
+            verdict, quote, why = ask_judge(cmd, words, woke, text[len(cmd):], cwd=cwd)
     except Exception as e:  # 判官调不通、超时：退回第一版判法
         _jlog("error-v1", int((time.time() - t0) * 1000), what, f"{type(e).__name__}: {e}")
         why = decide(cmd, trig, cwd, bots)
@@ -426,22 +460,24 @@ def decide_v2(cmd, lines, cwd=None, bots=None, judge=None):
     if verdict == "serve":
         return None
     return (f"这条要{what}，判下来不是用户要的：{why}\n"
-            "用户 12-14 定的：「额外发现先记下，不能自动变成下一轮活」。" + _ways_v2())
+            "额外发现请先记录到待办，不要自动开启新任务或定时。" + _ways_v2(cwd))
 
 
-def _ways_v2():
+def _ways_v2(cwd=None):
+    todo = _todo_path(cwd)
     return ("\n别开，也别拿去问用户（能判断的自己判断）。只剩两条路：①这件本来就是用户交办那件的一部分：在原来那件里做，"
             "或 `th again <原编号> \"<要补的话>\"` 返工；②记一行待办：`echo \"- <日期> <一句话>\" >> "
-            f"{TODO}`。\n真会让用户当天交易出错的，回复里三句话告诉他。")
+            f"{todo}`。")
 
 
 def check(d):
     """bash-guard 调：要拒返回原因。"""
-    if not is_maomao(d.get("cwd")):
+    cwd = d.get("cwd")
+    if not is_enabled(cwd):
         return None
     cmd = (d.get("tool_input") or {}).get("command", "")
     if not actions(cmd):
         return None
     if mode() == "v1":
-        return decide(cmd, trigger(d.get("transcript_path")), d.get("cwd"))
-    return decide_v2(cmd, _read_lines(d.get("transcript_path")), d.get("cwd"))
+        return decide(cmd, trigger(d.get("transcript_path")), cwd)
+    return decide_v2(cmd, _read_lines(d.get("transcript_path")), cwd)

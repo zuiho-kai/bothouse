@@ -154,6 +154,45 @@ def _held_items(body):
     return items or None
 
 
+def _self_speaker_names():
+    """Configured display names and aliases for the active bot account."""
+    names = [x.strip() for x in os.environ.get("BOTHOUSE_SELF_NAMES", "").split(",") if x.strip()]
+    proj = os.environ.get("CC_PROJECT", "").strip()
+    try:
+        import _team
+        team = _team._load()
+        if isinstance(team, dict):
+            if proj:
+                m = _team.lead.member(proj)
+                key = m if m in _team.lead.NAME else _team.lead.resolve(proj)
+            else:
+                key = _team.lead.current()
+            if key is not None and key in _team.lead.NAME:
+                names.append(str(_team.lead.NAME[key]).strip())
+                for alias in _team.lead.ALIASES.get(key, []):
+                    if alias:
+                        names.append(str(alias).strip())
+            elif proj:
+                names.append(proj)
+    except Exception:  # noqa: BLE001
+        if proj:
+            names.append(proj)
+    return tuple(dict.fromkeys(n for n in names if n))
+
+
+def _is_self_speaker(who):
+    w = (who or "").strip()
+    if not w:
+        return False
+    if "你这个账号" in w:
+        return True
+    base = re.sub(r"\s*[（(][^）)]*[）)]\s*$", "", w).strip()
+    for name in _self_speaker_names():
+        if w == name or base == name or w.startswith(name + "（") or w.startswith(name + "("):
+            return True
+    return False
+
+
 def _split_bridge(body, when):
     """桥包好的一条用户消息拆成频道里的每句话：[(时刻, 谁, 原文)]。谁 = None 表示最新那条没有结构化署名。
     没 @ 到主角色的话在「频道里你上次看到之后的消息」那段（行头「[时:分，…] 名字: 」），主角色做事时插进来的在
@@ -185,11 +224,11 @@ def _split_bridge(body, when):
                 t = when
             if t > when:
                 t -= dt.timedelta(days=1)
-            if who.startswith("Claude橘") or "你这个账号" in who:
+            if _is_self_speaker(who):
                 im = _INSERTED.match(seg)
                 if im:
                     out.append((t, im.group(1), im.group(2).strip()))
-                continue  # 主角色自己账号发的（定时任务输出等），不是讨论
+                continue  # active bot account's own automated output, not channel discussion
             out.append((t, who, seg))
     if lm:
         who, _, text = latest_parts(body)
