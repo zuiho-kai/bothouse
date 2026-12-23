@@ -30,6 +30,9 @@
   board done <编号> <返工次数> [原因] [--cross-channel <授权理由>]
                                          # 结束：移出任务板，记进 board-done.jsonl；返工次数必填，大于 0 时原因必填；
                                          #   默认禁止跨频道结束，显式带 --cross-channel <授权理由> 时留痕跨频道收口（仍受隔离边界限制）
+  board archive <编号> <理由> [--superseded-by <替代编号或依据>] [--cross-channel <授权理由>]
+                                         # 作废/替代归档：把已过时或被替代的条目（含受保护目标/步骤）移出任务板并写入审计记录，
+                                         #   不算已完成，不影响 board done 正常验收门禁；同样受频道与隔离边界限制
   board rework [天数]                    # 最近 14 天的返工次数和原因
   board backlog                          # 列出待办：排在 bug 后面的小问题、非阻塞的验收发现。默认列表和置顶团队板都不显示它们
   board backlog <编号...> [--why 原因]     # 把条目挪进待办：留在板上（不删、不进 board-done.jsonl），默认列表和置顶团队板
@@ -834,7 +837,7 @@ def _step_ready(rows, archived, item, version):
     done = {row['id']: row for row in archived}
     return (not item.get('bound') or item.get('step_answer')) and isinstance(deps, list) and all(dep in parent['goal_steps'] and dep not in live and dep in done and
         done[dep].get('chat') == item['chat'] and done[dep].get('done_at') and done[dep].get('review_accepted_at') and
-        not done[dep].get('review_rejected') and not done[dep].get('auto_pruned') for dep in deps)
+        not done[dep].get('review_rejected') and not _not_completed(done[dep]) for dep in deps)
 
 
 def ready_steps(chat):
@@ -1855,6 +1858,8 @@ def unreturned_in_workspace(it):
 
 NO_SILENT_DONE = ("board: #{nid} 还没交回，工作区里不能直接标完成——标了原聊天频道看不到结果。"
                   "用 th back --id {nid} --file <交回文件> 交回，主角色放行后系统自动标完成。")
+NO_SILENT_ARCHIVE = ("board: #{nid} 还没交回，工作区里不能直接归档——"
+                     "先用 th back --id {nid} --file <交回文件> 交回，再由派活频道归档。")
 
 
 def self_pause(nid, why=None):
@@ -2476,8 +2481,8 @@ def returned(nid, reviewer, at=None, bound=None, receipt=None):
             hit = next((i for i in reversed(archived) if i["id"] == nid), None)
             if hit is None or not hit.get("chat"):
                 return False
-            if hit.get("review_accepted_at"):
-                return True  # a delayed report must not reopen an accepted task
+            if hit.get("review_accepted_at") or hit.get("archived"):
+                return True  # a delayed report must not reopen an accepted or archived task
             hit = dict(hit)
             for key in ("done_at", "auto_pruned", "returned_at"):
                 hit.pop(key, None)
@@ -2923,7 +2928,7 @@ def _check_closure_locked(hit, cur):
     deps = hit.get('depends_on') or []
     if deps:
         completed = {row['id']: row for row in _read_locked('board-done.jsonl')}
-        if any(row['id'] in deps for row in cur) or not all(dep in completed and not completed[dep].get('auto_pruned') for dep in deps):
+        if any(row['id'] in deps for row in cur) or not all(dep in completed and not _not_completed(completed[dep]) for dep in deps):
             sys.exit(f'#{nid} 前置任务尚未全部完成，不能收口')
     try:
         proof = json.loads(_path(f'closures/{nid}.json').read_text(encoding='utf-8'))
@@ -2966,6 +2971,107 @@ def _check_closure_locked(hit, cur):
             and isinstance(required, list) and all(nonempty(name) for name in required) and set(required) == set(stages)
             and proof.get('remaining') == ''):
         sys.exit(f'#{nid} 终验凭据与当前交接不符、未独立验收、未播报或仍有缺项，不能收口')
+
+
+ARCHIVE_KEYS = ("archived", "archived_at", "archived_by", "archive_why", "archived_from", "superseded_by")
+
+
+def _not_completed(row):
+    return bool(row.get("auto_pruned") or row.get("archived"))
+
+
+def _unlink_archived_refs(rows, nid):
+    """Remove references to an archived item from remaining open items.
+
+    Pop empty depends_on rather than leaving [] so queued step_pending items
+    are not falsely treated as ready when their prerequisite is archived.
+    Returns IDs of queued step_pending items whose references were detached.
+    """
+    affected_queued = []
+    for other in rows:
+        detached = False
+        deps = other.get("depends_on")
+        if isinstance(deps, list) and nid in deps:
+            new_deps = [d for d in deps if d != nid]
+            if new_deps:
+                other["depends_on"] = new_deps
+            else:
+                other.pop("depends_on", None)
+            detached = True
+        steps = other.get("goal_steps")
+        if isinstance(steps, list) and nid in steps:
+            other["goal_steps"] = [s for s in steps if s != nid]
+            other["goal_version"] = other.get("goal_version", 0) + 1
+            if other.get("whole_task") and len(other["goal_steps"]) <= 1:
+                other.pop("whole_task", None)
+        if other.get("step_goal") == nid:
+            other.pop("step_goal", None)
+            detached = True
+        if other.get("split_anchor") == nid:
+            other.pop("split_anchor", None)
+            detached = True
+        if detached and other.get("step_pending"):
+            affected_queued.append(other["id"])
+    return affected_queued
+
+
+def archive(nid, why, superseded_by=None, cross_channel_why=None, transition=False):
+    """Audited retirement of an obsolete or superseded open item (including protected goals/steps)."""
+    reason = (why or "").strip()
+    if not reason:
+        sys.exit('要写归档理由：board archive <编号> "<理由>" [--superseded-by <替代编号或依据>] [--cross-channel "<授权理由>"]')
+    replaced = (superseded_by or "").strip() or None
+    note = "；".join([reason]
+                     + ([f"替代：{replaced}"] if replaced else [])
+                     + ([f"跨频道：{cross_channel_why}"] if cross_channel_why else []))
+    with _locked():
+        cur = _read_locked()
+        hit = next((i for i in cur if i["id"] == nid), None)
+        if hit is None:
+            return False
+        if unreturned_in_workspace(hit):
+            sys.exit(NO_SILENT_ARCHIVE.format(nid=nid))
+        if transition:
+            task_state(nid, "closed", f"归档：{note}", archive=True, cross_channel_why=cross_channel_why)
+        rest = [i for i in cur if i["id"] != nid]
+        if hit.get("goal"):
+            _retire_step_questions(rest, hit, [])
+        affected_queued = _unlink_archived_refs(rest, nid)
+        _retire_ask(hit, f"已归档：{reason}")
+        _wake_dependents(rest, nid, f"已归档（{reason}）")
+        _write(rest)
+        tid = hit.pop("guard", None)
+        occ = hit.pop("occupy", None)
+        session = os.environ.get("CC_SESSION_KEY") or os.environ.get("CC_SESSION", "")
+        rec = {
+            **hit,
+            "status": "已归档",
+            "done_at": _now(),
+            "archived": True,
+            "archived_at": _bound_now(),
+            "archived_by": _viewer(),
+            "archive_why": reason,
+        }
+        rec.pop("review_accepted_at", None)
+        if replaced:
+            rec["superseded_by"] = replaced
+        if session:
+            rec["archived_from"] = session
+        if cross_channel_why:
+            rec["cross_channel_why"] = cross_channel_why
+            rec["cross_channel_by"] = _viewer()
+            if session:
+                rec["cross_channel_from"] = session
+        with open(_path("board-done.jsonl"), "a") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        event(nid, "archived", hit, note=note)
+        if isinstance(occ, dict) and occ.get("machine"):
+            event(nid, "release", hit, occ["machine"])
+    _del_timer(tid)
+    if affected_queued:
+        ids = "、".join(f"#{i}" for i in affected_queued)
+        print(f"提示：已摘除受影响排队步骤引用 {ids}（保持排队未唤醒，请确认是否继续或一并归档）")
+    return hit
 
 
 def done(nid, rework=None, why=None, cross_channel_why=None, transition=None):
@@ -3026,7 +3132,7 @@ def rework_report(days=REWORK_DAYS, bot=None):
     since = time.time() - days * 86400
     iso = datadir.isolator()
     recs = [r for r in _read("board-done.jsonl")
-            if (_done_time(r.get("done_at")) or 0) >= since and not r.get("auto_pruned") and _visible_viewer(r, bot, iso=iso)]  # 自动收起不是做完，不算返工
+            if (_done_time(r.get("done_at")) or 0) >= since and not _not_completed(r) and _visible_viewer(r, bot, iso=iso)]  # 自动收起或作废归档不是做完，不算返工
     by, clean, unset = {}, [], []
     for r in recs:
         n = r.get("rework")
@@ -3336,7 +3442,7 @@ def unprune(nid):
         if k is None:
             return None
         completed = not recs[k].get("auto_pruned")
-        rec = {x: v for x, v in recs.pop(k).items() if x not in ("done_at", "auto_pruned")}
+        rec = {x: v for x, v in recs.pop(k).items() if x not in ("done_at", "auto_pruned", *ARCHIVE_KEYS)}
         # 找回算一次更新（PR #457 审查第 4 条）：resume 接着被 reoccupy 拒绝时条目留在板上暂停着，不能下一条命令又按③收走
         rec["at"] = _now()
         rec["unpruned"] = True
@@ -3393,15 +3499,23 @@ def _cc_bin():  # 同 ../lead/later：CC_BIN，否则 PATH 里的 bothouse / cc-
     return os.environ.get("CC_BIN") or shutil.which("bothouse") or shutil.which("cc-connect")
 
 
-def task_state(nid, to, why="", in_workspace_ok=False, reopen=False):
-    """#699 D：这件活的状态只归桥（core/team_task_api.go POST /team/task/transition）。done / reject / wait / pause
+def task_state(nid, to, why="", in_workspace_ok=False, reopen=False, archive=False, cross_channel_why=None):
+    """#699 D：这件活的状态只归桥（core/team_task_api.go POST /team/task/transition）。done / archive / reject / wait / pause
     先改桥里的状态，再写板；桥没起、或桥拒绝，命令直接报错退出，板一个字不动（设计第 7.1 条）。
     in_workspace_ok：活还在工作区里时桥回 409，由随后的 workspace park 去暂停（停轮、放回在同一次提交里）。
     返回桥回的 JSON（known=false：桥没记过这件，只动板）。"""
     cc = _cc_bin()
     if not cc:
         sys.exit("board: 找不到 bothouse 命令，状态归桥，没改")
-    args = [cc, "workspace", "transition", "--board", str(nid), "--to", to] + (["--why", why] if why else []) + (["--reopen"] if reopen else [])
+    project = os.environ.get("CC_PROJECT", "").strip()
+    session = (os.environ.get("CC_SESSION_KEY") or os.environ.get("CC_SESSION") or "").strip()
+    args = ([cc, "workspace", "transition", "--board", str(nid), "--to", to]
+            + (["--why", why] if why else [])
+            + (["--project", project] if project else [])
+            + (["--session-key", session] if session else [])
+            + (["--reopen"] if reopen else [])
+            + (["--archive"] if archive else [])
+            + (["--cross-channel", cross_channel_why] if cross_channel_why else []))
     try:
         p = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=WS_TIMEOUT)
     except (OSError, subprocess.SubprocessError) as e:
@@ -3459,16 +3573,17 @@ def open_pr_hint():
     return f"还有 {len(prs)} 个 PR 没合：" + " ".join(f"#{x['number']}" for x in prs)
 
 
-def _split_cross_channel(argv):
-    out, why, i = [], None, 0
+def _split_opt(argv, flag, cmd, label, example=""):
+    out, val_out, i = [], None, 0
     while i < len(argv):
         arg = argv[i]
-        if arg == "--cross-channel":
+        if arg == flag:
             if i + 1 >= len(argv):
-                sys.exit("board done: --cross-channel 必须写明授权理由，例如 board done 3 0 --cross-channel \"授权跨频道清理\"")
+                tail = f"，例如 {example}" if example else ""
+                sys.exit(f"board {cmd}: {flag} 必须写明{label}{tail}")
             val = argv[i + 1].strip()
             step = 2
-        elif arg.startswith("--cross-channel="):
+        elif arg.startswith(flag + "="):
             val = arg.split("=", 1)[1].strip()
             step = 1
         else:
@@ -3476,15 +3591,19 @@ def _split_cross_channel(argv):
             i += 1
             continue
         if not val:
-            sys.exit("board done: --cross-channel 授权理由不能为空")
-        if why is not None:
-            sys.exit("board done: --cross-channel 不能重复指定")
-        why = val
+            sys.exit(f"board {cmd}: {flag} {label}不能为空")
+        if val_out is not None:
+            sys.exit(f"board {cmd}: {flag} 不能重复指定")
+        val_out = val
         i += step
-    return out, why
+    return out, val_out
 
 
-WRITE_CMDS = ("update", "depends", "done", "pause", "backlog", "resume", "reject", "hold", "unhold", "next", "stage", "approve", "compare", "occupy")  # 只能在派活频道改的命令
+def _split_cross_channel(argv, cmd="done"):
+    return _split_opt(argv, "--cross-channel", cmd, "授权理由", f'board {cmd} 3 0 --cross-channel "授权跨频道清理"' if cmd == "done" else f'board {cmd} 3 "已替代" --cross-channel "授权跨频道清理"')
+
+
+WRITE_CMDS = ("update", "depends", "done", "archive", "pause", "backlog", "resume", "reject", "hold", "unhold", "next", "stage", "approve", "compare", "occupy")  # 只能在派活频道改的命令
 
 
 def main(argv):
@@ -3499,16 +3618,19 @@ def main(argv):
         print(json.dumps(deployed_changes(argv[1], argv[2], argv[3:])))
         return
     cross_why = None
-    if cmd == "done":
-        argv, cross_why = _split_cross_channel(argv)
-    if cmd not in ("refresh", "prune", "done", "accepted"):  # 每个命令顺带收一次（不查 gh，不拖慢命令）；这次要操作的编号先不收
+    superseded_by = None
+    if cmd in ("done", "archive"):
+        argv, cross_why = _split_cross_channel(argv, cmd=cmd)
+    if cmd == "archive":
+        argv, superseded_by = _split_opt(argv, "--superseded-by", "archive", "替代编号或依据", 'board archive 3 "已由新方案替代" --superseded-by "#10"')
+    if cmd not in ("refresh", "prune", "done", "accepted", "archive"):  # 每个命令顺带收一次（不查 gh，不拖慢命令）；这次要操作的编号先不收
         # 这次点到的编号全都不收：board backlog 1 2 3 一次挪几条时，别把后面那几条先收进完成记录
         ids = {int(x.lstrip("#")) for x in argv[1:] if x.lstrip("#").isdigit()}
         _say_pruned(auto_prune(check_pr=False, skip=ids))
     if cmd in WRITE_CMDS or cmd == 'goal-handoff':  # 别的频道派的活，这里不改（#836）
         refuse_foreign(
             [x for x in argv[1:] if x.lstrip("#").isdigit()][:None if cmd in ("backlog", "hold") else 1],
-            allow_cross_channel=(cmd == "done" and bool(cross_why)),
+            allow_cross_channel=(cmd in ("done", "archive") and bool(cross_why)),
         )
     try:
         if cmd in ("list", "ls") and argv[1:] in ([], ["--all"]):
@@ -3681,6 +3803,15 @@ def main(argv):
             hint = open_pr_hint()
             if hint:
                 print(hint)
+        elif cmd == "archive":
+            if len(argv) != 3:
+                sys.exit('用法：board archive <编号> "<理由>" [--superseded-by <替代编号或依据>] [--cross-channel "<授权理由>"]')
+            nid = int(argv[1].lstrip("#"))
+            ended = archive(nid, argv[2], superseded_by=superseded_by, cross_channel_why=cross_why, transition=True)
+            if not ended:
+                sys.exit(f"没有 #{nid}，先跑 board 看编号")
+            print("已归档")
+            _park_done(ended)
         elif cmd == "backlog" and len(argv) == 1:
             print("\n".join(backlog_lines()) or "（没有待办）")
         elif cmd == "backlog" and len(argv) >= 2:

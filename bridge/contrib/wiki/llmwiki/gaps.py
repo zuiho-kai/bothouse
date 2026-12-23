@@ -263,7 +263,7 @@ TASK_REF = re.compile(r"(?<![Rr] )(?<![Rr])(?<!pull/)#(\d{3,5})\b")  # 任务编
 
 
 def board_done():
-    """收口的活：编号 → 收口时间（board-done.jsonl；自动收起的暂停条目不算收口）。"""
+    """收口的活：编号 → 收口时间（board-done.jsonl；自动收起或作废归档的条目不算已完成收口）。"""
     d = Path(os.environ.get("BOARD_DIR") or Path(os.environ.get("CC_DATA_DIR") or "~/.bothouse").expanduser() / "team")
     out = {}
     try:
@@ -272,8 +272,13 @@ def board_done():
                 r = json.loads(ln)
             except ValueError:
                 continue
-            if not r.get("auto_pruned") and isinstance(r.get("id"), int):
-                out[r["id"]] = r.get("done_at") or ""
+            nid = r.get("id")
+            if not isinstance(nid, int):
+                continue
+            if r.get("auto_pruned") or r.get("archived"):
+                out.pop(nid, None)
+            else:
+                out[nid] = r.get("done_at") or ""
     except OSError:
         pass
     return out
