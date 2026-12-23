@@ -40,7 +40,9 @@
 
 依赖方向：cmd → core、config、agent、platform；agent 和 platform 只依赖 core（及 core/model），彼此不互相导入；core 不导入 agent 和 platform。Python、Node 部分和 Go 之间只走 HTTP、api.sock、文件和子进程。
 
-Livestream adapters depend on the shared `bridge/platform/livestream` room. Each source handles its platform protocol and emits normalized viewer events. The room owns viewer admission, the priority queue, readiness and reconnects. The room sends each turn to an isolated, stateless local model and delivers public text to the operator-selected pet stage. The management panel streams configured room identities and their associated roles through the livestream events endpoint. See [livestream chat](platforms/livestream.md).
+Livestream adapters depend on the shared `bridge/platform/livestream` room. Each source handles its platform protocol and emits normalized viewer events. The room owns viewer admission, the priority queue, readiness and reconnects. The room sends each turn to an isolated, stateless local model and delivers public text to the operator-selected pet stage. The management panel streams configured room identities and their associated roles through the livestream events endpoint.
+
+A configured multi-character room selects a public pet using viewer mentions. The pet host has one playback FIFO shared by all participating pets across public-stage and private desktop replies. Each enqueue event's pet and destination select a playback consumer, event stream, playback receipt and audio handling. Private replies require an authenticated desktop stream. The queue advances after the active playback completes or its receivers disconnect. See the [reply playback API](platforms/livestream.md#reply-playback-queue-api).
 
 单文件最大（不含测试）：`platform/feishu/feishu.go` 6704 行、`contrib/wiki/llmwiki/ingest.py` 6274、`core/i18n.go` 5164、`config/config.go` 4400、`core/setup_wizard.go` 3068、`contrib/gate/board.py` 2830、`core/team_workspace.go` 2586、`cmd/cc-connect/main.go` 2504。
 
@@ -60,7 +62,7 @@ DSH Channels discovery first reads the channel data directory's private `collab.
 
 桌宠对话按绑定的 bridge 角色在项目会话存储里使用独立键。桌宠宿主通过带令牌的本机接口转接到 bridge socket，桌面适配器把消息交给普通聊天入口，沿用命令、审批、排队、空闲重置和上下文续接。适配器将普通文本输出通过本机事件流送回桌宠，角色事件流保留工作状态。历史由 bridge 会话提供，桌宠设置中的删除只隐藏显示记录。
 
-Each desktop chat turn carries the original message in its reply context. The private desktop reply stream and the pet's `/broadcast` route carry it separately from the answer. The host bounds the preview before publishing pet state, and the desktop renderer uses the per-pet preview setting.
+Each desktop chat turn carries the original message in its reply context. The private desktop reply stream and the pet's `/broadcast` route carry it separately from the answer. The host bounds the preview and submits the user reply with its target pet to the shared playback queue when a standalone desktop player is connected. The desktop renderer uses the per-pet preview setting and reports completion after speech or the text-only bubble interval. With no desktop player, the existing pet-state reply delivery is used.
 
 管理 API [`GET /api/v1/activity`](../bridge/docs/management-api.md#get-apiv1activity) 为任务追踪插件提供当前运行状态的快照。桥接项目汇总主会话、工作区会话和正在执行的转交任务；DSH 按频道列出正在工作的成员。接口返回活动元数据，DSH 读取失败时仍返回桥接项目的状态。
 管理面板的任务追踪页轮询该接口，按不透明频道标识汇总会话，并用桥接转交的来源与执行频道绘制方向。

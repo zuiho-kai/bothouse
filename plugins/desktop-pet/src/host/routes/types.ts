@@ -9,6 +9,7 @@
 import type { Language } from '../../locales/index.ts';
 import type { ChatMemoryMessage } from '../chat.ts';
 import type { ConfigPaths } from '../config.ts';
+import type { DesktopReplyEnqueue } from '../../shared/reply-playback.ts';
 import type { RouteResult } from '../http.ts';
 import type { PetImageRef } from '../image-attachment.ts';
 import type { LockStore } from '../lock.ts';
@@ -114,7 +115,11 @@ export interface PetRouteDeps {
   /** 插件日志出口（文件 + 终端）。 */
   readonly log: FileLogger;
   /** 宿主上下文的最小结构：路由只用到 logger 与 llm 服务。 */
-  readonly ctx: { logger?: { warn?(message: string): void }; llm?: unknown };
+  readonly ctx: {
+    logger?: { warn?(message: string): void };
+    llm?: unknown;
+    queueDesktopReply?: DesktopReplyEnqueue;
+  };
   /** 文件宠物目录（`pet/`）。 */
   readonly petConfigDir: string;
   /** 把最新工作状态写进轮询快照。 */
