@@ -129,7 +129,7 @@ func TestDSHWebPIDOwnedLeavesAForeignHostOfUnknownEnvAlone(t *testing.T) {
 	t.Cleanup(func() { dshWebProcLookup = old })
 	// 和 Windows 上看到的一样：命令行像我们的 host，环境读不到。
 	dshWebProcLookup = func(context.Context, int) ([]string, map[string]string, bool, bool) {
-		return []string{"node", `C:\Users\ASUS\AppData\Roaming\npm\dsh.cmd`, "--profile", "web", "--no-open"},
+		return []string{"node", `C:\Users\alice\AppData\Roaming\npm\dsh.cmd`, "--profile", "web", "--no-open"},
 			nil, false, true
 	}
 
@@ -160,7 +160,7 @@ func TestDSHWebPIDOwnedLeavesAForeignHostOfUnknownEnvAlone(t *testing.T) {
 	old2 := dshWebProcLookup
 	t.Cleanup(func() { dshWebProcLookup = old2 })
 	dshWebProcLookup = func(context.Context, int) ([]string, map[string]string, bool, bool) {
-		return []string{"node", `C:\Users\ASUS\AppData\Roaming\npm\dsh.cmd`, "--profile", "web"},
+		return []string{"node", `C:\Users\alice\AppData\Roaming\npm\dsh.cmd`, "--profile", "web"},
 			nil, false, true
 	}
 	state := DSHWeb{URL: "http://127.0.0.1:" + port + "/?token=t#channels", PID: os.Getpid()}

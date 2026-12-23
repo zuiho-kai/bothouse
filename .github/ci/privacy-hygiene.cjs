@@ -6,9 +6,11 @@ const { execFileSync } = require('node:child_process');
 
 const PLACEHOLDER_USERS = new Set([
   'you', 'yourname', 'your-name', 'your_name', 'user', 'username', 'alice', 'bob',
-  'dev', 'developer', 'runner', 'example', 'test', 'test-other', 'admin', 'me', 'name', 'someone',
-  'placeholder', 'xxx', 'agent', 'worker', 'demo', 'ci', 'bot', 'owner', 'home',
-  'path', 'foo', 'bar', 'shared', 'nobody', 'jane', 'ref',
+  'dev', 'developer', 'runner', 'example', 'test', 'test-other', 'tester', 'admin',
+  'administrator', 'me', 'name', 'someone', 'placeholder', 'xxx', 'agent', 'worker',
+  'demo', 'ci', 'bot', 'owner', 'home', 'path', 'foo', 'bar', 'shared', 'nobody',
+  'jane', 'ref', 'coder', 'supervisor', 'private', 'ubuntu', 'linuxbrew', 'node',
+  'app', 'default', 'public', 'leigh',
 ]);
 
 const SKIP_EXT = new Set([
@@ -21,9 +23,10 @@ const SKIP_BASENAMES = new Set([
   'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'go.sum',
 ]);
 
-const PERSONAL_HOME_RE = /\/Users\/([A-Za-z0-9._-]+)\//g;
+const PERSONAL_HOME_RE = /(?:(?<![A-Za-z0-9._~-])\/(?:Users|home)\/|[A-Za-z]:\\+Users\\+|[A-Za-z]:\/Users\/)([A-Za-z0-9._-]+)(?=[\\/\s"'`,;:)\]}]|$)/g;
 const PUBLIC_IP_URL_RE = /\b(?:https?|wss?):\/\/(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})(?::\d+)?/g;
-const REAL_SNOWFLAKE_RE = /\b1[4-6]\d{17}\b/g;
+const REAL_SNOWFLAKE_RE = /\b1[1-9]\d{17}\b/g;
+const SYNTHETIC_SEQ_ID_RE = /^1234567890/;
 
 function isSafeIPv4(ip) {
   const parts = ip.split('.').map(Number);
@@ -35,6 +38,7 @@ function isSafeIPv4(ip) {
   if (a === 172 && b >= 16 && b <= 31) return true;
   if (a === 192 && b === 168) return true;
   if (a === 169 && b === 254) return true;
+  // RFC 6598 CGNAT / Tailscale non-routable range.
   if (a === 100 && b >= 64 && b <= 127) return true;
   if ((a === 192 && b === 0 && c === 2) ||
       (a === 198 && b === 51 && c === 100) ||
@@ -50,7 +54,6 @@ function shouldScanFile(relPath) {
   if (norm === '.github/ci/privacy-hygiene.cjs' || norm === '.github/ci/privacy-hygiene.test.cjs') {
     return false;
   }
-  if (norm.startsWith('docs/')) return false;
   const base = path.posix.basename(norm);
   if (SKIP_BASENAMES.has(base)) return false;
   const ext = path.posix.extname(base).toLowerCase();
@@ -63,12 +66,13 @@ function scanText(relPath, text) {
   const lines = text.split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
+    if (line.includes('privacy-ok')) continue;
     const lineNo = i + 1;
 
     PERSONAL_HOME_RE.lastIndex = 0;
     for (let m; (m = PERSONAL_HOME_RE.exec(line)) !== null;) {
       const user = m[1].toLowerCase();
-      if (user.length > 1 && !PLACEHOLDER_USERS.has(user)) {
+      if (user.length > 1 && !user.startsWith('.') && !PLACEHOLDER_USERS.has(user)) {
         findings.push({ file: relPath, line: lineNo, rule: 'personal_home_path', match: m[0] });
       }
     }
@@ -82,7 +86,9 @@ function scanText(relPath, text) {
 
     REAL_SNOWFLAKE_RE.lastIndex = 0;
     for (let m; (m = REAL_SNOWFLAKE_RE.exec(line)) !== null;) {
-      findings.push({ file: relPath, line: lineNo, rule: 'real_discord_snowflake', match: m[0] });
+      if (!SYNTHETIC_SEQ_ID_RE.test(m[0])) {
+        findings.push({ file: relPath, line: lineNo, rule: 'real_discord_snowflake', match: m[0] });
+      }
     }
   }
   return findings;

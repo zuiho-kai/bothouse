@@ -7,14 +7,14 @@ import (
 	"testing"
 )
 
-// #1152 self-test: #1148's finished video (promo channel) was posted into the test channel.
+// Guard test: a task's deliverable from one channel must not be sent into another channel.
 func writeForeignMediaFixture(t *testing.T, boardFile string) (dataDir, video string) {
 	t.Helper()
 	root := t.TempDir()
 	dataDir = filepath.Join(root, "data")
 	notes := filepath.Join(root, "notes")
-	handoff := filepath.Join(notes, "code-art-metaphor-video-20261125.handoff.md")
-	video = filepath.Join(notes, "code-art-metaphor-video-20261125", "deliver", "A版纯古琴.mp4")
+	handoff := filepath.Join(notes, "demo-video-task.handoff.md")
+	video = filepath.Join(notes, "demo-video-task", "deliver", "sample-a.mp4")
 	for _, d := range []string{dataDir, filepath.Dir(video)} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
@@ -23,7 +23,7 @@ func writeForeignMediaFixture(t *testing.T, boardFile string) (dataDir, video st
 	if err := os.WriteFile(video, []byte("video"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	row := `{"id":1148,"where":"` + handoff + `","chat":"discord:1000000000000000124","ws":"discord:1000000000000000127"}` + "\n"
+	row := `{"id":42,"where":"` + handoff + `","chat":"discord:1000000000000000124","ws":"discord:1000000000000000127"}` + "\n"
 	if err := os.MkdirAll(filepath.Join(dataDir, "team"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -40,14 +40,14 @@ func TestParseSendArgs_RefusesOtherChannelsDeliverable(t *testing.T) {
 	for _, board := range []string{"board.jsonl", "board-done.jsonl"} { // at work, and closed
 		t.Run(board, func(t *testing.T) {
 			dataDir, video := writeForeignMediaFixture(t, board)
-			link := filepath.Join(t.TempDir(), "1148_A_chunguqin.mp4") // renamed link, as the self-test did
+			link := filepath.Join(t.TempDir(), "42_sample.mp4") // renamed link
 			if err := os.Symlink(video, link); err != nil {
 				t.Fatal(err)
 			}
 			for _, p := range []string{video, link} {
 				_, _, err := parseSendArgs([]string{"--data-dir", dataDir, "-s", "discord:1000000000000000117", "--video", p, "-m", "自测"})
-				if err == nil || !strings.Contains(err.Error(), "#1148") || !strings.Contains(err.Error(), "不能发到 discord:1000000000000000117") {
-					t.Fatalf("send of %s to test channel: err = %v, want refusal naming #1148", p, err)
+				if err == nil || !strings.Contains(err.Error(), "#42") || !strings.Contains(err.Error(), "不能发到 discord:1000000000000000117") {
+					t.Fatalf("send of %s to test channel: err = %v, want refusal naming #42", p, err)
 				}
 			}
 		})

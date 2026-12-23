@@ -172,7 +172,7 @@ func TestRelayBalance_TeamNote(t *testing.T) {
 	if got := f.quotaDispatchNote(now); !strings.Contains(got, "额度冷却到") {
 		t.Fatalf("a real quota cooldown lost its wording: %q", got)
 	}
-	if got := relayStandInText(false, "workerA", "workerB", "停摆唤醒 #3042"); strings.Contains(got, "额度") || strings.Contains(got, "冷却到") {
+	if got := relayStandInText(false, "workerA", "workerB", "停摆唤醒 #101"); strings.Contains(got, "额度") || strings.Contains(got, "冷却到") {
 		t.Fatalf("stand-in notice = %q", got)
 	}
 }
@@ -192,7 +192,7 @@ func TestRelayBalance_HeldWakeOfIDOwnedTaskIsRedelivered(t *testing.T) {
 	e.dataDir = t.TempDir()
 	t.Cleanup(func() { e.cancel(); _ = e.Stop() })
 	e.SetTeam(t.TempDir(), "workerA", true)
-	if err := e.ClaimTeamWorkspaceTask("discord:chatA", "ws1", "工作区1", "<@1000000000000000101>", "#3038", 3038); err != nil {
+	if err := e.ClaimTeamWorkspaceTask("discord:chatA", "ws1", "工作区1", "<@1000000000000000101>", "#102", 102); err != nil {
 		t.Fatal(err)
 	}
 	if h := handoffsOf(e, "discord:ws1"); len(h) != 1 || watchOwnerID(h[0].Owner) != "1000000000000000101" {

@@ -1,6 +1,5 @@
 """暂停条目自动收起（board.auto_prune）回放 + 单测：python3 -I test_board_prune.py
-回放样本：2026-10-26 10:53 一次手动清理掉的 8 条（还原成暂停态）和当时板上 6 条不该收的，
-原样取自本机 ~/im-bridge/team/board-done.jsonl / board.jsonl（字段裁到判据用得上的）；#597 是 #557 #574 并入的主线条目。"""
+合成回放样本：8 条暂停待清理条目与 6 条保留条目，覆盖合并 PR、并入主线、刚暂停、等用户回复等判据。"""
 import json, os, shutil, subprocess, sys, tempfile, time, unittest
 from datetime import datetime
 from pathlib import Path
@@ -57,21 +56,21 @@ GH_DATA = {"data": {"repository": {
     "pr259": {"number": 259, "state": "MERGED", "mergedAt": "2026-10-24T16:27:08Z", "closedAt": "2026-10-24T16:27:08Z"},
     "pr297": {"number": 297, "state": "MERGED", "mergedAt": "2026-10-25T06:53:08Z", "closedAt": "2026-10-25T06:53:08Z"}}}}
 BOARD = [
-    {"id": 341, "what": "bothouse 积压 29 个 PR 清理", "where": "notes/pr-backlog-1024.md", "status": "要接着做：PR16/19/161 仍开+一批10-24旧draft；彩虹猫出合/关/留清单后批量处理", "who": "彩虹猫", "at": "10-25 20:42", "paused": "10-25 20:42", "pause_why": "今晚收尾：不开新活，明天再接"},
-    {"id": 462, "what": "H3 搜索第2轮：龙娘出候选→ABBA", "where": "/tmp/demo-workspace/wt/harness-h3-first-candidate-1024", "status": "按一条主线规则暂停；要做先改名「FastH3 接入」重新交活", "who": "工作区8橘", "at": "10-25 20:11", "paused": "10-25 13:35", "pause_why": "工作区8 撤掉，收敛到1~6"},
-    {"id": 467, "what": "第6轮块D 网页端点名唤起主角色", "where": "zuiho-kai/bothouse#259", "status": "PR259已合develop，待F重启后网页端实测", "who": "工作区12橘", "at": "10-25 13:27", "paused": "10-25 13:27", "pause_why": "等用户/外部，收敛工作区 10-25"},
-    {"id": 557, "what": "DSH：@角色的对话窗口被归档后再说话报错", "where": "/tmp/demo-workspace/agent/notes/dsh-archive-session-error-1025.md", "status": "#290已合；#296等CI→合→发v0.1.17；之后装包按清单①–⑤验", "who": "工作区6橘", "at": "10-26 10:31", "paused": "10-26 10:31", "pause_why": "修复已合并并随新版发布；装包验收并入主线#597 的干净机器验收", "progress_at": 1792910405.695551},
-    {"id": 574, "what": "今天的流程改进做进 bothouse 产品：先出对照表和切块", "where": "/tmp/demo-workspace/agent/notes/productize-workflow-1025.md", "status": "恢复，并入#587线：B5/B6 由工作区3派", "who": "工作区3橘", "at": "10-26 10:31", "paused": "10-26 10:31", "pause_why": "已并入主线#597，由工作区5接着做"},
-    {"id": 575, "what": "私聊本地规则打断修复 PR297 审+合；桌面端升级任务栏计数待彩虹猫确认", "where": "zuiho-kai/bothouse#297", "status": "PR297 15:53 已合；左栏计数确认未收", "who": "工作区4橘", "at": "10-26 10:31", "paused": "10-26 10:31", "pause_why": "PR297 已合；只剩左栏计数确认，主线外暂停"},
-    {"id": 583, "what": "流程提速第二轮：量化今天时间去哪、删步骤不加规则", "where": "/tmp/demo-workspace/agent/notes/process-speed-r2-1025.md", "status": "用户19:25都做：块1 hooks 龙娘、块2 board 主线闸门子agent、块3 CLAUDE.md 橘", "who": "工作区2橘", "at": "10-26 10:31", "paused": "10-26 10:31", "pause_why": "主线外，暂停", "progress_at": 1792925664.77865},
-    {"id": 584, "what": "调研 z家服务器为什么和我们差异那么大，归类出可派修复块", "where": "/tmp/demo-workspace/agent/notes/zserver-diff-1025.md", "status": "今晚合 7 个 PR（#347 #352 #355-#359）；停点：明天发 v0.1.22→发布包验→改说明发 z家", "who": "工作区2橘", "at": "10-26 10:31", "paused": "10-26 10:31", "pause_why": "z家已升级；等 C酱回三项人工验证", "progress_at": 1792949603.410014},
-    {"id": 589, "what": "#378 主线：新手向导分流，照交接从 WIP 分支 ws7/wizard-gate-default-1024 接着做", "where": "/tmp/demo-workspace/agent/notes/p1-wizard-gate-handoff.md", "status": "停在干净点：PR341已合+隔离浏览器验过；明天：真实Discord(等测试bot)→飞书/Lark专测→小问题→发版验，见交接末节", "who": "工作区5橘", "at": "10-25 21:30", "paused": "10-25 21:30", "pause_why": "今晚停在干净点：PR341已合+隔离浏览器验过；明天按交接末节接着做（真实Discord等测试bot）", "progress_at": 1792929843.818354},
-    {"id": 591, "what": "用户点名：B站新抓人宣传片出英文版发X（做法照 v9 英文主片：英文配音+字幕，动画界面中文字换英文，真实聊天截图保留）", "where": "无（新建）；参考 notes/role-household-oss-promo.md 英文主片流程", "status": "待定片源：B2/A1/两条都做，等鱼片确认后派工作区", "who": "鲸鱼娘", "at": "10-26 10:31", "paused": "10-26 10:31", "pause_why": "片源未定，排在主线后"},
-    {"id": 600, "what": "宣传稿返工（用户点名）：真实高热对标→鲸鱼娘写三版→没写的人对照审", "where": "notes/benchmark-real-1026.md", "status": "干净上下文复核完（必须改5条全改完）；三版字数 316/272/233，只用真截图；排序A>C>B；还缺3张真截图", "who": "鲸鱼娘", "at": "10-26 10:32", "paused": "10-26 10:32", "pause_why": "等用户[看片] 三版稿+三张真截图已交，Word 稿 /tmp/L站帖-数字版.docx"},
-    {"id": 602, "what": "用户点名：加成员命名与人设默认，按交接四点改三个入口，代码派龙娘，开PR到develop，审一轮后合并并截图验收", "where": "/tmp/demo-workspace/agent/notes/member-naming-1026.md", "status": "PR367 审查不通过，3条必修派龙娘；Discord默认名问用户", "who": "工作区1橘", "at": "10-26 02:39", "paused": "10-26 02:38", "pause_why": "等待用户答复：#602 有一处要你定：Discord 这类自带 bot 的平台，新加角色的默认名用什么？现在的分支会填「Codex」，但 Discord 聊天里显示的还是 b", "progress_at": 1792949962.5604239},
-    {"id": 607, "what": "用户点名（有空搞）：角色给用户打 QQ 语音/视频电话，参考 B站 BV1hdHN6dETa 和 github chauko0423/ohwhale-deploy，先评估能否接角色小家语音链路", "where": "无（新建）；素材 /tmp/demo-media/bili-BV1hdHN6dETa", "status": "未开工，排在现有主线后", "who": "待排", "at": "10-26 03:37", "paused": "10-26 03:37", "pause_why": "用户说有空再搞，排在现有主线后"},
-    {"id": 609, "what": "用户点名#608续：task assign/relay 派的活桥内也看门（G6），d10 也要让位，免得催两次", "where": "/tmp/demo-workspace/bin/watch", "status": "用户 10:4x 点头「改」：人设那句已改（橘改，备份 .bak-20261026-d10）；剩两种派法各派一件真活验只催一次", "who": "工作区3橘", "at": "10-26 10:41", "paused": "10-26 06:05", "pause_why": "等工作区5 修桥：relay 看门回合结束即停（审稿必改），修好再上 d10 让位"},
-    {"id": 597, "what": "#574 主线（用户点名）：本机能力进产品——先出全量缺口清单和切块，验收=干净机器只装发布包派真活即有板/卡/工作区/看门/记忆", "where": "/tmp/demo-workspace/agent/notes/productize-workflow-1025.md", "status": "停点：K1 K2a K4 已合，K3 CI 绿即合，K5a 待修两处；明天按 notes 停点节开首批", "who": "工作区5橘", "at": "10-26 10:32", "progress_at": 1792964265.317278},
+    {"id": 341, "what": "清理积压 PR 列表", "where": "notes/pr-backlog.md", "status": "待继续：剩余旧草稿 PR 待整理清单后批量处理", "who": "角色D", "at": "10-25 20:42", "paused": "10-25 20:42", "pause_why": "本日收尾：暂停新任务，次日继续"},
+    {"id": 462, "what": "搜索模块第二轮候选评估", "where": "/tmp/demo-workspace/wt/search-candidate", "status": "按主线优先规则暂停，重启前需改名重新交接", "who": "工作区8角色A", "at": "10-25 20:11", "paused": "10-25 13:35", "pause_why": "缩减工作区池数量"},
+    {"id": 467, "what": "网页端点名唤起主角色", "where": "zuiho-kai/bothouse#259", "status": "PR259已合，待重启后网页端验证", "who": "工作区12角色A", "at": "10-25 13:27", "paused": "10-25 13:27", "pause_why": "等用户/外部，收敛工作区"},
+    {"id": 557, "what": "会话归档后再次发言报错修复", "where": "/tmp/demo-workspace/agent/notes/archive-session-error.md", "status": "PR 已合并，随新版本发布后按清单验证", "who": "工作区6角色A", "at": "10-26 10:31", "paused": "10-26 10:31", "pause_why": "修复已合并并随新版发布；装包验收并入主线#597 的干净环境验收", "progress_at": 1792910405.695551},
+    {"id": 574, "what": "流程改进合入产品：整理对照表与切块", "where": "/tmp/demo-workspace/agent/notes/productize-workflow.md", "status": "已恢复，并入主线计划分批派发", "who": "工作区3角色A", "at": "10-26 10:31", "paused": "10-26 10:31", "pause_why": "已并入主线#597，由工作区5接着做"},
+    {"id": 575, "what": "私聊规则打断修复 PR297 审合与计数确认", "where": "zuiho-kai/bothouse#297", "status": "PR297 已合；剩余计数确认未完成", "who": "工作区4角色A", "at": "10-26 10:31", "paused": "10-26 10:31", "pause_why": "PR297 已合；只剩左栏计数确认，主线外暂停"},
+    {"id": 583, "what": "流程提速第二轮：量化耗时并精简步骤", "where": "/tmp/demo-workspace/agent/notes/process-speed.md", "status": "已拆分三块分别处理 hooks、board 与文档", "who": "工作区2角色A", "at": "10-26 10:31", "paused": "10-26 10:31", "pause_why": "主线外，暂停", "progress_at": 1792925664.77865},
+    {"id": 584, "what": "排查远端环境差异并拆分修复块", "where": "/tmp/demo-workspace/agent/notes/env-diff.md", "status": "首批修复已合并，待发布后人工核验", "who": "工作区2角色A", "at": "10-26 10:31", "paused": "10-26 10:31", "pause_why": "环境已升级；等审校返回三项人工验证", "progress_at": 1792949603.410014},
+    {"id": 589, "what": "主线：新手向导分流改造", "where": "/tmp/demo-workspace/agent/notes/wizard-gate-handoff.md", "status": "停在干净点：PR341已合且隔离浏览器验过；后续补平台实测", "who": "工作区5角色A", "at": "10-25 21:30", "paused": "10-25 21:30", "pause_why": "停在干净点：PR341已合且隔离浏览器验过；次日继续平台实测", "progress_at": 1792929843.818354},
+    {"id": 591, "what": "英文版宣传素材制作计划", "where": "无（新建）；参考 notes/promo-guide.md", "status": "待确认素材版本后派发工作区", "who": "角色C", "at": "10-26 10:31", "paused": "10-26 10:31", "pause_why": "素材未定，排在主线后"},
+    {"id": 600, "what": "说明文档返工：多版对比与交叉审稿", "where": "notes/doc-benchmark.md", "status": "复核完成，三版草稿已整理，待补示例截图", "who": "角色C", "at": "10-26 10:32", "paused": "10-26 10:32", "pause_why": "等用户[审核] 三版草稿与截图已提交"},
+    {"id": 602, "what": "新增成员命名与默认配置调整", "where": "/tmp/demo-workspace/agent/notes/member-naming.md", "status": "审查意见待修改，默认命名待确认", "who": "工作区1角色A", "at": "10-26 02:39", "paused": "10-26 02:38", "pause_why": "等待用户答复：新加角色的默认名用什么？", "progress_at": 1792949962.5604239},
+    {"id": 607, "what": "语音链路接入方案评估", "where": "无（新建）；素材 /tmp/demo-media/sample-clip", "status": "未开工，排在现有主线后", "who": "待排", "at": "10-26 03:37", "paused": "10-26 03:37", "pause_why": "排在现有主线后，有空再评估"},
+    {"id": 609, "what": "派活看门去重与让位逻辑", "where": "/tmp/demo-workspace/bin/watch", "status": "提示词已更新，待双入口回归验证", "who": "工作区3角色A", "at": "10-26 10:41", "paused": "10-26 06:05", "pause_why": "等工作区5完成桥侧修复后再启用让位"},
+    {"id": 597, "what": "主线：本机能力产品化清单与切块验收", "where": "/tmp/demo-workspace/agent/notes/productize-workflow.md", "status": "首批模块已合，剩余块按计划推进", "who": "工作区5角色A", "at": "10-26 10:32", "progress_at": 1792964265.317278},
 ]
 
 
@@ -190,7 +189,7 @@ class Replay(unittest.TestCase):
     def test_just_paused_with_old_progress_kept(self):
         """暂停前很久没汇报（progress_at 旧）、刚暂停的不收：闲置从暂停时刻算（审查第 1 条）。"""
         old = NOW - 3 * 86400
-        it = {"id": 1, "what": "x", "where": "-", "status": "s", "who": "工作区1橘", "at": "10-26 10:50",
+        it = {"id": 1, "what": "x", "where": "-", "status": "s", "who": "工作区1角色A", "at": "10-26 10:50",
               "paused": "10-26 10:50", "pause_why": "等 CI", "progress_at": old}
         self.assertIsNone(board.prune_why(it, [it], NOW, {}))
         self.assertIsNotNone(board.prune_why(it, [it], NOW + 25 * 3600, {}))  # 暂停满 24 小时照收

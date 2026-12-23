@@ -46,7 +46,7 @@ OBS 浏览器源使用弹窗里的[浏览器源地址](../web/forms.mjs)。点�
 
 ## 署名与发布
 
-[PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet#许可) 是旧桌宠的代码上游，衍生项目公开时须保留该仓库链接。代码的 MIT 许可不覆盖角色图。[ZipZipPipe 的作品说明](https://www.pixiv.net/artworks/148186519) 要求署名、禁止商用，[大肥鱼声明](https://www.bilibili.com/opus/1247156596114456581) 明确采用 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/deed.zh-hans)。
+[PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet#许可) 是旧桌宠的代码上游，衍生项目公开时须保留该仓库链接。代码的 MIT 许可不覆盖角色图。[ZipZipPipe 的作品说明](https://www.pixiv.net/artworks/148186519) 要求署名、禁止商用，[大肥鱼声明](https://www.bilibili.com/opus/1247156596114456581) 明确采用 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/deed.zh-hans)。<!-- privacy-ok -->
 
 使用 [lokicorvus/CrossPet](https://github.com/lokicorvus/crosspet/blob/main/characters/LICENSE.md) 的设定、立绘或衍生素材时，署名 CrossPet 和对应作者，保留来源、许可链接并注明改动，仅限非商业用途，发布改编作品时按相同许可共享。用到 hunmer 的动作包时还应按包内说明署名。仓库可追溯到的 PNG 和上述社区资料分别说明文件来源与设计出处，不能据此推定每张图的完整授权链。商业演示、付费发布或商业直播前，逐项取得相应许可，或换成权利清楚的独立设计与素材。
 

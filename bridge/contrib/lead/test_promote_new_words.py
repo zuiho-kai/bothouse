@@ -81,25 +81,25 @@ class PromoteTest(unittest.TestCase):
 
     def test_other_channel_only_cited_words_imported(self):
         now = time.strftime("%Y-%m-%dT%H:%M:%S")
-        p, dump, got = self._append([(now, "bob_dev", "agentm 那个 git 授权"), (now, "bob_dev", "论坛那件先快测十分钟")], [],
-                                    "用户在秘书频道说「论坛那件先快测十分钟」")
+        p, dump, got = self._append([(now, "bob_dev", "仓库A 那个 git 授权"), (now, "bob_dev", "论坛那件先快测十分钟")], [],
+                                    "用户在副频道说「论坛那件先快测十分钟」")
         self.assertEqual([t for _, _, t in got], ["论坛那件先快测十分钟"])
         t = Path(p).read_text(encoding="utf-8")
         self.assertIn("别的频道 discord:2", t)
-        self.assertNotIn("agentm", t + dump.read_text(encoding="utf-8"))  # 没引的别的话题不进（用户 17:47）
+        self.assertNotIn("仓库A", t + dump.read_text(encoding="utf-8"))  # 没引的别的话题不进
 
     def test_same_channel_uncited_not_promoted(self):
         now = time.strftime("%Y-%m-%dT%H:%M:%S")
-        p, dump, got = self._append([], [(now, "bob_dev", "隔壁 agentm 的 git 授权"), (now, "bob_dev", "差不多就测一下")],
-                                    "用户 14:17「差不多就测一下」")
+        p, dump, got = self._append([], [(now, "bob_dev", "隔壁仓库A 的 git 授权"), (now, "bob_dev", "差不多就测一下")],
+                                    "用户提到「差不多就测一下」")
         self.assertEqual(len(got), 2)  # 讨论原文照旧全导
         top = Path(p).read_text(encoding="utf-8").split("## 转交结果")[0]
         self.assertIn("差不多就测一下", top)
-        self.assertNotIn("agentm", top)
+        self.assertNotIn("仓库A", top)
         self.assertIn(_source.GOAL_CHANGED, top)
 
     def test_cited(self):
-        self.assertTrue(_source.cited("[回复 橘：好的] 差不多就测一下，不要", "「差不多就测一下」"))
+        self.assertTrue(_source.cited("[回复 角色A：好的] 差不多就测一下，不要", "「差不多就测一下」"))
         self.assertFalse(_source.cited("几个事情什么进展", "「差不多就测一下」"))
 
 

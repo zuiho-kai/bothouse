@@ -3,33 +3,52 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const { isSafeIPv4, scanText, scanRepo } = require('./privacy-hygiene.cjs');
+const { isSafeIPv4, shouldScanFile, scanText, scanRepo } = require('./privacy-hygiene.cjs');
 
 const repoRoot = path.join(__dirname, '..', '..');
 
-test('scanText allows placeholder paths, RFC5737/private IPs, and synthetic IDs', () => {
+test('scanText allows placeholder paths, RFC5737/private IPs, synthetic IDs, and privacy-ok lines', () => {
   const sample = [
     'const home = "/Users/alice/workspace";',
-    'const demo = "/Users/you/project";',
+    'const demo = "/home/bob/project";',
+    'const win = "C:\\\\Users\\\\alice\\\\AppData";',
     'const relay = "https://198.51.100.10:8443/api";',
     'const local = "http://127.0.0.1:8080/health";',
     'const id = "1000000000000000101";',
+    'const seq = "1234567890123456789";',
+    'const ns = "1795243840735186000"; // privacy-ok',
   ].join('\n');
   assert.deepEqual(scanText('sample.js', sample), []);
 });
 
-test('scanText catches personal home paths, public IP endpoints, and real Discord Snowflakes', () => {
+test('scanText catches macOS/Linux/Windows personal paths, public IP endpoints, and 19-digit Snowflakes', () => {
   const sample = [
-    'const p = "/Users/jdoe_private/repo";',
+    'const p1 = "/Users/jdoe_private/repo";',
+    'const p2 = "/Users/jdoe_private"',
+    'const p3 = "/home/jdoe_private/work";',
+    'const p4 = "C:\\\\Users\\\\jdoe_win\\\\AppData";',
     'const u = "https://45.12.34.56:8443/relay";',
-    'const sf = "1500000000000000001";',
+    'const sf1 = "1183801673097957449";',
+    'const sf2 = "1500000000000000001";',
+    'const sf3 = "1700000000000000001";',
   ].join('\n');
   const got = scanText('bad.js', sample).map((f) => `${f.line}:${f.rule}`);
   assert.deepEqual(got, [
     '1:personal_home_path',
-    '2:public_ip_endpoint',
-    '3:real_discord_snowflake',
+    '2:personal_home_path',
+    '3:personal_home_path',
+    '4:personal_home_path',
+    '5:public_ip_endpoint',
+    '6:real_discord_snowflake',
+    '7:real_discord_snowflake',
+    '8:real_discord_snowflake',
   ]);
+});
+
+test('shouldScanFile includes docs/ and skips lockfiles and binaries', () => {
+  assert.equal(shouldScanFile('docs/guide.md'), true);
+  assert.equal(shouldScanFile('pnpm-lock.yaml'), false);
+  assert.equal(shouldScanFile('assets/logo.png'), false);
 });
 
 test('isSafeIPv4 distinguishes RFC5737/private ranges from public endpoints', () => {

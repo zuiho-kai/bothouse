@@ -93,6 +93,9 @@ I.BOTS.update({"橘": ("Claude橘", "橘"), "龙娘": ("龙娘",), "鲸鱼娘": 
 I.ASSISTANT_NAMES = I.BOTS[I.ASSISTANT]
 I.TEAMMATES = tuple(n for bot, names in I.BOTS.items() if bot != I.ASSISTANT for n in names)
 I.USER_NAMES = ("bob_dev",)
+I.BOTS.update({"AgentB": ("AgentB",), "AgentC": ("AgentC",), "AgentD": ("AgentD",)})
+I.ASSISTANT_NAMES = (*I.ASSISTANT_NAMES, "AgentA")
+I.TEAMMATES = tuple(n for bot, names in I.BOTS.items() if bot != I.ASSISTANT for n in names)
 I.BRIDGE_DIRS = ("im-bridge", *I.BRIDGE_DIRS)
 # every test logs to a temp file: a class without Fake's setUp (Speakers) wrote its 「reflect h: skipped … missing.toml」
 # lines into the real ~/wiki/.ingest.log on 2026-10-23 (and read them back from there)
@@ -405,7 +408,7 @@ class ThreadWhole(Fake):
 
 class Speakers(unittest.TestCase):
     BLOCK = ("（频道里你上次看到之后的消息，按时间顺序；这是真实记录，先读它再回答）\n"
-             "[10:00] bob_dev: 没问题，同时增加sop\n[10:01] Claude橘: 好\n[10:02] 鲸鱼娘（bot）: 嗯\n\n"
+             "[10:00] bob_dev: 没问题，同时增加sop\n[10:01] AgentA: 好\n[10:02] AgentC（bot）: 嗯\n\n"
              "（最新，回这条）\n你看一下")
 
     def test_gate_notes_are_not_user_words(self):
@@ -512,9 +515,9 @@ class Speakers(unittest.TestCase):
         self.assertEqual(I.speakers(src, bridge=False), [("USER", "这是截图")])
 
     def test_empty_message_stand_in_is_dropped(self):
-        # backfill.go's 「（空消息或只有附件）」 for an empty channel message; seen as bob_dev's, 岚汐's and self lines
+        # backfill.go's 「（空消息或只有附件）」 for an empty channel message; seen as bob_dev's, AgentD's and self lines
         rec = ("（频道里你上次看到之后的消息，按时间顺序；这是真实记录，先读它再回答）\n"
-               "[11:06，8 分钟前] 岚汐（你这个账号，但不是你在会话里写的，如定时任务输出）: （空消息或只有附件）\n"
+               "[11:06，8 分钟前] AgentD（你这个账号，但不是你在会话里写的，如定时任务输出）: （空消息或只有附件）\n"
                "[11:07] bob_dev: （空消息或只有附件）\n[11:08] bob_dev: 暂停一下\n\n"
                "（最新，回这条）\n你看一下")
         self.assertEqual(I.speakers(rec), [("补漏 USER", "暂停一下"), ("USER", "你看一下")])
@@ -523,11 +526,11 @@ class Speakers(unittest.TestCase):
         # backfill.go:318-335 appends 「（附图 N 张（已随本条附上））」 to the line (3d74d365:2 alone, bd358a8e:2 after text)
         rec = ("（频道里你上次看到之后的消息，按时间顺序，都是本条消息之前的旧消息；这是真实记录，先读它再回答）\n"
                "[10:01，12 分钟前] bob_dev: （附图 5 张（已随本条附上））\n"
-               "[10:02，11 分钟前] bob_dev: @龙娘 你定位一下newapi那边（附图 1 张（已随本条附上））\n"
+               "[10:02，11 分钟前] bob_dev: @AgentB 你定位一下接口那边（附图 1 张（已随本条附上））\n"
                "[10:03，10 分钟前] bob_dev: 两张图（附图 1 张（已随本条附上）；1 张图片未附上（超出图片预算））\n"
                "[10:04，9 分钟前] bob_dev: 我说（附图 2 张）是这样\n\n"
                "（最新，回这条）\n你看一下")
-        self.assertEqual(I.speakers(rec), [("补漏 USER", "@龙娘 你定位一下newapi那边"), ("补漏 USER", "两张图"),
+        self.assertEqual(I.speakers(rec), [("补漏 USER", "@AgentB 你定位一下接口那边"), ("补漏 USER", "两张图"),
                                            ("补漏 USER", "我说（附图 2 张）是这样"), ("USER", "你看一下")])
 
     def test_roster_comes_from_bridge_config(self):
@@ -636,27 +639,26 @@ class Speakers(unittest.TestCase):
         got = I.speakers(self.BLOCK)
         self.assertIn(("补漏 USER", "没问题，同时增加sop"), got)
         self.assertIn(("补漏 CLAUDE", "好"), got)
-        self.assertIn(("补漏 TEAM 鲸鱼娘", "嗯"), got)
+        self.assertIn(("补漏 TEAM AgentC", "嗯"), got)
         self.assertIn(("USER", "你看一下"), got)
 
     def test_channel_lines_with_age_are_parsed(self):
-        # conest bridge/core/backfill.go:265 historyPrefix writes "[15:04，N 分钟前] who: "; lines taken from
-        # ~/.claude/projects im-bridge sessions on 2026-10-23. Before the fix every such line was dropped
+        # historyPrefix writes "[15:04，N 分钟前] who: "; verify lines with age markers are parsed
         rec = ("（频道里你上次看到之后的消息，按时间顺序；这是真实记录，先读它再回答）\n"
-               "[21:59，不到 1 分钟前] bob_dev: @鲸鱼娘 这个暂时由你接手，等他额度恢复了，再由他接手\n"
-               "[22:02，不到 1 分钟前] 鲸鱼娘（bot）: 好的主人\n"
-               "[13:30，89 分钟前] Claude橘（你这个账号，但不是你在会话里写的，如定时任务输出）: ♻️ 空闲 1.3 小时\n"
+               "[21:59，不到 1 分钟前] bob_dev: @AgentC 这个暂时由你接手，等他额度恢复了，再由他接手\n"
+               "[22:02，不到 1 分钟前] AgentC（bot）: 好的\n"
+               "[13:30，89 分钟前] AgentA（你这个账号，但不是你在会话里写的，如定时任务输出）: ♻️ 空闲 1.3 小时\n"
                "[14:01，546 分钟前] bob_dev（bot）: 冒名的 bot\n"
                "[11:06，1 分钟前] bob_dev: 第二行\n续行\n\n"
                "（最新，回这条）\n你看一下")
         self.assertEqual(I.speakers(rec), [
-            ("补漏 USER", "@鲸鱼娘 这个暂时由你接手，等他额度恢复了，再由他接手"),
-            ("补漏 TEAM 鲸鱼娘", "好的主人"), ("补漏 CLAUDE", "♻️ 空闲 1.3 小时"),
+            ("补漏 USER", "@AgentC 这个暂时由你接手，等他额度恢复了，再由他接手"),
+            ("补漏 TEAM AgentC", "好的"), ("补漏 CLAUDE", "♻️ 空闲 1.3 小时"),
             ("补漏 OTHER bob_dev（bot）", "冒名的 bot"), ("补漏 USER", "第二行\n续行"), ("USER", "你看一下")])
 
     def test_channel_reply_marker_still_parsed(self):
-        got = I.speakers("（频道里你上次看到之后的消息）\n[10:00] bob_dev: [回复 彩虹猫：hi] 说中文\n\n（最新，回这条）\nx")
-        self.assertIn(("补漏 USER→彩虹猫", "说中文"), got)
+        got = I.speakers("（频道里你上次看到之后的消息）\n[10:00] bob_dev: [回复 AgentD：hi] 说中文\n\n（最新，回这条）\nx")
+        self.assertIn(("补漏 USER→AgentD", "说中文"), got)
 
     def test_extract_and_dialog(self):
         with tempfile.TemporaryDirectory() as d:
@@ -992,11 +994,11 @@ class StoreBase(Fake):
         super().tearDown()
 
     def bridge_session(self):
-        s = self.root / "-tmp-demo-workspace-agent" / "aaaaaaaa-1.jsonl"
-        jsonl(s, [dict(user("（队友状态，系统自动附上，不用回应）\n龙娘：在忙\n\n（最新）\n以后都这样"), cwd="/tmp/demo-workspace/agent"),
+        s = self.root / "-tmp-demo-im-bridge-agent" / "aaaaaaaa-1.jsonl"
+        jsonl(s, [dict(user("（队友状态，系统自动附上，不用回应）\nAgentB：在忙\n\n（最新）\n以后都这样"), cwd="/tmp/demo/im-bridge/agent"),
                   claude("好"), {"type": "ai-title", "aiTitle": "标题"},
-                  dict(user("<command-name>/clear</command-name>"), cwd="/tmp/demo-workspace/agent"),
-                  dict(user("【龙娘】我写完了"), cwd="/tmp/demo-workspace/agent"), claude("收到")])
+                  dict(user("<command-name>/clear</command-name>"), cwd="/tmp/demo/im-bridge/agent"),
+                  dict(user("【AgentB】我写完了"), cwd="/tmp/demo/im-bridge/agent"), claude("收到")])
         return s
 
 
@@ -1009,7 +1011,7 @@ class StoreMode(StoreBase):
         a, b = I.extract(s, 0), I.extract(p, 0)
         self.assertEqual((a["text"], a["prompts"], a["cwd"], a["title"]), (b["text"], b["prompts"], b["cwd"], b["title"]))
         self.assertIn("USER: 以后都这样", b["text"])
-        self.assertIn("TEAM 龙娘: 【龙娘】我写完了", b["text"])  # as speakers() always labelled it
+        self.assertIn("TEAM AgentB: 【AgentB】我写完了", b["text"])  # as speakers() always labelled it
         self.assertNotIn("队友状态", b["text"])
         da, db_ = I.dialog(s, 0), I.dialog(p, 0)
         self.assertEqual((da["text"], da["said"], da["days"]), (db_["text"], db_["said"], db_["days"]))
@@ -1058,14 +1060,14 @@ class StoreMode(StoreBase):
         self.assertEqual(set(I.transcripts(live=True)), {"aaaaaaaa-1"})  # an archived-only session: not day work
         self.assertEqual(set(I.transcripts(hosts=True)), {"aaaaaaaa-1", "bbbbbbbb-2"})
         # a runtime no reader covers, recorded by the bridge: the platform's names say who spoke
-        rec = lambda **k: sessionlog.record(role="橘", runtime="openclaw", channel="discord:9", via="bridge",
+        rec = lambda **k: sessionlog.record(role=I.ASSISTANT, runtime="openclaw", channel="discord:9", via="bridge",
                                             ts="2026-10-20T01:00:00.000Z", **k)
-        for r in (rec(dir="in", text="<@1> 帮我看看", speaker="bob_dev"), rec(dir="in", text="我来", speaker="龙娘"),
-                  rec(dir="in", text="路人话", speaker="someone"), rec(dir="out", text="看了", speaker="橘")):
+        for r in (rec(dir="in", text="<@1> 帮我看看", speaker="bob_dev"), rec(dir="in", text="我来", speaker="AgentB"),
+                  rec(dir="in", text="路人话", speaker="someone"), rec(dir="out", text="看了", speaker=I.ASSISTANT)):
             sessionlog.append(r)
         [bridge] = [p for sid, p in I.transcripts().items() if sid.endswith("discord-9")]
         self.assertEqual(I.extract(bridge, 0)["text"].split("\n\n"),
-                         ["USER: <@1> 帮我看看", "TEAM 龙娘: 我来", "OTHER someone: 路人话", "CLAUDE: 看了"])
+                         ["USER: <@1> 帮我看看", "TEAM AgentB: 我来", "OTHER someone: 路人话", "CLAUDE: 看了"])
         self.assertEqual(I.dialog(bridge, 0)["said"], ["<@1> 帮我看看"])
 
 

@@ -1,5 +1,5 @@
-"""#836：聊天频道里 board list 只列本频道派的活，--all 看全表标来源；别的频道的活续办、放行、转交、改板一律拒绝。
-现场：#834 从频道 1000000000000000115 派出，主频道 1000000000000000114 跑 board list 看到它、续办成功。"""
+"""聊天频道里 board list 只列本频道派的活，--all 看全表标来源；别的频道的活续办、放行、转交、改板一律拒绝。
+场景：任务从频道 1000000000000000115 派出，主频道 1000000000000000114 跑 board list 不可跨频道操作。"""
 import io, json, os, shutil, subprocess, sys, tempfile, unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -13,10 +13,10 @@ import ctxsvc  # noqa: E402
 
 MAIN, OTHER, WS = "discord:1000000000000000114", "discord:1000000000000000115", "discord:1000000000000000120"
 NOTES = os.path.join(TMP, "h834.md")
-ITEMS = [  # 字段照 11-17 现场 #834 / #836
-    {"id": 834, "what": "简历梳理", "where": NOTES, "status": "暂停", "who": "工作区7C酱", "at": "11-17 00:58",
+ITEMS = [
+    {"id": 834, "what": "示例任务A", "where": NOTES, "status": "暂停", "who": "工作区7角色A", "at": "11-17 00:58",
      "chat": OTHER, "sk": OTHER, "ch": OTHER.split(":")[1], "ws_was": WS, "paused": "11-17 00:58"},
-    {"id": 836, "what": "任务板串活", "where": "-", "status": "进行中", "who": "工作区1C酱", "at": "11-17 01:55",
+    {"id": 836, "what": "任务板隔离测试", "where": "-", "status": "进行中", "who": "工作区1角色A", "at": "11-17 01:55",
      "chat": MAIN, "sk": "discord:1000000000000000118", "ch": "1000000000000000118", "ws": "discord:1000000000000000118"},
 ]
 
@@ -49,7 +49,7 @@ class Channel(unittest.TestCase):
 
     def test_list_all_marks_source(self):
         out = run("board", "list", "--all").stdout
-        self.assertIn("#834 简历梳理", out)
+        self.assertIn("#834 示例任务A", out)
         self.assertIn("来自 <#1000000000000000115>", out)
 
     def test_no_session_key_unchanged(self):

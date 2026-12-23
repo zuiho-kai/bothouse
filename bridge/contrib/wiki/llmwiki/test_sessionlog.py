@@ -39,9 +39,9 @@ class Base(unittest.TestCase):
 
 class Record(Base):
     def test_fields_and_validation(self):
-        r = S.record(role="橘", runtime="claudecode", dir="in", text="hi", channel="discord:1", session="s",
+        r = S.record(role="AgentA", runtime="claudecode", dir="in", text="hi", channel="discord:1", session="s",
                      ts="2026-10-20T00:00:00.000Z", speaker="bob_dev")
-        self.assertEqual(r, {"v": 1, "ts": "2026-10-20T00:00:00.000Z", "role": "橘", "channel": "discord:1",
+        self.assertEqual(r, {"v": 1, "ts": "2026-10-20T00:00:00.000Z", "role": "AgentA", "channel": "discord:1",
                              "runtime": "claudecode", "session": "s", "dir": "in", "kind": "message", "text": "hi",
                              "via": "bridge", "speaker": "bob_dev"})
         for bad in ({"role": "", "runtime": "x", "dir": "in"}, {"role": "a", "runtime": "x", "dir": "up"},
@@ -50,11 +50,11 @@ class Record(Base):
                 S.record(text="t", **bad)
 
     def test_append_bridge_file_and_cli(self):
-        p = S.append(S.record(role="龙娘", runtime="codex", dir="out", text="回复", channel="discord:155"))
+        p = S.append(S.record(role="AgentB", runtime="codex", dir="out", text="回复", channel="discord:155"))
         self.assertEqual(p.parent, Path(os.environ["AGENT_SESSIONS_DIR"]) / "codex" / "bridge")
         self.assertRegex(p.name, r"^[0-9a-f]{8}-discord-155\.jsonl$")
         self.assertIsNotNone(lines(p)[0]["ts"])  # filled in at append
-        out = subprocess.run([sys.executable, "-I", S.__file__, "append", "--role", "龙娘", "--runtime", "codex", "--dir",
+        out = subprocess.run([sys.executable, "-I", S.__file__, "append", "--role", "AgentB", "--runtime", "codex", "--dir",
                               "in", "--channel", "discord:155", "--speaker", "bob_dev"], input="原话",
                              capture_output=True, text=True, env={**os.environ})
         self.assertEqual(out.stdout.strip(), str(p))
@@ -62,22 +62,22 @@ class Record(Base):
 
 
 class Hook(Base):
-    ENV = {"CC_HOOK_EVENT": "message.received", "CC_HOOK_PROJECT": "longniang", "CC_HOOK_SESSION_KEY": "discord:155",
+    ENV = {"CC_HOOK_EVENT": "message.received", "CC_HOOK_PROJECT": "worker_b", "CC_HOOK_SESSION_KEY": "discord:155",
            "CC_HOOK_USER_NAME": "bob_dev", "CC_HOOK_USER_ID": "7271", "CC_HOOK_CONTENT": "你好",
            "CC_HOOK_TIMESTAMP": "2026-10-20T15:04:05+09:00"}
-    CFG = {"bridge": {"longniang": {"role": "龙娘", "runtime": "codex"}}}
+    CFG = {"bridge": {"worker_b": {"role": "AgentB", "runtime": "codex"}}}
 
     def test_received(self):
         r = S.from_cc_connect(self.ENV, self.CFG)
         self.assertEqual((r["role"], r["runtime"], r["channel"], r["dir"], r["text"], r["speaker"], r["speaker_id"],
                           r["ts"], r["session"], r["via"]),
-                         ("龙娘", "codex", "discord:155", "in", "你好", "bob_dev", "7271", "2026-10-20T06:04:05.000Z",
+                         ("AgentB", "codex", "discord:155", "in", "你好", "bob_dev", "7271", "2026-10-20T06:04:05.000Z",
                           None, "bridge"))
 
     def test_sent_with_agent_env(self):
         r = S.from_cc_connect({**self.ENV, "CC_HOOK_EVENT": "message.sent", "CC_HOOK_AGENT": "codex2",
                                "CC_HOOK_AGENT_SESSION_ID": "01a1"}, self.CFG)
-        self.assertEqual((r["dir"], r["speaker"], r["runtime"], r["session"]), ("out", "龙娘", "codex2", "01a1"))
+        self.assertEqual((r["dir"], r["speaker"], r["runtime"], r["session"]), ("out", "AgentB", "codex2", "01a1"))
         self.assertNotIn("speaker_id", r)
 
     def test_unmapped_project_and_skips(self):

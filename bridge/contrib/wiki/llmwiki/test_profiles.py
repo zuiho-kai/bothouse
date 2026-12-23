@@ -24,7 +24,7 @@ class Profiles(unittest.TestCase):
             rec(now, "你这还是现象，我要根因", "1", "owner"), rec(now, "你这还是现象，我要根因", "1", "owner"),  # 两个 bot 各记一份
         ]) + "\n")
         (self.store / "people" / "discord-2.jsonl").write_text(
-            rec(now, "[replying to 橘: 旧话*]\n感觉声音不是很自然 可以用豆包的api", "2", "alice_dev") + "\n")
+            rec(now, "[replying to AgentA: 旧话*]\n感觉声音不是很自然 可以用豆包的api", "2", "alice_dev") + "\n")
 
     def ask(self, prompt):
         self.prompts.append(prompt)
