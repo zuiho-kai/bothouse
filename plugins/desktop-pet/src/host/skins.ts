@@ -94,13 +94,21 @@ function skinDir(id: string): string | undefined {
   return undefined;
 }
 
-/** 绑定角色 key（或工作台成员名）→ 内置形象 id：先按 id，再按 aliases（不分大小写）。 */
-function skinForRole(role: string): string | undefined {
+/** 按清单匹配角色名 → 内置形象 id：先按精确 id 匹配，再按 aliases（不分大小写）。 */
+export function matchSkinForRole(role: string, builtin: readonly Pick<SkinInfo, 'id' | 'aliases'>[]): string | undefined {
+  for (const s of builtin) {
+    if (s.id === role) return s.id;
+  }
   const low = role.toLowerCase();
-  for (const s of manifest().builtin) {
-    if (s.id === role || (s.aliases ?? []).some((a) => a.toLowerCase() === low)) return s.id;
+  for (const s of builtin) {
+    if ((s.aliases ?? []).some((a) => a.toLowerCase() === low)) return s.id;
   }
   return undefined;
+}
+
+/** 绑定角色 key（或工作台成员名）→ 内置形象 id。 */
+function skinForRole(role: string): string | undefined {
+  return matchSkinForRole(role, manifest().builtin);
 }
 
 /**

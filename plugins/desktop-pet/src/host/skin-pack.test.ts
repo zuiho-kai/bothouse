@@ -15,7 +15,7 @@ import { mouseReactionAnim } from '../shared/mouse-gestures.ts';
 import type { Animations } from '../shared/types.ts';
 import { readJsonc } from './config/jsonc.ts';
 import { ffmpegArgs, packAnimationFile, pickPackAnimation, readPackAnimations } from './skin-pack.ts';
-import { stateForAnimation } from './skins.ts';
+import { matchSkinForRole, stateForAnimation } from './skins.ts';
 
 test('默认动作池里的摸头、戳脸和快甩分别落到形象包里的三个独立视频', () => {
   const assets = fileURLToPath(new URL('../../assets/', import.meta.url));
@@ -134,6 +134,13 @@ describe('skins.json neutral defaults and alias uniqueness', () => {
         assert.match(a, /^[a-z0-9._-]+$/i, a + ' should be a neutral model/CLI identifier');
       }
     }
+  });
+
+  test('exact skin id takes precedence over aliases regardless of manifest order', () => {
+    assert.equal(matchSkinForRole('grok', m.builtin), 'grok');
+    assert.equal(matchSkinForRole('Grok', m.builtin), 'grok-ai');
+    assert.equal(matchSkinForRole('Codex', m.builtin), 'gpt');
+    assert.equal(matchSkinForRole('maomao-q', m.builtin), 'maomao-q');
   });
 
   test('every alias appears in at most one skin', () => {

@@ -25,7 +25,7 @@ export interface BuiltinPetSkin {
 }
 
 /** 没选也没绑定角色时桌宠穿的默认形象（skins.json default）。 */
-export const DEFAULT_PET_SKIN = 'maomao';
+export const DEFAULT_PET_SKIN = 'claude';
 
 export const BUILTIN_PET_SKINS: BuiltinPetSkin[] = [
   { id: 'maomao', name: '橘·小人版', group: '自家角色', thumb: maomao },
