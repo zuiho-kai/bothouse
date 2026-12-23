@@ -87,9 +87,10 @@ def codex_ask(prompt):
     with tempfile.TemporaryDirectory() as tmp:  # Windows（#2184）：开着的 NamedTemporaryFile 别的进程写不进去
         sf, out = Path(tmp) / "schema.json", Path(tmp) / "out.txt"
         sf.write_text(json.dumps(SCHEMA), encoding="utf-8")
-        r = subprocess.run([shutil.which("codex") or "codex", "exec", "-m", os.environ.get("WIKI_CODEX_MODEL", "gpt-6-luna"), "-c", "notify=[]", "--skip-git-repo-check",
-                            "-s", "read-only", "--output-schema", str(sf), "-o", str(out), "-"],
-                           input=prompt, capture_output=True, text=True)
+        model = os.environ.get("WIKI_CODEX_MODEL", "").strip()
+        cmd = [shutil.which("codex") or "codex", "exec", *(["-m", model] if model else []), "-c", "notify=[]",
+               "--skip-git-repo-check", "-s", "read-only", "--output-schema", str(sf), "-o", str(out), "-"]
+        r = subprocess.run(cmd, input=prompt, capture_output=True, text=True)
         if r.returncode != 0:
             raise RuntimeError(f"codex 失败：rc={r.returncode} {r.stderr[-400:]}")
         return out.read_text(encoding="utf-8")

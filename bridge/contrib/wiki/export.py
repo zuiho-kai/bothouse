@@ -27,10 +27,9 @@ file, under the wiki's ingest lock, so nothing is ingested twice or skipped.
 
 Which sessions belong to a bot (data, 2026-10-17):
   * codex bots: session_meta.cwd == the bot's cc-connect work_dir and originator is cc-connect's
-    ("cc-connect-codex-agent"; turns from before 2026-10-12 carry "codex_cli_rs" and Discord content).
-    Both codex homes are scanned: longniang's cc-connect codex_home is ~/.codex now but its 10-11..10-13
-    sessions sit in ~/.codex-relay; jingyu's 10-11 sessions sit in ~/.codex. Excluded: codex_exec runs
-    (probes, "只回复 OK" tests) and every llm-wiki ingest pass (cwd .../wiki/.ingest-work).
+    ("bothouse-codex-agent", "cc-connect-codex-agent", or legacy "codex_cli_rs").
+    Scans ~/.codex plus any role codex_home and optional BOTHOUSE_EXTRA_CODEX_HOMES paths.
+    Excluded: codex_exec runs and every llm-wiki ingest pass (cwd .../wiki/.ingest-work).
   * kind is the role's cc-connect agent type (the setup wizard writes it): codex, dsh, claudecode, agy/antigravity;
     any other type exports its diary only (no reader for its own log yet).
   * gemini (agy): trajectory_metadata_blob field 1.1 (workspace URI) == file://<work_dir>.
@@ -54,7 +53,9 @@ except ImportError:  # older installed llmwiki: still honor the scheduler's abso
 
 HOME = Path.home()
 OUT = Path(os.environ.get("WIKI_TRANSCRIPTS") or Path(__file__).resolve().parent / "transcripts").expanduser()
-CODEX_HOMES = [HOME / ".codex", HOME / ".codex-relay"]
+CODEX_HOMES = [HOME / ".codex"] + [
+    Path(p).expanduser() for p in os.environ.get("BOTHOUSE_EXTRA_CODEX_HOMES", "").split(os.pathsep) if p.strip()
+]
 AGY_DIR = HOME / ".gemini" / "antigravity-cli" / "conversations"
 CC_ORIGINATORS = ("bothouse-codex-agent", "cc-connect-codex-agent", "codex_cli_rs")  # bothouse-*: after the rename
 # Which bots to export: $WIKI_BOTS (default <this dir>/bots.json, see bots.example.json). Per bot:
@@ -74,7 +75,7 @@ for _k, _v in (json.loads(_bots_file.read_text(encoding="utf-8")) if _bots_file.
 DROP_ITEM = ("# AGENTS.md instructions", "<environment_context", "<user_instructions", "<permissions")
 HINT_HEAD = "（可能相关的 wiki 页"      # cc-connect: header line, then "- path — desc" lines
 HANDOFF_HEAD, HANDOFF_END = "（新会话。上一个会话", "（交接结束）"  # old session's text, already in that session
-SUMMARY_HEAD = "（本频道进展总结"        # retired 2026-10-14; written by 橘, not channel messages
+SUMMARY_HEAD = "（本频道进展总结"        # legacy channel progress summary header, not channel messages
 CHANNEL_HEADS = ("（频道里你上次看到之后的消息", "（之前没回复的消息", "（最新")
 
 
