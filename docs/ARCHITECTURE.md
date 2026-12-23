@@ -40,11 +40,15 @@
 
 依赖方向：cmd → core、config、agent、platform；agent 和 platform 只依赖 core（及 core/model），彼此不互相导入；core 不导入 agent 和 platform。Python、Node 部分和 Go 之间只走 HTTP、api.sock、文件和子进程。
 
-Livestream adapters depend on the shared `bridge/platform/livestream` room. Each source handles its platform protocol and emits normalized viewer events. The room owns viewer admission, the priority queue, readiness and reconnects, and invokes the dedicated public-chat model. A configured multi-character room selects a public pet using viewer mentions. The pet host has one playback FIFO shared by all participating pets across public-stage and private desktop replies. Each enqueue event's pet and destination select a playback consumer, event stream, playback receipt and audio handling. Private replies require an authenticated desktop stream. The queue advances after the active playback completes or its receivers disconnect. See the [reply playback API](platforms/livestream.md#reply-playback-queue-api).
+Livestream adapters depend on the shared `bridge/platform/livestream` room. Each source handles its platform protocol and emits normalized viewer events. The room owns viewer admission, the priority queue, readiness and reconnects. The room sends each turn to an isolated, stateless local model and delivers public text to the operator-selected pet stage. The management panel streams configured room identities and their associated roles through the livestream events endpoint.
+
+A configured multi-character room selects a public pet using viewer mentions. The pet host has one playback FIFO shared by all participating pets across public-stage and private desktop replies. Each enqueue event's pet and destination select a playback consumer, event stream, playback receipt and audio handling. Private replies require an authenticated desktop stream. The queue advances after the active playback completes or its receivers disconnect. See the [reply playback API](platforms/livestream.md#reply-playback-queue-api).
 
 单文件最大（不含测试）：`platform/feishu/feishu.go` 6704 行、`contrib/wiki/llmwiki/ingest.py` 6274、`core/i18n.go` 5164、`config/config.go` 4400、`core/setup_wizard.go` 3068、`contrib/gate/board.py` 2830、`core/team_workspace.go` 2586、`cmd/cc-connect/main.go` 2504。
 
 ## 会话与进程寿命
+
+桥进程除配置锁外，在初始化共享状态前还须持有 data_dir/.instance.lock 的文件锁；配置不同但指向同一实际目录的实例不能并行。首次设置向导和 web 向导也持有此锁，同进程转入正常运行时沿用。向导保存项目保持 data_dir 不变。管理 socket 拒绝替换可连接的端点，关闭时只删除自己创建的 inode；新版本也会避让先启动的旧版本。旧版本不认识目录锁，仍须避免在新版本之后启动旧入口。
 
 原生会话号和历史属于对话，agent 进程属于轮次。支持 `StrictResumeAgent` 的适配器，在轮次结束、队列为空且没有后台任务或存活子任务时关闭进程；发送失败也结束进程，下一条消息按保存的会话号恢复。ACP 还须通过 `ResumableSession` 暴露服务器实际声明的恢复能力。未提供这些能力的适配器保留原有关闭策略。
 

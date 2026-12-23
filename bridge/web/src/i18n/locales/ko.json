@@ -111,6 +111,9 @@
     "dshError": "DSH 활동을 불러올 수 없습니다. 브리지 활동은 계속 표시됩니다."
   },
   "nav": {
+    "models": "모델",
+    "roles": "팀 및 역할",
+    "usage": "사용량",
     "taskTracker": "작업 추적기",
     "addPlatform": "플랫폼 추가",
     "addRole": "역할 추가",
@@ -118,6 +121,7 @@
     "imageGen": "이미지 생성",
     "dashboard": "대시보드",
     "inbox": "받은편지함",
+    "livestreams": "라이브 방송",
     "apps": "앱 연결",
     "projects": "프로젝트",
     "providers": "제공업체",
@@ -140,7 +144,40 @@
     "clientUiNote": "DSH가 제공하며 패널에서 켜고 끌 수 없습니다.",
     "petDownloadNote": "처음 켤 때 GitHub에서 데스크톱 펫 구성 요소(약 120MB)를 내려받습니다"
   },
+  "desktopQuota": {
+    "quotaTitle": "사용 한도",
+    "quotaOf": "{{name}}의 사용 한도",
+    "quotaAfterUse": "첫 사용 후 표시",
+    "quotaNeedLogin": "로그인 후 표시",
+    "quotaNone": "사용 한도 데이터는 처음 사용한 뒤 표시됩니다",
+    "quotaNoneLogin": "로그인하여 사용 한도 확인",
+    "balanceTitle": "잔액",
+    "balanceUnknown": "잔액을 알 수 없음",
+    "quotaMore": "외 {{count}}개",
+    "quotaLeft": "{{left}}% 남음",
+    "quotaReset": " · {{when}} 후 초기화",
+    "quotaResetShort": " · {{when}} 후 초기화",
+    "quotaMinutes": "{{m}}분",
+    "quotaHours": "{{h}}시간",
+    "quotaHoursMinutes": "{{h}}시간 {{m}}분",
+    "quotaDays": "{{d}}일",
+    "quotaDaysHours": "{{d}}일 {{h}}시간",
+    "quotaMinutesShort": "{{m}}분",
+    "quotaHoursShort": "{{h}}시간",
+    "quotaDaysShort": "{{d}}일"
+  },
+  "autostart": {
+    "title": "로그인할 때 시작",
+    "hint": "컴퓨터에 로그인하면 bothouse가 자동으로 시작됩니다. 설정을 바꿔도 실행 중인 서비스는 중지되지 않습니다.",
+    "external": "외부에서 관리",
+    "externalHint": "다른 서비스({{label}})에서 이 브리지를 실행합니다. 해당 서비스에서 로그인 시 시작을 설정하세요.",
+    "none": "서비스로 실행되고 있지 않음",
+    "noneHint": "먼저 `bothouse daemon install`을 실행한 다음 여기에서 변경하세요.",
+    "error": "변경할 수 없습니다: {{msg}}"
+  },
   "desktop": {
+    "memoryTitle": "공유 메모리",
+    "channelsFailed": "채팅 페이지를 열 수 없습니다: ",
     "channels": "채팅",
     "inbox": "받은 편지함",
     "tasks": "전체 작업 및 일정",
@@ -160,6 +197,7 @@
     "open": "기기 및 외부 연결 열기"
   },
   "roles": {
+    "settings": "역할 설정",
     "title": "역할 관리",
     "all": "All",    "subtitle": "모든 역할의 상태, 현재 작업, 모델 설정 및 사용량을 한곳에서 확인합니다",
     "noRoles": "설정된 역할이 없습니다",
@@ -669,6 +707,54 @@
     "upgrade": "업그레이드"
   },
   "settings": {
+    "home": {
+      "entriesLabel": "설정 바로가기",
+      "language": "언어",
+      "notifications": "알림",
+      "modelsDesc": "제공업체 및 모델",
+      "appsDesc": "Discord / QQ / Feishu",
+      "panelLangTitle": "인터페이스 언어",
+      "panelLangHint": "설정과 관리 페이지에 즉시 적용됩니다.",
+      "botLangLink": "봇 채팅 알림 언어는 아래 ‘일반’에서 설정할 수 있습니다 ↗",
+      "notifyHint": "예약 작업 시작 알림, 즉시 응답, 선제 메시지 빈도를 설정합니다.",
+      "notifyLoading": "알림 설정을 불러오는 중…",
+      "notifyAll": "모든 설정",
+      "notifyRestart": "저장했습니다. 다시 시작하면 적용됩니다.",
+      "features": {
+        "cron": {
+          "title": "예약 작업 시작 시 알림",
+          "description": "예약 작업이 시작되면 채팅에 알립니다."
+        },
+        "instantReply": {
+          "title": "즉시 응답",
+          "description": "작업을 시작하기 전에 ‘처리 중’이라고 답합니다."
+        },
+        "proactive": {
+          "title": "선제 메시지 제한",
+          "description": "동시에 보낼 메시지를 묶고 채팅별 전송량을 제한하며, 응답이 없으면 빈도를 줄입니다."
+        },
+        "minGap": {
+          "title": "선제 메시지 최소 간격",
+          "description": "응답이 없으면 같은 채팅에 다음 선제 메시지를 보내기까지 두 시간 기다립니다."
+        },
+        "progress": {
+          "title": "작업 공간 진행 상황 알림",
+          "description": "확인할 때마다 진행 상황이 있으면 작업을 요청한 채팅에 보냅니다. 선제 메시지가 꺼져 있거나 빈도가 낮은 채팅에는 보내지 않습니다."
+        }
+      }
+    },
+    "review": "검토 모델",
+    "reviewAuto": "자동(작성자가 아닌 대기 중 역할)",
+    "reviewComplex": "복잡한 검토",
+    "reviewComplexHint": "검토자가 board tier <id> complex를 실행한 뒤 사용합니다.",
+    "reviewComplexModel": "복잡한 검토 모델",
+    "reviewModelHint": "이 모델로 새 세션에서 검토합니다.",
+    "reviewModelNoSwitch": "이 역할은 모델을 전환할 수 없어 자체 모델을 사용합니다.",
+    "reviewModelNotice": "지정 모델이 적용되지 않은 최근 검토: #{{board}} ({{tier}}), {{role}} · {{model}}: {{reason}}",
+    "reviewModelRole": "역할의 자체 모델",
+    "reviewSimple": "간단한 검토",
+    "reviewSimpleHint": "복잡하다고 표시되지 않은 결과물을 여기에서 먼저 확인합니다. 비용이 낮은 모델을 선택하세요.",
+    "reviewSimpleModel": "간단한 검토 모델",
     "language": "봇 시스템 안내 언어",
     "languageAuto": "자동 인식",
     "languageHint": "채팅에 표시되는 봇의 시작, 진행, 오류 안내만 바뀝니다. 웹 패널 언어는 오른쪽 위에서 바꿉니다. 비워 두면 자동 인식합니다.",
@@ -903,5 +989,23 @@
     "allFeatures": "All features",
     "more": "More",
     "addRoleHint": "Bring in another AI and put it to work in your chats"
+  },
+  "livestreams": {
+    "subtitle": "라이브 방송 플랫폼별로 연결된 에이전트와 채팅방을 관리합니다.",
+    "connectRoom": "채팅방 연결",
+    "configure": "설정",
+    "agent": "에이전트",
+    "room": "방송 채팅방",
+    "empty": "아직 설정된 채팅방이 없습니다.",
+    "unavailable": "이 빌드에서는 이 플랫폼을 사용할 수 없습니다.",
+    "reconnecting": "대시보드에 다시 연결하는 중…",
+    "roomMissing": "채팅방 ID 없음",
+    "disabled": "비활성화됨",
+    "configured": "설정됨",
+    "roomKind": {
+      "youtube_video": "단일 방송",
+      "youtube_channel": "채널 따라가기",
+      "twitch_channel": "Twitch 방송 채널"
+    }
   }
 }

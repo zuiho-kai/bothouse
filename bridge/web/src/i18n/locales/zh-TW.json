@@ -111,6 +111,8 @@
     "dshError": "暫時無法取得 DSH 活動，仍可查看橋接活動。"
   },
   "nav": {
+    "models": "模型",
+    "usage": "用量",
     "taskTracker": "全域任務與定時",
     "addPlatform": "新增平台",
     "addRole": "新增角色",
@@ -120,6 +122,7 @@
     "inbox": "收件匣",
     "roles": "團隊與角色",
     "devices": "裝置與桌面夥伴",
+    "livestreams": "直播",
     "apps": "聊天平台",
     "plugins": "桌寵與外掛",
     "projects": "角色",
@@ -142,7 +145,40 @@
     "clientUiNote": "由 DSH 提供，面板無法開關。",
     "petDownloadNote": "首次開啟會從 GitHub 下載桌寵元件（約 120MB）"
   },
+  "desktopQuota": {
+    "quotaTitle": "配額",
+    "quotaOf": "{{name}} 的配額",
+    "quotaAfterUse": "首次使用後顯示",
+    "quotaNeedLogin": "登入後顯示",
+    "quotaNone": "目前沒有配額資料，首次使用後顯示",
+    "quotaNoneLogin": "登入後查看配額",
+    "balanceTitle": "餘額",
+    "balanceUnknown": "餘額未知",
+    "quotaMore": "另有 {{count}} 位",
+    "quotaLeft": "剩餘 {{left}}%",
+    "quotaReset": " · {{when}}後重設",
+    "quotaResetShort": " · {{when}}後重設",
+    "quotaMinutes": "{{m}} 分鐘",
+    "quotaHours": "{{h}} 小時",
+    "quotaHoursMinutes": "{{h}} 小時 {{m}} 分鐘",
+    "quotaDays": "{{d}} 天",
+    "quotaDaysHours": "{{d}} 天 {{h}} 小時",
+    "quotaMinutesShort": "{{m}}分",
+    "quotaHoursShort": "{{h}}時",
+    "quotaDaysShort": "{{d}}天"
+  },
+  "autostart": {
+    "title": "開機自動啟動",
+    "hint": "登入電腦時自動啟動 bothouse。切換不會停止正在執行的服務。",
+    "external": "由外部管理",
+    "externalHint": "Bothouse 由其他服務（{{label}}）啟動，請在該服務中設定自動啟動。",
+    "none": "未作為背景服務執行",
+    "noneHint": "先執行 `bothouse daemon install`，再在這裡開啟。",
+    "error": "切換失敗：{{msg}}"
+  },
   "desktop": {
+    "memoryTitle": "共享記憶",
+    "channelsFailed": "無法開啟聊天頁面：",
     "channels": "聊天",
     "inbox": "收件匣",
     "tasks": "全域任務與排程",
@@ -162,6 +198,7 @@
     "open": "開啟裝置與外接端"
   },
   "roles": {
+    "settings": "角色設定",
     "title": "團隊與角色",
     "all": "全部",    "subtitle": "在同一處查看所有角色的狀態、目前工作、模型設定與用量",
     "noRoles": "尚未設定角色",
@@ -673,6 +710,42 @@
     "upgrade": "升級"
   },
   "settings": {
+    "home": {
+      "entriesLabel": "設定常用入口",
+      "language": "語言",
+      "notifications": "通知",
+      "modelsDesc": "服務商與模型設定",
+      "appsDesc": "Discord／QQ／飛書等",
+      "panelLangTitle": "介面語言",
+      "panelLangHint": "立即切換設定和管理頁面的顯示語言。",
+      "botLangLink": "機器人聊天提示語言可在下方「一般」設定 ↗",
+      "notifyHint": "控制排程工作開始通知、即時回覆與主動訊息頻率。",
+      "notifyLoading": "正在載入通知開關…",
+      "notifyAll": "所有開關",
+      "notifyRestart": "已儲存，重新啟動後生效",
+      "features": {
+        "cron": {
+          "title": "排程工作開始時發送通知",
+          "description": "排程工作開始時在聊天中發送通知。"
+        },
+        "instantReply": {
+          "title": "即時回覆",
+          "description": "收到訊息後先回覆「處理中」，再開始工作。"
+        },
+        "proactive": {
+          "title": "主動訊息限制",
+          "description": "合併同時到期的主動訊息，限制每個聊天的發送量，無人回應時減少發送。"
+        },
+        "minGap": {
+          "title": "主動訊息最短間隔",
+          "description": "無人回應時，同一聊天至少間隔兩小時才發送下一則主動訊息。"
+        },
+        "progress": {
+          "title": "工作區進度通知",
+          "description": "每次巡查時，有進度就發到派工的聊天。主動訊息設為「關閉」或「少量」時不發送。"
+        }
+      }
+    },
     "language": "機器人系統提示語言",
     "languageAuto": "自動識別",
     "languageHint": "只改機器人發到聊天裡的開始、進度、錯誤等提示；網頁介面語言在右上角切換。留空會自動識別。",
@@ -958,6 +1031,24 @@
       "release": "待上線",
       "on_hold": "擱置",
       "done": "今天完成"
+    }
+  },
+  "livestreams": {
+    "subtitle": "管理各直播平台連接的代理程式和聊天室。",
+    "connectRoom": "連接直播間",
+    "configure": "設定",
+    "agent": "代理程式",
+    "room": "直播間",
+    "empty": "尚未設定直播間。",
+    "unavailable": "目前的組建未提供此平台。",
+    "reconnecting": "正在重新連線至直播面板…",
+    "roomMissing": "缺少直播間 ID",
+    "disabled": "已停用",
+    "configured": "已設定",
+    "roomKind": {
+      "youtube_video": "單場直播",
+      "youtube_channel": "追蹤頻道",
+      "twitch_channel": "Twitch 主播"
     }
   }
 }

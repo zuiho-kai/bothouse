@@ -3,21 +3,17 @@ import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import SettingsHomeCards from './SettingsHomeCards';
+import i18n from '@/i18n';
 import { getFeatures, setFeature } from '@/api/features';
 
-const changeLanguage = vi.fn();
 vi.mock('@/api/features', () => ({ getFeatures: vi.fn(), setFeature: vi.fn() }));
-vi.mock('react-i18next', () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-    i18n: { language: 'zh', changeLanguage },
-  }),
-}));
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const containers: HTMLDivElement[] = [];
-afterEach(() => {
+afterEach(async () => {
+  window.localStorage.removeItem('cc_lang');
+  await i18n.changeLanguage('zh');
   containers.splice(0).forEach((c) => c.remove());
   vi.clearAllMocks();
 });
@@ -67,7 +63,9 @@ describe('SettingsHomeCards (#3112)', () => {
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-testid="ui-lang-en"]')?.click();
     });
-    expect(changeLanguage).toHaveBeenCalledWith('en');
+    expect(window.localStorage.getItem('cc_lang')).toBe('en');
+    expect(container.querySelector('[data-testid="settings-language-card"] h3')?.textContent).toBe('Interface language');
+    expect(container.querySelector('[data-testid="notify-row-cron.silent"]')?.textContent).toContain('Notify when scheduled tasks start');
 
     // cron.silent=true means "notify on start" switch is OFF; clicking turns silent off.
     const cronSwitch = container.querySelector<HTMLButtonElement>('[data-testid="notify-row-cron.silent"] button[role="switch"]')!;
@@ -76,6 +74,12 @@ describe('SettingsHomeCards (#3112)', () => {
       cronSwitch.click();
     });
     expect(setFeature).toHaveBeenCalledWith({ key: 'cron.silent', on: false });
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="ui-lang-es"]')?.click();
+    });
+    expect(container.querySelector('[data-testid="settings-language-card"] h3')?.textContent).toBe('Idioma de la interfaz');
+    expect(container.querySelector('[data-testid="settings-notifications-saved"]')?.textContent).toBe('Guardado');
 
     act(() => root.unmount());
   });

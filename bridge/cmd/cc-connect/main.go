@@ -364,24 +364,6 @@ func runMain() {
 		os.Exit(4)
 	}
 
-	// Only the server owns the daemon log. Agent-side commands can inherit
-	// CC_LOG_FILE while running in a read-only sandbox.
-	var logWriter io.Writer
-	var logCloser io.Closer
-	if logFile := os.Getenv("CC_LOG_FILE"); logFile != "" {
-		maxSize, maxSizeSrc := resolveLogMaxSize(preScanLogMaxSizeFlag(os.Args[1:]))
-		maxBackups, maxBackupsSrc := resolveLogMaxBackups(preScanLogMaxBackupsFlag(os.Args[1:]))
-		fmt.Fprintf(os.Stderr, "log: redirecting to %s with max_size=%d bytes (source: %s), max_backups=%d (source: %s)\n", logFile, maxSize, maxSizeSrc, maxBackups, maxBackupsSrc)
-		w, err := daemon.NewRotatingWriter(logFile, maxSize, maxBackups)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "failed to open log file %s: %v\n", logFile, err)
-			os.Exit(1)
-		}
-		logWriter = w
-		logCloser = w
-		slog.SetDefault(slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: slog.LevelInfo})))
-	}
-
 	configPath := resolveConfigPath(rootOpts.configPath)
 
 	// #2539: opened as an app (Finder, Dock, or System Settings' "Quit & Reopen" after a privacy switch,
@@ -421,25 +403,18 @@ func runMain() {
 		os.Exit(1)
 	}
 	slog.Info("acquired instance lock", "path", instanceLock.Path())
-	core.ClearUserQuit(configPath) // #3061: running again, so the channel page may revive it after a crash
 	slog.Info("desktop tray", "enabled", core.DesktopTray())
-
-	// After an upgrade, bring ~/.bothouse/dsh plugin code up to this version (user files kept).
-	// In the background: when its dependencies changed it runs pnpm install, which must not hold
-	// up startup (the post-update self-check waits for /status).
-	go func() {
-		if refreshed, err := core.RefreshEmbeddedDSH("", version); err != nil {
-			slog.Warn("dsh plugin refresh failed", "error", err)
-		} else if refreshed {
-			slog.Info("dsh plugin code refreshed", "version", version)
-		}
-	}()
 
 	// conest: no config, or one without any bot ([[projects]]) — e.g. the [log]-only file an older
 	// `setup apply --dry-run` left behind → serve the setup wizard instead of asking for TOML.
 	// Same test as `cc-connect web` (needsSetup).
-	if needsSetup(configPath) && !startSetupWizard(configPath, instanceLock.Release) {
-		return
+	var dataDirLock *core.DataDirLock
+	if needsSetup(configPath) {
+		var proceed bool
+		proceed, dataDirLock = startSetupWizard(configPath, instanceLock.Release)
+		if !proceed {
+			return
+		}
 	}
 
 	cfg, err := config.Load(configPath)
@@ -451,11 +426,46 @@ func runMain() {
 		fmt.Fprintf(os.Stderr, "Error loading config (%s): %v\n", configPath, err)
 		os.Exit(1)
 	}
+	if dataDirLock == nil {
+		dataDirLock, err = core.AcquireDataDirLock(cfg.DataDir)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+	}
+	defer dataDirLock.Release()
+	// Only the server owns the daemon log. Agent-side commands can inherit
+	// CC_LOG_FILE while running in a read-only sandbox.
+	var logWriter io.Writer
+	var logCloser io.Closer
+	if logFile := os.Getenv("CC_LOG_FILE"); logFile != "" {
+		maxSize, maxSizeSrc := resolveLogMaxSize(preScanLogMaxSizeFlag(os.Args[1:]))
+		maxBackups, maxBackupsSrc := resolveLogMaxBackups(preScanLogMaxBackupsFlag(os.Args[1:]))
+		fmt.Fprintf(os.Stderr, "log: redirecting to %s with max_size=%d bytes (source: %s), max_backups=%d (source: %s)\n", logFile, maxSize, maxSizeSrc, maxBackups, maxBackupsSrc)
+		w, err := daemon.NewRotatingWriter(logFile, maxSize, maxBackups)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "failed to open log file %s: %v\n", logFile, err)
+			os.Exit(1)
+		}
+		logWriter = w
+		logCloser = w
+		slog.SetDefault(slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	}
+
+	core.ClearUserQuit(configPath) // #3061: running again, so the channel page may revive it after a crash
 	core.InitLineHealth(configPath)
 
 	config.ConfigPath = configPath
 	// The channel data (and the standalone channel page) follows this config's data_dir too (#2190 审查 13).
 	core.SetBridgeDataDir(cfg.DataDir)
+	// Shared files are refreshed only after this process owns the data directory.
+	go func() {
+		if refreshed, err := core.RefreshEmbeddedDSH("", version); err != nil {
+			slog.Warn("dsh plugin refresh failed", "error", err)
+		} else if refreshed {
+			slog.Info("dsh plugin code refreshed", "version", version)
+		}
+	}()
 	core.WriteBridgeGuides()
 	core.ClearRestartDrain(cfg.DataDir) // #2481: the drain was for the process this one replaces
 	// Roles inherit this env: `bothouse about` reads the same config the bridge runs with,
@@ -851,12 +861,13 @@ func runMain() {
 			fresh, err := config.LoadForSetup(configPath)
 			if err != nil {
 				slog.Warn("modules: reload config", "error", err)
-				return nil
+				fresh = cfg
 			}
 			rows := map[string]core.PlatformModule{}
 			for name, st := range config.ModuleStates(fresh) {
 				rows[name] = core.PlatformModule{Enabled: st.Enabled, Disabled: st.Disabled}
 			}
+			addLivestreamModuleRooms(rows, fresh.Projects)
 			return rows
 		})
 		// 插件 (#150 第 b 项): what config.toml allows for installs. Read from the startup config
@@ -1120,6 +1131,7 @@ func runMain() {
 		}
 		gateSup.Stop()
 		instanceLock.Release()
+		dataDirLock.Release()
 		r := core.BeginRetire(cfg.DataDir, runningEngines)
 		go func() { // daemon stop / logout while retiring: stop as before
 			<-sigCh
@@ -1199,6 +1211,7 @@ func runMain() {
 			// [NSApp terminate:], which exited the whole app before the exec ran.
 			quitDesktopTray()
 		}
+		dataDirLock.Release()
 		if err := restartProcess(execPath); err != nil {
 			slog.Error("restart: failed", "error", err)
 			os.Exit(1)

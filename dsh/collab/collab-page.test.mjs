@@ -45,7 +45,7 @@ test('#2404 /collab: shell page, its script and sheet; strangers refused', { ski
     assert.equal(shell.status, 200);
     assert.match(shell.headers.get('content-type'), /^text\/html/);
     const html = await shell.text();
-    assert.match(html, /<title>bothouse 频道<\/title>/);
+    assert.match(html, /<title>bothouse<\/title>/, 'the shell stays neutral until the client reads the saved language');
     assert.match(html, /<div id="root"><\/div>/);
     assert.match(html, /s\.src = 'collab\/assets\/app\.js'/, 'relative to <base>, so /dsh/collab loads /dsh/collab/assets/app.js');
     assert.doesNotMatch(html, /<textarea id="input"/, 'not the old page');

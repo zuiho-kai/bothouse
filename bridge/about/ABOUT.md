@@ -20,6 +20,7 @@ bothouse is a team coordination layer that runs on your own computer: it puts th
 - **Workspace consultation and local previews**. A workspace owner can gather private advice on the same task. The desktop pet can answer viewer chat on a separate local stage with local inference and speech. Paired devices with local control enabled support owner-only volume queries and changes with readback.
 
 - **Silent QQ group collection (OneBot/NapCat)**: selected groups bypass conversation routing. Owner events are retained, other text is filtered locally, and a configurable model summarizes each batch once; only useful updates go to the configured owner's QQ private chat. Disabled unless configured; see docs/platforms/qq.md.
+- **Livestreams** lists saved YouTube and Twitch rooms and their assigned roles. Open a room’s setup with its role selected. The page keeps the last snapshot visible while reconnecting.
 - **Twitch chat and desktop pets**: admitted viewers can send chat, Bits cheers and subscription gifts to a configured role. Its reply appears on the bound pet.
 
 - **Your own small AI team**: each role has its own name, persona, session and avatar; pick a role pack and it is ready. The persona only sets character; what a role does in the team (lead, workspace, helper) comes from a standard duty layer the bridge adds by its place in the config.

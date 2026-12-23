@@ -147,6 +147,9 @@ DEFAULTS = {
     # engines: the env vars below still override these (trials); a key left out keeps 橘's value
     "ingest_engine": "haiku", "fallback_engine": "sonnet", "night_engine": "codex:high", "review_engine": "codex:high",
     "lint_engine": "codex:max", "dream_engine": "codex:high", "split_engine": "codex:high",
+    # standby for every pass when the configured route has no model at all (gateway down, no channel, account empty);
+    # "" = none. Used only while the route is down: the configured engines are tried first again once it is back.
+    "outage_engine": "",
     "codex_models": ["gpt-6-luna", "gpt-6.1-sol"], "after_codex": ["agy", "haiku"],
     # gemini-3.8-flash-high no longer exists (`agy models` 12-08 lists only gemini-4-*). Closest cheap/fast tier: gemini-4-hydrogen-medium
     # (the one agy runs most on the live machine: 287 log hits 12-08 vs carbon-high 128, hydrogen-xhigh 44). Each wiki can choose its own.
@@ -314,6 +317,11 @@ NIGHT_ENGINE = os.environ.get("WIKI_NIGHT_ENGINE", CFG["night_engine"])
 REVIEW_ENGINE = os.environ.get("WIKI_REVIEW_ENGINE", CFG["review_engine"])
 LINT_ENGINE = os.environ.get("WIKI_LINT_ENGINE", CFG["lint_engine"])
 DREAM_ENGINE = os.environ.get("WIKI_DREAM_ENGINE", CFG["dream_engine"])
+# 2026-12-17..19: the gateway's DS channel was gone for two days; every ingest batch waited 9 min for a 503 and every
+# nightly/split pass was skipped, 85+ sessions paused for self-fix. The standby (e.g. haiku on the local subscription)
+# writes while the route is down.
+OUTAGE_ENGINE = os.environ.get("WIKI_OUTAGE_ENGINE", CFG["outage_engine"])
+ROUTE_DOWN_HOURS = 1  # a route that stopped a batch is not tried again for this long; then it is tried first again
 DREAM_PAGE = CFG["dream_dir"] + "/rule-candidates.md"  # where dream creates it; a domain split may move it: dream_page() finds it
 DREAM_GLOB = "rule-candidates*.md"  # the page and the subpages a page split gave it, in any (sub)domain directory
 DREAM_PAGES = ":(glob)**/" + DREAM_GLOB  # the same as a git pathspec
@@ -2381,8 +2389,11 @@ def claude(instruction, stdin="", label="?", context=None, model=None, api=False
             r = engine_run([str(AGENT_PY), str(Path(__file__).with_name("agent_run.py"))], input=json.dumps(job),
                            cwd=WIKI, capture_output=True, text=True, timeout=1200)
         else:
+            # claude -p takes ANTHROPIC_API_KEY over the login when it is set (the wiki-ingest LaunchAgent exports it
+            # for the api- engines): without it this engine runs on the local Claude login, as runner() names it
+            env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
             r = engine_run(cmd, input=stdin, cwd=WIKI, capture_output=True, text=True, timeout=1200,
-                           env={**os.environ, "WIKI_INGEST": "1"})
+                           env={**env, "WIKI_INGEST": "1"})
     try:
         res = json.loads(r.stdout)
     except ValueError:
@@ -2668,7 +2679,12 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
     # #2508: a split is likewise a pure function of the pages it splits; once main rewrote them, the saved plan
     # addresses blocks main has moved (12-04/12-05 split candidates, resumed with 2-4 sources, never passed).
     prior = list(saved.answers) if saved else []
-    if pending and (prior or pending.get("conflict") or ((apply or kind == "restructure") and pending.get("advanced"))):
+    # An apply pass's fix candidate without saved answers has no model turn to finish: the script rendered it from an
+    # answer it did not keep, so resuming asked for 「Finish the saved incomplete model turn」 with an empty previous
+    # output (archived-manuals split-plan 12-16 08:21 → 12-19, RETAINED every run). Run it fresh like the cases below.
+    orphan_fix = bool(pending and apply and pending.get("stage") == "fix" and not prior)
+    if pending and (prior or orphan_fix or pending.get("conflict")
+                    or ((apply or kind == "restructure") and pending.get("advanced"))):
         # #2326: the script renders an apply pass's pages from the model's answer, so a saved candidate rendered
         # against older main has nothing a repair turn can keep: the 12-02/12-03 reflections first spent their only
         # fix round on 「Resolve saved candidate conflict markers」; once 12-01 landed without conflict, the resumed
@@ -2677,7 +2693,7 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
         old_sha = git("rev-parse", "refs/wiki-ingest/pending/" + key, cwd=REPO)
         block_contract.git(REPO, "update-ref", f"refs/wiki-ingest/stale/{key}/{old_sha}", old_sha)
         block_contract.git(REPO, "update-ref", "refs/wiki-ingest/completed/" + key, old_sha)
-        log(f"{label}: saved candidate {old_sha[:9]} {'conflicts with main' if pending.get('conflict') else 'has its answers saved' if prior else 'predates main'}; "
+        log(f"{label}: saved candidate {old_sha[:9]} {'conflicts with main' if pending.get('conflict') else 'has its answers saved' if prior else 'is a fix turn without its answer' if orphan_fix else 'predates main'}; "
             f"kept as refs/wiki-ingest/stale/{key[:12]}…, "
             "running fresh")
         discard()
@@ -2737,13 +2753,16 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
 
     def call_chain(prompt, stdin="", label=label, context=None, reset=restart, last=True):
         cands = choices()
+        if OUTAGE_ENGINE and cands and route_key(cands[0]) in (down := codex_retry.skipped(STATE)):
+            log(f"{label}: {cands[0]} 线路记为不可用（{down[route_key(cands[0])]}），直接用兜底 {OUTAGE_ENGINE}")
+            cands = [OUTAGE_ENGINE]
         base_cand = cands[0] if cands else (engine or ENGINE)
         log(f"{label}: pass start → {base_cand} ({format_model_rate(base_cand)})")
 
         def invoke(candidate, _tid):
             global LAST_ENGINE
             nonlocal execution
-            if candidate != base_cand:
+            if candidate != base_cand and candidate != OUTAGE_ENGINE:  # the standby is configured for outages
                 why = cost_upgrade_blocked(base_cand, candidate)
                 if why:
                     _notify_cost_gate(label, candidate, why)
@@ -2762,8 +2781,16 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
                 tid = None
             return finished(ok, out, last), out, spent, tid
         # Source: #848/#791 measured admission time; every engine now shares the user's retry policy.
-        return codex_retry.run(invoke, cands, round_remaining, ROUND_SECONDS,
-                               lambda msg: log(f"{label}: {msg}"), reset=reset, skip_db=STATE)[:3]
+        global ROUTE_DOWN
+        ok, out, cost = codex_retry.run(invoke, cands, round_remaining, ROUND_SECONDS,
+                                        lambda msg: log(f"{label}: {msg}"), reset=reset, skip_db=STATE,
+                                        outage=OUTAGE_ENGINE)[:3]
+        if not ok and getattr(out, "provider_down", False):
+            ROUTE_DOWN = True  # every model (and the standby) was unavailable: an outage, not this batch's failure
+        if LAST_ENGINE == OUTAGE_ENGINE != base_cand:  # the standby answered: rest the route, later passes go straight to it
+            codex_retry.skip(STATE, route_key(base_cand), "线路不可用，兜底 " + OUTAGE_ENGINE + " 接手",
+                             lambda msg: log(f"{label}: {msg}"), hours=ROUTE_DOWN_HOURS)
+        return ok, out, cost
 
     if pending:
         LAST_ENGINE = pending["engine"]
@@ -4336,9 +4363,28 @@ def propose_pass(label, it, text, sids, sources, engine):
     return False
 
 
+def route_key(engine):
+    return "route:" + (engine or ENGINE).partition(":")[0]
+
+
+def live_engines(engines, quiet=False):
+    """The engines whose route did not stop a batch within ROUTE_DOWN_HOURS (codex_retry's skip table, shared by the
+    30-min runs and the nightly); the outage standby when none is left. Without a standby nothing is filtered."""
+    engines = [e for e in dict.fromkeys(engines or [ENGINE]) if e]
+    if not OUTAGE_ENGINE:
+        return engines
+    dead = codex_retry.skipped(STATE)
+    live = [e for e in engines if route_key(e) not in dead]
+    for e in engines:
+        if e not in live and not quiet:
+            log(f"ingest: {e} 线路记为不可用（{dead[route_key(e)]}），本轮直接用兜底 {OUTAGE_ENGINE}")
+    return live or [OUTAGE_ENGINE]
+
+
 def openai_route(engines):
-    """The openai route runs a pending round's batches concurrently; every other route takes one batch per round."""
-    return (engines or [ENGINE])[0].partition(":")[0] == "openai"
+    """The openai route runs a pending round's batches concurrently; every other route takes one batch per round
+    (the outage standby too, while the openai route is marked down)."""
+    return live_engines(engines, quiet=True)[0].partition(":")[0] == "openai"
 
 
 def ingest_batches(db, items, engines, pending=False):
@@ -4349,6 +4395,7 @@ def ingest_batches(db, items, engines, pending=False):
         items = [it for it in items if it["id"] not in paused]
     if not items:
         return
+    engines = live_engines(engines)
     batches = batches_of(items)  # reuse the existing input budget: small sessions share both tool-less calls
     if family((engines or [ENGINE])[0]) in ("codex", "openai", "devin"):
         batches = [[(it, re.sub(r"\A=== SESSION [^\n]*\n", "", piece)) for it, piece in b] for b in batches]
@@ -4394,7 +4441,7 @@ def _ingest_batches(db, batches, engines, pending):
                 progress.update(chunk=session_chunk(it), part=it.get("_part", 0) + 1)
             checkpoint.append(progress)
         toolless = False
-        ordered_engines = list(dict.fromkeys(filter(None, engines)))
+        ordered_engines = live_engines(engines)  # a route marked down by an earlier batch of this run is skipped
         base_engine = ordered_engines[0] if ordered_engines else ENGINE
         for engine in ordered_engines:
             if quota_hit and is_claude(engine):
@@ -4429,6 +4476,19 @@ def _ingest_batches(db, batches, engines, pending):
                                  check=lambda: page_checks(label, sources), checkpoint=checkpoint)
             if res or CRASHED or ROUTE_DOWN or OUT_OF_TIME or BLOCK_PENDING:  # an outage or the deadline: no expensive fallback
                 break
+        # an agentic pass (model_pass) already called the standby inside its chain; a tool-less route has none
+        if (ROUTE_DOWN and not res and toolless and OUTAGE_ENGINE and OUTAGE_ENGINE not in ordered_engines
+                and not (quota_hit and is_claude(OUTAGE_ENGINE)) and round_ready("ingest")):
+            # the route has no model for anyone: the standby writes this batch and the route rests ROUTE_DOWN_HOURS
+            codex_retry.skip(STATE, route_key(base_engine), "线路不可用：" + (REJECT_REASONS[-1:] or ["provider down"])[0][:120],
+                             lambda msg: log(f"{label}: {msg}"), hours=ROUTE_DOWN_HOURS)
+            ROUTE_DOWN, CRASHED = False, ""
+            REJECT_REASONS.clear()
+            log(f"{label}: {len(text)} chars → {OUTAGE_ENGINE} (兜底，{base_engine} 线路不可用; {format_model_rate(OUTAGE_ENGINE)})")
+            cands = candidates_note(text) if cands is None else cands
+            prompt = (SOP_INGEST if family(OUTAGE_ENGINE) in SOP_ENGINES else INGEST) + cands
+            res = model_pass(label, prompt, context=text, engine=OUTAGE_ENGINE, sids=sids, max_delete=MAX_NET_DELETE,
+                             check=lambda: page_checks(label, sources), checkpoint=checkpoint)
         crashed = CRASHED
         if res and CFG["episodes"]:
             episodes_pass(batch)
@@ -7914,8 +7974,10 @@ def main():
         db = state()
         ready_ids = {p.stem for p in ready(db)}
         done = dict(db.execute("select id, offset from ingested"))
+        dd = _iso_datadir()
+        iso = dd.isolator() if dd else None
         for p in transcripts(live=True).values():
-            if p.stat().st_size > done.get(p.stem, 0):
+            if p.stat().st_size > done.get(p.stem, 0) and not _is_isolated_transcript(p, dd, iso=iso):
                 print("ready  " if p.stem in ready_ids else "active ", p.stem)
         return
     if a.selffix_done:

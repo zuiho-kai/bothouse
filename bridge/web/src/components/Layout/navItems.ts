@@ -18,6 +18,7 @@ import {
   Award,
   Sparkles,
   Inbox,
+  Radio,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 
@@ -62,6 +63,7 @@ export const navGroups: NavGroup[] = [
     key: 'connect',
     items: [
       { key: 'apps', path: '/apps', icon: Smartphone },
+      { key: 'livestreams', path: '/livestreams', icon: Radio },
       { key: 'models', path: '/models', icon: Cpu },
       { key: 'providers', path: '/providers', icon: Plug },
       // #3110: the one 设备与外接端 page (DevicesRedirect opens it); a browser has no desktop rail to reach it.

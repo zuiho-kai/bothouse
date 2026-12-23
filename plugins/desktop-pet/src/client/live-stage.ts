@@ -1,6 +1,7 @@
 import type { LiveActor, LiveEvent } from '../shared/live.ts';
 import { pick, pickSlot } from '../shared/pickers.ts';
 import { createOwnAnimation, type OwnAnimation } from './pet/animation/animation.ts';
+import { createSpeechActivity } from './speech-activity.ts';
 
 export function mountLiveStage(
   pets: string[],
@@ -69,6 +70,8 @@ function mountLiveActor(
   let clip = '';
   let speech: HTMLAudioElement | undefined;
   let speechAck: string | undefined;
+  let audioContext: AudioContext | undefined;
+  let stopSampling: (() => void) | undefined;
   let transition: number | undefined;
 
   function caption(text: string): void {
@@ -87,6 +90,46 @@ function mountLiveActor(
     player.switchTo(clip, false, null);
   }
 
+  function monitorSpeech(): void {
+    const audio = speech;
+    const context = audioContext;
+    if (
+      stopSampling ||
+      !audio ||
+      audio.paused ||
+      audio.readyState < audio.HAVE_FUTURE_DATA ||
+      context?.state !== 'running'
+    ) {
+      return;
+    }
+
+    // The analyser passes the original TTS through to the stage's audio output.
+    const analyser = context.createAnalyser();
+    analyser.fftSize = 1024;
+    const source = context.createMediaElementSource(audio);
+    source.connect(analyser).connect(context.destination);
+    const samples = new Float32Array(analyser.fftSize);
+    const isSpeaking = createSpeechActivity();
+    let talking = false;
+
+    const sample = (now: number): void => {
+      analyser.getFloatTimeDomainData(samples);
+      const next = isSpeaking(samples, now);
+      if (next !== talking) {
+        talking = next;
+        character.classList.toggle('speaking', talking);
+        animate(talking ? 'talk' : 'idle');
+      }
+      frame = window.requestAnimationFrame(sample);
+    };
+    let frame = window.requestAnimationFrame(sample);
+    stopSampling = () => {
+      window.cancelAnimationFrame(frame);
+      source.disconnect();
+      analyser.disconnect();
+    };
+  }
+
   function interrupt(played = false): void {
     window.clearTimeout(transition);
     unlock.hidden = true;
@@ -95,6 +138,8 @@ function mountLiveActor(
       const previous = speech;
       speech = undefined;
       previous.pause();
+      stopSampling?.();
+      stopSampling = undefined;
       previous.removeAttribute('src');
       previous.load();
       previous.remove();
@@ -154,7 +199,12 @@ function mountLiveActor(
   }
 
   function say(cue: Extract<LiveEvent, { type: 'say' }>): void {
+    animate('idle');
     const audio = new Audio(cue.audio);
+    if (!audioContext && typeof AudioContext !== 'undefined') {
+      audioContext = new AudioContext();
+      audioContext.onstatechange = monitorSpeech;
+    }
     speech = audio;
     speechAck = cue.ack;
     audio.hidden = true;
@@ -175,14 +225,18 @@ function mountLiveActor(
     audio.onplaying = () => {
       if (speech !== audio) return;
       unlock.hidden = true;
-      character.classList.add('speaking');
-      animate('talk');
+      monitorSpeech();
       update();
     };
     audio.ontimeupdate = update;
     audio.onended = () => finish(true);
     audio.onerror = () => finish(false);
     const play = () => {
+      if (audioContext?.state === 'suspended') {
+        void audioContext.resume().catch(() => {
+          // The media element can still play when Web Audio is unavailable.
+        });
+      }
       void audio.play().catch((error: unknown) => {
         if (speech !== audio) return;
         if (error instanceof DOMException && error.name === 'NotAllowedError') unlock.hidden = false;
@@ -221,5 +275,6 @@ function mountLiveActor(
   window.addEventListener('pagehide', () => {
     stream.close();
     stop();
+    void audioContext?.close();
   });
 }

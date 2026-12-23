@@ -56,11 +56,11 @@ const DEVICES_PAGE = readFileSync(new URL('./devices.html', import.meta.url), 'u
 const NEXT_DIR = new URL('../packages/client-ui-discord/lib/standalone/', import.meta.url);
 const NEXT_FILES = { '/collab/assets/app.js': ['app.js', 'text/javascript; charset=utf-8'], '/collab/assets/style.css': ['style.css', 'text/css; charset=utf-8'] };
 export const PAGE = `<!doctype html>
-<html lang="zh-CN">
+<html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>bothouse 频道</title>
+<title>bothouse</title>
 <script>
 (function () {
   var root = (location.pathname.match(/^(.*?)\\/collab(?:\\/|$)/) || ['', ''])[1];

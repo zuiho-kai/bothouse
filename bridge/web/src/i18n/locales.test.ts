@@ -118,6 +118,19 @@ describe('locale files stay in step', () => {
     expect(PANEL_PAGE_KEYS.filter(key => !keys.has(key))).toEqual([]);
   });
 
+  it.each(Object.keys(dicts))('%s covers the desktop settings and quota copy', lang => {
+    const keys = new Set(flatten(dicts[lang]));
+    const required = flatten(dicts.en).filter(key =>
+      /^(settings\.(home\.|review)|desktopQuota\.|autostart\.)/.test(key),
+    );
+    required.push(
+      'desktop.channelsFailed', 'desktop.memoryTitle', 'roles.settings', 'common.saved',
+      ...['apps', 'features', 'forum', 'gate', 'imageGen', 'isolation', 'library', 'models',
+        'plugins', 'providers', 'roles', 'sessions', 'skills', 'system', 'usage', 'wikiGalaxy'].map(key => 'nav.' + key),
+    );
+    expect(required.filter(key => !keys.has(key))).toEqual([]);
+  });
+
   it('en.json and zh.json cover literal translation keys in src', () => {
     const src = resolve(__dirname, '..');
     const keys = new Map<string, boolean>();
@@ -146,8 +159,7 @@ describe('locale files stay in step', () => {
       visit(source);
     }
 
-    // AutostartSettingCard registers its translations at runtime with addResourceBundle.
-    const used = [...keys.keys()].filter(key => !key.startsWith('autostart.')).sort();
+    const used = [...keys.keys()].sort();
     const missing = Object.entries({ en, zh }).flatMap(([lang, dict]) => {
       const available = new Set(flatten(dict));
       const plurals = new Intl.PluralRules(lang).resolvedOptions().pluralCategories;

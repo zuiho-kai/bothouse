@@ -111,6 +111,9 @@
     "dshError": "La actividad de DSH no está disponible. La del puente sigue visible."
   },
   "nav": {
+    "models": "Modelos",
+    "roles": "Equipo y roles",
+    "usage": "Uso",
     "taskTracker": "Seguimiento de tareas",
     "addPlatform": "Añadir plataforma",
     "addRole": "Añadir rol",
@@ -118,6 +121,7 @@
     "imageGen": "Imágenes",
     "dashboard": "Panel",
     "inbox": "Bandeja",
+    "livestreams": "Directos",
     "apps": "Apps",
     "projects": "Proyectos",
     "providers": "Proveedores",
@@ -140,7 +144,40 @@
     "clientUiNote": "Lo proporciona DSH; el panel no puede activarlo ni desactivarlo.",
     "petDownloadNote": "La primera vez se descarga el componente de la mascota desde GitHub (unos 120MB)"
   },
+  "desktopQuota": {
+    "quotaTitle": "Cuota",
+    "quotaOf": "Cuota de {{name}}",
+    "quotaAfterUse": "Tras el primer uso",
+    "quotaNeedLogin": "Tras iniciar sesión",
+    "quotaNone": "Los datos de cuota aparecerán tras el primer uso",
+    "quotaNoneLogin": "Inicia sesión para ver la cuota",
+    "balanceTitle": "Saldo",
+    "balanceUnknown": "Saldo desconocido",
+    "quotaMore": "{{count}} más",
+    "quotaLeft": "Queda el {{left}} %",
+    "quotaReset": " · se restablece en {{when}}",
+    "quotaResetShort": " · se restablece en {{when}}",
+    "quotaMinutes": "{{m}} min",
+    "quotaHours": "{{h}} h",
+    "quotaHoursMinutes": "{{h}} h {{m}} min",
+    "quotaDays": "{{d}} d",
+    "quotaDaysHours": "{{d}} d {{h}} h",
+    "quotaMinutesShort": "{{m}} min",
+    "quotaHoursShort": "{{h}} h",
+    "quotaDaysShort": "{{d}} d"
+  },
+  "autostart": {
+    "title": "Iniciar al iniciar sesión",
+    "hint": "Inicia bothouse automáticamente al iniciar sesión. Cambiar este ajuste no detiene el servicio en ejecución.",
+    "external": "Gestionado externamente",
+    "externalHint": "Otro servicio ({{label}}) ejecuta este puente. Configura allí el inicio de sesión automático.",
+    "none": "No se está ejecutando como servicio",
+    "noneHint": "Ejecuta primero `bothouse daemon install` y luego cambia el ajuste aquí.",
+    "error": "No se pudo cambiar: {{msg}}"
+  },
   "desktop": {
+    "memoryTitle": "Memoria compartida",
+    "channelsFailed": "No se pudo abrir el chat: ",
     "channels": "Chat",
     "inbox": "Bandeja de entrada",
     "tasks": "Tareas globales y horarios",
@@ -160,6 +197,7 @@
     "open": "Abrir Dispositivos y remotos"
   },
   "roles": {
+    "settings": "Configuración del rol",
     "title": "Gestión de roles",
     "all": "All",    "subtitle": "Consulta el estado, el trabajo actual, la configuración del modelo y el uso de todos los roles en un solo lugar",
     "noRoles": "No hay roles configurados",
@@ -669,6 +707,54 @@
     "upgrade": "Actualizar"
   },
   "settings": {
+    "home": {
+      "entriesLabel": "Accesos directos de configuración",
+      "language": "Idioma",
+      "notifications": "Notificaciones",
+      "modelsDesc": "Proveedores y modelos",
+      "appsDesc": "Discord / QQ / Feishu",
+      "panelLangTitle": "Idioma de la interfaz",
+      "panelLangHint": "Se aplica de inmediato en la configuración y las páginas de administración.",
+      "botLangLink": "El idioma de los avisos del bot se configura en General, más abajo ↗",
+      "notifyHint": "Controla los avisos de inicio de tareas programadas, las respuestas inmediatas y los mensajes proactivos.",
+      "notifyLoading": "Cargando los controles de notificaciones…",
+      "notifyAll": "Todos los controles",
+      "notifyRestart": "Guardado. Se aplicará al reiniciar.",
+      "features": {
+        "cron": {
+          "title": "Avisar al iniciar tareas programadas",
+          "description": "Envía un aviso al chat cuando comienza una tarea programada."
+        },
+        "instantReply": {
+          "title": "Respuesta inmediata",
+          "description": "Responde «Procesando» antes de empezar a trabajar."
+        },
+        "proactive": {
+          "title": "Control de mensajes proactivos",
+          "description": "Agrupa los mensajes que coinciden, los limita por chat y reduce la frecuencia si nadie responde."
+        },
+        "minGap": {
+          "title": "Intervalo mínimo entre mensajes proactivos",
+          "description": "Si nadie responde, espera dos horas antes de enviar otro mensaje proactivo al mismo chat."
+        },
+        "progress": {
+          "title": "Noticias del espacio de trabajo",
+          "description": "En cada comprobación, envía los avances al chat de la tarea si los hay. Los chats con frecuencia desactivada o baja no reciben estos avisos."
+        }
+      }
+    },
+    "review": "Modelos de revisión",
+    "reviewAuto": "Automático (cualquier rol libre que no sea el autor)",
+    "reviewComplex": "Revisiones complejas",
+    "reviewComplexHint": "Se usa después de que el revisor ejecute board tier <id> complex.",
+    "reviewComplexModel": "Modelo de revisión compleja",
+    "reviewModelHint": "La revisión se ejecuta en una sesión nueva con este modelo.",
+    "reviewModelNoSwitch": "Este rol no puede cambiar de modelo. Las revisiones usan su propio modelo.",
+    "reviewModelNotice": "Última revisión en la que no se aplicó el modelo: #{{board}} ({{tier}}), {{role}} · {{model}}: {{reason}}",
+    "reviewModelRole": "Modelo del rol",
+    "reviewSimple": "Revisiones simples",
+    "reviewSimpleHint": "Las entregas que no se marquen como complejas se verifican aquí primero. Elige un modelo económico.",
+    "reviewSimpleModel": "Modelo de revisión simple",
     "language": "Idioma de los avisos del bot",
     "languageAuto": "Detección automática",
     "languageHint": "Solo cambia los avisos de inicio, progreso y error que el bot envía al chat. El idioma del panel web se cambia arriba a la derecha; vacío significa detección automática.",
@@ -903,5 +989,23 @@
     "allFeatures": "All features",
     "more": "More",
     "addRoleHint": "Bring in another AI and put it to work in your chats"
+  },
+  "livestreams": {
+    "subtitle": "Gestiona los agentes y las salas de chat de cada plataforma de directos.",
+    "connectRoom": "Conectar sala",
+    "configure": "Configurar",
+    "agent": "Agente",
+    "room": "Sala del directo",
+    "empty": "Aún no hay salas configuradas.",
+    "unavailable": "Esta plataforma no está disponible en esta compilación.",
+    "reconnecting": "Volviendo a conectar con el panel…",
+    "roomMissing": "Falta el ID de la sala",
+    "disabled": "Desactivada",
+    "configured": "Configurada",
+    "roomKind": {
+      "youtube_video": "Una emisión",
+      "youtube_channel": "Seguir canal",
+      "twitch_channel": "Canal de Twitch"
+    }
   }
 }

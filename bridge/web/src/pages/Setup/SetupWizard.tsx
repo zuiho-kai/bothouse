@@ -112,11 +112,12 @@ export default function SetupWizard() {
   // /setup?add=1&platform=qq — `bothouse module add qq` points here; the platform comes preselected
   const [searchParams] = useSearchParams();
   const platformParam = searchParams.get('platform');
+  const fromLivestreams = searchParams.get('from') === 'livestreams' && (platformParam === 'youtube' || platformParam === 'twitch');
   // /setup?add=1 — the panel's "add role / model" entry: keeps every configured role, only adds
   const entry = setupEntry(searchParams);
   const addMode = entry !== 'initial';
   const [resumeDSH] = useState(() => !addMode && (!platformParam || platformParam === 'dsh') && !!readDSHDraft());
-  const [step, setStep] = useState(resumeDSH ? 1 : 0);
+  const [step, setStep] = useState(fromLivestreams || resumeDSH ? 1 : 0);
   const [picked, setPlatform] = useState<'' | 'here' | 'qq' | 'discord' | 'feishu' | 'cloud_web' | 'dsh' | 'twitch' | 'youtube'>(
     resumeDSH ? 'dsh' : platformParam === 'qq' || platformParam === 'discord' || platformParam === 'feishu' || platformParam === 'cloud_web' || platformParam === 'dsh' || platformParam === 'twitch' || platformParam === 'youtube' ? platformParam : addMode ? '' : 'discord');
   // QQ: NapCat's forward WebSocket; the test is a dry run of the request (nothing written)
@@ -610,13 +611,13 @@ export default function SetupWizard() {
 
   if (picked === 'dsh' && step > 0) return addMode ? <DSHAdd lang={lang} onBack={() => { clearDSHDraft(); setStep(0); }} /> : <DSHSetup lang={lang} onBack={() => { clearDSHDraft(); setStep(0); }} />;
 
-  if (picked === 'twitch' && step > 0) return <TwitchSetup lang={lang}
-    projects={state ? (state.projects || []).map(name => ({ name, label: shownProject(name) })) : null}
-    onBack={() => setStep(0)} />;
-
-  if (picked === 'youtube' && step > 0) return <YouTubeSetup lang={lang}
-    projects={state ? (state.projects || []).map(name => ({ name, label: shownProject(name) })) : null}
-    onBack={() => setStep(0)} />;
+  if ((picked === 'youtube' || picked === 'twitch') && step > 0) {
+    const LivestreamSetup = picked === 'youtube' ? YouTubeSetup : TwitchSetup;
+    return <LivestreamSetup lang={lang}
+      projects={state ? (state.projects || []).map(name => ({ name, label: shownProject(name) })) : null}
+      initialProject={fromLivestreams ? searchParams.get('project') ?? undefined : undefined}
+      onBack={() => fromLivestreams ? navigate('/livestreams') : setStep(0)} />;
+  }
 
   if (picked === 'qq' && step > 0 && officialQQ) return <QQSetup clis={clis} projects={state?.projects || []} onBack={() => setOfficialQQ(false)} />;
 

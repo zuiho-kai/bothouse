@@ -1,3 +1,5 @@
+import { useTranslation } from 'react-i18next';
+import type { TFunction } from 'i18next';
 import { useEffect, useState } from 'react';
 import { Outlet, NavLink, useLocation, useSearchParams } from 'react-router-dom';
 import Header from './Header';
@@ -16,42 +18,43 @@ interface SubTab {
 
 // #2739: the desktop rail's pages and their tabs. One name per page, the same name the page
 // shows and the management nav uses; each page under exactly one rail entry.
-function subHeaderFor(pathname: string, imageGenReady: boolean): { title: string; tabs: SubTab[] } | null {
+function subHeaderFor(pathname: string, imageGenReady: boolean, t: TFunction): { title: string; tabs: SubTab[] } | null {
   const under = (...paths: string[]) => paths.some((p) => pathname === p || pathname.startsWith(`${p}/`));
   if (under('/roles', '/library', '/sessions', '/usage')) {
     return {
-      title: '团队与角色',
+      title: t('nav.roles'),
       tabs: [
-        { label: '团队与角色', to: '/roles' },
-        { label: '角色库', to: '/library' },
-        { label: '会话记录', to: '/sessions' },
-        { label: '用量', to: '/usage' },
+        { label: t('nav.roles'), to: '/roles' },
+        { label: t('nav.library'), to: '/library' },
+        { label: t('nav.sessions'), to: '/sessions' },
+        { label: t('nav.usage'), to: '/usage' },
       ],
     };
   }
   if (under('/forum', '/wiki-galaxy')) {
     return {
-      title: '共享记忆',
+      title: t('desktop.memoryTitle'),
       tabs: [
-        { label: '记忆论坛', to: '/forum' },
-        { label: '知识星河', to: '/wiki-galaxy' },
+        { label: t('nav.forum'), to: '/forum' },
+        { label: t('nav.wikiGalaxy'), to: '/wiki-galaxy' },
       ],
     };
   }
-  if (under('/system', '/features', '/apps', '/providers', '/models', '/plugins', '/skills', '/image-gen', '/gate', '/isolation')) {
+  if (under('/system', '/features', '/apps', '/livestreams', '/providers', '/models', '/plugins', '/skills', '/image-gen', '/gate', '/isolation')) {
     return {
-      title: '设置',
+      title: t('desktop.settings'),
       tabs: [
-        { label: '系统', to: '/system' },
-        { label: '功能开关', to: '/features' },
-        { label: '聊天平台', to: '/apps' },
-        { label: '模型', to: '/models' },
-        { label: '服务商', to: '/providers' },
-        { label: '桌宠与插件', to: '/plugins' },
-        { label: '技能', to: '/skills' },
-        ...(imageGenReady ? [{ label: '生图', to: '/image-gen' }] : []),
-        { label: '接话设置', to: '/gate' },
-        { label: '频道隔离', to: '/isolation' },
+        { label: t('nav.system'), to: '/system' },
+        { label: t('nav.features'), to: '/features' },
+        { label: t('nav.apps'), to: '/apps' },
+        { label: t('nav.livestreams'), to: '/livestreams' },
+        { label: t('nav.models'), to: '/models' },
+        { label: t('nav.providers'), to: '/providers' },
+        { label: t('nav.plugins'), to: '/plugins' },
+        { label: t('nav.skills'), to: '/skills' },
+        ...(imageGenReady ? [{ label: t('nav.imageGen'), to: '/image-gen' }] : []),
+        { label: t('nav.gate'), to: '/gate' },
+        { label: t('nav.isolation'), to: '/isolation' },
       ],
     };
   }
@@ -59,6 +62,7 @@ function subHeaderFor(pathname: string, imageGenReady: boolean): { title: string
 }
 
 export default function Layout() {
+  const { t } = useTranslation();
   const { pathname } = useLocation();
   const [params] = useSearchParams();
   const isSetup = pathname === '/setup';
@@ -87,7 +91,7 @@ export default function Layout() {
     if (isDesktopEmbed) getImageGen().then((s) => setImageGenReady(s.status === 'ready')).catch(() => {});
   }, [isDesktopEmbed]);
 
-  const subHeader = isDesktopEmbed ? subHeaderFor(pathname, imageGenReady) : null;
+  const subHeader = isDesktopEmbed ? subHeaderFor(pathname, imageGenReady, t) : null;
   // Page transitions replay per section, not per param: keying by the full pathname would
   // remount /chat/:name-style pages on every in-section switch and drop drafts.
   const section = pathname.split('/')[1];

@@ -20,7 +20,19 @@ type PlatformModule struct {
 	Enabled  []string `json:"enabled,omitempty"`  // projects with an active section
 	Disabled []string `json:"disabled,omitempty"` // projects whose sections are all disabled
 	// AddPath is the setup wizard's add-platform entry for this module (SetupWizard add mode).
-	AddPath string `json:"add_path"`
+	AddPath         string                 `json:"add_path"`
+	LivestreamRooms []LivestreamRoomConfig `json:"livestream_rooms,omitempty"`
+}
+
+// LivestreamRoomConfig exposes a configured room identity without platform credentials.
+type LivestreamRoomConfig struct {
+	Project     string `json:"project"`
+	DisplayName string `json:"display_name,omitempty"`
+	Agent       string `json:"agent"`
+	Kind        string `json:"kind"`
+	ID          string `json:"id"`
+	Login       string `json:"login,omitempty"`
+	Disabled    bool   `json:"disabled"`
 }
 
 // moduleRowOrder is the order the page lists apps in: the three chat apps the owner named, then
@@ -44,14 +56,13 @@ func (m *ManagementServer) SetPlatformModules(fn func() map[string]PlatformModul
 	m.platformModules = fn
 }
 
-// platformModuleRows builds rows for config.toml modules and for the DSH web and desktop profiles.
-func (m *ManagementServer) platformModuleRows() []PlatformModule {
+func (m *ManagementServer) configuredModuleRows(names []string) []PlatformModule {
 	fromConfig := map[string]PlatformModule{}
 	if m.platformModules != nil {
 		fromConfig = m.platformModules()
 	}
-	rows := make([]PlatformModule, 0, len(moduleRowOrder))
-	for _, name := range moduleRowOrder {
+	rows := make([]PlatformModule, 0, len(names))
+	for _, name := range names {
 		if name == "twitch" && twitchSetup == nil || name == "youtube" && checkYouTubeSetup == nil {
 			continue
 		}
@@ -73,6 +84,12 @@ func (m *ManagementServer) platformModuleRows() []PlatformModule {
 		row.AddPath = "/setup?add=1&platform=" + name
 		rows = append(rows, row)
 	}
+	return rows
+}
+
+// platformModuleRows adds the DSH web and desktop profiles to the config.toml rows.
+func (m *ManagementServer) platformModuleRows() []PlatformModule {
+	rows := m.configuredModuleRows(moduleRowOrder)
 	// A working DSH profile can still be reported when the other profile is broken.
 	for i := range rows {
 		if rows[i].Name != "dsh" {

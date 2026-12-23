@@ -161,6 +161,9 @@ func noticeWorkspaceNonOwnerCall(e *Engine, p Platform, msg *Message) {
 	if e == nil || p == nil || msg == nil || !msg.Mentioned || !msg.FromBot {
 		return
 	}
+	if _, ok := ownerWorkspacePermissionNotice(e, p, msg); ok {
+		return
+	}
 	h, plat, ok := workspaceNonOwnerHandoff(e, p, msg.SessionKey, 0)
 	if !ok {
 		return

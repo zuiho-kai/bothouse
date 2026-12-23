@@ -120,6 +120,7 @@
     "inbox": "收件箱",
     "roles": "团队与角色",
     "devices": "设备与外接端",
+    "livestreams": "直播",
     "apps": "聊天平台",
     "plugins": "桌宠与插件",
     "projects": "角色",
@@ -139,7 +140,39 @@
     "isolation": "频道隔离",
     "pet": "桌宠插件"
   },
+  "desktopQuota": {
+    "quotaTitle": "额度",
+    "quotaOf": "{{name}} 的额度",
+    "quotaAfterUse": "用过后显示",
+    "quotaNeedLogin": "登录后可见",
+    "quotaNone": "还没有额度数据，首次使用后才会显示",
+    "quotaNoneLogin": "登录后查看额度",
+    "balanceTitle": "余额",
+    "balanceUnknown": "余额未知",
+    "quotaMore": "另有 {{count}} 位",
+    "quotaLeft": "剩余 {{left}}%",
+    "quotaReset": " · {{when}}后重置",
+    "quotaResetShort": " · {{when}}后重置",
+    "quotaMinutes": "{{m}} 分钟",
+    "quotaHours": "{{h}} 小时",
+    "quotaHoursMinutes": "{{h}} 小时 {{m}} 分钟",
+    "quotaDays": "{{d}} 天",
+    "quotaDaysHours": "{{d}} 天 {{h}} 小时",
+    "quotaMinutesShort": "{{m}}分",
+    "quotaHoursShort": "{{h}}时",
+    "quotaDaysShort": "{{d}}天"
+  },
+  "autostart": {
+    "title": "开机自动启动",
+    "hint": "登录电脑时自动启动 bothouse。切换不会停止正在运行的服务。",
+    "external": "由外部管理",
+    "externalHint": "Bothouse 由其他服务（{{label}}）启动，请在该服务中设置开机自启。",
+    "none": "未作为后台服务运行",
+    "noneHint": "先运行 `bothouse daemon install`，再在这里打开。",
+    "error": "切换失败：{{msg}}"
+  },
   "desktop": {
+    "memoryTitle": "共享记忆",
     "channelsFailed": "对话页没打开：",
     "channels": "对话",
     "inbox": "收件箱",
@@ -698,6 +731,42 @@
     "upgrade": "升级"
   },
   "settings": {
+    "home": {
+      "entriesLabel": "设置常用入口",
+      "language": "语言",
+      "notifications": "通知",
+      "modelsDesc": "服务商与模型配置",
+      "appsDesc": "Discord / QQ / 飞书等",
+      "panelLangTitle": "界面语言",
+      "panelLangHint": "立即切换设置和管理页面的显示语言。",
+      "botLangLink": "机器人聊天提示语言在下方「通用」中设置 ↗",
+      "notifyHint": "控制定时任务开始通知、收到先回一句与主动消息频率。",
+      "notifyLoading": "正在读取通知开关…",
+      "notifyAll": "全部开关",
+      "notifyRestart": "已保存，重启后生效",
+      "features": {
+        "cron": {
+          "title": "定时任务开始时发通知",
+          "description": "开启后，定时任务开跑时会在频道发「开始执行」提醒。"
+        },
+        "instantReply": {
+          "title": "收到先回一句",
+          "description": "收到消息马上回一句「处理中」，再开始干活。"
+        },
+        "proactive": {
+          "title": "主动消息控量",
+          "description": "合并同时到点的主动消息，限制每个聊天的发送量，没人回应时少发。"
+        },
+        "minGap": {
+          "title": "主动消息最小间隔",
+          "description": "无人回应时，同一个聊天两小时内不再主动发第二条。"
+        },
+        "progress": {
+          "title": "工作区进度播报",
+          "description": "每次巡查时，有进展就发到派活的聊天。主动消息设为「关」或「少」时不发。"
+        }
+      }
+    },
     "language": "机器人系统提示语言",
     "languageAuto": "自动识别",
     "languageHint": "只改机器人发到聊天里的开始、进度、错误等提示；网页界面语言在右上角切换。留空会自动识别。",
@@ -1105,6 +1174,24 @@
       "release": "待上线",
       "on_hold": "搁置",
       "done": "今天已完成"
+    }
+  },
+  "livestreams": {
+    "subtitle": "管理各直播平台连接的智能体和聊天室。",
+    "connectRoom": "连接直播间",
+    "configure": "配置",
+    "agent": "智能体",
+    "room": "直播间",
+    "empty": "尚未配置直播间。",
+    "unavailable": "当前版本未提供此平台。",
+    "reconnecting": "正在重新连接直播面板…",
+    "roomMissing": "缺少直播间 ID",
+    "disabled": "已停用",
+    "configured": "已配置",
+    "roomKind": {
+      "youtube_video": "单场直播",
+      "youtube_channel": "跟随频道",
+      "twitch_channel": "Twitch 主播"
     }
   }
 }

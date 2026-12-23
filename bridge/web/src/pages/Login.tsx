@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { withBase } from '@/lib/basePath';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { saveInterfaceLanguage } from '../../../../shared/interfaceLanguage';
 import { Zap, AlertCircle, Languages } from 'lucide-react';
 import { useAuthStore } from '@/store/auth';
 import { useThemeStore, NEXT_THEME } from '@/store/theme';
@@ -95,7 +96,7 @@ export default function Login() {
           {languages.map(l => (
             <button
               key={l.code}
-              onClick={() => { i18n.changeLanguage(l.code); localStorage.setItem('cc_lang', l.code); }}
+              onClick={() => { i18n.changeLanguage(l.code); saveInterfaceLanguage(l.code); }}
               className={`px-2.5 py-1.5 text-xs font-medium transition-colors ${
                 i18n.language === l.code
                   ? 'bg-accent/20 text-accent'
