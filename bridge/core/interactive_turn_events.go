@@ -1166,6 +1166,7 @@ func (e *Engine) onTurnResult(turn *interactiveTurn, p Platform, rv richCardView
 	}
 	r := &interactiveResult{event: event, p: p, hasRichCard: rv.has, richCardSupporter: rv.supporter, resolveRichCardMarkdown: rv.resolve, buildResolvedRichCard: rv.build}
 	if !e.settleTurnResult(turn, r) {
+		turn.failCard(ProgressCardStateFailed)
 		return turnFlowReturn
 	}
 	e.composeTurnResult(turn, r)

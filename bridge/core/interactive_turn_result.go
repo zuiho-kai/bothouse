@@ -32,6 +32,7 @@ type interactiveResult struct {
 	buildResolvedRichCard   func(status CardStatus, title string, steps []ToolStep, markdown string, streaming bool, statusFooter string) string
 
 	fullResponse    string           // settle: the turn's answer; compose: the same with the ctx marker and silent marker removed
+	failed          bool             // terminal result carries an adapter or quota error
 	terminalReply   bool             // settle: the result event itself carried the answer (not the stream ledger)
 	injectedReplies []*injectedReply // settle: mid-turn inputs detached when the turn completed
 
@@ -49,7 +50,6 @@ type interactiveResult struct {
 // It returns false when processInteractiveEvents must return.
 func (e *Engine) settleTurnResult(turn *interactiveTurn, r *interactiveResult) bool {
 	event, p := r.event, r.p
-	turn.cp.Finalize(ProgressCardStateCompleted)
 	if turn.input == nil {
 		e.emitStreamEvent(StreamEventReply, turn.sessionKey, event.Content, nil)
 	}
@@ -108,7 +108,13 @@ func (e *Engine) settleTurnResult(turn *interactiveTurn, r *interactiveResult) b
 		return false
 	}
 	// A terminal result that no retry claimed: the agent finished this turn.
-	turn.state.noteOutcome(outcomeDone())
+	// A terminal error also ends the turn. Preserve that distinction for
+	// previous cards without changing the journal's retry policy.
+	out := outcomeDone()
+	_, exhausted := QuotaExhaustedReset(event)
+	out.resultFailed = event.Error != nil || event.Metadata[MetaResultIsError] == true || exhausted
+	turn.state.noteOutcome(out)
+	r.failed = out.resultFailed
 
 	// Count the turn for the bot-loop pause before its reply goes out, so the teammate's answer
 	// to it is judged on the new count (bot_loop_pause.go).
@@ -331,7 +337,17 @@ func (e *Engine) composeTurnResult(turn *interactiveTurn, r *interactiveResult) 
 			}
 		}
 	}
-	if isSilent {
+	// A terminal result can still be an adapter error. Decide only after
+	// retry and silence handling, so neither path flashes a completed card.
+	turn.state.mu.Lock()
+	cancelled := turn.state.turnCancelled
+	turn.state.mu.Unlock()
+	switch {
+	case cancelled:
+		turn.failCard(ProgressCardStateAborted)
+	case r.failed:
+		turn.failCard(ProgressCardStateFailed)
+	case isSilent:
 		// A turn that says nothing leaves nothing: take its progress card (and the thread copy) down.
 		// A workspace keeps it: the user watches the work there (workspace_display.go).
 		if workspaceDisplay(e, turn.sessionKey) {
@@ -339,9 +355,12 @@ func (e *Engine) composeTurnResult(turn *interactiveTurn, r *interactiveResult) 
 		} else {
 			turn.cp.Retract()
 		}
-	} else if meta := turn.sessions.GetUserMeta(turn.sessionKey); meta != nil && meta.Direct {
-		// A DM turn that used no tool: the reply is the only message (#1656).
-		turn.cp.DropEmpty()
+	default:
+		if meta := turn.sessions.GetUserMeta(turn.sessionKey); meta != nil && meta.Direct {
+			// A DM turn that used no tool: the reply is the only message (#1656).
+			turn.cp.DropEmpty()
+		}
+		turn.cp.Finalize(ProgressCardStateCompleted)
 	}
 
 	// #699 C: a reply is not a handback (WorkspaceExit is), nothing is forwarded from it.
