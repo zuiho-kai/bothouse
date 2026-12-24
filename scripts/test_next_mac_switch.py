@@ -20,14 +20,18 @@ NODE_BUILD = "4537064776ece4d9610b15a4e5366a558e76a0b7"
 
 @unittest.skipUnless(sys.platform == "darwin", "uses macOS libproc")
 class ShellTest(unittest.TestCase):
-    def test_one_scheduled_shell_does_not_hide_a_second_shell(self):
-        def shell():
+    def test_finished_scheduled_shell_does_not_hide_a_manual_replacement_or_poll(self):
+        def shell(group=0):
             return subprocess.Popen(["/bin/sleep", ".3"], stdin=subprocess.DEVNULL,
-                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                                    process_group=group, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
-        with shell(), shell():
-            self.assertTrue(switch.shell_running(os.getpid(), scheduled=1))
-            self.assertFalse(switch.shell_running(os.getpid(), scheduled=2))
+        with shell() as job:
+            approved = [job.pid]
+            self.assertFalse(switch.shell_running(os.getpid(), approved))
+        with shell() as replacement:
+            self.assertTrue(switch.shell_running(os.getpid(), approved))
+            with shell(None):
+                self.assertTrue(switch.shell_running(os.getpid(), [replacement.pid]))
 
     def test_silent_cron_and_poll_must_finish_but_idle_agent_can_stay(self):
         root = Path(tempfile.mkdtemp(prefix="Next jobs "))
@@ -43,7 +47,7 @@ class ShellTest(unittest.TestCase):
                     ["/bin/sh", "-c", "exec /bin/sleep .3"], stdin=subprocess.DEVNULL,
                     process_group=group, **streams,
                 ) as job, mock.patch.object(switch.time, "sleep", side_effect=lambda _: job.wait()) as wait:
-                    self.assertFalse(switch.shell_running(os.getpid(), scheduled=1))
+                    self.assertFalse(switch.shell_running(os.getpid(), [job.pid]))
                     switch.idle(root)
                     wait.assert_called_once()
                     self.assertEqual(job.poll(), 0)
@@ -87,7 +91,7 @@ class SwitchTest(unittest.TestCase):
         self.original = switch.command
         self.real_check = switch.check
         patch = mock.patch.multiple(switch, BASE=self.base, APP=self.app, DATA=self.base,
-                                    command=self.command, check=self.check, shell_running=lambda pid, scheduled=0: False,
+                                    command=self.command, check=self.check, shell_running=lambda pid, scheduled=(): False,
                                     START_TIMEOUT=.05, IDLE_TIMEOUT=.05)
         patch.start()
         self.addCleanup(patch.stop)
@@ -333,13 +337,13 @@ class SwitchTest(unittest.TestCase):
         def checked(phase, proof, commit=None):
             code, info = self.check(phase, proof, commit)
             if phase == "before":
-                info.update(next_runtime="in_process", next_ready=True, next_clock=True, scheduled_shells=1,
+                info.update(next_runtime="in_process", next_ready=True, next_clock=True, scheduled_shell_pids=[44],
                             next_run_at=int(switch.time.time()) + 1)
             return code, info
 
         with mock.patch.object(switch, "authorize", return_value="1-1"), \
                 mock.patch.object(switch, "check", side_effect=checked), \
-                mock.patch.object(switch, "shell_running", side_effect=lambda pid, scheduled: scheduled < 1), \
+                mock.patch.object(switch, "shell_running", side_effect=lambda pid, scheduled: scheduled != [44]), \
                 mock.patch.object(switch.time, "sleep", side_effect=AssertionError("unexpected wait")):
             switch.main(self.root, SHA)
         self.assertEqual(self.events, [SHA])
@@ -347,11 +351,11 @@ class SwitchTest(unittest.TestCase):
 
     @mock.patch.dict(os.environ, MODE="install")
     def test_unknown_shell_prevents_exchange_even_with_clock_handover(self):
-        old = dict(next_runtime="in_process", next_clock=True, next_run_at=0)
+        old = dict(next_runtime="in_process", next_clock=True, next_run_at=0, scheduled_shells=1)
         with mock.patch.object(switch, "shell_running", return_value=True) as running:
             with self.assertRaisesRegex(switch.Refused, "shell"):
                 switch.exchange(self.candidate, self.root / "proof", old, SHA, "in_process")
-            running.assert_called_once_with(self.pid, 0)
+            running.assert_called_once_with(self.pid, ())
         self.assertFalse(self.events)
 
     @mock.patch.dict(os.environ, MODE="install")
@@ -373,9 +377,9 @@ class SwitchTest(unittest.TestCase):
             self.assertNotIn("--allow-busy", invoke.call_args.args[0])
 
     def test_rollback_keeps_shell_and_deadline_guards(self):
-        old = dict(next_runtime="in_process", next_clock=True, next_run_at=110, scheduled_shells=1)
+        old = dict(next_runtime="in_process", next_clock=True, next_run_at=110, scheduled_shell_pids=[44])
         with mock.patch.dict(os.environ, MODE="rollback"):
-            self.assertEqual(switch.handover_limits(old), (0, 110))
+            self.assertEqual(switch.handover_limits(old), ((), 110))
 
     def test_lease_is_removed_after_refusal(self):
         hold = self.base / "run/next-clock-hold"

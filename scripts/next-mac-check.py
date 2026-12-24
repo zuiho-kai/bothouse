@@ -88,6 +88,7 @@ def project_state(projects, get, summary, handover):
     require(len(roles) == len(projects) == len(names) and
             {r['name'] for r in roles} == names, 'project_mismatch')
     runtime = {}
+    activity = None
     summary.update(next_running=0, next_queued=0, scheduled_shells=0)
     for role in roles:
         name = role['name']
@@ -115,9 +116,16 @@ def project_state(projects, get, summary, handover):
                     summary['scheduled_shells'] += scheduled.count('shell')
                     summary['next_running'] -= len(scheduled)
         summary['connected'] += sum(c for _, c in platforms)
-        # A shell runs outside the session. Only a scheduled model turn
-        # can explain this role's session being busy.
-        summary['busy'] += int(role['busy'] and 'cron' not in scheduled)
+        # A scheduled model turn cannot account for a relay or another
+        # busy session. Shells run outside sessions.
+        busy = role['busy']
+        if busy and 'cron' in scheduled:
+            if activity is None:
+                activity = {p['name']: p['sessions'] for p in get('activity')['projects']}
+            sessions = activity.get(name)
+            busy = (not sessions or len(sessions) > scheduled.count('cron')
+                    or any(s.get('relay') for s in sessions))
+        summary['busy'] += int(busy)
         workdir = detail['work_dir']
         if workdir:
             require(Path(workdir).is_dir(), 'workspace_missing')
@@ -230,6 +238,16 @@ def collect(root, binary, summary, expected, hold, allow_busy):
     runtime = project_state(projects, get, summary, handover)
     jobs, clocks = schedules(data, get, summary, hold)
     workspaces = in_flight(data, projects, summary, handover)
+    if handover:
+        # A poll also has a Next shell row, but only ordinary scheduled
+        # shells can drain after release. Check identities across the scan.
+        latest = get('status')
+        pids = latest.get('scheduled_shell_pids', [])
+        require(latest.get('manual_cron_running') == 0 and isinstance(pids, list)
+                and all(type(pid) is int and pid > 0 for pid in pids)
+                and len(set(pids)) == len(pids) == summary['scheduled_shells']
+                and set(pids) == set(status.get('scheduled_shell_pids', [])), 'in_flight', 3)
+        summary['scheduled_shell_pids'] = pids
     require(raw == (root/'config.toml').read_bytes(), 'config_in_flux', 3)
     return {'schema': 1, 'configuration': hashlib.sha256(raw).hexdigest(),
             'roles': runtime, 'workspaces': workspaces, 'schedules': jobs,

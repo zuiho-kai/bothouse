@@ -870,7 +870,12 @@ func (m *ManagementServer) handleStatus(w http.ResponseWriter, r *http.Request) 
 	defer m.mu.RUnlock()
 
 	platformSet := make(map[string]bool)
+	shellPIDs := []int{}
 	for _, e := range m.engines {
+		e.autoShellPIDs.Range(func(pid, _ any) bool {
+			shellPIDs = append(shellPIDs, pid.(int))
+			return true
+		})
 		e.platformLifecycleMu.Lock()
 		for _, p := range e.platforms {
 			if !e.platformReady[p] {
@@ -894,15 +899,17 @@ func (m *ManagementServer) handleStatus(w http.ResponseWriter, r *http.Request) 
 		adapters = m.listBridgeAdapters()
 	}
 
+	slices.Sort(shellPIDs)
 	resp := map[string]any{
-		"version":             CurrentVersion,
-		"uptime_seconds":      int(time.Since(m.startedAt).Seconds()),
-		"connected_platforms": platforms,
-		"next_ready":          nextReady,
-		"next_runtime":        nextRuntime,
-		"next_clock":          nextClock,
-		"projects_count":      len(m.engines),
-		"bridge_adapters":     adapters,
+		"version":              CurrentVersion,
+		"scheduled_shell_pids": shellPIDs,
+		"uptime_seconds":       int(time.Since(m.startedAt).Seconds()),
+		"connected_platforms":  platforms,
+		"next_ready":           nextReady,
+		"next_runtime":         nextRuntime,
+		"next_clock":           nextClock,
+		"projects_count":       len(m.engines),
+		"bridge_adapters":      adapters,
 	}
 	if m.cronScheduler != nil {
 		resp["manual_cron_running"] = m.cronScheduler.manualRunning.Load()

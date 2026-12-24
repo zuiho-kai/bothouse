@@ -1162,6 +1162,26 @@ func (job *TimerJob) followUpBoard() string {
 	return ""
 }
 
+// Only Next can deduplicate a scheduled shell across workers. Track the
+// process itself, not the later delivery of its output or receipt.
+func (e *Engine) waitScheduledShell(cmd *exec.Cmd, pipes *sync.WaitGroup, automatic bool) <-chan struct{} {
+	track := automatic && e.next != nil
+	if track {
+		e.autoShellPIDs.Store(cmd.Process.Pid, struct{}{})
+	}
+	done := make(chan struct{})
+	go func() {
+		// Drain both readers before Wait closes the pipes, or output can be truncated.
+		pipes.Wait()
+		_ = cmd.Wait()
+		if track {
+			e.autoShellPIDs.Delete(cmd.Process.Pid)
+		}
+		close(done)
+	}()
+	return done
+}
+
 // executeTimerShell runs a shell command for a timer job and sends the output.
 func (e *Engine) executeTimerShell(p Platform, replyCtx any, job *TimerJob) error {
 	workDir := job.WorkDir
@@ -1222,7 +1242,6 @@ func (e *Engine) executeTimerShell(p Platform, replyCtx any, job *TimerJob) erro
 
 	var mu sync.Mutex
 	var buf bytes.Buffer
-	doneCh := make(chan struct{})
 
 	readPipe := func(r io.Reader) {
 		scanner := bufio.NewScanner(r)
@@ -1241,11 +1260,7 @@ func (e *Engine) executeTimerShell(p Platform, replyCtx any, job *TimerJob) erro
 	go func() { defer pipeWg.Done(); readPipe(stdout) }()
 	go func() { defer pipeWg.Done(); readPipe(stderr) }()
 
-	go func() {
-		pipeWg.Wait()
-		_ = shellCmd.Wait()
-		close(doneCh)
-	}()
+	doneCh := e.waitScheduledShell(shellCmd, &pipeWg, true)
 
 	select {
 	case <-doneCh:
@@ -1411,7 +1426,6 @@ func (e *Engine) executeCronShell(p Platform, replyCtx any, job *CronJob) error 
 
 	var mu sync.Mutex
 	var buf bytes.Buffer
-	doneCh := make(chan struct{})
 
 	readPipe := func(r io.Reader) {
 		scanner := bufio.NewScanner(r)
@@ -1425,20 +1439,12 @@ func (e *Engine) executeCronShell(p Platform, replyCtx any, job *CronJob) error 
 			mu.Unlock()
 		}
 	}
-	// Use a WaitGroup so both pipe-reader goroutines drain completely before
-	// doneCh is closed. Without this, shellCmd.Wait() can return (closing the
-	// pipe write-ends) while the scanners still have unread data in the OS
-	// buffer, causing finishCronShell to read a truncated output.
 	var pipeWg sync.WaitGroup
 	pipeWg.Add(2)
 	go func() { defer pipeWg.Done(); readPipe(stdout) }()
 	go func() { defer pipeWg.Done(); readPipe(stderr) }()
 
-	go func() {
-		pipeWg.Wait()
-		_ = shellCmd.Wait()
-		close(doneCh)
-	}()
+	doneCh := e.waitScheduledShell(shellCmd, &pipeWg, !job.scheduledAt.IsZero())
 
 	// Wait briefly to see if the command finishes quickly
 	select {

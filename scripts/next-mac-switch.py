@@ -132,7 +132,7 @@ def check(phase, proof, commit=None):
     return result.returncode, json.loads(result.stdout)
 
 
-def shell_running(pid, scheduled=0):
+def shell_running(pid, scheduled_pids=()):
     # Legacy cron/timer shells never enter the turn journal. Read only the
     # worker's direct children and descriptor types, never command arguments.
     lib = ctypes.CDLL(None, use_errno=True)
@@ -142,6 +142,10 @@ def shell_running(pid, scheduled=0):
     fd_info = ctypes.c_int * 2  # struct proc_fdinfo (fd, type)
     entries = (fd_info * 128)()
     for child in children[:count]:
+        # A manual shell can replace a finished scheduled child between
+        # preflight and swap without changing the total number of shells.
+        if child in scheduled_pids:
+            continue
         size = lib.proc_pidinfo(child, 1, ctypes.c_uint64(0), entries, ctypes.sizeof(entries))  # PROC_PIDLISTFDS
         if size <= 0:
             return True  # Could have exited during sampling. Retry before swapping.
@@ -149,18 +153,14 @@ def shell_running(pid, scheduled=0):
         pipe = 6  # PROX_FDTYPE_PIPE
         if fds.get(0) == pipe:  # Persistent agent and Next RPC sessions use stdin.
             continue
-        # Includes same-group poll shells. A scheduled shell with redirected
-        # streams can still be identified by its own process group.
+        if pipe in (fds.get(1), fds.get(2)):  # Includes same-group poll shells.
+            return True
         try:
-            if pipe not in (fds.get(1), fds.get(2)) and not (
-                    os.getpgid(child) == child and os.getsid(child) != child):
-                continue
+            # ownScheduledShell creates a process group even if output is redirected.
+            if os.getpgid(child) == child and os.getsid(child) != child:
+                return True
         except ProcessLookupError:
             continue
-        # Only discount running shell orders confirmed by the preflight.
-        if scheduled <= 0:
-            return True
-        scheduled -= 1
     return False
 
 
@@ -170,8 +170,8 @@ def handover_limits(info):
     if (os.environ.get("MODE") == "install"
             and info.get("next_clock") is True
             and info.get("next_runtime") == "in_process"):
-        return info.get("scheduled_shells", 0), 0
-    return 0, 0 if FORCE else info["next_run_at"]
+        return info.get("scheduled_shell_pids", ()), 0
+    return (), 0 if FORCE else info["next_run_at"]
 
 
 def idle(directory):

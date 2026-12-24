@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -264,6 +265,67 @@ func TestMgmt_Status(t *testing.T) {
 	}
 	if data["projects_count"] != float64(1) {
 		t.Fatalf("expected 1 project, got %v", data["projects_count"])
+	}
+}
+
+func TestMgmt_StatusScheduledShellPIDs(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses POSIX shell process IDs")
+	}
+	_, ts, e := testManagementServer(t, "tok")
+	defer e.Stop()
+	e.next = &nativeTurnQueue{}
+	e.platforms = []Platform{&stubCronReplyTargetPlatform{stubPlatformEngine: stubPlatformEngine{n: "test"}}}
+	check := func(t *testing.T, want string) {
+		t.Helper()
+		r := mgmtGet(t, ts.URL+"/api/v1/status", "tok")
+		var data map[string]json.RawMessage
+		if err := json.Unmarshal(r.Data, &data); err != nil {
+			t.Fatal(err)
+		}
+		if got := string(data["scheduled_shell_pids"]); got != want || bytes.Contains(r.Data, []byte("shell.pid")) {
+			t.Errorf("scheduled_shell_pids = %q, want %q, no command text", got, want)
+		}
+	}
+	for _, kind := range []string{"cron", "timer", "manual", "poll"} {
+		t.Run(kind, func(t *testing.T) {
+			dir := t.TempDir()
+			const script = "echo $$ > shell.pid; while [ ! -f release ]; do sleep 0.02; done"
+			job := &CronJob{ID: kind, Exec: script, SessionKey: "test:local", WorkDir: dir, Mute: true, Poll: kind == "poll"}
+			if kind != "manual" {
+				job.scheduledAt = time.Now()
+			}
+			done := make(chan error, 1)
+			go func() {
+				if kind == "timer" {
+					done <- e.ExecuteTimerJob(&TimerJob{ID: kind, Exec: script, SessionKey: job.SessionKey, WorkDir: dir, Mute: true})
+				} else {
+					done <- e.ExecuteCronJob(job)
+				}
+			}()
+			release := sync.OnceFunc(func() {
+				if err := os.WriteFile(filepath.Join(dir, "release"), nil, 0600); err != nil {
+					t.Error(err)
+				}
+			})
+			defer release()
+			var pid string
+			waitFor(t, "shell PID", func() bool {
+				b, _ := os.ReadFile(filepath.Join(dir, "shell.pid"))
+				pid = strings.TrimSpace(string(b))
+				return pid != ""
+			})
+			if kind == "cron" || kind == "timer" {
+				check(t, "["+pid+"]")
+			} else {
+				check(t, "[]")
+			}
+			release()
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			check(t, "[]")
+		})
 	}
 }
 
