@@ -192,6 +192,7 @@ func runSetupOnly(cfg *config.Config, configPath string, release func()) bool {
 	srv.SetUsageImporter(core.NewUsageImporter(cfg.DataDir, usageLedger, usageLogSources(cfg.Projects)...))
 	srv.SetSetupFeishuSave(saveFeishuSetup)
 	srv.SetWizard(configWizardStore{}, cfg.DataDir)
+	wireLivestreamRooms(srv, configPath, cfg.DataDir)
 	// The 系统 page belongs to the wizard and edits global settings (language, log level, …);
 	// without these two it answered 503 to every load and save on a fresh install (#1370).
 	// Same wiring as normal mode, so the two cannot drift apart.
@@ -486,7 +487,7 @@ func needsSetup(configPath string) bool {
 		return true
 	}
 	pc, err := config.LoadForSetup(configPath)
-	return err == nil && len(pc.Projects) == 0
+	return err == nil && len(pc.Projects) == 0 && len(pc.LivestreamRooms) == 0
 }
 
 // instanceRunning reports whether a cc-connect process holds the lock for this config.
@@ -762,6 +763,13 @@ func wizardApplyCLI(req core.WizardRequest, configFile string) (*core.WizardResu
 		// #2590: the saved gate port is this install's. Without it the apply planned from 9930 and, with another
 		// install's gate there, saved a new port every time, which restarted the bridge on every channel page start.
 		core.SetLocalGatePort(cfg.Gate.Port)
+	}
+	if req.Room != "" {
+		if !core.ValidRoomName(req.Room) || !config.IsLivestream(req.Platform) || len(req.Roles) != 0 {
+			return nil, fmt.Errorf("use --room with Twitch or YouTube and omit --project")
+		}
+		store = config.RoomStore{Name: req.Room}
+		req.Roles = []core.WizardRole{{ReuseProject: core.RoomScope(req.Room)}}
 	}
 	env := core.WizardEnv{Store: store, DataDir: dataDir, AlwaysWriteCmd: true, WikiSubScript: wikiSub, CLIs: wizardCLIs}
 	if sock := resolveSocketPath(dataDir); !req.DryRun && fileExistsCmd(sock) && instanceRunning(config.ConfigPath) {

@@ -1,29 +1,25 @@
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
 import type { WizardResult } from '@/api/wizard';
 import { applyYouTubeConnection } from '@/api/youtube';
 import { restartSystem } from '@/api/status';
-import { Button, Card, Input, LoadingState } from '@/components/ui';
+import { Button, Card, Input } from '@/components/ui';
 import { isZhLang, wizardTexts } from './texts';
 
-export default function YouTubeSetup({ lang, projects, initialProject, onBack }: {
+export default function YouTubeSetup({ lang, room, onBack, target }: {
+  target?: string;
   lang: string;
-  projects: { name: string; label: string }[] | null;
-  initialProject?: string;
+  room: string;
   onBack: () => void;
 }) {
   const T = wizardTexts(lang);
   const zh = isZhLang(lang);
-  const [chosenProject, setProject] = useState('');
-  const [broadcast, setBroadcast] = useState('');
+  const [broadcast, setBroadcast] = useState(target ?? '');
   const [apiKey, setAPIKey] = useState('');
   const [allowFrom, setAllowFrom] = useState('');
   const [busy, setBusy] = useState<'check' | 'save' | 'restart' | ''>('');
   const [result, setResult] = useState<WizardResult>();
   const [error, setError] = useState('');
   const [restartRequested, setRestartRequested] = useState(false);
-  const defaultProject = projects?.find(({ name }) => name === initialProject)?.name ?? (projects?.length === 1 ? projects[0].name : '');
-  const project = chosenProject || defaultProject;
   const status = result?.youtube;
   const broadcastTitle = [status?.title, status?.channel].filter(Boolean).join(' · ');
 
@@ -38,7 +34,7 @@ export default function YouTubeSetup({ lang, projects, initialProject, onBack }:
     setResult(undefined);
     setError('');
     try {
-      const response = await applyYouTubeConnection({ project, language: lang, target: broadcast, apiKey, allowFrom, dryRun });
+      const response = await applyYouTubeConnection({ room, language: lang, target: broadcast, apiKey, allowFrom, dryRun });
       setResult(response);
       if (response.saved) setAPIKey('');
     } catch (e) {
@@ -71,20 +67,9 @@ export default function YouTubeSetup({ lang, projects, initialProject, onBack }:
       <a href="https://console.cloud.google.com/apis/library/youtube.googleapis.com" target="_blank" rel="noreferrer" className="text-sm text-accent underline">
         {zh ? '在 Google Cloud 中打开 YouTube Data API v3' : 'Open YouTube Data API v3 in Google Cloud'}
       </a>
-      {projects === null && <LoadingState label={zh ? '正在读取角色…' : 'Loading roles…'} />}
-      {projects?.length === 0 && (
-        <p role="status" className="text-sm">{zh ? '请先创建角色，再回来连接直播。' : 'Create a role first, then return to connect your livestream.'}</p>
-      )}
-      {!!projects?.length && !result?.saved && (
+      <p className="break-words text-sm font-medium text-ink">{room}</p>
+      {!result?.saved && (
         <fieldset disabled={!!busy} className="space-y-3">
-          <label className="block text-sm">
-            {zh ? '要回复的角色' : 'Role that will answer'}
-            <select className="mt-1 block w-full rounded-lg border border-gray-300 bg-transparent p-2 dark:border-gray-700"
-              value={project} onChange={e => edit(setProject, e.target.value)}>
-              <option value="">{zh ? '选择现有角色' : 'Choose an existing role'}</option>
-              {projects.map(p => <option key={p.name} value={p.name}>{p.label}</option>)}
-            </select>
-          </label>
           <label className="block space-y-1.5 text-sm">
             <span>{zh ? '直播链接、视频 ID 或频道 ID' : 'Livestream link, video ID, or channel ID'}</span>
             <Input value={broadcast} aria-describedby="youtube-target-hint" onChange={e => edit(setBroadcast, e.target.value)} />
@@ -111,7 +96,7 @@ export default function YouTubeSetup({ lang, projects, initialProject, onBack }:
             </span>
           </label>
           <div className="flex flex-wrap gap-2">
-            <Button variant="secondary" loading={busy === 'check'} disabled={!project || !broadcast.trim()}
+            <Button variant="secondary" loading={busy === 'check'} disabled={!broadcast.trim()}
               onClick={() => void submit(true)}>{zh ? '测试连接' : 'Test connection'}</Button>
             <Button loading={busy === 'save'} disabled={!result?.ok || !result.dry_run}
               onClick={() => void submit(false)}>{T.save}</Button>
@@ -129,17 +114,13 @@ export default function YouTubeSetup({ lang, projects, initialProject, onBack }:
         <p role="alert" className="text-sm text-red-500">{error || result?.error}</p>}
       {result?.saved && (
         <div className="space-y-2 text-sm" role="status">
-          <p>{zh ? '连接已保存。在 config.toml 中为此直播间配置本地公开聊天模型和桌宠舞台，然后重启。'
-            : 'Connection saved. Set a local public-chat model and pet stage for this room in config.toml, then restart.'}</p>
+          <p>{zh ? '连接已保存。返回直播间检查公开设置后再重启。' : 'Connection saved. Check public settings in this room before restarting.'}</p>
           {restartRequested ? <p>{zh ? '已请求重启。' : 'Restart requested.'}</p>
             : result.restart_required && <Button loading={busy === 'restart'} onClick={() => void restart()}>{T.restart}</Button>}
         </div>
       )}
       <div className="flex items-center gap-3">
         <Button variant="secondary" onClick={onBack} disabled={!!busy}>{T.back}</Button>
-        {(result?.saved || projects?.length === 0) && <Link className="text-sm text-accent underline" to="/roles">
-          {zh ? '打开角色' : 'Open roles'}
-        </Link>}
       </div>
     </Card>
   );

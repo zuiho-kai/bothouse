@@ -1,7 +1,7 @@
 import { applyWizard } from './wizard';
 
 interface YouTubeConnectionRequest {
-  project: string;
+  room: string;
   language: string;
   target: string;
   apiKey?: string;
@@ -10,11 +10,11 @@ interface YouTubeConnectionRequest {
 }
 
 // The wizard accepts a broadcaster channel ID, a video ID, or a livestream URL as the target.
-export function applyYouTubeConnection({ project, language, target, apiKey, allowFrom, dryRun }: YouTubeConnectionRequest) {
+export function applyYouTubeConnection({ room, language, target, apiKey, allowFrom, dryRun }: YouTubeConnectionRequest) {
   return applyWizard({
     platform: 'youtube',
     language,
-    roles: [{ reuse_project: project }],
+    room, roles: [],
     youtube: {
       broadcast: target.trim(),
       api_key: apiKey?.trim() || undefined,

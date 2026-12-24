@@ -2344,28 +2344,6 @@ app_secret = "your-feishu-app-secret"
 # [proactive]
 # enabled = false  # default: false / 默认关
 
-# Twitch EventSub chat for a project role with a desktop pet binding.
-# For automatic renewal, set refresh_token. Confidential apps also need client_secret or TWITCH_CLIENT_SECRET.
-# For manual access, set access_token or TWITCH_ACCESS_TOKEN in the environment.
-# [[projects.platforms]]
-# type = "twitch"
-# [projects.platforms.options]
-# client_id = "your-twitch-client-id"
-# broadcaster_id = "123456"
-# user_id = "654321"
-# refresh_token = ""
-# client_secret = ""  # When empty or omitted, use TWITCH_CLIENT_SECRET.
-# access_token = ""
-# allow_from = "654321,789012"  # Use "all" to admit the public.
-# public_model = "local-chat"
-# public_model_port = 8080
-# public_pet_port = 18453
-# public_pet = "main"
-# blocked_terms = ["example blocked phrase"]
-# queue_capacity = 32
-# viewer_cooldown = "5s"
-# duplicate_window = "2s"
-
 # Channel memory & context isolation: block selected roles from accessing specific channels'
 # memory, history, task sync, wiki ingest/export, and cross-channel context. Rules live in
 # <data_dir>/channel_isolation.json (CLI: `bothouse isolation ...`). Off by default.
@@ -2373,19 +2351,45 @@ app_secret = "your-feishu-app-secret"
 # [channel_isolation]
 # enabled = false  # default: false / 默认关
 
-# YouTube Live chat for a project role with a desktop pet binding.
+# Livestreams > Create room > Public settings. Each source has its own allowed viewers.
+# [[livestream_rooms]]
+# name = "studio"
+# public_model = "qwen2.5:1.5b"
+# public_model_url = "http://127.0.0.1:11434/v1/chat/completions"
+# Optional request headers. Keep secret values in the secret store.
+# public_model_headers = { Authorization = "${secret:stream-authorization}" }
+# Legacy public_model_port is still supported when public_model_url is absent.
+# public_pet_port = 18453
+# public_pet = "main"
+# public_topic = "Music"
+
+# Twitch EventSub chat.
+# For automatic renewal, set refresh_token. Confidential apps also need client_secret or TWITCH_CLIENT_SECRET.
+# For manual access, set access_token or TWITCH_ACCESS_TOKEN in the environment.
+# [[livestream_rooms.platforms]]
+# type = "twitch"
+# [livestream_rooms.platforms.options]
+# client_id = "your-twitch-client-id"
+# broadcaster_id = "123456"
+# user_id = "654321"
+# refresh_token = ""
+# client_secret = ""  # When empty or omitted, use TWITCH_CLIENT_SECRET.
+# access_token = ""
+# allow_from = "654321,789012"  # Use "all" to admit the public.
+# blocked_terms = ["example blocked phrase"]
+# queue_capacity = 32
+# viewer_cooldown = "5s"
+# duplicate_window = "2s"
+
+# YouTube Live chat.
 # Set YOUTUBE_API_KEY in the bridge environment or set api_key below.
-# [[projects.platforms]]
+# [[livestream_rooms.platforms]]
 # type = "youtube"
-# [projects.platforms.options]
+# [livestream_rooms.platforms.options]
 # channel_id = "UCaaaaaaaaaaaaaaaaaaaaaa"  # Follow the channel's public livestreams.
 # video_id = "your-video-id"  # When set, listen only to this video.
 # api_key = ""
 # allow_from = "UCaaaaaaaaaaaaaaaaaaaaaa"  # Use "all" to admit the public.
-# public_model = "local-chat"
-# public_model_port = 8080
-# public_pet_port = 18453
-# public_pet = "main"
 # blocked_terms = ["example blocked phrase"]
 # queue_capacity = 32
 # viewer_cooldown = "5s"

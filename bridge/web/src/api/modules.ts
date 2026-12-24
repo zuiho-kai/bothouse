@@ -8,6 +8,8 @@ export interface LivestreamRoom {
   kind: 'youtube_video' | 'youtube_channel' | 'twitch_channel';
   id: string;
   login?: string;
+  public_model?: string;
+  public_model_port?: number;
   disabled: boolean;
 }
 
