@@ -2797,3 +2797,100 @@ func TestCUJ_Permission1_DelegatedApprovalDoesNotApproveNextTask(t *testing.T) {
 		t.Fatal("missing delegated audit receipt")
 	}
 }
+
+// Approve-all persists across turn-end process close through ReceiveMessage,
+// and resets when a mode change occurs on another session before switching back.
+func TestCUJ_Permission2_SessionApproveAllAcrossTurnCloseAndReset(t *testing.T) {
+	agent := &approveAllTestAgent{
+		mode:   "default",
+		listed: []AgentSessionInfo{{ID: "conv-other", Summary: "other conversation"}},
+	}
+	agent.onSend = func(turn int, s *approveAllTestSession) {
+		s.events <- Event{
+			Type:         EventPermissionRequest,
+			RequestID:    fmt.Sprintf("req-bash-%d", turn),
+			ToolName:     "Bash",
+			ToolInput:    "echo hi",
+			ToolInputRaw: map[string]any{"command": "echo hi"},
+		}
+		s.events <- Event{Type: EventResult, Content: fmt.Sprintf("turn-%d-done", turn), Done: true}
+	}
+	e, p := newApproveAllTestEngine(t, agent)
+	key := "test:cuj-perm2"
+	send := func(id, content string, isPerm bool) {
+		e.ReceiveMessage(p, &Message{
+			SessionKey:           key,
+			Platform:             "test",
+			MessageID:            id,
+			UserID:               "human",
+			UserName:             "human",
+			Content:              content,
+			ReplyCtx:             "ctx",
+			Mentioned:            true,
+			IsPermissionResponse: isPerm,
+		})
+	}
+
+	// Turn 1: agent asks for Bash permission; user clicks allow all.
+	send("m1", "run first bash", false)
+	waitForPendingPermission(t, e, key)
+	inputWait(t, func() bool {
+		return strings.Contains(strings.Join(p.getSent(), "\n"), "Bash")
+	})
+	sessA := e.sessions.GetOrCreateActive(key)
+	send("m1-allow-all", "allow all", true)
+	inputWait(t, func() bool {
+		return strings.Contains(strings.Join(p.getSent(), "\n"), "turn-1-done")
+	})
+	waitForInteractiveStateRemoved(t, e, key)
+
+	// Turn 2: process restarts and resumes; Bash is auto-approved with no prompt.
+	p.clearSent()
+	send("m2", "run second bash", false)
+	inputWait(t, func() bool {
+		return strings.Contains(strings.Join(p.getSent(), "\n"), "turn-2-done")
+	})
+	waitForInteractiveStateRemoved(t, e, key)
+	if visible := strings.Join(p.getSent(), "\n"); strings.Contains(visible, "Bash") {
+		t.Fatalf("turn 2 unexpectedly prompted for Bash: %q", visible)
+	}
+	agent.mu.Lock()
+	s2 := agent.sessions[1]
+	agent.mu.Unlock()
+	if res := s2.responses(); len(res) != 1 || res[0].Behavior != "allow" {
+		t.Fatalf("turn 2 permission responses = %+v, want 1 auto-allow", res)
+	}
+
+	// Reset boundary through command routing: /switch other -> /mode plan -> /mode default -> /switch back to A.
+	sessAAgentID := sessA.GetAgentSessionID()
+	p.clearSent()
+	send("m3-other", "/switch conv-other", false)
+	inputWait(t, func() bool {
+		return e.sessions.ActiveSessionID(key) != sessA.ID
+	})
+	send("m3-plan", "/mode plan", false)
+	inputWait(t, func() bool {
+		return agent.GetMode() == "plan"
+	})
+	send("m3-default", "/mode default", false)
+	inputWait(t, func() bool {
+		return agent.GetMode() == "default"
+	})
+	send("m3-switch", "/switch "+sessAAgentID, false)
+	inputWait(t, func() bool {
+		return e.sessions.ActiveSessionID(key) == sessA.ID
+	})
+
+	// Turn 3: after the mode reset boundary, Bash must prompt again.
+	p.clearSent()
+	send("m3", "run third bash", false)
+	waitForPendingPermission(t, e, key)
+	inputWait(t, func() bool {
+		return strings.Contains(strings.Join(p.getSent(), "\n"), "Bash")
+	})
+	send("m3-allow", "allow", true)
+	inputWait(t, func() bool {
+		return strings.Contains(strings.Join(p.getSent(), "\n"), "turn-3-done")
+	})
+	waitForInteractiveStateRemoved(t, e, key)
+}

@@ -1456,7 +1456,7 @@ func (m *ManagementServer) handleProjectDetail(w http.ResponseWriter, r *http.Re
 			}
 			if body.Mode != nil && !restartRequired {
 				if switcher, ok := e.agent.(ModeSwitcher); ok {
-					switcher.SetMode(*body.Mode)
+					e.setAgentMode(e.agent, e.sessions, switcher, *body.Mode)
 				}
 			}
 			if body.AdminFrom != nil {
