@@ -20,6 +20,8 @@
 
 </div>
 
+**[Personal assistant preview with screenshots](next/README.md)** · With Node.js 24.5+, try `next/Start-Trial.cmd` on Windows or follow the [sample handoff](next/docs/transition.md). For your own API connection, run `node next/start.mjs --port 0 --open` and open 模型与设备. Neither path downloads a model. Preview data is separate. The installers below still use the existing bridge.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero/pillars-en-night.jpg" />
   <img src="docs/assets/readme/hero/pillars-en-day.jpg" width="960" alt="Why BotHouse: stays on task (nobody grades their own work — a second AI checks every line); talks like a human (logs stay in the workspace, your chat only gets the answer); no babysitting (long jobs run on their own and wake up when done); remembers (correct it once, and the whole team keeps it locally)" />
