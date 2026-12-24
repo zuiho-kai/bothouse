@@ -120,17 +120,30 @@ func agentOwnMode(agent Agent) string {
 // channelAccessMode is the mode the session's channel picked for agent: "" when it picked none, the
 // agent cannot take the level, or the level is what the agent already runs.
 func channelAccessMode(e *Engine, agent Agent, sessionKey string) string {
-	if e.projectState == nil {
-		return ""
-	}
-	e.projectState.mu.RLock()
-	level := e.projectState.state.ChannelAccess[sessionKey]
-	e.projectState.mu.RUnlock()
-	mode := AccessModeFor(agent, level)
+	_, mode := effectiveChannelAccess(e, agent, sessionKey, nil)
 	if mode == "" || strings.EqualFold(mode, agentOwnMode(agent)) {
 		return ""
 	}
 	return mode
+}
+
+// effectiveChannelAccess returns the channel access level and mapped CLI mode governing
+// sessionKey for agent when the channel enforces a level that agent supports. Unlike
+// channelAccessMode, it still reports a match when the mapped mode equals agentOwnMode(agent).
+func effectiveChannelAccess(e *Engine, agent Agent, sessionKey string, msgAccess *string) (level, mode string) {
+	if msgAccess != nil {
+		level = NormalizeAccess(*msgAccess)
+	} else if e.projectState != nil {
+		level = e.projectState.ChannelAccess(sessionKey)
+	}
+	if level == "" {
+		return "", ""
+	}
+	mode = AccessModeFor(agent, level)
+	if mode == "" {
+		return "", ""
+	}
+	return level, mode
 }
 
 // routeChannelAccess keeps the level msg states for its session. A message that says nothing

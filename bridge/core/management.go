@@ -1437,6 +1437,8 @@ func (m *ManagementServer) handleProjectDetail(w http.ResponseWriter, r *http.Re
 		}
 
 		var saveErr error
+		var newMode string
+		var modeChanged bool
 		WithAccessReloadLock(func() {
 			if m.saveProjectSettings != nil {
 				patch := ProjectSettingsUpdate{
@@ -1456,7 +1458,8 @@ func (m *ManagementServer) handleProjectDetail(w http.ResponseWriter, r *http.Re
 			}
 			if body.Mode != nil && !restartRequired {
 				if switcher, ok := e.agent.(ModeSwitcher); ok {
-					setAgentMode(e, e.agent, e.sessions, switcher, *body.Mode)
+					newMode = setProjectMode(e, switcher, *body.Mode)
+					modeChanged = true
 				}
 			}
 			if body.AdminFrom != nil {
@@ -1470,6 +1473,9 @@ func (m *ManagementServer) handleProjectDetail(w http.ResponseWriter, r *http.Re
 			slog.Warn("management: failed to persist project settings", "project", name, "error", saveErr)
 			mgmtError(w, http.StatusInternalServerError, "save project settings: "+saveErr.Error())
 			return
+		}
+		if modeChanged {
+			recycleInteractiveStatesForMode(e, newMode)
 		}
 
 		resp := map[string]any{"message": "settings updated"}
@@ -1888,6 +1894,7 @@ func (m *ManagementServer) handleProjectProviders(w http.ResponseWriter, r *http
 				mgmtError(w, http.StatusNotFound, fmt.Sprintf("provider not found: %s", provName))
 				return
 			}
+			syncWorkspaceActiveProvider(e, ps.ListProviders(), provName)
 			e.resetAllSessions()
 			if e.providerSaveFunc != nil {
 				_ = e.providerSaveFunc(provName)
@@ -1919,6 +1926,7 @@ func (m *ManagementServer) handleProjectProviders(w http.ResponseWriter, r *http
 				return
 			}
 			ps.SetProviders(remaining)
+			syncWorkspaceProviderList(e, remaining)
 			if e.providerRemoveSaveFunc != nil {
 				_ = e.providerRemoveSaveFunc(provName)
 			}
@@ -1993,6 +2001,7 @@ func (m *ManagementServer) handleProjectProviders(w http.ResponseWriter, r *http
 		providers := ps.ListProviders()
 		providers = append(providers, prov)
 		ps.SetProviders(providers)
+		syncWorkspaceProviderList(e, providers)
 		if e.providerAddSaveFunc != nil {
 			_ = e.providerAddSaveFunc(prov)
 		}
@@ -2082,6 +2091,7 @@ func (m *ManagementServer) handleProjectProviderRefs(w http.ResponseWriter, r *h
 					ps.SetProviders(append(ps.ListProviders(), resolveGlobalProviderForAgent(g, agentType)))
 				}
 			}
+			syncWorkspaceProviderList(e, ps.ListProviders())
 		}
 		mgmtOK(w, "provider refs updated")
 
@@ -2793,7 +2803,9 @@ func (m *ManagementServer) purgeProviderFromEngines(name string) {
 		providers := ps.ListProviders()
 		for i, p := range providers {
 			if p.Name == name {
-				ps.SetProviders(append(providers[:i], providers[i+1:]...))
+				updated := append(providers[:i], providers[i+1:]...)
+				ps.SetProviders(updated)
+				syncWorkspaceProviderList(e, updated)
 				break
 			}
 		}

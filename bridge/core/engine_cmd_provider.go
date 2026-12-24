@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 )
 
@@ -55,7 +56,7 @@ func (e *Engine) cmdProvider(p Platform, msg *Message, args []string) {
 
 	if len(args) == 0 {
 		if supportsCards(p) {
-			e.replyWithCard(p, msg.ReplyCtx, e.renderProviderCard())
+			e.replyWithCard(p, msg.ReplyCtx, e.renderProviderCard(msg.SessionKey))
 			return
 		}
 
@@ -293,15 +294,59 @@ func (e *Engine) cmdProviderRemove(p Platform, msg *Message, switcher ProviderSw
 	e.reply(p, msg.ReplyCtx, fmt.Sprintf(e.i18n.T(MsgProviderRemoved), name))
 }
 
-// resetAllSessions resets the agent session ID and clears history for all
-// active sessions. Used when the provider changes via the management API
-// (where there is no single session key context).
+// resetAllSessions recycles active interactive states and resets agent session
+// bindings, history, and session-pinned providers across the global and all
+// workspace session stores. Used when the active provider changes via the
+// management API.
 func (e *Engine) resetAllSessions() {
-	for _, s := range e.sessions.AllSessions() {
+	recycleInteractiveStates(e, func(*interactiveState) bool { return true })
+	resetSessionStoreForProviderChange(e.sessions)
+	for _, ws := range workspacePoolSnapshot(e) {
+		ws.mu.Lock()
+		wsSessions := ws.sessions
+		ws.mu.Unlock()
+		resetSessionStoreForProviderChange(wsSessions)
+	}
+}
+
+func resetSessionStoreForProviderChange(sm *SessionManager) {
+	if sm == nil {
+		return
+	}
+	for _, s := range sm.AllSessions() {
 		s.SetAgentSessionID("", "")
 		s.ClearHistory()
+		s.SetActiveProvider("")
 	}
-	e.sessions.Save()
+	sm.Save()
+}
+
+func syncWorkspaceProviderList(e *Engine, providers []ProviderConfig) {
+	for _, ws := range workspacePoolSnapshot(e) {
+		ws.mu.Lock()
+		if wsPS, ok := ws.agent.(ProviderSwitcher); ok {
+			var prevActive string
+			if cur := wsPS.GetActiveProvider(); cur != nil {
+				prevActive = cur.Name
+			}
+			wsPS.SetProviders(slices.Clone(providers))
+			if prevActive != "" && !wsPS.SetActiveProvider(prevActive) {
+				wsPS.SetActiveProvider("")
+			}
+		}
+		ws.mu.Unlock()
+	}
+}
+
+func syncWorkspaceActiveProvider(e *Engine, providers []ProviderConfig, provName string) {
+	for _, ws := range workspacePoolSnapshot(e) {
+		ws.mu.Lock()
+		if wsPS, ok := ws.agent.(ProviderSwitcher); ok {
+			wsPS.SetProviders(slices.Clone(providers))
+			wsPS.SetActiveProvider(provName)
+		}
+		ws.mu.Unlock()
+	}
 }
 
 func (e *Engine) switchProvider(p Platform, msg *Message, sessions *SessionManager, switcher ProviderSwitcher, name string) {

@@ -344,6 +344,7 @@ func (m *ManagementServer) applyProviderAPIKey(project, provider, key string) er
 		}
 	}
 	ps.SetProviders(providers)
+	syncWorkspaceProviderList(e, providers)
 	return nil
 }
 
