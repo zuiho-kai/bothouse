@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -1162,9 +1163,16 @@ func (job *TimerJob) followUpBoard() string {
 	return ""
 }
 
+// scheduledWork owns the running turns and commands of this engine's schedulers.
+type scheduledWork struct {
+	scheduledTurns map[string]string // run ID -> interactive key, guarded by scheduledTurnsMu
+	nextShells     atomic.Int32      // admitted or opening, through receipt delivery
+	autoShellPIDs  sync.Map          // automatic shell PIDs between Start and Wait
+}
+
 // Only Next can deduplicate a scheduled shell across workers. Track the
 // process itself, not the later delivery of its output or receipt.
-func (e *Engine) trackScheduledShell(cmd *exec.Cmd, automatic bool) func() {
+func trackScheduledShell(e *Engine, cmd *exec.Cmd, automatic bool) func() {
 	if !automatic || e.next == nil {
 		return func() {}
 	}
@@ -1173,8 +1181,8 @@ func (e *Engine) trackScheduledShell(cmd *exec.Cmd, automatic bool) func() {
 	return func() { e.autoShellPIDs.Delete(pid) }
 }
 
-func (e *Engine) waitScheduledShell(cmd *exec.Cmd, pipes *sync.WaitGroup, automatic bool) <-chan struct{} {
-	untrack := e.trackScheduledShell(cmd, automatic)
+func waitScheduledShell(e *Engine, cmd *exec.Cmd, pipes *sync.WaitGroup, automatic bool) <-chan struct{} {
+	untrack := trackScheduledShell(e, cmd, automatic)
 	done := make(chan struct{})
 	go func() {
 		// Drain both readers before Wait closes the pipes, or output can be truncated.
@@ -1217,7 +1225,7 @@ func (e *Engine) executeTimerShell(p Platform, replyCtx any, job *TimerJob) erro
 		shellCmd.Stdout, shellCmd.Stderr = &combined, &combined
 		err := shellCmd.Start()
 		if err == nil {
-			untrack := e.trackScheduledShell(shellCmd, true)
+			untrack := trackScheduledShell(e, shellCmd, true)
 			err = shellCmd.Wait()
 			untrack()
 		}
@@ -1272,7 +1280,7 @@ func (e *Engine) executeTimerShell(p Platform, replyCtx any, job *TimerJob) erro
 	go func() { defer pipeWg.Done(); readPipe(stdout) }()
 	go func() { defer pipeWg.Done(); readPipe(stderr) }()
 
-	doneCh := e.waitScheduledShell(shellCmd, &pipeWg, true)
+	doneCh := waitScheduledShell(e, shellCmd, &pipeWg, true)
 
 	select {
 	case <-doneCh:
@@ -1456,7 +1464,7 @@ func (e *Engine) executeCronShell(p Platform, replyCtx any, job *CronJob) error 
 	go func() { defer pipeWg.Done(); readPipe(stdout) }()
 	go func() { defer pipeWg.Done(); readPipe(stderr) }()
 
-	doneCh := e.waitScheduledShell(shellCmd, &pipeWg, !job.scheduledAt.IsZero())
+	doneCh := waitScheduledShell(e, shellCmd, &pipeWg, !job.scheduledAt.IsZero())
 
 	// Wait briefly to see if the command finishes quickly
 	select {

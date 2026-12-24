@@ -380,10 +380,8 @@ type Engine struct {
 	roleEvents        atomic.Pointer[roleEventBroker]
 	interactiveStates map[string]*interactiveState // key = sessionKey
 	// #739: admission order is independent of queue priority; keep it across state replacement.
-	queueOrder        atomic.Uint64
-	nextShells        atomic.Int32
-	autoShellPIDs     sync.Map                     // PID -> struct{} for automatic shells that can finish after takeover
-	scheduledTurns    map[string]string            // scheduled run id -> interactive key (scheduled_timeout.go)
+	queueOrder atomic.Uint64
+	scheduledWork
 	nativeCompactions map[string]*nativeCompaction // guarded by interactiveMu
 
 	// handoffWatchOn: the API server's handoff watch runs on this engine (team_watch.go
