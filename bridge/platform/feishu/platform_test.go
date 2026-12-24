@@ -1097,6 +1097,28 @@ func TestBuildPreviewCardJSON_ProgressPayloadUsesStructuredCard(t *testing.T) {
 	}
 }
 
+func TestBuildPreviewCardJSON_TurnEndedKeepsToolOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		state                core.ProgressCardState
+		title, color, footer string
+	}{
+		{core.ProgressCardStateCompleted, "本轮结束", "grey", "完整答复"},
+		{core.ProgressCardStateSilent, "本轮结束", "grey", "没有下一条消息"},
+		{core.ProgressCardStateFailed, "失败", "red", "完整错误说明"},
+	} {
+		payload := core.BuildProgressCardPayloadV2([]model.ProgressCardEntry{
+			{Kind: model.ProgressEntryToolResult, Tool: "Bash", Status: "failed", Text: "error"},
+		}, false, "Codex", core.LangChinese, tc.state)
+		card := buildPreviewCardJSON(payload)
+		for _, want := range []string{"Codex · " + tc.title, `"template":"` + tc.color + `"`, tc.footer, "🔴"} {
+			if !strings.Contains(card, want) {
+				t.Errorf("%s: missing %q in %s", tc.state, want, card)
+				break
+			}
+		}
+	}
+}
+
 func TestBuildProgressCardJSON_PublicProgressSeparatesReasoningAndTools(t *testing.T) {
 	exitCode := 0
 	encoded := core.BuildProgressCardPayloadV2([]model.ProgressCardEntry{

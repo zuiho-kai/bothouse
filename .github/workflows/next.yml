@@ -10,6 +10,18 @@ on:
   pull_request:
     paths:
       - next/**
+      - bridge/contrib/hooks/**
+      - bridge/core/agent_hooks*.go
+      - bridge/core/interactive_turn*.go
+      - bridge/core/progress_result*.go
+      - bridge/core/turn_break_cards.go
+      - bridge/core/turn_outcome.go
+      - bridge/platform/internal/progress/**
+      - bridge/platform/discord/progress*.go
+      - bridge/platform/discord/discord_test.go
+      - bridge/platform/feishu/feishu.go
+      - bridge/platform/feishu/platform_test.go
+      - bridge/platform/feishu/*progress*.go
       - bridge/**/next*.go
       - bridge/core/*_next*.go
       - bridge/internal/nextjs/**
@@ -24,6 +36,18 @@ on:
     branches: [main, develop]
     paths:
       - next/**
+      - bridge/contrib/hooks/**
+      - bridge/core/agent_hooks*.go
+      - bridge/core/interactive_turn*.go
+      - bridge/core/progress_result*.go
+      - bridge/core/turn_break_cards.go
+      - bridge/core/turn_outcome.go
+      - bridge/platform/internal/progress/**
+      - bridge/platform/discord/progress*.go
+      - bridge/platform/discord/discord_test.go
+      - bridge/platform/feishu/feishu.go
+      - bridge/platform/feishu/platform_test.go
+      - bridge/platform/feishu/*progress*.go
       - bridge/**/next*.go
       - bridge/core/*_next*.go
       - bridge/internal/nextjs/**

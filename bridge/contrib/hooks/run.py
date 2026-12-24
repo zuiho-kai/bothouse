@@ -553,21 +553,30 @@ def parse_args(argv):
 ROLE_HOOK = re.compile(r"""run\.py['"]? --conest-hook (?:.* )?([a-z-]+)$|[/\\]hooks[/\\]run\.py['"]? ([a-z-]+)$""")
 
 
-def project_has(name, project):
-    """--cc-global (the copy in the user's own Claude Code settings, core/global_hooks.go): True when the session's
+def project_has(name, project, codex_stop=False):
+    """For Codex check the role and user Stop hooks to avoid reporting the same pending sessions twice.
+    --cc-global (the copy in the user's own Claude Code settings, core/global_hooks.go): True when the session's
     project settings (<project>/.claude/settings.json or settings.local.json, the files Claude Code merges with the
     user's) already run this hook as a role's copy (setup hooks on): that copy runs, this one passes, so the hook
     takes effect once. The user's own settings dir (--role) is not a project."""
     user = os.path.realpath(OPTS["role"]) if OPTS["role"] else None
-    for f in ("settings.json", "settings.local.json"):
-        d = os.path.join(project, ".claude")
-        if user and os.path.realpath(d) == user:
-            continue
+    d = os.path.join(project, ".codex" if codex_stop else ".claude")
+    if not codex_stop and user and os.path.realpath(d) == user:
+        return False
+    if codex_stop:
+        # Channel sessions merge the account and role hooks into CODEX_HOME.
+        home = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
+        files = (os.path.join(d, "hooks.json"), os.path.join(home, "hooks.json"))
+    else:
+        files = (os.path.join(d, "settings.json"), os.path.join(d, "settings.local.json"))
+    for f in files:
         try:
-            with open(os.path.join(d, f), encoding="utf-8") as fh:
+            with open(f, encoding="utf-8") as fh:
                 hooks = (json.load(fh) or {}).get("hooks") or {}
         except (OSError, ValueError, AttributeError):
             continue
+        if codex_stop and isinstance(hooks, dict):
+            hooks = {"Stop": hooks.get("Stop")}
         for groups in hooks.values() if isinstance(hooks, dict) else []:
             for g in groups if isinstance(groups, list) else []:
                 for h in (g.get("hooks") or []) if isinstance(g, dict) else []:
@@ -780,7 +789,14 @@ def main():
     draft = last_reply(payload.get("transcript_path")) if stop else ""
     proc, checked_by = None, name
     try:
-        if "reply-check" not in off and reply_check_host(name, payload.get("hook_event_name")):
+        if (OPTS["codex"] and stop and payload.get("pending_commands")
+                and command_result_host(name, off, payload.get("cwd"))):
+            checked_by = "codex-command-results"
+            reason = ("本轮命令尚有结果未取回（" + payload["pending_commands"] + "）。"
+                      "请用 write_stdin 空输入收取相关命令的输出和退出码，不要重复执行。"
+                      "若是有意保留的后台服务，确认就绪即可，不必等它退出。")
+            proc = subprocess.CompletedProcess([], 0, json.dumps({"decision": "block", "reason": reason}), "")
+        if proc is None and "reply-check" not in off and reply_check_host(name, payload.get("hook_event_name")):
             proc = reply_check(payload)
             checked_by = "reply-check"
         if proc is None and "deliver-check" not in off and (
@@ -890,6 +906,13 @@ def trial_gate(proc, check, session, excerpt):
         return proc
     gt.log(named or check, "observe", session, why, excerpt)
     return subprocess.CompletedProcess(proc.args, 0, "", proc.stderr)
+
+
+def command_result_host(name, off, cwd):
+    if name == "choice-ask-guard":
+        return True
+    return name == "codemap-fill" and (
+        "choice-ask-guard" in off or not project_has("choice-ask-guard", role_dir(cwd), codex_stop=True))
 
 
 def reply_check_host(name, event):
