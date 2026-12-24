@@ -481,7 +481,7 @@ func dshShimScript(shim string) string {
 // permission preset differs from the member's current mode is refused (permission.go); the
 // engine then starts a fresh session with a handoff.
 func (a *Agent) StartSession(ctx context.Context, sessionID string) (core.AgentSession, error) {
-	if err := a.checkResumePermission(sessionID); err != nil {
+	if err := a.checkResumePermission(ctx, sessionID); err != nil {
 		return nil, err
 	}
 	a.args = prepareSteer(a.cmd, a.args, a.home)

@@ -65,7 +65,7 @@ func pinnedPermission(home, sessionID string) (sandbox, policy string, ok bool) 
 // StartSessionStrict (local input API) refuses the same resumes StartSession does. Strict resume
 // has no fresh-session fallback (core/engine_turn.go), so the input request fails with this error.
 func (a *Agent) StartSessionStrict(ctx context.Context, id string) (core.AgentSession, error) {
-	if err := a.checkResumePermission(id); err != nil {
+	if err := a.checkResumePermission(ctx, id); err != nil {
 		return nil, err
 	}
 	a.args = prepareSteer(a.cmd, a.args, a.home)
@@ -74,10 +74,10 @@ func (a *Agent) StartSessionStrict(ctx context.Context, id string) (core.AgentSe
 }
 
 // checkResumePermission refuses to resume sessionID when the preset its log pinned differs from
-// the one the member's current mode picks. Nothing is checked for a fresh session, the
-// continue sentinel, a preset the config's env names (the user's choice stands), or a log
-// without permission events.
-func (a *Agent) checkResumePermission(sessionID string) error {
+// the one the effective mode (core.SessionMode(ctx, a.GetMode())) picks. Nothing is checked for a
+// fresh session, the continue sentinel, a preset the config's env names (the user's choice
+// stands), or a log without permission events.
+func (a *Agent) checkResumePermission(ctx context.Context, sessionID string) error {
 	if sessionID == "" || sessionID == core.ContinueSession || a.userPermissionMode {
 		return nil
 	}
@@ -85,7 +85,7 @@ func (a *Agent) checkResumePermission(sessionID string) error {
 	if !ok {
 		return nil
 	}
-	target := dshPermissionMode(a.GetMode())
+	target := dshPermissionMode(core.SessionMode(ctx, a.GetMode()))
 	want := dshPresetPermission[target]
 	if (sandbox != "" && sandbox != want.sandbox) || (policy != "" && policy != want.policy) {
 		return fmt.Errorf("dsh: %w: session %s has sandbox=%s policy=%s, requested %s", core.ErrSessionPermissionChanged, sessionID, sandbox, policy, target)
