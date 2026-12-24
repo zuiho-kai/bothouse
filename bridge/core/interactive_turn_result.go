@@ -245,9 +245,9 @@ func (e *Engine) composeTurnResult(turn *interactiveTurn, r *interactiveResult) 
 			estimate = u.UsedTokens
 		}
 		now := time.Now()
-		turn.state.mu.Lock()
-		last := turn.state.lastAutoCompressAt
-		turn.state.mu.Unlock()
+		e.interactiveMu.Lock()
+		last := e.autoCompressAt[turn.sessionKey]
+		e.interactiveMu.Unlock()
 		if estimate >= e.autoCompressMaxTokens && (last.IsZero() || now.Sub(last) >= e.autoCompressMinGap) {
 			turn.triggerAutoCompress = true
 			turn.state.mu.Lock()
@@ -789,14 +789,19 @@ func (e *Engine) finishTurnResult(turn *interactiveTurn, r *interactiveResult) b
 		turn.state.mu.Unlock()
 		if native {
 			slog.Info("auto-compress: native compaction queued for after the turn", "session", turn.sessionKey)
-		} else if compressor, ok := e.agent.(ContextCompressor); ok && compressor.CompressCommand() != "" {
+		} else if compressor, ok := autoAgent.(ContextCompressor); ok && compressor.CompressCommand() != "" {
 			if turn.pendingSend != nil {
 				if err := <-turn.pendingSend; err != nil {
 					slog.Debug("async send error before compress", "error", err)
 				}
 			}
+			e.interactiveMu.Lock()
+			if e.autoCompressAt == nil {
+				e.autoCompressAt = make(map[string]time.Time)
+			}
+			e.autoCompressAt[turn.sessionKey] = time.Now()
+			e.interactiveMu.Unlock()
 			turn.state.mu.Lock()
-			turn.state.lastAutoCompressAt = time.Now()
 			tokenEst := turn.state.lastAutoCompressTokens
 			turn.state.mu.Unlock()
 			slog.Info("auto-compress: triggering", "session", turn.sessionKey)

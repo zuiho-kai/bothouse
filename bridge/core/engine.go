@@ -275,8 +275,8 @@ type Engine struct {
 	autoCompressEnabled   bool
 	autoCompressMaxTokens int
 	autoCompressMinGap    time.Duration
-	// nativeAutoCompactAt: last auto native compaction per interactive key, guarded by interactiveMu (native_compact.go).
-	nativeAutoCompactAt map[string]time.Time
+	// autoCompressAt: last auto-compress trigger per interactive key, guarded by interactiveMu.
+	autoCompressAt map[string]time.Time
 	// Cold-cache fresh start (maomao fork, see handoff.go)
 	coldFreshEnabled   bool
 	coldFreshIdle      time.Duration
@@ -583,7 +583,6 @@ type interactiveState struct {
 	deleteMode               *deleteModeState
 	modelSwitch              *modelSwitchState
 	pendingProviderAdd       *pendingProviderAddState
-	lastAutoCompressAt       time.Time
 	lastAutoCompressTokens   int
 	// autoCompactDue: the auto-compress check passed at a turn's end for an agent
 	// with native compaction; applyPendingAutoCompact runs it once the session is free.
@@ -2339,6 +2338,13 @@ func (e *Engine) drainOrphanedQueue(session *Session, sessions *SessionManager, 
 
 	// The drain owns the event reader until it atomically returns to idle.
 	unlocked = e.drainPendingMessages(state, session, sessions, interactiveKey)
+	if unlocked {
+		if isScheduledSideKey(interactiveKey) {
+			e.scheduleAgentSessionIdleClose(interactiveKey, state)
+		} else {
+			e.applyPendingAutoCompact(interactiveKey, sessionOfInteractiveKey(interactiveKey), session, sessions, agent, workspaceDir)
+		}
+	}
 }
 
 // restoreActiveProviderFromSession syncs the agent's active provider to the
