@@ -132,7 +132,7 @@ def check(phase, proof, commit=None):
     return result.returncode, json.loads(result.stdout)
 
 
-def shell_running(pid):
+def shell_running(pid, scheduled=0):
     # Legacy cron/timer shells never enter the turn journal. Read only the
     # worker's direct children and descriptor types, never command arguments.
     lib = ctypes.CDLL(None, use_errno=True)
@@ -149,15 +149,29 @@ def shell_running(pid):
         pipe = 6  # PROX_FDTYPE_PIPE
         if fds.get(0) == pipe:  # Persistent agent and Next RPC sessions use stdin.
             continue
-        if pipe in (fds.get(1), fds.get(2)):  # Includes same-group poll shells.
-            return True
+        # Includes same-group poll shells. A scheduled shell with redirected
+        # streams can still be identified by its own process group.
         try:
-            # ownScheduledShell creates a process group even if output is redirected.
-            if os.getpgid(child) == child and os.getsid(child) != child:
-                return True
+            if pipe not in (fds.get(1), fds.get(2)) and not (
+                    os.getpgid(child) == child and os.getsid(child) != child):
+                continue
         except ProcessLookupError:
             continue
+        # Only discount running shell orders confirmed by the preflight.
+        if scheduled <= 0:
+            return True
+        scheduled -= 1
     return False
+
+
+def handover_limits(info):
+    # --handover verified the outgoing worker's lease. The incoming clock
+    # restores unclaimed deadlines, including ticks during the exchange.
+    if (os.environ.get("MODE") == "install"
+            and info.get("next_clock") is True
+            and info.get("next_runtime") == "in_process"):
+        return info.get("scheduled_shells", 0), 0
+    return 0, 0 if FORCE else info["next_run_at"]
 
 
 def idle(directory):
@@ -167,17 +181,17 @@ def idle(directory):
         time.sleep(min(seconds, max(0, deadline - time.monotonic())))
 
     while time.monotonic() < deadline:
-        if not FORCE and shell_running(worker()):
-            pause(1)
-            continue
         proof = directory / f"before-{time.time_ns()}.json"
         code, info = check("before", proof)
         require(code in (0, 3), "current service failed the preflight check")
         if code == 3:
             pause(5)
             continue
-        due = info["next_run_at"]
-        if due and due - time.time() < RESERVE and not FORCE:
+        scheduled, due = handover_limits(info)
+        if not FORCE and shell_running(worker(), scheduled):
+            pause(1)
+            continue
+        if due and due - time.time() < RESERVE:
             pause(max(1, due - time.time() + 2))
             continue
         return proof, info
@@ -214,12 +228,13 @@ def healthy(proof, commit, runtime, previous=None, due=0, restore_from=None):
 
 def exchange(staged, proof, old, target, runtime):
     prior = worker()
-    require(FORCE or not shell_running(prior), "shell started during preflight, current service unchanged")
+    scheduled, due = handover_limits(old)
+    require(FORCE or not shell_running(prior, scheduled), "shell started during preflight, current service unchanged")
     swap(staged)
     try:
         # The keeper waits for Released before exec. Never launch a second daemon.
         command("/bin/launchctl", "kill", "SIGHUP", SERVICE)
-        healthy(proof, target, runtime, previous=prior, due=0 if FORCE else old["next_run_at"])
+        healthy(proof, target, runtime, previous=prior, due=due)
     except BaseException:
         print("Handover failed. Restoring the previous signed application.", flush=True)
         swap(staged)

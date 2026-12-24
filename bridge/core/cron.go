@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/robfig/cron/v3"
@@ -604,10 +605,11 @@ type CronScheduler struct {
 	defaultSessionMode string // global default session mode; "" = reuse, "new_per_run" = fresh session each run
 
 	// mu guards admission so no callback can join runs once Stop starts waiting.
-	stopped  bool
-	stopCh   chan struct{}
-	stopOnce sync.Once
-	runs     sync.WaitGroup
+	stopped       bool
+	stopCh        chan struct{}
+	stopOnce      sync.Once
+	runs          sync.WaitGroup
+	manualRunning atomic.Int64 // RunJobNow shares Next's cron/shell kinds with automatic jobs.
 
 	eventMu      sync.Mutex
 	eventRunning map[string]bool // event job ID → a run it started is still going (cron_event.go)
@@ -999,6 +1001,7 @@ func (cs *CronScheduler) RunJobNow(id string) error {
 	if !cs.beginRun() {
 		return ErrCronSchedulerStopped
 	}
+	cs.manualRunning.Add(1)
 	go func() {
 		defer cs.runs.Done()
 		cs.runJob(job, true)
@@ -1011,6 +1014,16 @@ func (cs *CronScheduler) runJob(job *CronJob, manual bool) {
 }
 
 func (cs *CronScheduler) runJobWithWait(schedule context.Context, job *CronJob, manual bool) error {
+	// A timeout or Stop can end the scheduler's wait before the worker exits.
+	// Count skipped manual jobs here and dispatched ones in the worker.
+	dispatched := false
+	if manual {
+		defer func() {
+			if !dispatched {
+				cs.manualRunning.Add(-1)
+			}
+		}()
+	}
 	if job == nil || schedule.Err() != nil {
 		return nil
 	}
@@ -1079,8 +1092,13 @@ func (cs *CronScheduler) runJobWithWait(schedule context.Context, job *CronJob, 
 	}
 	runID := run.scheduledRunID()
 	done := make(chan error, 1)
+	dispatched = true
 	go func() {
-		done <- engine.ExecuteCronJob(&run)
+		err := engine.ExecuteCronJob(&run)
+		if manual {
+			cs.manualRunning.Add(-1)
+		}
+		done <- err
 	}()
 
 	var err error

@@ -381,6 +381,7 @@ type Engine struct {
 	interactiveStates map[string]*interactiveState // key = sessionKey
 	// #739: admission order is independent of queue priority; keep it across state replacement.
 	queueOrder        atomic.Uint64
+	nextShells        atomic.Int32
 	scheduledTurns    map[string]string            // scheduled run id -> interactive key (scheduled_timeout.go)
 	nativeCompactions map[string]*nativeCompaction // guarded by interactiveMu
 

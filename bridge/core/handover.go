@@ -192,10 +192,13 @@ func retireSessionOwners(engine *Engine, busy []HandoverKey) []HandoverKey {
 	return busy
 }
 
-// sessionsBusy: some session of this process is locked by a turn (also turns the journal does
-// not record: relays, input turns).
-func (r *Retirement) sessionsBusy() bool {
+// Shell commands and unjournaled turns (relays, input) keep this worker
+// alive after release without reserving a chat on the new worker.
+func (r *Retirement) workerBusy() bool {
 	for _, e := range r.engines {
+		if e.nextShells.Load() != 0 {
+			return true
+		}
 		for _, sm := range e.allSessionManagers() {
 			for _, s := range sm.AllSessions() {
 				if s.Busy() {
@@ -229,7 +232,7 @@ func (r *Retirement) Wait() int {
 			slog.Info("handover: still finishing", "busy", len(busy), "keys", text)
 			last = text
 		}
-		if len(busy) == 0 && !r.sessionsBusy() {
+		if len(busy) == 0 && !r.workerBusy() {
 			return 0
 		}
 		if r.abort.Load() {

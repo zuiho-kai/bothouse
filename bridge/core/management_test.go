@@ -267,6 +267,40 @@ func TestMgmt_Status(t *testing.T) {
 	}
 }
 
+func TestMgmt_StatusManualCronRunning(t *testing.T) {
+	mgmt, ts, _ := testManagementServer(t, "tok")
+	session := newBlockingAgentSession()
+	cs, _, _ := newManualRunScheduler(t, t.TempDir(), session)
+	t.Cleanup(cs.Stop)
+	release := sync.OnceFunc(func() { close(session.release) })
+	t.Cleanup(release)
+	mgmt.SetCronScheduler(cs)
+	check := func(want float64) {
+		t.Helper()
+		r := mgmtGet(t, ts.URL+"/api/v1/status", "tok")
+		var data map[string]any
+		if err := json.Unmarshal(r.Data, &data); err != nil {
+			t.Fatal(err)
+		}
+		if got := data["manual_cron_running"]; got != want {
+			t.Fatalf("manual_cron_running = %v, want %v", got, want)
+		}
+	}
+	if err := cs.RunJobNow("inflight1"); err != nil {
+		t.Fatal(err)
+	}
+	check(1)
+	select {
+	case <-session.sent:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for manual run")
+	}
+	check(1)
+	release()
+	cs.runs.Wait()
+	check(0)
+}
+
 func TestMgmt_StatusIncludesBridgeToken(t *testing.T) {
 	mgmt, ts, _ := testManagementServer(t, "tok")
 	mgmt.SetBridgeServer(NewBridgeServer(9810, "bridge-secret", "/bridge/ws", nil))
