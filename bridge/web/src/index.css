@@ -352,3 +352,34 @@ html {
   background: inherit;
   animation: ui-ping 1.8s var(--ui-ease-out) infinite;
 }
+
+/* Optional user palette. `data-bh-custom-palette` is set only while the management-UI override is
+   enabled; the built-in theme rules remain the default and are restored when it is switched off.
+   The dark class may be driven by the chosen background's luminance rather than the stored scheme,
+   so these overrides deliberately outrank the normal theme utilities. */
+html[data-bh-custom-palette] body {
+  background-color: rgb(var(--ui-canvas));
+  color: rgb(var(--ui-ink));
+}
+html[data-bh-custom-palette] input::placeholder,
+html[data-bh-custom-palette] textarea::placeholder {
+  color: rgb(var(--ui-ink-mute));
+}
+html[data-bh-custom-palette] .bg-accent,
+html[data-bh-custom-palette] .hover\:bg-accent:hover {
+  color: rgb(var(--ui-on-accent));
+}
+html[data-bh-custom-palette] .bh-own-message {
+  background-color: rgb(var(--ui-own-message));
+  color: rgb(var(--ui-on-own));
+}
+html[data-bh-custom-palette] .bhDesktopShell {
+  --bh-rail-bg: rgb(var(--ui-chrome));
+  --bh-rail-ink: rgb(var(--ui-ink));
+  --bh-rail-muted: rgb(var(--ui-ink-soft));
+  --bh-rail-hover-bg: rgb(var(--ui-surface-sunken));
+  --bh-rail-active-bg: rgb(var(--ui-surface));
+  --bh-rail-active-ink: rgb(var(--ui-ink));
+  --bh-stage-card-bg: rgb(var(--ui-surface));
+  --bh-accent: rgb(var(--color-accent));
+}
