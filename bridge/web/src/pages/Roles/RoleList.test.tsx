@@ -79,20 +79,25 @@ it('shows the conversation model while editing the role default on demand', asyn
   expect(container.querySelector('a[href="/roles/bridge/codex?tab=providers"]')?.textContent).toBe('conversation-model');
   expect(container.textContent).not.toContain('dshManage.unavailable');
   expect(listModels).not.toHaveBeenCalled();
-  vi.mocked(listModels).mockResolvedValue({ models: ['role-default', 'new-model'], current: 'role-default' });
+  vi.mocked(listModels)
+    .mockResolvedValueOnce({ models: ['role-default', 'new-model'], current: 'role-default' })
+    .mockResolvedValueOnce({ models: ['role-default', 'new-model'], current: 'role-default' })
+    .mockResolvedValueOnce({ models: ['role-default', 'new-model'], current: 'role-default' })
+    .mockResolvedValue({ models: ['role-default', 'new-model'], current: 'new-model' });
   vi.mocked(setModel).mockResolvedValue({ model: 'new-model', message: 'saved' });
   const trigger = container.querySelector<HTMLButtonElement>('button[title="projects.changeModel"]');
   expect(trigger?.textContent).toContain('projects.changeModel');
   await act(async () => trigger!.click());
   expect(listModels).toHaveBeenCalledWith('codex');
-  const select = document.querySelector<HTMLSelectElement>('[role="dialog"] select')!;
-  expect(select.value).toBe('role-default');
-  await act(async () => {
-    select.value = 'new-model';
-    select.dispatchEvent(new Event('change', { bubbles: true }));
-  });
-  const save = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(b => b.textContent === '保存模型');
+  const defaultRadio = document.querySelector<HTMLInputElement>('[role="dialog"] input[type="radio"][aria-label="设默认 role-default"]')!;
+  expect(defaultRadio.checked).toBe(true);
+  const newRadio = document.querySelector<HTMLInputElement>('[role="dialog"] input[type="radio"][aria-label="设默认 new-model"]')!;
+  await act(async () => newRadio.click());
+  const save = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(b => b.textContent === '保存并更换默认');
   await act(async () => save!.click());
+  expect(setModel).not.toHaveBeenCalled();
+  const confirm = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(b => b.textContent === '确认更换');
+  await act(async () => confirm!.click());
   expect(setModel).toHaveBeenCalledWith('codex', 'new-model');
   expect(container.textContent).toContain('conversation-model');
 });
