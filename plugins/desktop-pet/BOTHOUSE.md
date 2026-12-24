@@ -82,7 +82,9 @@
 | `{"type":"transition","text":"观众提问"}` | 打断并转场，可选公开标题 |
 | `{"type":"stop"}` | 取消合成、停音、清空画面，关闭本地舞台 |
 
-`pet` 默认 `main`，非默认角色的每条指令都需带上同一个 ID。`text` 最多 240 个 UTF-16 码元。成功回 `200 {"ok":true,"type":"say","pet":"main","receivers":1}`。`receivers` 是已写入事件的画面连接数，不能证明扬声器已出声。`409` 表示未开播、没有画面接收或该句被打断，`503 local-voice-unavailable` 表示本机语音合成失败。macOS 使用系统 `say`，其他平台需安装可从 PATH 调用的 `espeak`。不会自动切换到联网语音服务。
+`pet` 默认 `main`，非默认角色的每条指令都需带上同一个 ID。`text` 最多 240 个 UTF-16 码元。成功回 `200 {"ok":true,"type":"say","pet":"main","receivers":1}`。`receivers` 是已写入事件的画面连接数，不能证明扬声器已出声。`409` 表示未开播、没有画面接收或该句被打断，`503 local-voice-unavailable` 表示本机语音合成失败。
+
+macOS uses the system `say` command. On Windows and Linux, install eSpeak NG or classic eSpeak. The pet tries `espeak` first and falls back to `espeak-ng` on PATH only if the command is missing. Restart the pet after installation. Speech stays local.
 
 公开画面只订阅 `/live/events?pet=main`，使用现有角色动画素材和短期有效的 `/live/audio` 音频。断线立即清屏停音，重连只恢复待机。`/overlay` 会显示桌宠广播和工作信息，请保留给私人用途。
 
