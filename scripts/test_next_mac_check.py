@@ -56,7 +56,8 @@ class MacCheck(unittest.TestCase):
                     return
                 self.send_response(200)
                 self.end_headers()
-                self.wfile.write(json.dumps({'data': data[resource]}).encode())
+                value = data[resource]
+                self.wfile.write(json.dumps({'data': value() if callable(value) else value}).encode())
 
         http = ThreadingHTTPServer(('127.0.0.1', 0), API)
         threading.Thread(target=http.serve_forever, kwargs={'poll_interval': .02}, daemon=True).start()
@@ -89,7 +90,8 @@ allow_from="one,two"
             self.core = contents/'Resources/next/core.js'
             self.core.parent.mkdir(parents=True, exist_ok=True)
             self.core.write_text('fixture')
-            self.data['status'].update(next_ready=True, next_runtime='in_process', next_clock=True)
+            self.data['status'].update(next_ready=True, next_runtime='in_process', next_clock=True,
+                                       manual_cron_running=0, scheduled_shell_pids=[])
 
     def save_jobs(self):
         (self.root/'crons/jobs.json').write_text(json.dumps(self.jobs))
@@ -176,13 +178,118 @@ allow_from="one,two"
         stats.update(running=0)
         self.run_check()
 
-    def test_force_keeps_config_checks_and_carries_unclaimed_deadline(self):
-        self.role['busy'] = True
+    def hold(self):
         (self.root/'run').mkdir(exist_ok=True)
         marker = self.root/'run/next-clock-hold'
         now = int(time.time())
         (self.root/'.config.toml.lock').write_text('123')
         marker.write_text(json.dumps(dict(pid=123, since=now-10, until=now+60)))
+        return marker, now
+
+    def active(self, *kinds):
+        path = 'next?project=' + self.secret
+        stats = self.data[path]['stats']
+        stats.update(running=len(kinds))
+        rows = [dict(id=str(i), status='running', kind=k) for i, k in enumerate(kinds)]
+        self.data[path + '&kind=active'] = dict(stats=stats, rows=rows[:40])
+        self.data['activity'] = dict(projects=[dict(name=self.secret, sessions=[dict(key='turn')])])
+
+    def test_install_can_handover_scheduler_and_near_deadline(self):
+        self.version(NEW)
+        marker, now = self.hold()
+        self.job.update(next_run=iso(now+30))
+        self.role['busy'] = True
+        self.active('cron', 'shell')
+        self.data['status']['scheduled_shell_pids'] = [23145]
+        journal = self.root/'turn-journal'/(self.secret+'.json')
+        journal.write_text('[{"kind":"turn","trigger":"cron"}]')
+        self.run_check(code=3)  # rollback
+        del self.data['status']['manual_cron_running']
+        self.run_check(code=3, extra=['--handover'])
+        self.data['status']['manual_cron_running'] = 1
+        self.run_check(code=3, extra=['--handover'])
+        self.data['status']['manual_cron_running'] = 0
+        self.assertEqual(self.run_check(extra=['--handover'])['scheduled_shell_pids'], [23145])
+        self.assertNotIn('scheduled_shell_pids', json.loads(self.proof.read_text()))
+        self.assertEqual(list(json.loads(marker.read_text())['deferred'].values()), [now+30])
+        self.assertEqual(json.loads(self.proof.read_text())['deferred'], [now+30])
+        self.run_check('after')
+
+    def test_shell_identity_and_manual_run_rechecked_after_activity(self):
+        self.version(NEW)
+        self.hold()
+        self.active('shell')
+        status = self.data['status']
+        self.run_check(code=3, extra=['--handover'])  # poll has a Next row but no eligible PID
+        del status['scheduled_shell_pids']
+        self.run_check(code=3, extra=['--handover'])  # older status
+        status['scheduled_shell_pids'] = [23145]
+        for change in (dict(manual_cron_running=1), dict(scheduled_shell_pids=[]),
+                       dict(scheduled_shell_pids=[23146])):
+            self.data['status'] = iter([status, dict(status, **change)]).__next__
+            self.run_check(code=3, extra=['--handover'])
+
+    def test_handover_still_protects_interactive_and_queued_work(self):
+        self.version(NEW)
+        self.hold()
+        self.active('cron')
+        self.role['busy'] = True
+        journal = self.root/'turn-journal'/(self.secret+'.json')
+        for turn in [dict(trigger='workspace'), dict(trigger='user'), {},
+                     dict(trigger='timer', held_messages=['held']),
+                     dict(trigger='cron', queued_messages=['queued']),
+                     dict(trigger='heartbeat', queued_message_ids=['waiting'])]:
+            journal.write_text(json.dumps([turn]))
+            self.run_check(code=3, extra=['--handover'])
+        journal.write_text('[]')
+        self.data['next?project='+self.secret]['stats']['queued'] = 1
+        self.run_check(code=3, extra=['--handover'])
+        self.data['next?project='+self.secret]['stats']['queued'] = 0
+        self.active('shell')
+        self.data['status']['scheduled_shell_pids'] = [23145]
+        self.run_check(code=3, extra=['--handover'])  # shell cannot explain session busy
+        self.role['busy'] = False
+        self.run_check(extra=['--handover'])
+
+    def test_cron_cannot_hide_a_relay_or_unexplained_busy_session(self):
+        self.version(NEW)
+        self.hold()
+        self.active('cron')
+        self.role['busy'] = True
+        for sessions in ([dict(relay=True)], [{}, {}], []):
+            self.data['activity']['projects'] = [dict(name=self.secret, sessions=sessions)] if sessions else []
+            self.run_check(code=3, extra=['--handover'])
+
+    def test_cron_cannot_explain_a_different_busy_role(self):
+        self.version(NEW)
+        self.hold()
+        self.active('cron')
+        with (self.root/'config.toml').open('a') as config:
+            config.write('[[projects]]\nname="second"\n')
+        self.data['status']['projects_count'] = 2
+        self.data['roles']['roles'].append(dict(self.role, name='second', busy=True))
+        self.data['projects/second'] = dict(self.detail, name='second')
+        self.data['next?project=second&kind=active'] = dict(stats=dict(running=0, queued=0))
+        self.run_check(code=3, extra=['--handover'])
+
+    def test_handover_checks_active_kinds_and_rejects_truncated_page(self):
+        self.version(NEW)
+        self.hold()
+        for kind in ('chat', 'model', 'unknown'):
+            self.active('cron', kind)
+            self.run_check(code=3, extra=['--handover'])
+        self.active(*(['shell'] * 41))
+        self.run_check(code=3, extra=['--handover'])
+
+    def test_legacy_clock_stays_conservative(self):
+        self.hold()
+        self.data['status']['next_ready'] = True
+        self.active('cron')
+        self.run_check(code=3, extra=['--handover'])
+
+    def test_force_keeps_config_checks_and_carries_unclaimed_deadline(self):
+        self.role['busy'] = True
+        marker, now = self.hold()
         self.job.update(next_run=iso(now-3))
         self.run_check(code=3, extra=['--handover'])
         self.data['status']['projects_count'] = 2

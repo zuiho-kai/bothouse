@@ -1051,10 +1051,13 @@ func TestCronScheduler_StopAbandonsBlockedManualRun(t *testing.T) {
 	if err := scheduler.RunJobNow("inflight1"); !errors.Is(err, ErrCronSchedulerStopped) {
 		t.Fatalf("RunJobNow after Stop error = %v, want ErrCronSchedulerStopped", err)
 	}
+	if got := scheduler.manualRunning.Load(); got != 1 {
+		t.Errorf("manual runs after Stop = %d, want the one blocked worker", got)
+	}
 
 	close(session.release)
 	deadline := time.Now().Add(2 * time.Second)
-	for !strings.Contains(strings.Join(platform.getSent(), "\n"), "released") {
+	for scheduler.manualRunning.Load() != 0 || !strings.Contains(strings.Join(platform.getSent(), "\n"), "released") {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for released reply, sent=%v", platform.getSent())
 		}

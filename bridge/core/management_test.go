@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -265,6 +266,113 @@ func TestMgmt_Status(t *testing.T) {
 	if data["projects_count"] != float64(1) {
 		t.Fatalf("expected 1 project, got %v", data["projects_count"])
 	}
+}
+
+func TestMgmt_StatusScheduledShellPIDs(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses POSIX shell process IDs")
+	}
+	_, ts, e := testManagementServer(t, "tok")
+	defer e.Stop()
+	e.next = &nativeTurnQueue{}
+	e.platforms = []Platform{&stubCronReplyTargetPlatform{stubPlatformEngine: stubPlatformEngine{n: "test"}}}
+	statusPIDs := func(t *testing.T) string {
+		t.Helper()
+		r := mgmtGet(t, ts.URL+"/api/v1/status", "tok")
+		var data map[string]json.RawMessage
+		if err := json.Unmarshal(r.Data, &data); err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(r.Data, []byte("shell.pid")) {
+			t.Fatal("status exposed command text")
+		}
+		return string(data["scheduled_shell_pids"])
+	}
+	for _, kind := range []string{"cron", "timer", "followup", "manual", "poll"} {
+		t.Run(kind, func(t *testing.T) {
+			dir := t.TempDir()
+			const script = "echo $$ > shell.pid; while [ ! -f release ]; do sleep 0.02; done"
+			job := &CronJob{ID: kind, Exec: script, SessionKey: "test:local", WorkDir: dir, Mute: true, Poll: kind == "poll"}
+			if kind != "manual" {
+				job.scheduledAt = time.Now()
+			}
+			done := make(chan error, 1)
+			go func() {
+				if kind == "timer" || kind == "followup" {
+					timer := &TimerJob{ID: kind, Exec: script, SessionKey: job.SessionKey, WorkDir: dir, Mute: true}
+					if kind == "followup" {
+						timer.Description = "到点回来看 #42"
+						timer.Exec = "helper=/internal/later-fire; " + script
+					}
+					done <- e.ExecuteTimerJob(timer)
+				} else {
+					done <- e.ExecuteCronJob(job)
+				}
+			}()
+			release := sync.OnceFunc(func() {
+				if err := os.WriteFile(filepath.Join(dir, "release"), nil, 0600); err != nil {
+					t.Error(err)
+				}
+			})
+			defer release()
+			var pid string
+			waitFor(t, "shell PID", func() bool {
+				b, _ := os.ReadFile(filepath.Join(dir, "shell.pid"))
+				pid = strings.TrimSpace(string(b))
+				return pid != ""
+			})
+			if kind == "manual" || kind == "poll" {
+				if got := statusPIDs(t); got != "[]" {
+					t.Errorf("unexpected scheduled shell PIDs: %s", got)
+				}
+			} else {
+				waitFor(t, "scheduled shell PID in status", func() bool {
+					return statusPIDs(t) == "["+pid+"]"
+				})
+			}
+			release()
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			if got := statusPIDs(t); got != "[]" {
+				t.Errorf("stale scheduled shell PIDs: %s", got)
+			}
+		})
+	}
+}
+
+func TestMgmt_StatusManualCronRunning(t *testing.T) {
+	mgmt, ts, _ := testManagementServer(t, "tok")
+	session := newBlockingAgentSession()
+	cs, _, _ := newManualRunScheduler(t, t.TempDir(), session)
+	t.Cleanup(cs.Stop)
+	release := sync.OnceFunc(func() { close(session.release) })
+	t.Cleanup(release)
+	mgmt.SetCronScheduler(cs)
+	check := func(want float64) {
+		t.Helper()
+		r := mgmtGet(t, ts.URL+"/api/v1/status", "tok")
+		var data map[string]any
+		if err := json.Unmarshal(r.Data, &data); err != nil {
+			t.Fatal(err)
+		}
+		if got := data["manual_cron_running"]; got != want {
+			t.Fatalf("manual_cron_running = %v, want %v", got, want)
+		}
+	}
+	if err := cs.RunJobNow("inflight1"); err != nil {
+		t.Fatal(err)
+	}
+	check(1)
+	select {
+	case <-session.sent:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for manual run")
+	}
+	check(1)
+	release()
+	cs.runs.Wait()
+	check(0)
 }
 
 func TestMgmt_StatusIncludesBridgeToken(t *testing.T) {

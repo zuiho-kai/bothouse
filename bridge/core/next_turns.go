@@ -250,6 +250,10 @@ func nextShell(e *Engine, platform, event string, execute func() error) error {
 	if e.next == nil {
 		return execute()
 	}
+	// Count before open: Next can close between granting the receipt and
+	// starting the command. Only Next deduplicates a timer across workers.
+	e.nextShells.Add(1)
+	defer e.nextShells.Add(-1)
 	run, err := openNativeRun(e, NextRequest{
 		Op: "open", Project: e.name, Event: nativeEvent("shell", event), Kind: "shell", Platform: platform, Agent: "shell",
 	})

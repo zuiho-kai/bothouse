@@ -1,6 +1,6 @@
 """Read-only preflight and verification for a whole Mac installation.
 
-before writes one private comparison file only when the service is idle.
+before writes one private comparison file when the switch can proceed.
 after checks the same file and accepts new work on the replacement service.
 No project names, commands, tokens, session data or paths are printed or saved.
 """
@@ -82,13 +82,14 @@ def read_json(path, default):
     return json.loads(path.read_bytes()) if path.exists() else default
 
 
-def project_state(projects, get, summary):
+def project_state(projects, get, summary, handover):
     names = {p['name'] for p in projects}
     roles = [r for r in get('roles')['roles'] if not r.get('source')]
     require(len(roles) == len(projects) == len(names) and
             {r['name'] for r in roles} == names, 'project_mismatch')
     runtime = {}
-    summary.update(next_running=0, next_queued=0)
+    activity = None
+    summary.update(next_running=0, next_queued=0, scheduled_shells=0)
     for role in roles:
         name = role['name']
         detail = get('projects/' + quote(name, safe=''))
@@ -97,13 +98,34 @@ def project_state(projects, get, summary):
         platforms = sorted((item['type'], item['connected']) for item in detail['platforms'])
         require(all(type(c) is bool for _, c in platforms) and
                 any(c for _, c in platforms) == role['online'], 'platform_mismatch')
+        scheduled = []
         if summary['next_ready']:
-            stats = get('next?project=' + quote(name, safe=''))['stats']
+            path = 'next?project=' + quote(name, safe='')
+            page = get(path + ('&kind=active' if handover else ''))
+            stats = page['stats']
             for state in ('running', 'queued'):
                 require(type(stats[state]) is int and stats[state] >= 0, 'invalid_next_stats', 4)
                 summary['next_' + state] += stats[state]
+            if handover and stats['running'] and not stats['queued']:
+                # Only discount a complete active page. A truncated page
+                # cannot rule out interactive work in the same project.
+                rows = page.get('rows') or []
+                if len(rows) == stats['running']:
+                    scheduled = [r['kind'] for r in rows if r.get('status') == 'running'
+                                 and r.get('kind') in ('cron', 'shell')]
+                    summary['scheduled_shells'] += scheduled.count('shell')
+                    summary['next_running'] -= len(scheduled)
         summary['connected'] += sum(c for _, c in platforms)
-        summary['busy'] += int(role['busy'])
+        # A scheduled model turn cannot account for a relay or another
+        # busy session. Shells run outside sessions.
+        busy = role['busy']
+        if busy and 'cron' in scheduled:
+            if activity is None:
+                activity = {p['name']: p['sessions'] for p in get('activity')['projects']}
+            sessions = activity.get(name)
+            busy = (not sessions or len(sessions) > scheduled.count('cron')
+                    or any(s.get('relay') for s in sessions))
+        summary['busy'] += int(busy)
         workdir = detail['work_dir']
         if workdir:
             require(Path(workdir).is_dir(), 'workspace_missing')
@@ -112,7 +134,7 @@ def project_state(projects, get, summary):
     return fingerprint(runtime)
 
 
-def in_flight(root, projects, summary):
+def in_flight(root, projects, summary, handover):
     # Open interactive sessions can be idle. The journal records real turns.
     queue = read_json(root/'ws-queue.json', [])
     summary['queued'] = len(queue) + summary['next_queued']
@@ -122,7 +144,10 @@ def in_flight(root, projects, summary):
         for turn in read_json(root/'turn-journal'/(name + '.json'), []):
             if turn.get('abandoned'):
                 continue
-            journal += 1
+            # Match backgroundTurnTrigger in the bridge. Workspace handoffs
+            # and messages waiting behind a scheduled turn still block.
+            if not handover or turn.get('trigger') not in ('cron', 'timer', 'heartbeat'):
+                journal += 1
             summary['queued'] += max(len(turn.get('queued_message_ids') or []),
                                      len(turn.get('queued_messages') or []))
             summary['queued'] += len(turn.get('held_messages') or [])
@@ -195,7 +220,7 @@ def schedules(root, get, summary, hold):
     return fingerprint(stable), clocks
 
 
-def collect(root, binary, summary, expected, hold):
+def collect(root, binary, summary, expected, hold, allow_busy):
     raw = (root/'config.toml').read_bytes()
     config = tomllib.loads(raw.decode())
     projects = config['projects']
@@ -206,9 +231,23 @@ def collect(root, binary, summary, expected, hold):
     summary.update(projects=len(projects), connected=0, busy=0)
     require(len(projects) == status['projects_count'] and projects, 'project_mismatch')
     require(len({p['name'] for p in projects}) == len(projects), 'duplicate_project')
-    runtime = project_state(projects, get, summary)
+    # Older clocks cannot distinguish a manual cron exec from a clock tick.
+    handover = bool(hold and not allow_busy and summary['next_clock'] and 'manual_cron_running' in status)
+    if handover:
+        require(status['manual_cron_running'] == 0, 'in_flight', 3)
+    runtime = project_state(projects, get, summary, handover)
     jobs, clocks = schedules(data, get, summary, hold)
-    workspaces = in_flight(data, projects, summary)
+    workspaces = in_flight(data, projects, summary, handover)
+    if handover:
+        # A poll also has a Next shell row, but only ordinary scheduled
+        # shells can drain after release. Check identities across the scan.
+        latest = get('status')
+        pids = latest.get('scheduled_shell_pids', [])
+        require(latest.get('manual_cron_running') == 0 and isinstance(pids, list)
+                and all(type(pid) is int and pid > 0 for pid in pids)
+                and len(set(pids)) == len(pids) == summary['scheduled_shells']
+                and set(pids) == set(status.get('scheduled_shell_pids', [])), 'in_flight', 3)
+        summary['scheduled_shell_pids'] = pids
     require(raw == (root/'config.toml').read_bytes(), 'config_in_flux', 3)
     return {'schema': 1, 'configuration': hashlib.sha256(raw).hexdigest(),
             'roles': runtime, 'workspaces': workspaces, 'schedules': jobs,
@@ -245,14 +284,12 @@ def verify(args, summary):
         require(hold['pid'] == int((args.root/'.config.toml.lock').read_text())
                 and hold['until'] > time.time(), 'handover_owner_changed')
         hold['deferred'] = {}
-    current, clocks = collect(args.root, args.binary, summary, args.expect_commit, hold)
+    current, clocks = collect(args.root, args.binary, summary, args.expect_commit, hold, args.allow_busy)
     if args.phase == 'before':
         require(args.allow_busy or (not summary['inFlight'] and not summary['queued']), 'in_flight', 3)
         if hold:
-            # Carry deadlines crossing a forced swap as well. Restoring a
-            # future time is identical to a normal registration.
-            current['deferred'] = [due for due in hold['deferred'].values()
-                                   if args.allow_busy or due <= time.time()]
+            # A future deadline may come due between preflight and startup.
+            current['deferred'] = list(hold['deferred'].values())
             tmp = marker.with_suffix('.new')
             tmp.write_text(json.dumps(hold))
             tmp.replace(marker)

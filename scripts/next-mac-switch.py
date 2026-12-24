@@ -132,7 +132,7 @@ def check(phase, proof, commit=None):
     return result.returncode, json.loads(result.stdout)
 
 
-def shell_running(pid):
+def shell_running(pid, scheduled_pids=()):
     # Legacy cron/timer shells never enter the turn journal. Read only the
     # worker's direct children and descriptor types, never command arguments.
     lib = ctypes.CDLL(None, use_errno=True)
@@ -142,6 +142,10 @@ def shell_running(pid):
     fd_info = ctypes.c_int * 2  # struct proc_fdinfo (fd, type)
     entries = (fd_info * 128)()
     for child in children[:count]:
+        # A manual shell can replace a finished scheduled child between
+        # preflight and swap without changing the total number of shells.
+        if child in scheduled_pids:
+            continue
         size = lib.proc_pidinfo(child, 1, ctypes.c_uint64(0), entries, ctypes.sizeof(entries))  # PROC_PIDLISTFDS
         if size <= 0:
             return True  # Could have exited during sampling. Retry before swapping.
@@ -160,6 +164,16 @@ def shell_running(pid):
     return False
 
 
+def handover_limits(info):
+    # --handover verified the outgoing worker's lease. The incoming clock
+    # restores unclaimed deadlines, including ticks during the exchange.
+    if (os.environ.get("MODE") == "install"
+            and info.get("next_clock") is True
+            and info.get("next_runtime") == "in_process"):
+        return info.get("scheduled_shell_pids", ()), 0
+    return (), 0 if FORCE else info["next_run_at"]
+
+
 def idle(directory):
     deadline = time.monotonic() + IDLE_TIMEOUT
 
@@ -167,17 +181,17 @@ def idle(directory):
         time.sleep(min(seconds, max(0, deadline - time.monotonic())))
 
     while time.monotonic() < deadline:
-        if not FORCE and shell_running(worker()):
-            pause(1)
-            continue
         proof = directory / f"before-{time.time_ns()}.json"
         code, info = check("before", proof)
         require(code in (0, 3), "current service failed the preflight check")
         if code == 3:
             pause(5)
             continue
-        due = info["next_run_at"]
-        if due and due - time.time() < RESERVE and not FORCE:
+        scheduled, due = handover_limits(info)
+        if not FORCE and shell_running(worker(), scheduled):
+            pause(1)
+            continue
+        if due and due - time.time() < RESERVE:
             pause(max(1, due - time.time() + 2))
             continue
         return proof, info
@@ -214,12 +228,13 @@ def healthy(proof, commit, runtime, previous=None, due=0, restore_from=None):
 
 def exchange(staged, proof, old, target, runtime):
     prior = worker()
-    require(FORCE or not shell_running(prior), "shell started during preflight, current service unchanged")
+    scheduled, due = handover_limits(old)
+    require(FORCE or not shell_running(prior, scheduled), "shell started during preflight, current service unchanged")
     swap(staged)
     try:
         # The keeper waits for Released before exec. Never launch a second daemon.
         command("/bin/launchctl", "kill", "SIGHUP", SERVICE)
-        healthy(proof, target, runtime, previous=prior, due=0 if FORCE else old["next_run_at"])
+        healthy(proof, target, runtime, previous=prior, due=due)
     except BaseException:
         print("Handover failed. Restoring the previous signed application.", flush=True)
         swap(staged)
