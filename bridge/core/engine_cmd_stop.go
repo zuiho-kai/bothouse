@@ -277,13 +277,18 @@ func (e *Engine) cmdCompress(p Platform, msg *Message) {
 		}
 		state.mu.Unlock()
 	}
+	// No live process: resume the saved binding strictly, so /compress never
+	// starts a fresh conversation or rebinds the session.
+	var resume *inputTurn
 	if !live {
 		id := session.GetAgentSessionID()
-		if id == "" || id == ContinueSession {
+		strict, ok := agent.(StrictResumeAgent)
+		if id == "" || id == ContinueSession || !ok || !strict.SupportsStrictResume() {
 			session.UnlockWithoutUpdate()
 			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgCompressNoSession))
 			return
 		}
+		resume = &inputTurn{expectedID: id}
 	}
 
 	e.send(p, msg.ReplyCtx, e.i18n.T(MsgCompressing))
@@ -299,7 +304,7 @@ func (e *Engine) cmdCompress(p Platform, msg *Message) {
 				e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgError, err))
 				return
 			}
-			state = e.getOrCreateInteractiveStateWith(iKey, p, msg.ReplyCtx, session, sessions, agentOverride, msg.SessionKey)
+			state = e.getOrCreateInteractiveStateWith(iKey, p, msg.ReplyCtx, session, sessions, agentOverride, msg.SessionKey, resume)
 			if state == nil || state.agentSession == nil {
 				session.UnlockWithoutUpdate()
 				if state != nil && state.startErrNotice != "" {
@@ -309,15 +314,6 @@ func (e *Engine) cmdCompress(p Platform, msg *Message) {
 				} else {
 					e.reply(p, msg.ReplyCtx, e.i18n.T(MsgCompressNoSession))
 				}
-				return
-			}
-			if state.resumeStartFailed {
-				state.mu.Lock()
-				state.processClaimed = false
-				state.mu.Unlock()
-				session.UnlockWithoutUpdate()
-				e.reply(p, msg.ReplyCtx, e.i18n.T(MsgCompressNoSession))
-				e.scheduleAgentSessionIdleClose(iKey, state)
 				return
 			}
 			stateKey = iKey

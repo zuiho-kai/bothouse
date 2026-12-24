@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,6 +16,8 @@ type strictCompressAgent struct {
 	starts   []string
 	sessions []*strictCompressSession
 	autoResp string
+	// strictErr makes StartSessionStrict fail.
+	strictErr error
 }
 
 func (a *strictCompressAgent) Name() string            { return "strict-compress" }
@@ -40,6 +43,9 @@ func (a *strictCompressAgent) StartSession(_ context.Context, id string) (AgentS
 	return s, nil
 }
 func (a *strictCompressAgent) StartSessionStrict(ctx context.Context, id string) (AgentSession, error) {
+	if a.strictErr != nil {
+		return nil, a.strictErr
+	}
 	return a.StartSession(ctx, id)
 }
 func (a *strictCompressAgent) ListSessions(context.Context) ([]AgentSessionInfo, error) {
@@ -81,6 +87,10 @@ func (s *strictCompressSession) Close() error {
 	s.alive.Store(false)
 	s.closed.Store(true)
 	return nil
+}
+func (s *strictCompressSession) PrepareResumed(string) error { return nil }
+func (s *strictCompressSession) SendResumed(prompt, id string, images []ImageAttachment, files []FileAttachment, _ string) error {
+	return s.Send(prompt, id, images, files)
 }
 func (s *strictCompressSession) sendCalls() []string {
 	s.mu.Lock()
@@ -144,6 +154,49 @@ func TestCmdCompress_NoStateNoSessionID_RepliesNoSession(t *testing.T) {
 	starts, _ := agent.snapshot()
 	if len(starts) != 0 {
 		t.Fatalf("unexpected StartSession calls: %v", starts)
+	}
+}
+
+func TestCmdCompress_StrictResumeFailureKeepsBinding(t *testing.T) {
+	agent := &strictCompressAgent{cmd: "/compact", autoResp: "ok"}
+	p := &stubPlatformEngine{n: "test"}
+	e := NewEngine("test", agent, []Platform{p}, t.TempDir()+"/sessions.json", LangEnglish)
+	t.Cleanup(func() { _ = e.Stop() })
+
+	key := "test:chat:strict-fail"
+	runTurnLifetimeTurn(t, e, agent, key)
+	waitForInteractiveStateRemoved(t, e, key)
+
+	agent.mu.Lock()
+	agent.strictErr = errors.New("transcript missing")
+	agent.mu.Unlock()
+	p.clearSent()
+	e.cmdCompress(p, &Message{SessionKey: key, Platform: "test", UserID: "u1", Content: "/compress", ReplyCtx: "rc"})
+
+	session := e.sessions.GetOrCreateActive(key)
+	waitFor(t, "compress start failure released the session", func() bool {
+		return !session.Busy() && strings.Contains(strings.Join(p.getSent(), "\n"), "transcript missing")
+	})
+	if starts, _ := agent.snapshot(); len(starts) != 1 {
+		t.Fatalf("StartSession calls = %v, want only the first turn (no fresh fallback)", starts)
+	}
+	if got := session.GetAgentSessionID(); got != "conv-1" {
+		t.Fatalf("saved agent session ID = %q, want conv-1", got)
+	}
+}
+
+func TestCmdCompress_NonStrictAgentWithoutLiveStateRepliesNoSession(t *testing.T) {
+	agent := &stubCompressorAgent{cmd: "/compact"}
+	p := &stubPlatformEngine{n: "test"}
+	e := NewEngine("test", agent, []Platform{p}, t.TempDir()+"/sessions.json", LangEnglish)
+	t.Cleanup(func() { _ = e.Stop() })
+
+	key := "test:chat:non-strict"
+	e.sessions.GetOrCreateActive(key).SetAgentSessionID("conv-1", agent.Name())
+	e.cmdCompress(p, &Message{SessionKey: key, Platform: "test", UserID: "u1", Content: "/compress", ReplyCtx: "rc"})
+
+	if sent := strings.Join(p.getSent(), "\n"); !strings.Contains(sent, e.i18n.T(MsgCompressNoSession)) {
+		t.Fatalf("expected MsgCompressNoSession, got %v", p.getSent())
 	}
 }
 
