@@ -118,3 +118,101 @@ func TestDSHUpgradeLegacyYoloResumesWorkspaceWriteSession(t *testing.T) {
 		t.Fatalf("expected existing session resumed without fresh session fallback: %s", requests)
 	}
 }
+
+func TestDSHChannelAccessResumeEngineIngress(t *testing.T) {
+	readOnlyLog := strings.ReplaceAll(strings.ReplaceAll(pinnedFullAccessLog, "danger-full-access", "read-only"), "never", "ask")
+	cases := []struct {
+		name       string
+		agentMode  string
+		access     string
+		log        string
+		wantEnv    string
+		wantRefuse bool
+	}{
+		{
+			name:      "workspace-write member resumes readonly channel",
+			agentMode: "workspace-write",
+			access:    core.AccessReadonly,
+			log:       readOnlyLog,
+			wantEnv:   dshReadOnly,
+		},
+		{
+			name:      "workspace-write member resumes full channel",
+			agentMode: "workspace-write",
+			access:    core.AccessFull,
+			log:       pinnedFullAccessLog,
+			wantEnv:   dshFullAccess,
+		},
+		{
+			name:       "full-access member refuses resume after downgrade to readonly",
+			agentMode:  "danger-full-access",
+			access:     core.AccessReadonly,
+			log:        pinnedFullAccessLog,
+			wantEnv:    dshReadOnly,
+			wantRefuse: true,
+		},
+		{
+			name:       "full-access member refuses resume after downgrade to ask",
+			agentMode:  "danger-full-access",
+			access:     core.AccessAsk,
+			log:        pinnedFullAccessLog,
+			wantEnv:    dshWorkspaceWrite,
+			wantRefuse: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a, record := newPermTestAgent(t, tc.agentMode, nil)
+			const id = "aaaaaaaa-0000-0000-0000-000000000006"
+			writeDSHLog(t, a.home, id, tc.log)
+			dir := t.TempDir()
+			store := filepath.Join(dir, "sessions.json")
+			sessions := core.NewSessionManager(store)
+			session := sessions.GetOrCreateActive("test:access")
+			session.SetAgentSessionID(id, a.Name())
+			session.AddHistory("user", "earlier channel task")
+			sessions.Save()
+			p := &permissionEnginePlatform{replies: make(chan string, 32)}
+			e := core.NewEngine("test", a, []core.Platform{p}, store, core.LangChinese)
+			e.SetProjectStateStore(core.NewProjectStateStore(filepath.Join(dir, "project-state.json")))
+			t.Cleanup(func() { e.Stop() })
+			access := tc.access
+			e.ReceiveMessage(p, &core.Message{
+				SessionKey: "test:access",
+				Platform:   p.Name(),
+				MessageID:  "msg-access",
+				UserID:     "human",
+				Content:    "continue channel task",
+				Mentioned:  true,
+				ReplyCtx:   "local",
+				Access:     &access,
+			})
+			var output string
+			timeout := time.After(20 * time.Second)
+			for !strings.Contains(output, "permission-session-answer") || (tc.wantRefuse && !strings.Contains(output, "权限设置已更改")) {
+				select {
+				case reply := <-p.replies:
+					output += reply + "\n"
+				case <-timeout:
+					t.Fatalf("missing expected reply: %s", output)
+				}
+			}
+			envs, requests := recorded(t, record)
+			if len(envs) != 1 || envs[0] != tc.wantEnv {
+				t.Fatalf("DSH_PERMISSION_MODE = %v, want [%s]", envs, tc.wantEnv)
+			}
+			if tc.wantRefuse {
+				if strings.Count(requests, "session/new\n") != 1 || strings.Contains(requests, "session/load\n") {
+					t.Fatalf("expected fresh session without session/load:\n%s", requests)
+				}
+				return
+			}
+			if strings.Contains(output, "权限设置已更改") {
+				t.Fatalf("unexpected permission change notice: %s", output)
+			}
+			if !strings.Contains(requests, "session/load\n") || strings.Contains(requests, "session/new\n") {
+				t.Fatalf("expected existing session resumed without session/new:\n%s", requests)
+			}
+		})
+	}
+}
