@@ -103,6 +103,12 @@ type Session struct {
 	backfillMu       sync.Mutex
 	outboundTaken    int              // prefix captured by takeOutboundContext, settled with other prompt blocks
 	interruptedTaken *InterruptedTurn // taken by a turn not yet sent (takeInterrupted)
+	// approveAll remembers an in-memory "allow all for this session" grant across
+	// turn-end and idle process closes. Never persisted; cleared on reset, mode or
+	// account change, explicit recycle, or bridge restart.
+	approveAll            bool
+	approveAllMode        string
+	approveAllAccountHome string
 }
 
 // TurnCtxSent is what has been put into one agent context (maomao fork). It is
@@ -397,9 +403,43 @@ func (s *Session) SetAgentSessionID(id, agentType string) {
 	}
 	if id == "" {
 		s.TurnCtx = s.TurnCtx.next() // the next process starts with an empty context
+		s.clearApproveAllLocked()
 	}
 	s.AgentSessionID = id
 	s.AgentType = agentType
+}
+
+func (s *Session) setApproveAll(mode, accountHome string) {
+	s.mu.Lock()
+	s.approveAll = true
+	s.approveAllMode = mode
+	s.approveAllAccountHome = accountHome
+	s.mu.Unlock()
+}
+
+func (s *Session) clearApproveAll() {
+	s.mu.Lock()
+	s.clearApproveAllLocked()
+	s.mu.Unlock()
+}
+
+func (s *Session) clearApproveAllLocked() {
+	s.approveAll = false
+	s.approveAllMode = ""
+	s.approveAllAccountHome = ""
+}
+
+func (s *Session) checkApproveAll(mode, accountHome string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.approveAll {
+		return false
+	}
+	if s.approveAllMode != mode || s.approveAllAccountHome != accountHome {
+		s.clearApproveAllLocked()
+		return false
+	}
+	return true
 }
 
 // CompareAndSetAgentSessionID sets the agent session ID only if it is currently

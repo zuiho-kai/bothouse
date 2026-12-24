@@ -321,7 +321,7 @@ func (e *Engine) cmdReasoning(p Platform, msg *Message, args []string) {
 }
 
 func (e *Engine) cmdMode(p Platform, msg *Message, args []string) {
-	agent, _, _, err := e.commandContext(p, msg)
+	agent, sessions, _, err := e.commandContext(p, msg)
 	if err != nil {
 		e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgWsResolutionError, err))
 		return
@@ -385,6 +385,11 @@ func (e *Engine) cmdMode(p Platform, msg *Message, args []string) {
 	appliedLive := e.applyLiveModeChange(msg.SessionKey, newMode)
 
 	if !appliedLive {
+		if sid := sessions.ActiveSessionID(msg.SessionKey); sid != "" {
+			if s := sessions.FindByID(sid); s != nil {
+				s.clearApproveAll()
+			}
+		}
 		e.cleanupInteractiveState(e.interactiveKeyForSessionKey(msg.SessionKey))
 	}
 
@@ -426,7 +431,11 @@ func (e *Engine) applyLiveModeChange(sessionKey, mode string) bool {
 	}
 	state.mu.Lock()
 	state.approveAll = isYoloModeStr(mode)
+	sess := state.session
 	state.mu.Unlock()
+	if sess != nil {
+		sess.clearApproveAll()
+	}
 	if state.agentSession == nil || !state.agentSession.Alive() {
 		return false
 	}
