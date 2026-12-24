@@ -202,7 +202,11 @@ func TestAutoCompress_CommandAgentUsesStateAgent(t *testing.T) {
 	session := e.sessions.GetOrCreateActive(key)
 	session.AddHistory("user", "hello world")
 
-	go e.processInteractiveEvents(state, session, e.sessions, key, "msg1", time.Now(), func() {}, nil, nil)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		e.processInteractiveEvents(state, session, e.sessions, key, "msg1", time.Now(), func() {}, nil, nil)
+	}()
 	sess.events <- Event{Type: EventResult, Content: "response", Done: true}
 
 	waitFor(t, "/ws-compact sent using state.agent", func() bool {
@@ -210,6 +214,12 @@ func TestAutoCompress_CommandAgentUsesStateAgent(t *testing.T) {
 		defer sess.sendMu.Unlock()
 		return len(sess.sendCalls) > 0 && sess.sendCalls[len(sess.sendCalls)-1] == "/ws-compact"
 	})
+	sess.events <- Event{Type: EventResult, Done: true}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("processInteractiveEvents did not exit after compress result")
+	}
 }
 
 func TestAutoCompressNative_FastIdleCloseDoesNotDropCompaction(t *testing.T) {
@@ -305,6 +315,79 @@ func TestAutoCompressNative_DrainDefersIdleCloseUntilCompactCheck(t *testing.T) 
 		t.Fatal("drainPendingMessages closed and removed state while autoCompactDue was pending")
 	}
 	e.applyPendingAutoCompact(key, key, s, e.sessions, agent, "")
+	waitCompactCall(t, base)
+	base.release <- nil
+	waitFor(t, "session idle", func() bool { return !e.sessions.GetOrCreateActive(key).Busy() })
+}
+
+func TestRunCompress_ReleasesClaimAndSchedulesIdleCloseOnEarlyReturn(t *testing.T) {
+	agent := &strictCompressAgent{cmd: "", autoResp: "ok"}
+	p := &stubPlatformEngine{n: "test"}
+	e := NewEngine("test", agent, []Platform{p}, t.TempDir()+"/sessions.json", LangEnglish)
+	t.Cleanup(func() { _ = e.Stop() })
+
+	key := "test:chat:early-return"
+	s := e.sessions.GetOrCreateActive(key)
+	s.SetAgentSessionID("conv-1", agent.Name())
+	as, err := agent.StartSession(context.Background(), "conv-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.TryLock() {
+		t.Fatal("session busy")
+	}
+	state := &interactiveState{
+		agent:          agent,
+		agentSession:   as,
+		processClaimed: true,
+		platform:       p,
+		replyCtx:       "rc",
+	}
+	e.interactiveMu.Lock()
+	e.interactiveStates[key] = state
+	e.interactiveMu.Unlock()
+
+	e.runCompress(state, s, e.sessions, key, p, "rc", false)
+	if s.Busy() {
+		t.Fatal("session lock not released on early return")
+	}
+	state.mu.Lock()
+	claimed := state.processClaimed
+	state.mu.Unlock()
+	if claimed {
+		t.Fatal("processClaimed left true on early return")
+	}
+	waitForInteractiveStateRemoved(t, e, key)
+}
+
+func TestAutoCompressNative_DrainOrphanedQueueRunsPendingCompact(t *testing.T) {
+	as := newCountingResultSession()
+	base := newCompactingAgent(as)
+	agent := strictNativeAgent{base}
+	p := &stubPlatformEngine{n: "test"}
+	e := NewEngine("test", agent, []Platform{p}, t.TempDir()+"/sessions.json", LangEnglish)
+	t.Cleanup(func() { _ = e.Stop() })
+	e.SetAutoCompressConfig(true, 4, 30*time.Minute)
+
+	key := "test:auto-native-orphan"
+	s := e.sessions.GetOrCreateActive(key)
+	s.SetAgentSessionID("counting", agent.Name())
+	s.AddHistory("user", strings.Repeat("long context ", 50))
+	if !s.TryLock() {
+		t.Fatal("session busy")
+	}
+	state := &interactiveState{
+		agent:          agent,
+		agentSession:   as,
+		platform:       p,
+		replyCtx:       "rc",
+		autoCompactDue: true,
+	}
+	e.interactiveMu.Lock()
+	e.interactiveStates[key] = state
+	e.interactiveMu.Unlock()
+
+	e.drainOrphanedQueue(s, e.sessions, key, agent, "")
 	waitCompactCall(t, base)
 	base.release <- nil
 	waitFor(t, "session idle", func() bool { return !e.sessions.GetOrCreateActive(key).Busy() })

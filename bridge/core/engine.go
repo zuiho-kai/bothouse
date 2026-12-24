@@ -2338,6 +2338,13 @@ func (e *Engine) drainOrphanedQueue(session *Session, sessions *SessionManager, 
 
 	// The drain owns the event reader until it atomically returns to idle.
 	unlocked = e.drainPendingMessages(state, session, sessions, interactiveKey)
+	if unlocked {
+		if isScheduledSideKey(interactiveKey) {
+			e.scheduleAgentSessionIdleClose(interactiveKey, state)
+		} else {
+			e.applyPendingAutoCompact(interactiveKey, sessionOfInteractiveKey(interactiveKey), session, sessions, agent, workspaceDir)
+		}
+	}
 }
 
 // restoreActiveProviderFromSession syncs the agent's active provider to the

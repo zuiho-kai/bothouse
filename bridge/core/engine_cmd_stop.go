@@ -316,6 +316,7 @@ func (e *Engine) cmdCompress(p Platform, msg *Message) {
 				state.processClaimed = false
 				state.mu.Unlock()
 				session.UnlockWithoutUpdate()
+				e.reply(p, msg.ReplyCtx, e.i18n.T(MsgCompressNoSession))
 				e.scheduleAgentSessionIdleClose(iKey, state)
 				return
 			}
@@ -346,7 +347,14 @@ func (e *Engine) runCompress(state *interactiveState, session *Session, sessions
 	compressUnlocked := false
 	defer func() {
 		if !compressUnlocked {
+			state.mu.Lock()
+			state.processClaimed = false
+			alive := e.ctx.Err() == nil && state.agentSession != nil && !state.stopped && state.agentSession.Alive()
+			state.mu.Unlock()
 			session.Unlock()
+			if alive {
+				e.scheduleAgentSessionIdleClose(iKey, state)
+			}
 		}
 	}()
 
