@@ -380,7 +380,7 @@ func (e *Engine) cmdMode(p Platform, msg *Message, args []string) {
 	}
 
 	target := strings.ToLower(args[0])
-	newMode := e.setAgentMode(agent, sessions, switcher, target)
+	newMode := setAgentMode(e, agent, sessions, switcher, target)
 	appliedLive := e.applyLiveModeChange(msg.SessionKey, newMode)
 
 	if !appliedLive {
@@ -415,7 +415,7 @@ func (e *Engine) modeUsageText(modes []PermissionModeInfo) string {
 	return e.i18n.Tf(MsgModeUsage, strings.Join(keys, " / "))
 }
 
-func (e *Engine) resetLiveApproveAll(agent Agent) {
+func resetLiveApproveAll(e *Engine, agent Agent) {
 	e.interactiveMu.Lock()
 	states := make([]*interactiveState, 0, len(e.interactiveStates))
 	for _, st := range e.interactiveStates {
@@ -431,11 +431,11 @@ func (e *Engine) resetLiveApproveAll(agent Agent) {
 	}
 }
 
-func (e *Engine) setAgentMode(agent Agent, sessions *SessionManager, switcher ModeSwitcher, target string) string {
+func setAgentMode(e *Engine, agent Agent, sessions *SessionManager, switcher ModeSwitcher, target string) string {
 	switcher.SetMode(target)
 	newMode := switcher.GetMode()
 	sessions.clearAllApproveAll()
-	e.resetLiveApproveAll(agent)
+	resetLiveApproveAll(e, agent)
 	return newMode
 }
 
