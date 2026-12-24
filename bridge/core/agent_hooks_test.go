@@ -863,3 +863,86 @@ func TestRefreshAgentHookRulesRewritesStaleBlock(t *testing.T) {
 		t.Fatalf("persona without a block: %q, %v", p, err)
 	}
 }
+
+// Compact rules mode keeps the non-bypass/user-only-switch constraints resident, leaves details in the existing
+// full file, and RefreshAgentHookRules must preserve it instead of reinjecting the per-hook summary block.
+func TestAgentHooksCompactRulesModePreservedOnRefresh(t *testing.T) {
+	useRepoHooks(t)
+	data, wd := t.TempDir(), t.TempDir()
+	persona := filepath.Join(wd, "CLAUDE.md")
+	o := AgentHookOptions{DataDir: data, WorkDir: wd, CLI: "claudecode", Lang: "en", Only: []string{"bash-guard"}, RulesMode: "compact"}
+	if _, err := EnableAgentHooks(o); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := os.ReadFile(persona)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(fresh)
+	for _, want := range []string{personaRulesCompactMarker, "hook-rules.en.md", "Switch only when the user personally asks", "Enabled: bash-guard"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("compact persona lacks %q:\n%s", want, s)
+		}
+	}
+	if strings.Contains(s, "foreground waiting") || strings.Contains(s, "pkill -f") {
+		t.Fatalf("compact persona carries per-hook details:\n%s", s)
+	}
+	full, err := os.ReadFile(HookRulesFullPath(filepath.Join(data, "hooks"), "en"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(full), "pkill -f") {
+		t.Fatalf("full hook rules lack details:\n%s", full)
+	}
+
+	// A stale compact block is refreshed to compact text, not to the full per-hook summary.
+	stale := strings.Replace(s, "Hooks are installed.", "stale compact text.", 1)
+	if err := os.WriteFile(persona, []byte(stale), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := RefreshAgentHookRules(data, "claudecode", wd); err != nil || p != persona {
+		t.Fatalf("refresh = %q, %v", p, err)
+	}
+	got, _ := os.ReadFile(persona)
+	if string(got) != s {
+		t.Fatalf("refresh did not restore compact block:\n%s\nwant:\n%s", got, s)
+	}
+
+	// Explicit full remains the escape hatch.
+	o.RulesMode = "full"
+	if _, err := EnableAgentHooks(o); err != nil {
+		t.Fatal(err)
+	}
+	expanded, _ := os.ReadFile(persona)
+	if strings.Contains(string(expanded), personaRulesCompactMarker) || !strings.Contains(string(expanded), "foreground waiting") {
+		t.Fatalf("explicit full did not expand:\n%s", expanded)
+	}
+	if _, err := EnableAgentHooks(AgentHookOptions{DataDir: data, WorkDir: wd, CLI: "claudecode", RulesMode: "dense"}); err == nil {
+		t.Fatal("invalid rules mode accepted")
+	}
+}
+
+func TestAgentHooksCompactRulesModeChinese(t *testing.T) {
+	useRepoHooks(t)
+	data, wd := t.TempDir(), t.TempDir()
+	o := AgentHookOptions{DataDir: data, WorkDir: wd, CLI: "claudecode", Lang: "zh", Only: []string{"bash-guard"}, RulesMode: "compact"}
+	res, err := EnableAgentHooks(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(res.PersonaFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"## 工具拦截规则（hook）", "hook-rules.zh.md", "已启用：bash-guard"} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("Chinese compact persona lacks %q:\n%s", want, b)
+		}
+	}
+	if strings.Contains(string(b), "{{ROLE}}") || strings.Contains(string(b), "{{FULL}}") {
+		t.Fatalf("Chinese compact persona has unreplaced placeholders:\n%s", b)
+	}
+	if _, err := os.Stat(HookRulesFullPath(filepath.Join(data, "hooks"), "zh")); err != nil {
+		t.Fatal(err)
+	}
+}

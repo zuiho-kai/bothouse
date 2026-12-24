@@ -308,7 +308,7 @@ func setKimiHooks(o AgentHookOptions, on bool) (*AgentHookResult, error) {
 			res.Warnings[0] = "Kimi 角色使用独立配置目录；请在该目录单独配置模型或登录。"
 		}
 	}
-	if e = writeHookRules(res.PersonaFile, o.Lang, res.Enabled, python, dir, o.WorkDir); e != nil {
+	if e = writeHookRules(res.PersonaFile, o.Lang, res.Enabled, python, dir, o.WorkDir, o.RulesMode); e != nil {
 		return nil, e
 	}
 	if e = writeKimiConfigNote(res.PersonaFile, o.Lang, on); e != nil {

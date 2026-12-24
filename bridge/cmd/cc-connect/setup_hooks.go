@@ -57,6 +57,9 @@ the project's .claude/settings.json already has the same hook, so nothing runs t
 hook yourself, bothouse does not add its own. "off" removes only what bothouse added; settings.json is backed up
 before each change.
 
+Use --rules-mode compact for a short persona entry that keeps the non-bypass/user-only-switch constraints and
+points at <data_dir>/hooks/hook-rules.<lang>.md for details; without it an existing compact block is kept and a new block is full.
+
 Hooks: %s
 
 Flags:
@@ -83,6 +86,7 @@ func runSetupHooks(args []string) {
 	cli := fs.String("cli", "claudecode", "the role's CLI: claudecode | dsh | gemini | antigravity | pi | opencode | kimi | cursor | codex | qoder | iflow | grok")
 	only := fs.String("only", "", "comma-separated hooks to switch on/off (default: all)")
 	lang := fs.String("lang", "", "language of the persona block: zh | en (default: the persona's reply language, else system)")
+	rulesMode := fs.String("rules-mode", "", "persona rules block: full | compact (default: keep an existing block's mode, else full)")
 	dshHome := fs.String("dsh-home", "", "DSH home for --cli dsh (default: $DSH_HOME, else ~/.dsh)")
 	dshBridge := fs.String("dsh-bridge", "", "--cli dsh: lib/index.js of @deepseek-ai/dsh-hooks-claude-code (default: found next to the dsh on PATH)")
 	configFile := fs.String("config", "", "path to config file (for its data_dir)")
@@ -110,7 +114,7 @@ func runSetupHooks(args []string) {
 	if *only != "" {
 		names = strings.Split(*only, ",")
 	}
-	o := core.AgentHookOptions{DataDir: dataDir, WorkDir: wd, CLI: *cli, Lang: *lang, Only: names, DSHHome: expandHome(*dshHome), DSHBridge: expandHome(*dshBridge)}
+	o := core.AgentHookOptions{DataDir: dataDir, WorkDir: wd, CLI: *cli, Lang: *lang, Only: names, RulesMode: *rulesMode, DSHHome: expandHome(*dshHome), DSHBridge: expandHome(*dshBridge)}
 	var res any
 	switch action {
 	case "on":

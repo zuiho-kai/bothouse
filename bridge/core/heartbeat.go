@@ -21,6 +21,9 @@ type HeartbeatConfig struct {
 	Prompt       string // explicit prompt; empty = read HEARTBEAT.md
 	Silent       bool   // suppress "💓" notification
 	TimeoutMins  int
+	// Check is an opt-in shell probe for scheduled beats. Empty stdout means no work;
+	// non-empty output means work, errors mean run the heartbeat, and identical output is not deduplicated.
+	Check string
 }
 
 // HeartbeatStatus is returned by the /heartbeat command.
@@ -419,7 +422,7 @@ func (hs *HeartbeatScheduler) TriggerNow(project string) bool {
 	if !ok {
 		return false
 	}
-	go hs.execute(entry)
+	go hs.execute(entry, true)
 	return true
 }
 
@@ -500,27 +503,53 @@ func (hs *HeartbeatScheduler) run(entry *heartbeatEntry) {
 			}
 			hs.mu.Unlock()
 			if run {
-				hs.execute(entry)
+				hs.execute(entry, false)
 			}
 		}
 	}
 }
 
-func (hs *HeartbeatScheduler) execute(entry *heartbeatEntry) {
+func (hs *HeartbeatScheduler) execute(entry *heartbeatEntry, force bool) {
 	hs.mu.Lock()
 	cfg := entry.config
 	hs.mu.Unlock()
 
+	checkConfigured := strings.TrimSpace(cfg.Check) != ""
 	if cfg.OnlyWhenIdle {
-		session := folderOrOwnRoute(entry.engine, cfg.SessionKey).sessions.GetOrCreateActive(cfg.SessionKey)
-		if !session.TryLock() {
+		sessions := folderOrOwnRoute(entry.engine, cfg.SessionKey).sessions
+		var session *Session
+		if checkConfigured {
+			// A probe may end the beat before any turn exists, so do not create the main
+			// session merely to ask whether it is busy.
+			if id := sessions.ActiveSessionID(cfg.SessionKey); id != "" {
+				session = sessions.FindByID(id)
+			}
+		} else {
+			session = sessions.GetOrCreateActive(cfg.SessionKey)
+		}
+		if session != nil && !session.TryLock() {
 			slog.Debug("heartbeat: session busy, skipping", "project", entry.project, "session_key", cfg.SessionKey)
 			hs.mu.Lock()
 			entry.skippedBusy++
 			hs.mu.Unlock()
 			return
 		}
-		session.Unlock()
+		if session != nil {
+			session.Unlock()
+		}
+	}
+
+	if checkConfigured && !force {
+		out, err := entry.runCheck(cfg)
+		switch {
+		case err != nil:
+			slog.Warn("heartbeat: check failed, running", "project", entry.project, "session_key", cfg.SessionKey, "error", err)
+		case out == "":
+			slog.Info("heartbeat: check reported no work, skipped", "project", entry.project, "session_key", cfg.SessionKey)
+			return
+		default:
+			slog.Info("heartbeat: check reported work", "project", entry.project, "session_key", cfg.SessionKey, "output_len", len(out))
+		}
 	}
 
 	prompt := cfg.Prompt

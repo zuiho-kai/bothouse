@@ -2639,6 +2639,7 @@ func buildHeartbeatConfig(hc config.HeartbeatConfig) core.HeartbeatConfig {
 		TimeoutMins:  30,
 		SessionKey:   hc.SessionKey,
 		Prompt:       hc.Prompt,
+		Check:        hc.Check,
 	}
 	if hc.Enabled != nil {
 		cfg.Enabled = *hc.Enabled

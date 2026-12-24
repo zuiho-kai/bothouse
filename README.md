@@ -230,6 +230,8 @@ Issues and PRs are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.
 - **Collaboration and memory**: [Architecture](docs/ARCHITECTURE.md) · [Dispatcher and team memory](docs/ccm-and-wiki.md) · [Per-role Wiki and nightly reflection](bridge/contrib/wiki/README.md) · [Channel memory and context isolation](docs/CHANNEL_ISOLATION.md) · [Role skills](docs/implementation/role-skills.md) · [Memory read-frequency report](docs/READ_FREQUENCY.md)
 - **Operations and extensions**: [Lead collaboration scripts](bridge/contrib/lead/README.md) · [Guardrails and tools](bridge/contrib/hooks/README.md) · [Cross-CLI workflow hooks](docs/workflow-hooks.md) · [Model and reasoning](docs/model-and-reasoning.md) · [Codex session isolation](docs/codex-session-isolation.md) · [Role packs](docs/persona-packs.md) · [Desktop pet](docs/plugins/desktop-pet.md) · [Usage API](docs/api/usage.md) · [External member protocol](docs/external-member.md) · [Self-hosted web protocol](bridge/docs/cloud-web.md)
 
+For opt-in skill indexes, compact generated rules, and heartbeat probes, see [Layered context](docs/layered-context.md).
+
 Most guides are in Chinese for now.
 
 <a id="community"></a>

@@ -217,3 +217,99 @@ func TestSyncAgentToolSkills(t *testing.T) {
 		t.Fatal("user's own skill dir replaced")
 	}
 }
+
+// Compact rules mode keeps only a short entry in the persona, leaves exact commands in the on-demand file, and
+// is preserved by later setup calls unless full is explicit; otherwise a restart/setup would reinject the long block.
+func TestAgentToolsCompactRulesMode(t *testing.T) {
+	withToolFS(t)
+	data, wd := t.TempDir(), t.TempDir()
+	persona := filepath.Join(wd, "CLAUDE.md")
+	if err := os.WriteFile(persona, []byte("# me\n\nkeep this\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	o := AgentToolOptions{DataDir: data, WorkDir: wd, AgentType: "claudecode", Lang: "en", RulesMode: "compact"}
+	res, err := EnableAgentTools(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(res.Enabled, ",") != "peek,watchvid,websearch" {
+		t.Fatalf("enabled %v", res.Enabled)
+	}
+	b, err := os.ReadFile(persona)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compact := string(b)
+	for _, want := range []string{personaRulesCompactMarker, "tool-rules.en.md", "Enabled: peek, watchvid, websearch"} {
+		if !strings.Contains(compact, want) {
+			t.Errorf("compact persona lacks %q:\n%s", want, compact)
+		}
+	}
+	if strings.Contains(compact, "peek.py") {
+		t.Errorf("compact persona carries exact commands:\n%s", compact)
+	}
+	fullPath := ToolRulesFullPath(filepath.Join(data, "tools"), "en")
+	full, err := os.ReadFile(fullPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"peek.py", "watchvid.py", "websearch.py"} {
+		if !strings.Contains(string(full), want) {
+			t.Errorf("full rules lack %q", want)
+		}
+	}
+
+	// A default rules-mode keeps compact instead of reinjecting the full block.
+	if _, err := EnableAgentTools(AgentToolOptions{DataDir: data, WorkDir: wd, AgentType: "claudecode", Lang: "en"}); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := os.ReadFile(persona); string(again) != compact {
+		t.Fatalf("default setup reinjected or rewrote compact block:\n%s", again)
+	}
+
+	// Disabling one tool still works from the compact Enabled line.
+	res, err = DisableAgentTools(AgentToolOptions{DataDir: data, WorkDir: wd, AgentType: "claudecode", Only: []string{"watchvid"}})
+	if err != nil || strings.Join(res.Enabled, ",") != "peek,websearch" {
+		t.Fatalf("disable watchvid: %+v %v", res, err)
+	}
+
+	// An explicit full request expands the block again.
+	o.Only = []string{"watchvid"}
+	o.RulesMode = "full"
+	if _, err := EnableAgentTools(o); err != nil {
+		t.Fatal(err)
+	}
+	expanded, _ := os.ReadFile(persona)
+	if strings.Contains(string(expanded), personaRulesCompactMarker) || !strings.Contains(string(expanded), "watchvid.py") {
+		t.Fatalf("explicit full did not expand:\n%s", expanded)
+	}
+	if _, err := EnableAgentTools(AgentToolOptions{DataDir: data, WorkDir: wd, AgentType: "claudecode", RulesMode: "dense"}); err == nil {
+		t.Fatal("invalid rules mode accepted")
+	}
+}
+
+func TestAgentToolsCompactRulesModeChinese(t *testing.T) {
+	withToolFS(t)
+	data, wd := t.TempDir(), t.TempDir()
+	o := AgentToolOptions{DataDir: data, WorkDir: wd, AgentType: "claudecode", Lang: "zh", RulesMode: "compact"}
+	res, err := EnableAgentTools(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(res.PersonaFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"## 小工具", "tool-rules.zh.md", "已启用：peek, watchvid, websearch"} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("Chinese compact persona lacks %q:\n%s", want, b)
+		}
+	}
+	if _, err := os.Stat(ToolRulesFullPath(filepath.Join(data, "tools"), "zh")); err != nil {
+		t.Fatal(err)
+	}
+	on, err := AgentToolsEnabled(res.PersonaFile)
+	if err != nil || strings.Join(on, ",") != "peek,watchvid,websearch" {
+		t.Fatalf("enabled from Chinese compact block %v, %v", on, err)
+	}
+}
