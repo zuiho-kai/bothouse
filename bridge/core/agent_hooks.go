@@ -146,6 +146,13 @@ func InstallAgentHookScripts(dataDir string) (string, error) {
 			if _, err := os.Stat(filepath.Join(cm, base)); err == nil {
 				return nil
 			}
+			// A user's codemaps symlink may outlive its target. Skip the
+			// optional README without replacing the link or stopping hook updates.
+			if _, err := os.Stat(cm); errors.Is(err, fs.ErrNotExist) {
+				if link, err := os.Lstat(cm); err == nil && link.Mode()&os.ModeSymlink != 0 {
+					return nil
+				}
+			}
 			if err := os.MkdirAll(cm, 0o755); err != nil {
 				return err
 			}
