@@ -449,7 +449,11 @@ func (e *Engine) applyLiveModeChange(sessionKey, mode string) bool {
 	}
 	state.mu.Lock()
 	state.approveAll = isYoloModeStr(mode)
+	sess := state.session
 	state.mu.Unlock()
+	if sess != nil {
+		sess.clearApproveAll()
+	}
 	if state.agentSession == nil || !state.agentSession.Alive() {
 		return false
 	}

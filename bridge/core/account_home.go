@@ -48,7 +48,6 @@ func switchAccountHome(e *Engine, dir string, save func(option, dir string) erro
 	}
 	s.SetAccountHome(dir)
 	e.sessions.clearAllApproveAll()
-	e.resetLiveApproveAll(nil)
 	e.interactiveMu.Lock()
 	pool := e.workspacePool
 	e.interactiveMu.Unlock()
@@ -63,6 +62,7 @@ func switchAccountHome(e *Engine, dir string, save func(option, dir string) erro
 			wsSessions.clearAllApproveAll()
 		}
 	}
+	e.resetLiveApproveAll(nil)
 	if account, ok := e.agent.(quotaAccountRefresher); ok {
 		account.RefreshQuotaAccount()
 	}

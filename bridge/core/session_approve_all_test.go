@@ -498,6 +498,32 @@ func TestSessionApproveAll_ClearsOnResetModeAndAccountChange(t *testing.T) {
 		}
 	})
 
+	t.Run("card_mode_revokes_workspace_live_session_grant", func(t *testing.T) {
+		mainAgent := &approveAllTestAgent{mode: "default"}
+		e, p := newApproveAllTestEngine(t, mainAgent)
+		wsAgent := &approveAllTestAgent{mode: "default", liveMode: true}
+		wsSessions := NewSessionManager(filepath.Join(t.TempDir(), "ws_sessions.json"))
+
+		wsKey := "test:chat:card-mode-ws"
+		wsSess := wsSessions.GetOrCreateActive(wsKey)
+		wsSess.SetAgentSessionID("ws-conv-1", wsAgent.Name())
+		wsSess.setApproveAll(effectiveApproveAllMode(wsAgent, ""), "")
+
+		_ = e.getOrCreateInteractiveStateWith(wsKey, p, "ctx", wsSess, wsSessions, wsAgent, "")
+		e.executeCardAction("/mode", "plan", wsKey)
+
+		if wsSess.checkApproveAll("default", "") {
+			t.Fatal("workspace session saved approveAll survived card /mode change")
+		}
+		resumed := e.getOrCreateInteractiveStateWith(wsKey, p, "ctx", wsSess, wsSessions, wsAgent, "")
+		resumed.mu.Lock()
+		got := resumed.approveAll
+		resumed.mu.Unlock()
+		if got {
+			t.Fatal("workspace session approveAll restored on resume after card /mode change")
+		}
+	})
+
 	t.Run("management_patch_mode_revokes_grants", func(t *testing.T) {
 		_, ts, e := testManagementServer(t, "tok")
 		agent := &approveAllTestAgent{mode: "default"}
