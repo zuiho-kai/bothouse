@@ -307,11 +307,11 @@ func buildDiscordToolResultSummary(item model.ProgressCardEntry, lang string) st
 func discordProgressStateMeta(state core.ProgressCardState, lang string, agent string) (title string, color int, footer string) {
 	switch state {
 	case core.ProgressCardStateCompleted:
-		return fmt.Sprintf("%s · %s", agent, discordProgressCompletedText(lang)), 0x57F287, discordProgressCompletedFooter(lang)
+		return fmt.Sprintf("%s · %s", agent, discordProgressTurnEndedText(lang)), 0x95A5A6, discordProgressCompletedFooter(lang)
 	case core.ProgressCardStateFailed:
 		return fmt.Sprintf("%s · %s", agent, discordProgressFailedText(lang)), 0xED4245, discordProgressFailedFooter(lang)
 	case core.ProgressCardStateSilent:
-		return fmt.Sprintf("%s · %s", agent, discordProgressCompletedText(lang)), 0x57F287, discordProgressSilentFooter(lang)
+		return fmt.Sprintf("%s · %s", agent, discordProgressTurnEndedText(lang)), 0x95A5A6, discordProgressSilentFooter(lang)
 	case core.ProgressCardStateAborted:
 		return fmt.Sprintf("%s · %s", agent, discordProgressAbortedText(lang)), 0x95A5A6, discordProgressAbortedFooter(lang)
 	default:
@@ -339,6 +339,21 @@ func discordProgressRunningText(lang string) string {
 		return "Procesando"
 	default:
 		return "Processing"
+	}
+}
+
+func discordProgressTurnEndedText(lang string) string {
+	switch normalizeDiscordProgressLang(lang) {
+	case "zh":
+		return "本轮结束"
+	case "zh-tw":
+		return "本輪結束"
+	case "ja":
+		return "ターン終了"
+	case "es":
+		return "Turno terminado"
+	default:
+		return "Turn ended"
 	}
 }
 

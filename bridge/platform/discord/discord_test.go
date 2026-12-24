@@ -1078,8 +1078,8 @@ func TestUpdateMessage_ProgressPayloadUsesEmbed(t *testing.T) {
 	if !ok {
 		t.Fatalf("embed = %#v, want object", embeds[0])
 	}
-	if embed["title"] != "Codex · Completed" {
-		t.Fatalf("embed title = %#v, want Codex · Completed", embed["title"])
+	if embed["title"] != "Codex · Turn ended" {
+		t.Fatalf("embed title = %#v, want Codex · Turn ended", embed["title"])
 	}
 	desc, _ := embed["description"].(string)
 	if !strings.Contains(desc, "🧾 Bash — completed · exit 0 · hi") {

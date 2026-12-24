@@ -3901,16 +3901,21 @@ func progressAgentLabel(agent string) string {
 func progressStateMeta(state core.ProgressCardState, lang string, agent string) (title string, template string, footer string) {
 	zh := isZhLikeProgressLang(lang)
 	switch state {
+	case feishuTaskCompleted:
+		if zh {
+			return fmt.Sprintf("%s · 已完成", agent), "green", ""
+		}
+		return fmt.Sprintf("%s · Completed", agent), "green", ""
 	case core.ProgressCardStateCompleted:
 		if zh {
-			return fmt.Sprintf("%s · 已完成", agent), "green", "本过程卡片已停止更新，完整答复见下一条消息。"
+			return fmt.Sprintf("%s · 本轮结束", agent), "grey", "本过程卡片已停止更新，完整答复见下一条消息。"
 		}
-		return fmt.Sprintf("%s · Completed", agent), "green", "This progress card is no longer updating. Full response is in the next message."
+		return fmt.Sprintf("%s · Turn ended", agent), "grey", "This progress card is no longer updating. Full response is in the next message."
 	case core.ProgressCardStateSilent:
 		if zh {
-			return fmt.Sprintf("%s · 已完成", agent), "green", "本轮不需要回复，没有下一条消息。"
+			return fmt.Sprintf("%s · 本轮结束", agent), "grey", "本轮不需要回复，没有下一条消息。"
 		}
-		return fmt.Sprintf("%s · Completed", agent), "green", "No reply was needed this turn; there is no next message."
+		return fmt.Sprintf("%s · Turn ended", agent), "grey", "No reply was needed this turn; there is no next message."
 	case core.ProgressCardStateAborted:
 		if zh {
 			return fmt.Sprintf("%s · 已打断", agent), "grey", "这一轮被打断，过程卡片已停止更新。"

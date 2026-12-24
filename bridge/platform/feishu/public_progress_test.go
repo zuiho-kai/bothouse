@@ -268,6 +268,9 @@ func TestFeishuTaskCardPostThenEdit(t *testing.T) {
 	if task.MessageID != first || len(f.creates) != 1 || len(f.patches) != 1 {
 		t.Fatalf("want an in-place edit, got id=%q creates=%d patches=%d", task.MessageID, len(f.creates), len(f.patches))
 	}
+	if !strings.Contains(f.content[first], "整理周报 · 已完成") || !strings.Contains(f.content[first], `"template":"green"`) {
+		t.Fatalf("completed task should retain its task title and color: %s", f.content[first])
+	}
 	if !strings.Contains(f.content[first], "写完第二节") {
 		t.Fatalf("edited card lacks new progress: %s", f.content[first])
 	}

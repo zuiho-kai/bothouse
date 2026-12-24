@@ -43,3 +43,24 @@ func TestProgressSteps_EmptyToolInputAcrossCardViews(t *testing.T) {
 		}
 	}
 }
+
+func TestProgressTurnEndedKeepsToolOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		state               core.ProgressCardState
+		title, tool, footer string
+		color               int
+	}{
+		{core.ProgressCardStateCompleted, "本轮结束", "❌ Bash · 失败", "完整答复", 0x95A5A6},
+		{core.ProgressCardStateSilent, "本轮结束", "❌ Bash · 失败", "没有下一条消息", 0x95A5A6},
+		{core.ProgressCardStateFailed, "失败", "❌ Bash · 失败", "错误详情", 0xED4245},
+	} {
+		payload := &core.ProgressCardPayload{Agent: "Codex", Lang: "zh", State: tc.state, Steps: 1,
+			Items: []model.ProgressCardEntry{{Kind: model.ProgressEntryToolResult, Tool: "Bash", Status: "failed"}},
+		}
+		card := buildDiscordProgressEmbedView(payload, cardViewBrief)
+		if card.Title != "Codex · "+tc.title || card.Color != tc.color || !strings.Contains(card.Description, tc.tool) ||
+			card.Footer == nil || !strings.Contains(card.Footer.Text, tc.footer) {
+			t.Errorf("%s: title=%q color=%#x description=%q footer=%v", tc.state, card.Title, card.Color, card.Description, card.Footer)
+		}
+	}
+}
