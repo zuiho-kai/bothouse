@@ -62,7 +62,7 @@ func switchAccountHome(e *Engine, dir string, save func(option, dir string) erro
 			wsSessions.clearAllApproveAll()
 		}
 	}
-	e.resetLiveApproveAll(nil)
+	resetLiveApproveAll(e, nil)
 	if account, ok := e.agent.(quotaAccountRefresher); ok {
 		account.RefreshQuotaAccount()
 	}

@@ -220,7 +220,7 @@ func (e *Engine) executeCardAction(cmd, args, sessionKey string) {
 		if !ok {
 			return
 		}
-		newMode := e.setAgentMode(e.agent, e.sessions, switcher, strings.ToLower(args))
+		newMode := setAgentMode(e, e.agent, e.sessions, switcher, strings.ToLower(args))
 		if e.applyLiveModeChange(sessionKey, newMode) {
 			e.cleanupInteractiveState(interactiveKey)
 			return
