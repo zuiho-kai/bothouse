@@ -10,6 +10,16 @@ on:
   pull_request:
     paths:
       - next/**
+      - bridge/contrib/hooks/**
+      - bridge/agent/codex/**
+      - bridge/core/agent_hooks*.go
+      - bridge/core/engine.go
+      - bridge/core/*progress*.go
+      - bridge/platform/discord/progress*.go
+      - bridge/platform/discord/discord_test.go
+      - bridge/platform/feishu/feishu.go
+      - bridge/platform/feishu/platform_test.go
+      - bridge/platform/feishu/public_progress*.go
       - bridge/**/next*.go
       - bridge/core/*_next*.go
       - bridge/internal/nextjs/**
@@ -24,6 +34,16 @@ on:
     branches: [main, develop]
     paths:
       - next/**
+      - bridge/contrib/hooks/**
+      - bridge/agent/codex/**
+      - bridge/core/agent_hooks*.go
+      - bridge/core/engine.go
+      - bridge/core/*progress*.go
+      - bridge/platform/discord/progress*.go
+      - bridge/platform/discord/discord_test.go
+      - bridge/platform/feishu/feishu.go
+      - bridge/platform/feishu/platform_test.go
+      - bridge/platform/feishu/public_progress*.go
       - bridge/**/next*.go
       - bridge/core/*_next*.go
       - bridge/internal/nextjs/**
