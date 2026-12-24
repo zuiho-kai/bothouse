@@ -6,6 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -53,36 +57,55 @@ func (t *streamTurnEvidence) observe(ev agyStreamEvent) {
 	t.finalResponse = s.Type == "agent_response" && s.State == "DONE"
 }
 
+type nativeTrajectoryStep struct {
+	Type     string          `json:"type"`
+	Status   string          `json:"status"`
+	Error    json.RawMessage `json:"error"`
+	Metadata struct {
+		CreatedAt string `json:"createdAt"`
+		StartedAt string `json:"startedAt"`
+		ToolCall  struct {
+			Name          string `json:"name"`
+			ArgumentsJSON string `json:"argumentsJson"`
+		} `json:"toolCall"`
+	} `json:"metadata"`
+	TaskDetails *struct {
+		LogURI              string `json:"logUri"`
+		MovedToBackgroundAt string `json:"movedToBackgroundAt"`
+	} `json:"taskDetails"`
+	RunCommand struct {
+		CommandLine string `json:"commandLine"`
+		Cwd         string `json:"cwd"`
+		ShellName   string `json:"shellName"`
+		ExitCode    *int   `json:"exitCode"`
+	} `json:"runCommand"`
+	ErrorMessage *struct {
+		Error nativeErrorRecord `json:"error"`
+	} `json:"errorMessage"`
+	PlannerResponse struct {
+		Response         string `json:"response"`
+		ModifiedResponse string `json:"modifiedResponse"`
+		StopReason       string `json:"stopReason"`
+	} `json:"plannerResponse"`
+}
+
 type nativeTrajectory struct {
 	Status        string `json:"status"`
 	NumTotalSteps int    `json:"numTotalSteps"`
 	Trajectory    struct {
-		CascadeID string `json:"cascadeId"`
-		Steps     []struct {
-			Type, Status string
-			Error        json.RawMessage `json:"error"`
-			Metadata     struct {
-				ToolCall struct {
-					Name          string `json:"name"`
-					ArgumentsJSON string `json:"argumentsJson"`
-				} `json:"toolCall"`
-			} `json:"metadata"`
-			RunCommand struct {
-				CommandLine string `json:"commandLine"`
-				Cwd         string `json:"cwd"`
-				ShellName   string `json:"shellName"`
-				ExitCode    *int   `json:"exitCode"`
-			} `json:"runCommand"`
-			ErrorMessage *struct {
-				Error nativeErrorRecord `json:"error"`
-			} `json:"errorMessage"`
-			PlannerResponse struct {
-				Response         string `json:"response"`
-				ModifiedResponse string `json:"modifiedResponse"`
-				StopReason       string `json:"stopReason"`
-			} `json:"plannerResponse"`
-		} `json:"steps"`
+		CascadeID string                 `json:"cascadeId"`
+		Steps     []nativeTrajectoryStep `json:"steps"`
 	} `json:"trajectory"`
+}
+
+// trajStallState tracks content-free native trajectory progress between
+// stall probes when stream-json output is head-of-line blocked behind a
+// backgrounded step.
+type trajStallState struct {
+	status     string
+	steps      int
+	lastStatus string
+	logSig     string
 }
 
 func (s *streamSession) verifyFailedTurn(ev agyStreamEvent) (bool, error) {
@@ -216,28 +239,143 @@ func (n *nativeTrajectory) settled(t streamTurnEvidence) bool {
 	return n.Status == "CASCADE_RUN_STATUS_IDLE" && n.NumTotalSteps == len(n.Trajectory.Steps) && len(n.Trajectory.Steps) > t.last
 }
 
+func (s nativeTrajectoryStep) isDaemonTask() bool {
+	if s.Metadata.ToolCall.ArgumentsJSON == "" {
+		return false
+	}
+	var args struct {
+		IsDaemon bool `json:"IsDaemon"`
+	}
+	return json.Unmarshal([]byte(s.Metadata.ToolCall.ArgumentsJSON), &args) == nil && args.IsDaemon
+}
+
+func (s nativeTrajectoryStep) hasUnexpiredSchedule(now time.Time) bool {
+	if s.Metadata.ToolCall.Name != "schedule" || s.Metadata.ToolCall.ArgumentsJSON == "" {
+		return false
+	}
+	var args struct {
+		DurationSeconds int  `json:"DurationSeconds"`
+		IsDaemon        bool `json:"IsDaemon"`
+	}
+	if json.Unmarshal([]byte(s.Metadata.ToolCall.ArgumentsJSON), &args) != nil || args.IsDaemon || args.DurationSeconds <= 0 {
+		return false
+	}
+	movedAt := ""
+	if s.TaskDetails != nil {
+		movedAt = s.TaskDetails.MovedToBackgroundAt
+	}
+	for _, raw := range []string{s.Metadata.StartedAt, movedAt, s.Metadata.CreatedAt} {
+		if raw == "" {
+			continue
+		}
+		if started, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+			return now.Before(started.Add(time.Duration(args.DurationSeconds) * time.Second))
+		}
+	}
+	return false
+}
+
+func fileURIToPath(rawURI string) (string, bool) {
+	u, err := url.Parse(rawURI)
+	if err != nil || !strings.EqualFold(u.Scheme, "file") {
+		return "", false
+	}
+	if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
+		return "", false
+	}
+	p := u.Path
+	if p == "" {
+		return "", false
+	}
+	if runtime.GOOS == "windows" && len(p) >= 3 && p[0] == '/' && p[2] == ':' {
+		p = p[1:]
+	}
+	return filepath.FromSlash(p), true
+}
+
+// runningTaskLogSignature returns a content-free size/mtime fingerprint of
+// local task logs referenced by running non-daemon steps while the cascade is
+// idle awaiting reactive wakeup. Callers should run this outside s.mu.
+func (n *nativeTrajectory) runningTaskLogSignature(turnStart int) string {
+	if n == nil || n.Status != "CASCADE_RUN_STATUS_IDLE" || turnStart < 0 || turnStart >= len(n.Trajectory.Steps) {
+		return ""
+	}
+	var b strings.Builder
+	for i := turnStart; i < len(n.Trajectory.Steps); i++ {
+		step := n.Trajectory.Steps[i]
+		if step.Status != "CORTEX_STEP_STATUS_RUNNING" || step.isDaemonTask() {
+			continue
+		}
+		if step.TaskDetails == nil || step.TaskDetails.LogURI == "" {
+			continue
+		}
+		path, ok := fileURIToPath(step.TaskDetails.LogURI)
+		if !ok {
+			continue
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			continue
+		}
+		fmt.Fprintf(&b, "%d:%d:%d;", i, info.Size(), info.ModTime().UnixNano())
+	}
+	return b.String()
+}
+
 // stalledBehindTool reports whether a silent stream with an open tool step is
 // wedged in agy's stream-json output (for example, head-of-line blocked on a
-// backgrounded run_command after the cascade moved on or idled).
-func (n *nativeTrajectory) stalledBehindTool(conversationID string, maxActiveToolIdx, prevSteps int) (bool, int) {
+// backgrounded run_command after the cascade stalled or finished without
+// emitting a result). When the cascade is idle waiting for an active
+// background task's reactive wakeup, step growth, running task log growth, or
+// an unexpired finite schedule timer counts as live progress; an idle cascade
+// with no running non-daemon steps stops immediately, and a silent stagnant
+// background task stops after a full unchanged interval.
+func (n *nativeTrajectory) stalledBehindTool(conversationID string, turnStart, maxActiveToolIdx int, prev trajStallState, logSig string, now time.Time) (bool, trajStallState) {
 	steps := n.Trajectory.Steps
-	if n.Trajectory.CascadeID != conversationID || n.NumTotalSteps != len(steps) || len(steps) == 0 {
-		return false, 0
-	}
-	if n.Status == "CASCADE_RUN_STATUS_IDLE" {
-		return true, len(steps)
-	}
-	if n.Status != "CASCADE_RUN_STATUS_RUNNING" || len(steps) <= maxActiveToolIdx+1 {
-		return false, 0
+	if n.Trajectory.CascadeID != conversationID || n.NumTotalSteps != len(steps) || len(steps) == 0 || turnStart < 0 || turnStart >= len(steps) {
+		return false, trajStallState{}
 	}
 	last := steps[len(steps)-1]
+	if n.Status == "CASCADE_RUN_STATUS_IDLE" {
+		hasRunningTask := false
+		for _, step := range steps[turnStart:] {
+			if step.Status != "CORTEX_STEP_STATUS_RUNNING" || step.isDaemonTask() {
+				continue
+			}
+			if step.hasUnexpiredSchedule(now) {
+				return false, trajStallState{}
+			}
+			hasRunningTask = true
+		}
+		cur := trajStallState{
+			status:     n.Status,
+			steps:      len(steps),
+			lastStatus: last.Status,
+			logSig:     logSig,
+		}
+		if !hasRunningTask {
+			return true, cur
+		}
+		if prev.steps > 0 && cur == prev {
+			return true, cur
+		}
+		return false, cur
+	}
+	if n.Status != "CASCADE_RUN_STATUS_RUNNING" || len(steps) <= maxActiveToolIdx+1 {
+		return false, trajStallState{}
+	}
 	if last.Status == "CORTEX_STEP_STATUS_RUNNING" && last.Type != "CORTEX_STEP_TYPE_PLANNER_RESPONSE" {
-		return false, 0
+		return false, trajStallState{}
 	}
-	if prevSteps > 0 && len(steps) == prevSteps {
-		return true, len(steps)
+	cur := trajStallState{
+		status:     n.Status,
+		steps:      len(steps),
+		lastStatus: last.Status,
 	}
-	return false, len(steps)
+	if prev.steps > 0 && cur == prev {
+		return true, cur
+	}
+	return false, cur
 }
 
 // currentTurnRejection returns "" when the native record proves the current

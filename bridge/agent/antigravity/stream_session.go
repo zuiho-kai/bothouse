@@ -32,14 +32,14 @@ type streamSession struct {
 	// When an active tool goes silent for stallTimeout, checkStall queries the
 	// native trajectory to distinguish a foreground tool from a stream blocked
 	// behind a backgrounded step.
-	stallTimeout     time.Duration
-	stallTimer       *time.Timer
-	lastProgress     time.Time
-	stalled          bool
-	stalledTrajSteps int
-	activeTools      map[int]bool
-	tempFiles        []string
-	quota            *nativeQuota
+	stallTimeout time.Duration
+	stallTimer   *time.Timer
+	lastProgress time.Time
+	stalled      bool
+	stalledTraj  trajStallState
+	activeTools  map[int]bool
+	tempFiles    []string
+	quota        *nativeQuota
 	// processCredentialIdentity is the file-backed login this process started with.
 	// Immutable after construction so NeedsRecycle never needs s.mu.
 	processCredentialIdentity string
@@ -222,7 +222,7 @@ func (s *streamSession) Send(prompt, _ string, images []core.ImageAttachment, fi
 	s.tempFiles = tempFiles
 	s.busy, s.streamed = true, false
 	s.turn = streamTurnEvidence{}
-	s.activeTools, s.stalled, s.stalledTrajSteps = nil, false, 0
+	s.activeTools, s.stalled, s.stalledTraj = nil, false, trajStallState{}
 	input := struct {
 		Event   string            `json:"event"`
 		Message map[string]string `json:"message"`
@@ -245,7 +245,7 @@ func (s *streamSession) Send(prompt, _ string, images []core.ImageAttachment, fi
 // touchLocked records stream progress and arms the stall watchdog for a busy turn.
 func (s *streamSession) touchLocked() {
 	s.lastProgress = time.Now()
-	s.stalledTrajSteps = 0
+	s.stalledTraj = trajStallState{}
 	if s.stallTimeout > 0 && s.busy && s.stallTimer == nil {
 		s.stallTimer = time.AfterFunc(s.stallTimeout, s.checkStall)
 	}
@@ -281,20 +281,28 @@ func (s *streamSession) checkStall() {
 		if convID == "" {
 			convID = s.CurrentSessionID()
 		}
+		turnStart := 0
+		if s.turn.seen {
+			turnStart = s.turn.start
+		}
 		maxToolIdx := -1
 		for idx := range s.activeTools {
 			if idx > maxToolIdx {
 				maxToolIdx = idx
 			}
 		}
-		prevSteps := s.stalledTrajSteps
+		prevTraj := s.stalledTraj
 		var traj *nativeTrajectory
+		var logSig string
 		var err error
 		if quota != nil && convID != "" {
 			s.mu.Unlock()
 			probeCtx, cancel := context.WithTimeout(s.ctx, stallTrajectoryProbeTimeout)
 			traj, err = quota.trajectory(probeCtx, convID)
 			cancel()
+			if err == nil && traj != nil {
+				logSig = traj.runningTaskLogSignature(turnStart)
+			}
 			s.mu.Lock()
 			if !s.busy || s.stallTimer != timer {
 				s.mu.Unlock()
@@ -305,14 +313,15 @@ func (s *streamSession) checkStall() {
 			}
 		}
 		if len(s.activeTools) > 0 {
-			stalled, trajSteps := false, 0
+			stalled := false
+			var nextTraj trajStallState
 			if err != nil {
 				slog.Warn("antigravity: stall trajectory probe failed", "error", err)
 			} else if traj != nil {
-				stalled, trajSteps = traj.stalledBehindTool(convID, maxToolIdx, prevSteps)
+				stalled, nextTraj = traj.stalledBehindTool(convID, turnStart, maxToolIdx, prevTraj, logSig, time.Now())
 			}
 			if !stalled {
-				s.stalledTrajSteps = trajSteps
+				s.stalledTraj = nextTraj
 				timer.Reset(s.stallTimeout)
 				s.mu.Unlock()
 				return
@@ -343,7 +352,7 @@ func (s *streamSession) finishTurnLocked() {
 		s.stallTimer = nil
 	}
 	s.activeTools = nil
-	s.stalledTrajSteps = 0
+	s.stalledTraj = trajStallState{}
 	for _, path := range s.tempFiles {
 		_ = os.Remove(path)
 	}

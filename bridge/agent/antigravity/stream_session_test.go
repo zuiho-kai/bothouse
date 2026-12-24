@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -694,26 +695,288 @@ func newToolStallTestSession(t *testing.T, handler http.HandlerFunc) (*streamSes
 	return s, stopped
 }
 
+func testFileURI(path string) string {
+	slash := filepath.ToSlash(path)
+	if !strings.HasPrefix(slash, "/") {
+		slash = "/" + slash
+	}
+	return (&url.URL{Scheme: "file", Path: slash}).String()
+}
+
 func TestStreamSession_StallBehindBackgroundTool(t *testing.T) {
-	t.Run("stops when native cascade is idle behind running background tool", func(t *testing.T) {
-		const idleBehindBgTool = `{"status":"CASCADE_RUN_STATUS_IDLE","numTotalSteps":4,"trajectory":{"cascadeId":"conv-bg-1","steps":[` +
-			`{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE"},` +
-			`{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE"},` +
-			`{"type":"CORTEX_STEP_TYPE_GENERIC","status":"CORTEX_STEP_STATUS_RUNNING"},` +
-			`{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"done","stopReason":"STOP_REASON_STOP_PATTERN"}}` +
-			`]}}`
+	t.Run("stops stagnant idle cascade behind silent background tool after full interval", func(t *testing.T) {
+		taskLog := filepath.Join(t.TempDir(), "silent-task.log")
+		if err := os.WriteFile(taskLog, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		idleBehindBgTool := fmt.Sprintf(`{"status":"CASCADE_RUN_STATUS_IDLE","numTotalSteps":4,"trajectory":{"cascadeId":"conv-bg-1","steps":[`+
+			`{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE"},`+
+			`{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE"},`+
+			`{"type":"CORTEX_STEP_TYPE_GENERIC","status":"CORTEX_STEP_STATUS_RUNNING","taskDetails":{"logUri":%q}},`+
+			`{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"done","stopReason":"STOP_REASON_STOP_PATTERN"}}`+
+			`]}}`, testFileURI(taskLog))
+		var probes atomic.Int32
 		s, stopped := newToolStallTestSession(t, func(w http.ResponseWriter, r *http.Request) {
+			probes.Add(1)
 			_, _ = io.WriteString(w, idleBehindBgTool)
 		})
 		select {
 		case <-stopped:
 		case <-time.After(time.Second):
-			t.Fatal("idle cascade blocked behind backgrounded tool was not stopped")
+			t.Fatal("stagnant idle cascade blocked behind silent backgrounded tool was not stopped")
+		}
+		if probes.Load() < 2 {
+			t.Fatalf("probes = %d, want at least 2 intervals before stopping idle cascade with active background tool", probes.Load())
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if !s.stalled {
 			t.Fatal("stall flag not set")
+		}
+	})
+
+	t.Run("stops immediately when idle cascade has no running non-daemon steps", func(t *testing.T) {
+		cases := []struct {
+			name string
+			body string
+		}{
+			{
+				name: "all steps done",
+				body: `{"status":"CASCADE_RUN_STATUS_IDLE","numTotalSteps":4,"trajectory":{"cascadeId":"conv-bg-1","steps":[` +
+					`{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE"},` +
+					`{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE"},` +
+					`{"type":"CORTEX_STEP_TYPE_GENERIC","status":"CORTEX_STEP_STATUS_DONE"},` +
+					`{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE"}` +
+					`]}}`,
+			},
+			{
+				name: "only daemon step running",
+				body: `{"status":"CASCADE_RUN_STATUS_IDLE","numTotalSteps":4,"trajectory":{"cascadeId":"conv-bg-1","steps":[` +
+					`{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE"},` +
+					`{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE"},` +
+					`{"type":"CORTEX_STEP_TYPE_GENERIC","status":"CORTEX_STEP_STATUS_RUNNING","metadata":{"toolCall":{"name":"run_command","argumentsJson":"{\"IsDaemon\":true}"}}},` +
+					`{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE"}` +
+					`]}}`,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				var probes atomic.Int32
+				s, stopped := newToolStallTestSession(t, func(w http.ResponseWriter, r *http.Request) {
+					probes.Add(1)
+					_, _ = io.WriteString(w, tc.body)
+				})
+				select {
+				case <-stopped:
+				case <-time.After(time.Second):
+					t.Fatal("idle cascade without running non-daemon steps was not stopped")
+				}
+				if got := probes.Load(); got != 1 {
+					t.Fatalf("probes = %d, want 1", got)
+				}
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				if !s.stalled {
+					t.Fatal("stall flag not set")
+				}
+			})
+		}
+	})
+
+	t.Run("waits while idle cascade has growing background task log and finishes cleanly", func(t *testing.T) {
+		taskLog := filepath.Join(t.TempDir(), "active-task.log")
+		if err := os.WriteFile(taskLog, []byte("init\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		body := fmt.Sprintf(`{"status":"CASCADE_RUN_STATUS_IDLE","numTotalSteps":4,"trajectory":{"cascadeId":"conv-bg-1","steps":[`+
+			`{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE"},`+
+			`{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE"},`+
+			`{"type":"CORTEX_STEP_TYPE_GENERIC","status":"CORTEX_STEP_STATUS_RUNNING","taskDetails":{"logUri":%q}},`+
+			`{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE"}`+
+			`]}}`, testFileURI(taskLog))
+		var probes atomic.Int32
+		s, stopped := newToolStallTestSession(t, func(w http.ResponseWriter, r *http.Request) {
+			n := probes.Add(1)
+			f, err := os.OpenFile(taskLog, os.O_APPEND|os.O_WRONLY, 0o600)
+			if err == nil {
+				_, _ = fmt.Fprintf(f, "line-%d\n", n)
+				_ = f.Close()
+			}
+			_, _ = io.WriteString(w, body)
+		})
+		select {
+		case <-stopped:
+			t.Fatal("active background task with growing log was falsely stopped")
+		case <-time.After(220 * time.Millisecond):
+		}
+		if probes.Load() < 3 {
+			t.Fatalf("probes = %d, want at least 3 while task log grows", probes.Load())
+		}
+		// Simulate the background task finishing and the stream resuming to result.
+		toolIdx := 2
+		var doneEv agyStreamEvent
+		doneEv.Event = "step_update"
+		doneEv.ConversationID = "conv-bg-1"
+		doneEv.Step.ConversationID = "conv-bg-1"
+		doneEv.Step.Index = &toolIdx
+		doneEv.Step.State = "DONE"
+		doneEv.Step.Type = "tool"
+		doneEv.Step.ToolName = "run_command"
+		s.handleStreamEvent(doneEv)
+
+		var resEv agyStreamEvent
+		resEv.Event = "result"
+		resEv.ConversationID = "conv-bg-1"
+		resEv.Result.ConversationID = "conv-bg-1"
+		resEv.Result.Status = "SUCCESS"
+		resEv.Result.Response = "completed after background tool"
+		s.handleStreamEvent(resEv)
+
+		var gotToolDone, gotResult bool
+		deadline := time.After(time.Second)
+		for !gotToolDone || !gotResult {
+			select {
+			case ev := <-s.Events():
+				if ev.Type == core.EventToolResult && ev.ToolSuccess != nil && *ev.ToolSuccess {
+					gotToolDone = true
+				}
+				if ev.Type == core.EventResult && ev.Content == "completed after background tool" {
+					gotResult = true
+				}
+			case <-deadline:
+				t.Fatalf("did not receive completion events: toolDone=%v result=%v", gotToolDone, gotResult)
+			}
+		}
+		if !s.Alive() {
+			t.Fatal("session should remain alive after background tool turn completes")
+		}
+	})
+
+	t.Run("waits while idle cascade advances steps behind background tool", func(t *testing.T) {
+		var n atomic.Int32
+		n.Store(3)
+		_, stopped := newToolStallTestSession(t, func(w http.ResponseWriter, r *http.Request) {
+			total := int(n.Add(1))
+			steps := []string{
+				`{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE"}`,
+				`{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE"}`,
+				`{"type":"CORTEX_STEP_TYPE_GENERIC","status":"CORTEX_STEP_STATUS_RUNNING"}`,
+			}
+			for len(steps) < total {
+				steps = append(steps, `{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE"}`)
+			}
+			fmt.Fprintf(w, `{"status":"CASCADE_RUN_STATUS_IDLE","numTotalSteps":%d,"trajectory":{"cascadeId":"conv-bg-1","steps":[%s]}}`,
+				total, strings.Join(steps, ","))
+		})
+		select {
+		case <-stopped:
+			t.Fatal("advancing idle cascade behind backgrounded tool was falsely stopped")
+		case <-time.After(220 * time.Millisecond):
+		}
+	})
+
+	t.Run("waits for unexpired finite schedule timer and stops after expiry if stagnant", func(t *testing.T) {
+		t.Run("unexpired", func(t *testing.T) {
+			started := time.Now().Add(-10 * time.Second).UTC().Format(time.RFC3339Nano)
+			body := fmt.Sprintf(`{"status":"CASCADE_RUN_STATUS_IDLE","numTotalSteps":4,"trajectory":{"cascadeId":"conv-bg-1","steps":[`+
+				`{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE"},`+
+				`{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE"},`+
+				`{"type":"CORTEX_STEP_TYPE_GENERIC","status":"CORTEX_STEP_STATUS_RUNNING","metadata":{"startedAt":%q,"toolCall":{"name":"schedule","argumentsJson":"{\"DurationSeconds\":60,\"Prompt\":\"check\"}"}}},`+
+				`{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE"}`+
+				`]}}`, started)
+			_, stopped := newToolStallTestSession(t, func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.WriteString(w, body)
+			})
+			select {
+			case <-stopped:
+				t.Fatal("unexpired finite schedule timer was falsely stopped")
+			case <-time.After(220 * time.Millisecond):
+			}
+		})
+
+		t.Run("expired and stagnant", func(t *testing.T) {
+			started := time.Now().Add(-2 * time.Minute).UTC().Format(time.RFC3339Nano)
+			body := fmt.Sprintf(`{"status":"CASCADE_RUN_STATUS_IDLE","numTotalSteps":4,"trajectory":{"cascadeId":"conv-bg-1","steps":[`+
+				`{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE"},`+
+				`{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE"},`+
+				`{"type":"CORTEX_STEP_TYPE_GENERIC","status":"CORTEX_STEP_STATUS_RUNNING","metadata":{"startedAt":%q,"toolCall":{"name":"schedule","argumentsJson":"{\"DurationSeconds\":60,\"Prompt\":\"check\"}"}}},`+
+				`{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE"}`+
+				`]}}`, started)
+			var probes atomic.Int32
+			_, stopped := newToolStallTestSession(t, func(w http.ResponseWriter, r *http.Request) {
+				probes.Add(1)
+				_, _ = io.WriteString(w, body)
+			})
+			select {
+			case <-stopped:
+			case <-time.After(time.Second):
+				t.Fatal("expired stagnant schedule timer was not stopped")
+			}
+			if probes.Load() < 2 {
+				t.Fatalf("probes = %d, want at least 2 after expiry", probes.Load())
+			}
+		})
+	})
+
+	t.Run("does not stop on running to idle transition without a full stagnant interval", func(t *testing.T) {
+		const runningModel = `{"status":"CASCADE_RUN_STATUS_RUNNING","numTotalSteps":4,"trajectory":{"cascadeId":"conv-bg-1","steps":[` +
+			`{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE"},` +
+			`{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE"},` +
+			`{"type":"CORTEX_STEP_TYPE_GENERIC","status":"CORTEX_STEP_STATUS_RUNNING"},` +
+			`{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_RUNNING"}` +
+			`]}}`
+		const idleAfterModel = `{"status":"CASCADE_RUN_STATUS_IDLE","numTotalSteps":4,"trajectory":{"cascadeId":"conv-bg-1","steps":[` +
+			`{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE"},` +
+			`{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE"},` +
+			`{"type":"CORTEX_STEP_TYPE_GENERIC","status":"CORTEX_STEP_STATUS_RUNNING"},` +
+			`{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE"}` +
+			`]}}`
+		var probes atomic.Int32
+		_, stopped := newToolStallTestSession(t, func(w http.ResponseWriter, r *http.Request) {
+			if probes.Add(1) == 1 {
+				_, _ = io.WriteString(w, runningModel)
+				return
+			}
+			_, _ = io.WriteString(w, idleAfterModel)
+		})
+		select {
+		case <-stopped:
+		case <-time.After(time.Second):
+			t.Fatal("stagnant cascade after running->idle transition was not stopped")
+		}
+		if got := probes.Load(); got < 3 {
+			t.Fatalf("probes = %d, want at least 3 (transition itself must not stop)", got)
+		}
+	})
+
+	t.Run("stops hung later planner step even when background task log keeps growing", func(t *testing.T) {
+		taskLog := filepath.Join(t.TempDir(), "noisy-bg.log")
+		if err := os.WriteFile(taskLog, []byte("init\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		body := fmt.Sprintf(`{"status":"CASCADE_RUN_STATUS_RUNNING","numTotalSteps":4,"trajectory":{"cascadeId":"conv-bg-1","steps":[`+
+			`{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE"},`+
+			`{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE"},`+
+			`{"type":"CORTEX_STEP_TYPE_GENERIC","status":"CORTEX_STEP_STATUS_RUNNING","taskDetails":{"logUri":%q}},`+
+			`{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_RUNNING"}`+
+			`]}}`, testFileURI(taskLog))
+		var probes atomic.Int32
+		_, stopped := newToolStallTestSession(t, func(w http.ResponseWriter, r *http.Request) {
+			n := probes.Add(1)
+			f, err := os.OpenFile(taskLog, os.O_APPEND|os.O_WRONLY, 0o600)
+			if err == nil {
+				_, _ = fmt.Fprintf(f, "bg-%d\n", n)
+				_ = f.Close()
+			}
+			_, _ = io.WriteString(w, body)
+		})
+		select {
+		case <-stopped:
+		case <-time.After(time.Second):
+			t.Fatal("hung planner step was masked by noisy background task log")
+		}
+		if got := probes.Load(); got < 2 {
+			t.Fatalf("probes = %d, want at least 2", got)
 		}
 	})
 
@@ -926,6 +1189,12 @@ func TestStreamSession_StallHardening(t *testing.T) {
 	})
 
 	t.Run("ignores stale probe result after turn generation changes", func(t *testing.T) {
+		const idleAllDone = `{"status":"CASCADE_RUN_STATUS_IDLE","numTotalSteps":4,"trajectory":{"cascadeId":"conv-bg-1","steps":[` +
+			`{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE"},` +
+			`{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE"},` +
+			`{"type":"CORTEX_STEP_TYPE_GENERIC","status":"CORTEX_STEP_STATUS_DONE"},` +
+			`{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE"}` +
+			`]}}`
 		const fgTool = `{"status":"CASCADE_RUN_STATUS_RUNNING","numTotalSteps":3,"trajectory":{"cascadeId":"conv-bg-1","steps":[` +
 			`{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE"},` +
 			`{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE"},` +
@@ -940,7 +1209,7 @@ func TestStreamSession_StallHardening(t *testing.T) {
 			if probes.Add(1) == 1 {
 				close(inProbe)
 				<-release
-				_, _ = io.WriteString(w, idleBehindBgTool)
+				_, _ = io.WriteString(w, idleAllDone)
 				return
 			}
 			_, _ = io.WriteString(w, fgTool)
