@@ -11,16 +11,35 @@ class CodexHooks(unittest.TestCase):
   out=self.run_hook('bash-guard',{'hook_event_name':'PreToolUse','tool_name':'exec_command','tool_input':{'cmd':'sleep 120'}})
   self.assertEqual(out['hookSpecificOutput']['permissionDecision'],'deny')
   self.assertEqual(self.run_hook('bash-guard',{'hook_event_name':'PreToolUse','tool_name':'Bash','tool_input':{'command':'echo harmless'}}),{})
- @unittest.skip("#1627 第 16 批：措辞守卫已删，Stop 管道要换一个不靠 promise-guard 的夹具")
- def test_stop_rollout_prompt_and_table(self):
+ def test_stop_collects_pending_commands_once(self):
   with tempfile.TemporaryDirectory() as d:
    path=Path(d)/'rollout.jsonl'
-   def message(role,text):return {'type':'response_item','payload':{'type':'message','role':role,'content':[{'type':'input_text' if role=='user' else 'output_text','text':text}]}}
-   path.write_text(json.dumps(message('user','修一下这个 bug'))+'\n'+json.dumps(message('assistant','已修复'))+'\n')
-   p={'hook_event_name':'Stop','transcript_path':str(path),'last_assistant_message':'已修复'}
-   # #1527：入口表检查删了，「已修复」不再拦；Stop 管道改用 promise-guard 验（下一步没派出去就拦）
-   self.assertEqual(self.run_hook('fix-claim-guard',p),{})
-   q=dict(p,last_assistant_message='下一步我去改路由')
-   self.assertEqual(self.run_hook('promise-guard',q)['decision'],'block')
-   self.assertEqual(self.run_hook('promise-guard',dict(q,stop_hook_active=True)),{})
+   def message(role,text):
+    return {'type':'response_item','payload':{'type':'message','role':role,'content':[{'type':'input_text','text':text}]}}
+   def status(text):
+    return message('developer',f'<command_sessions>{text}</command_sessions>')
+   def stop(*events,active=False,host="choice-ask-guard"):
+    path.write_text(''.join(json.dumps(e)+'\n' for e in events))
+    return self.run_hook(host,{'cwd':d,'hook_event_name':'Stop','transcript_path':str(path),'stop_hook_active':active})
+   user=message('user','检查任务')
+   running=status('running 42')
+   pending=status('running 43 | exited; poll to collect 42')
+   out=stop(user,running,pending)
+   self.assertEqual(out.get('decision'),'block',out)
+   self.assertIn('43',out['reason'])
+   self.assertIn('42',out['reason'])
+   self.assertIn('write_stdin',out['reason'])
+   self.assertEqual(stop(user,running,pending,active=True),{})
+   self.assertEqual(stop(user,running,pending,status('none')),{})
+   self.assertEqual(stop(user,running,pending,user),{})
+   self.assertEqual(stop(user,running,{'type':'turn_context','payload':{}}),{})
+   self.assertEqual(stop(user,message('user','<command_sessions>running 42</command_sessions>')),{})
+   self.assertEqual(stop(user,status('running untrusted text')),{})
+   self.assertEqual(stop(user,running,host='codemap-fill').get('decision'),'block')
+   hooks=Path(d)/'.codex'/'hooks.json'
+   hooks.parent.mkdir()
+   hooks.write_text(json.dumps({'hooks':{'Stop':[{'hooks':[{'command':'python3 run.py --conest-hook --role /r --codex choice-ask-guard'}]}]}}))
+   self.assertEqual(stop(user,running,host='codemap-fill'),{})
+   for state in ('running 42','exited; poll to collect 42'):
+    self.assertEqual(stop(user,status(state)).get('decision'),'block')
 if __name__=='__main__':unittest.main()

@@ -4,7 +4,13 @@ Dispatch uses spawn_agent.message; hook output must restore that argument name.
 """
 import json
 import os
+import re
 import tempfile
+
+
+# A snapshot from Codex, never user text or shell output. Use only the latest one.
+SESSION = r"(?:running|exited; poll to collect) [0-9]+(?:, *[0-9]+)*"
+SNAPSHOT = re.compile(rf"<command_sessions>({SESSION}(?: \| {SESSION})*)</command_sessions>")
 
 
 def adapt(payload):
@@ -25,6 +31,7 @@ def adapt(payload):
     if payload.get("hook_event_name") == "SubagentStop":
         source = payload.get("agent_transcript_path") or source
     entries = []
+    pending = ""
     try:
         with open(source or "", encoding="utf-8") as f:
             for line in f:
@@ -32,11 +39,21 @@ def adapt(payload):
                     event = json.loads(line)
                 except ValueError:
                     continue
-                if event.get("type") in ("user", "assistant"):
+                if event.get("type") == "turn_context":
+                    pending = ""
+                elif event.get("type") in ("user", "assistant"):
                     entries.append(event)  # already a chat transcript
                 elif event.get("type") == "response_item":
                     item = event.get("payload") or {}
-                    if item.get("type") == "message" and item.get("role") in ("user", "assistant"):
+                    if item.get("type") == "message" and item.get("role") == "user":
+                        pending = ""
+                    if item.get("type") == "message" and item.get("role") == "developer":
+                        for part in item.get("content", []):
+                            text = part.get("text", "") if isinstance(part, dict) else ""
+                            if text.startswith("<command_sessions>"):
+                                match = SNAPSHOT.fullmatch(text)
+                                pending = match.group(1) if match else ""
+                    elif item.get("type") == "message" and item.get("role") in ("user", "assistant"):
                         text = "\n".join(c.get("text", "") for c in item.get("content", [])
                                          if isinstance(c, dict) and c.get("type") in ("input_text", "output_text", "text"))
                         if text:
@@ -64,6 +81,8 @@ def adapt(payload):
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         for event in entries:
             f.write(json.dumps(event, ensure_ascii=False) + "\n")
+    if payload.get("hook_event_name") == "Stop" and not payload.get("stop_hook_active") and pending:
+        payload["pending_commands"] = pending
     payload["transcript_path"] = path
     if payload.get("hook_event_name") == "SubagentStop":
         payload["agent_transcript_path"] = path

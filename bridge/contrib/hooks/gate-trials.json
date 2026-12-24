@@ -67,6 +67,17 @@
           "source": "v2 full-week fallback replay over 200 commands with judge stubbed offline (144 blocked, 0 false positives)"
         }
       ]
+    },
+    "codex-command-results": {
+      "replays": [
+        {
+          "date": "2026-12-24 16:03",
+          "replayed": 40,
+          "blocked": 2,
+          "wrong": 0,
+          "source": "2026-12-24 BotHouse Codex, 40 final answers across 33 rollouts. Replayed redacted turn boundaries and command_sessions through run.py --codex codemap-fill. Both matches had exited commands with no collection before the final answer, one also had a running command. Measured pending status only, not task relevance."
+        }
+      ]
     }
   }
 }
