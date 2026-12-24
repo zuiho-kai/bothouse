@@ -188,6 +188,10 @@ func startApproveAll(agent Agent, settings SessionSettings) bool {
 	return stateAutoApproves(&interactiveState{agent: agent, modelSettings: settings})
 }
 
+func effectiveApproveAllMode(agent Agent, settingsMode string) string {
+	return firstNonEmpty(settingsMode, agentOwnMode(agent))
+}
+
 // AccessFenceLevel reports the folder-fence level (off | remind | half | full) that holds for a CLI
 // whose role directory is roleDir, running in mode, in a channel folder. Package scope sets it
 // (core cannot import scope).

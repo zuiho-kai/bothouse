@@ -566,6 +566,7 @@ type interactiveState struct {
 	stopReplace              string // the hook let the turn end but the draft must not go out: send this instead (#1907); guarded by mu
 	workspaceDir             string
 	agent                    Agent
+	session                  *Session
 	mu                       sync.Mutex
 	stopCh                   chan struct{}
 	stopped                  bool

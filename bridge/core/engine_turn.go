@@ -1058,16 +1058,25 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 	startedFresh := !isResume // maomao fork: see MarkFreshContext below
 
 	startDone := make(chan struct{})
+	effectiveMode := effectiveApproveAllMode(agent, settings.Mode)
+	accountHome := accountHomeOf(agent)
+	approveAll := startApproveAll(agent, settings)
+	if recycledState != nil {
+		session.clearApproveAll()
+	} else if !startedFresh && session.checkApproveAll(effectiveMode, accountHome) {
+		approveAll = true
+	}
 	placeholder := &interactiveState{
 		modelSettings:    settings,
-		accountHome:      accountHomeOf(agent),
+		accountHome:      accountHome,
 		handoffID:        handoffID,
 		agentStartDone:   startDone,
 		platform:         p,
 		replyCtx:         replyCtx,
 		agent:            agent,
+		session:          session,
 		eventsNeedResync: true,
-		approveAll:       startApproveAll(agent, settings),
+		approveAll:       approveAll,
 	}
 	adoptPendingMessages(recycledState, placeholder, false)
 	adoptPendingMessages(e.interactiveStates[sessionKey], placeholder, true)
@@ -1243,6 +1252,14 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		// the first turn re-attaches the recent ones (freshContextImages).
 		session.MarkFreshContext()
 	}
+	resumeFallback := isResume && startedFresh
+	if resumeFallback {
+		session.clearApproveAll()
+	}
+	newApproveAll := startApproveAll(agent, settings)
+	if recycledState == nil && !resumeFallback && session.checkApproveAll(effectiveMode, placeholder.accountHome) {
+		newApproveAll = true
+	}
 	newState := &interactiveState{
 		modelSettings:    settings,
 		accountHome:      placeholder.accountHome,
@@ -1253,12 +1270,13 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		platform:         p,
 		replyCtx:         replyCtx,
 		agent:            agent,
+		session:          session,
 		eventsNeedResync: true,
-		approveAll:       startApproveAll(agent, settings),
+		approveAll:       newApproveAll,
 		// a resume asked for (isResume) that fell back to a fresh session
-		resumeStartFailed: isResume && startedFresh,
+		resumeStartFailed: resumeFallback,
 	}
-	adoptPendingMessages(placeholder, newState, true)
+	adoptPendingMessages(placeholder, newState, !resumeFallback)
 	e.interactiveStates[sessionKey] = newState
 
 	slog.Info("session spawned", "session_key", sessionKey, "agent_session", session.GetAgentSessionID(), "is_resume", !startedFresh, "elapsed", startElapsed)
