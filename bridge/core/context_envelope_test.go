@@ -13,6 +13,35 @@ import (
 func TestContextEnvelopeBaseline(t *testing.T) { measureContextEnvelope(t, false) }
 func TestContextEnvelopeContract(t *testing.T) { measureContextEnvelope(t, true) }
 
+func TestContextEnvelopeKeepsChannelConversation(t *testing.T) {
+	const key = "discord:200"
+	p := &historyPlatform{history: []ChannelHistoryMessage{
+		{ID: "101", Time: time.Now(), Author: "alice", AuthorID: "1", Content: "请对比这两份报告"},
+		{ID: "102", Time: time.Now(), Author: "bob", AuthorID: "2", Content: "周报和月报"},
+		{ID: "103", Time: time.Now(), Author: "alice", AuthorID: "1", Content: "重点看第三页"},
+	}}
+	e := &Engine{name: "fixture", dataDir: t.TempDir()}
+	for _, body := range []string{MentionOnlyPrompt, "就按上面说的做"} {
+		s := &Session{}
+		m := &Message{SessionKey: key, ChannelID: "200", MessageID: "104", UserID: "1", Mentioned: true, Content: body}
+		content := e.withCallContext(p, m, s, mentionedNote+"\n"+body, nil)
+		env := turnEnvelope{standing: strings.Repeat("甲", 3666), background: m.background}
+		env.add("handoff", strings.Repeat("乙", 1320))
+		got := env.render(e, s, key, content)
+		if !strings.HasSuffix(got, content) {
+			t.Fatalf("conversation moved or folded: %s", got)
+		}
+		last := -1
+		for _, text := range []string{"alice: 请对比这两份报告", "bob: 周报和月报", "alice: 重点看第三页", latestMark, body} {
+			pos := strings.Index(got, text)
+			if pos <= last || strings.Count(got, text) != 1 {
+				t.Fatalf("missing, duplicated or reordered %q: %s", text, got)
+			}
+			last = pos
+		}
+	}
+}
+
 func measureContextEnvelope(t *testing.T, enforce bool) {
 	t.Run("usage", func(t *testing.T) { measureContextUsage(t, enforce) })
 	process := &inputTestSession{id: "fresh", events: make(chan Event, 32), prompts: make(chan string, 32)}

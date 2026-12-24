@@ -58,7 +58,10 @@ func (envelope *turnEnvelope) remaining(session *Session) int {
 
 func (envelope *turnEnvelope) render(engine *Engine, session *Session, key, content string) string {
 	for _, back := range envelope.background {
-		if back != "" && strings.Contains(content, back+"\n\n") {
+		// Channel history already fits the reader's window. Leave it in place
+		// before the current message, even when the handoff fills the budget.
+		// Oversized fallback buffers still use the recoverable background path.
+		if utf8.RuneCountInString(back) > backfillMaxTotalRune && strings.Contains(content, back+"\n\n") {
 			content = strings.Replace(content, back+"\n\n", "", 1)
 			envelope.add("backfill", back)
 		}
