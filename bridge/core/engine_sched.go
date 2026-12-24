@@ -1164,19 +1164,23 @@ func (job *TimerJob) followUpBoard() string {
 
 // Only Next can deduplicate a scheduled shell across workers. Track the
 // process itself, not the later delivery of its output or receipt.
-func (e *Engine) waitScheduledShell(cmd *exec.Cmd, pipes *sync.WaitGroup, automatic bool) <-chan struct{} {
-	track := automatic && e.next != nil
-	if track {
-		e.autoShellPIDs.Store(cmd.Process.Pid, struct{}{})
+func (e *Engine) trackScheduledShell(cmd *exec.Cmd, automatic bool) func() {
+	if !automatic || e.next == nil {
+		return func() {}
 	}
+	pid := cmd.Process.Pid
+	e.autoShellPIDs.Store(pid, struct{}{})
+	return func() { e.autoShellPIDs.Delete(pid) }
+}
+
+func (e *Engine) waitScheduledShell(cmd *exec.Cmd, pipes *sync.WaitGroup, automatic bool) <-chan struct{} {
+	untrack := e.trackScheduledShell(cmd, automatic)
 	done := make(chan struct{})
 	go func() {
 		// Drain both readers before Wait closes the pipes, or output can be truncated.
 		pipes.Wait()
 		_ = cmd.Wait()
-		if track {
-			e.autoShellPIDs.Delete(cmd.Process.Pid)
-		}
+		untrack()
 		close(done)
 	}()
 	return done
@@ -1209,7 +1213,15 @@ func (e *Engine) executeTimerShell(p Platform, replyCtx any, job *TimerJob) erro
 	ownScheduledShell(shellCmd)
 	scheduledShellDeadline(shellCmd, ctx)
 	if boardID := job.followUpBoard(); boardID != "" {
-		output, err := shellCmd.CombinedOutput()
+		var combined bytes.Buffer
+		shellCmd.Stdout, shellCmd.Stderr = &combined, &combined
+		err := shellCmd.Start()
+		if err == nil {
+			untrack := e.trackScheduledShell(shellCmd, true)
+			err = shellCmd.Wait()
+			untrack()
+		}
+		output := combined.Bytes()
 		if err == nil && len(bytes.TrimSpace(output)) == 0 {
 			return nil
 		}

@@ -276,18 +276,19 @@ func TestMgmt_StatusScheduledShellPIDs(t *testing.T) {
 	defer e.Stop()
 	e.next = &nativeTurnQueue{}
 	e.platforms = []Platform{&stubCronReplyTargetPlatform{stubPlatformEngine: stubPlatformEngine{n: "test"}}}
-	check := func(t *testing.T, want string) {
+	statusPIDs := func(t *testing.T) string {
 		t.Helper()
 		r := mgmtGet(t, ts.URL+"/api/v1/status", "tok")
 		var data map[string]json.RawMessage
 		if err := json.Unmarshal(r.Data, &data); err != nil {
 			t.Fatal(err)
 		}
-		if got := string(data["scheduled_shell_pids"]); got != want || bytes.Contains(r.Data, []byte("shell.pid")) {
-			t.Errorf("scheduled_shell_pids = %q, want %q, no command text", got, want)
+		if bytes.Contains(r.Data, []byte("shell.pid")) {
+			t.Fatal("status exposed command text")
 		}
+		return string(data["scheduled_shell_pids"])
 	}
-	for _, kind := range []string{"cron", "timer", "manual", "poll"} {
+	for _, kind := range []string{"cron", "timer", "followup", "manual", "poll"} {
 		t.Run(kind, func(t *testing.T) {
 			dir := t.TempDir()
 			const script = "echo $$ > shell.pid; while [ ! -f release ]; do sleep 0.02; done"
@@ -297,8 +298,13 @@ func TestMgmt_StatusScheduledShellPIDs(t *testing.T) {
 			}
 			done := make(chan error, 1)
 			go func() {
-				if kind == "timer" {
-					done <- e.ExecuteTimerJob(&TimerJob{ID: kind, Exec: script, SessionKey: job.SessionKey, WorkDir: dir, Mute: true})
+				if kind == "timer" || kind == "followup" {
+					timer := &TimerJob{ID: kind, Exec: script, SessionKey: job.SessionKey, WorkDir: dir, Mute: true}
+					if kind == "followup" {
+						timer.Description = "到点回来看 #42"
+						timer.Exec = "helper=/internal/later-fire; " + script
+					}
+					done <- e.ExecuteTimerJob(timer)
 				} else {
 					done <- e.ExecuteCronJob(job)
 				}
@@ -315,16 +321,22 @@ func TestMgmt_StatusScheduledShellPIDs(t *testing.T) {
 				pid = strings.TrimSpace(string(b))
 				return pid != ""
 			})
-			if kind == "cron" || kind == "timer" {
-				check(t, "["+pid+"]")
+			if kind == "manual" || kind == "poll" {
+				if got := statusPIDs(t); got != "[]" {
+					t.Errorf("unexpected scheduled shell PIDs: %s", got)
+				}
 			} else {
-				check(t, "[]")
+				waitFor(t, "scheduled shell PID in status", func() bool {
+					return statusPIDs(t) == "["+pid+"]"
+				})
 			}
 			release()
 			if err := <-done; err != nil {
 				t.Fatal(err)
 			}
-			check(t, "[]")
+			if got := statusPIDs(t); got != "[]" {
+				t.Errorf("stale scheduled shell PIDs: %s", got)
+			}
 		})
 	}
 }
