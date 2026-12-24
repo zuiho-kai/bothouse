@@ -554,7 +554,7 @@ ROLE_HOOK = re.compile(r"""run\.py['"]? --conest-hook (?:.* )?([a-z-]+)$|[/\\]ho
 
 
 def project_has(name, project, codex_stop=False):
-    """For Codex check the role's Stop hooks to avoid reporting the same pending sessions twice.
+    """For Codex check the role and user Stop hooks to avoid reporting the same pending sessions twice.
     --cc-global (the copy in the user's own Claude Code settings, core/global_hooks.go): True when the session's
     project settings (<project>/.claude/settings.json or settings.local.json, the files Claude Code merges with the
     user's) already run this hook as a role's copy (setup hooks on): that copy runs, this one passes, so the hook
@@ -563,10 +563,15 @@ def project_has(name, project, codex_stop=False):
     d = os.path.join(project, ".codex" if codex_stop else ".claude")
     if not codex_stop and user and os.path.realpath(d) == user:
         return False
-    files = ("hooks.json",) if codex_stop else ("settings.json", "settings.local.json")
+    if codex_stop:
+        # Channel sessions merge the account and role hooks into CODEX_HOME.
+        home = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
+        files = (os.path.join(d, "hooks.json"), os.path.join(home, "hooks.json"))
+    else:
+        files = (os.path.join(d, "settings.json"), os.path.join(d, "settings.local.json"))
     for f in files:
         try:
-            with open(os.path.join(d, f), encoding="utf-8") as fh:
+            with open(f, encoding="utf-8") as fh:
                 hooks = (json.load(fh) or {}).get("hooks") or {}
         except (OSError, ValueError, AttributeError):
             continue

@@ -1,6 +1,7 @@
 """Codex payloads through the installed run.py entry, no real commands executed."""
 import json,os,subprocess,sys,tempfile,unittest
 from pathlib import Path
+from unittest.mock import patch
 RUN=Path(__file__).with_name('run.py')
 class CodexHooks(unittest.TestCase):
  def run_hook(self,name,payload):
@@ -12,7 +13,7 @@ class CodexHooks(unittest.TestCase):
   self.assertEqual(out['hookSpecificOutput']['permissionDecision'],'deny')
   self.assertEqual(self.run_hook('bash-guard',{'hook_event_name':'PreToolUse','tool_name':'Bash','tool_input':{'command':'echo harmless'}}),{})
  def test_stop_collects_pending_commands_once(self):
-  with tempfile.TemporaryDirectory() as d:
+  with tempfile.TemporaryDirectory() as d, patch.dict(os.environ, CODEX_HOME=str(Path(d)/'channel-home')):
    path=Path(d)/'rollout.jsonl'
    def message(role,text):
     return {'type':'response_item','payload':{'type':'message','role':role,'content':[{'type':'input_text','text':text}]}}
@@ -38,7 +39,19 @@ class CodexHooks(unittest.TestCase):
    self.assertEqual(stop(user,running,host='codemap-fill').get('decision'),'block')
    hooks=Path(d)/'.codex'/'hooks.json'
    hooks.parent.mkdir()
-   hooks.write_text(json.dumps({'hooks':{'Stop':[{'hooks':[{'command':'python3 run.py --conest-hook --role /r --codex choice-ask-guard'}]}]}}))
+   channel=Path(os.environ['CODEX_HOME'])/'hooks.json'
+   channel.parent.mkdir()
+   def handler(name):
+    return {'command':'python3 run.py --conest-hook --role /r --codex '+name}
+   def install(file,*names):
+    file.write_text(json.dumps({'hooks':{'Stop':[{'hooks':[handler(n) for n in names]}]}}))
+   install(hooks,'codemap-fill')
+   install(channel,'choice-ask-guard','codemap-fill')
+   self.assertEqual(stop(user,running,host='codemap-fill'),{})
+   self.assertEqual(stop(user,running,host='choice-ask-guard').get('decision'),'block')
+   install(channel,'codemap-fill')
+   self.assertEqual(stop(user,running,host='codemap-fill').get('decision'),'block')
+   install(hooks,'choice-ask-guard')
    self.assertEqual(stop(user,running,host='codemap-fill'),{})
    for state in ('running 42','exited; poll to collect 42'):
     self.assertEqual(stop(user,status(state)).get('decision'),'block')
