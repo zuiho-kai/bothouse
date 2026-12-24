@@ -217,6 +217,7 @@ const (
 	MsgQuietGlobalOn             MsgKey = "quiet_global_on"
 	MsgQuietGlobalOff            MsgKey = "quiet_global_off"
 	MsgModeChanged               MsgKey = "mode_changed"
+	MsgModeControlledByChannel   MsgKey = "mode_controlled_by_channel"
 	MsgModeNotSupported          MsgKey = "mode_not_supported"
 	MsgSessionRestarting         MsgKey = "session_restarting"
 	MsgSessionNotStarted         MsgKey = "session_not_started"
@@ -2102,6 +2103,13 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "🔄 權限模式已切換為 **%s**，新會話將使用此模式。",
 		LangJapanese:           "🔄 権限モードを **%s** に切り替えました。新しいセッションで有効になります。",
 		LangSpanish:            "🔄 Modo de permisos cambiado a **%s**. Las nuevas sesiones usarán este modo.",
+	},
+	MsgModeControlledByChannel: {
+		LangEnglish:            "🔒 This channel's permission mode is managed by channel access level (**%s** → **%s**). Change it in channel settings; `/mode` does not override it.",
+		LangChinese:            "🔒 当前频道的权限模式由频道访问级别控制（**%s** → **%s**），请在频道设置中调整，`/mode` 不会覆盖此设置。",
+		LangTraditionalChinese: "🔒 當前頻道的權限模式由頻道訪問級別控制（**%s** → **%s**），請在頻道設定中調整，`/mode` 不會覆蓋此設定。",
+		LangJapanese:           "🔒 このチャンネルの権限モードはチャンネルのアクセスレベル（**%s** → **%s**）で管理されています。チャンネル設定から変更してください（`/mode` では上書きされません）。",
+		LangSpanish:            "🔒 El modo de permisos de este canal lo controla el nivel de acceso del canal (**%s** → **%s**). Cámbialo en los ajustes del canal; `/mode` no lo sobrescribe.",
 	},
 	MsgModeNotSupported: {
 		LangEnglish:            "This agent does not support permission mode switching.",

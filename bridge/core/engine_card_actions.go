@@ -47,7 +47,7 @@ func (e *Engine) handleCardNav(action string, sessionKey string) *Card {
 	case "/reasoning":
 		return e.renderReasoningCard(sessionKey)
 	case "/mode":
-		return e.renderModeCard()
+		return e.renderModeCard(sessionKey)
 	case "/lang":
 		return e.renderLangCard()
 	case "/status":
@@ -73,7 +73,7 @@ func (e *Engine) handleCardNav(action string, sessionKey string) *Card {
 	case "/history":
 		return e.renderHistoryCard(sessionKey)
 	case "/provider":
-		return e.renderProviderCard()
+		return e.renderProviderCard(sessionKey)
 	case "/provider/add", "/provider/add-other", "/provider/add-cancel":
 		return e.renderProviderAddCard(sessionKey)
 	case "/cron":
@@ -216,21 +216,18 @@ func (e *Engine) executeCardAction(cmd, args, sessionKey string) {
 		if args == "" {
 			return
 		}
-		switcher, ok := e.agent.(ModeSwitcher)
+		agent, sessions := e.sessionContextForKey(sessionKey)
+		switcher, ok := agent.(ModeSwitcher)
 		if !ok {
 			return
 		}
-		newMode := setAgentMode(e, e.agent, e.sessions, switcher, strings.ToLower(args))
-		if e.applyLiveModeChange(sessionKey, newMode) {
-			e.cleanupInteractiveState(interactiveKey)
+		if _, mode := effectiveChannelAccess(e, agent, sessionKey, nil); mode != "" {
 			return
 		}
-		e.cleanupInteractiveState(interactiveKey)
-		// Mode change requires a new session to take effect
-		s := e.sessions.GetOrCreateActive(sessionKey)
-		s.SetAgentSessionID("", "")
-		s.ClearHistory()
-		e.sessions.Save()
+		newMode := setAgentMode(e, agent, sessions, switcher, strings.ToLower(args))
+		if !e.applyLiveModeChange(sessionKey, newMode) {
+			e.cleanupInteractiveState(interactiveKey)
+		}
 
 	case "/lang":
 		if args == "" {
@@ -260,7 +257,8 @@ func (e *Engine) executeCardAction(cmd, args, sessionKey string) {
 		if args == "" {
 			return
 		}
-		switcher, ok := e.agent.(ProviderSwitcher)
+		agent, sessions := e.sessionContextForKey(sessionKey)
+		switcher, ok := agent.(ProviderSwitcher)
 		if !ok {
 			return
 		}
@@ -268,16 +266,7 @@ func (e *Engine) executeCardAction(cmd, args, sessionKey string) {
 		if provName == "clear" {
 			provName = ""
 		}
-		if switcher.SetActiveProvider(provName) {
-			e.cleanupInteractiveState(interactiveKey)
-			s := e.sessions.GetOrCreateActive(sessionKey)
-			s.SetAgentSessionID("", "")
-			s.ClearHistory()
-			e.sessions.Save()
-			if e.providerSaveFunc != nil {
-				_ = e.providerSaveFunc(provName)
-			}
-		}
+		applyProviderSwitch(e, sessions, switcher, sessionKey, interactiveKey, provName)
 
 	case "/provider/add":
 		if args == "" {

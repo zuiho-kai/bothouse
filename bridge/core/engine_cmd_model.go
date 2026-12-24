@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -177,10 +178,67 @@ func parseModelSwitchArgs(args []string) (string, bool) {
 	return "", false
 }
 
-// switchModel applies a runtime model selection to the global engine agent and
+func activeProviderName(agent Agent) string {
+	ps, ok := agent.(ProviderSwitcher)
+	if !ok {
+		return ""
+	}
+	if active := ps.GetActiveProvider(); active != nil {
+		return active.Name
+	}
+	return ""
+}
+
+// switchModel applies a runtime model selection to the global engine agent,
+// syncs eligible cached workspace agents, recycles affected live states, and
 // persists the change so reloads keep the selected default.
 func (e *Engine) switchModel(target string) (string, error) {
-	return e.switchModelOnAgent(e.agent, target, true)
+	resolved, err := e.switchModelOnAgent(e.agent, target, true)
+	if err != nil {
+		return "", err
+	}
+	globalProvider := activeProviderName(e.agent)
+	affected := map[Agent]bool{e.agent: true}
+	for wsDir, ws := range workspacePoolSnapshot(e) {
+		if e.projectState != nil && e.projectState.WorkspaceModelOverride(wsDir) != "" {
+			continue
+		}
+		ws.mu.Lock()
+		wsAgent := ws.agent
+		updated := applyModelToAgent(wsAgent, resolved, globalProvider)
+		ws.mu.Unlock()
+		if updated {
+			affected[wsAgent] = true
+		}
+	}
+	recycleInteractiveStates(e, func(st *interactiveState) bool {
+		return affected[st.agent] && st.modelSettings.Model == ""
+	})
+	return resolved, nil
+}
+
+func applyModelToAgent(agent Agent, target, expectedProvider string) bool {
+	switcher, ok := agent.(ModelSwitcher)
+	if !ok {
+		return false
+	}
+	if providerSwitcher, ok := agent.(ProviderSwitcher); ok {
+		if active := providerSwitcher.GetActiveProvider(); active != nil {
+			if active.Name != expectedProvider {
+				return false
+			}
+			if updated, found := SetProviderModel(providerSwitcher.ListProviders(), active.Name, target); found {
+				providerSwitcher.SetProviders(updated)
+				switcher.SetModel(target)
+				providerSwitcher.SetActiveProvider(active.Name)
+				return true
+			}
+		} else if expectedProvider != "" {
+			return false
+		}
+	}
+	switcher.SetModel(target)
+	return true
 }
 
 // switchModelOnAgent applies a runtime model selection to the provided agent.
@@ -213,24 +271,16 @@ func (e *Engine) switchModelOnAgent(agent Agent, target string, persistConfig bo
 		return target, nil
 	}
 
-	providers := providerSwitcher.ListProviders()
-	updated, found := SetProviderModel(providers, active.Name, target)
-	if !found {
+	if _, found := SetProviderModel(providerSwitcher.ListProviders(), active.Name, target); !found || !persistConfig {
 		switcher.SetModel(target)
 		return target, nil
 	}
-	if !persistConfig {
-		switcher.SetModel(target)
-		return target, nil
-	}
-	if persistConfig && e.providerModelSaveFunc != nil {
+	if e.providerModelSaveFunc != nil {
 		if err := e.providerModelSaveFunc(active.Name, target); err != nil {
 			return "", fmt.Errorf("save provider model %q: %w", active.Name, err)
 		}
 	}
-	providerSwitcher.SetProviders(updated)
-	switcher.SetModel(target)
-	providerSwitcher.SetActiveProvider(active.Name)
+	applyModelToAgent(agent, target, active.Name)
 	return target, nil
 }
 
@@ -333,6 +383,16 @@ func (e *Engine) cmdMode(p Platform, msg *Message, args []string) {
 		return
 	}
 
+	if level, mode := effectiveChannelAccess(e, agent, msg.SessionKey, msg.Access); mode != "" {
+		text := e.i18n.Tf(MsgModeControlledByChannel, level, modeDisplayName(switcher.PermissionModes(), mode, e.i18n.IsZhLike()))
+		if len(args) == 0 && supportsCards(p) {
+			e.replyWithCard(p, msg.ReplyCtx, NewCard().Title(e.i18n.T(MsgCardTitleMode), "violet").Markdown(text).Buttons(e.cardBackButton()).Build())
+			return
+		}
+		e.reply(p, msg.ReplyCtx, text)
+		return
+	}
+
 	if len(args) == 0 {
 		if !supportsCards(p) {
 			current := switcher.GetMode()
@@ -375,7 +435,7 @@ func (e *Engine) cmdMode(p Platform, msg *Message, args []string) {
 			e.replyWithButtons(p, msg.ReplyCtx, sb.String(), buttons)
 			return
 		}
-		e.replyWithCard(p, msg.ReplyCtx, e.renderModeCard())
+		e.replyWithCard(p, msg.ReplyCtx, e.renderModeCard(msg.SessionKey))
 		return
 	}
 
@@ -387,24 +447,27 @@ func (e *Engine) cmdMode(p Platform, msg *Message, args []string) {
 		e.cleanupInteractiveState(e.interactiveKeyForSessionKey(msg.SessionKey))
 	}
 
-	modes := switcher.PermissionModes()
-	displayName := newMode
-	zhLike := e.i18n.IsZhLike()
-	for _, m := range modes {
-		if m.Key == newMode {
-			if zhLike {
-				displayName = m.NameZh
-			} else {
-				displayName = m.Name
-			}
-			break
-		}
-	}
+	displayName := modeDisplayName(switcher.PermissionModes(), newMode, e.i18n.IsZhLike())
 	reply := fmt.Sprintf(e.i18n.T(MsgModeChanged), displayName)
 	if appliedLive {
 		reply += "\n\n(Current session updated immediately.)"
 	}
 	e.reply(p, msg.ReplyCtx, reply)
+}
+
+func modeDisplayName(modes []PermissionModeInfo, key string, zhLike bool) string {
+	for _, m := range modes {
+		if m.Key == key {
+			if zhLike && m.NameZh != "" {
+				return m.NameZh
+			}
+			if m.Name != "" {
+				return m.Name
+			}
+			break
+		}
+	}
+	return key
 }
 
 func (e *Engine) modeUsageText(modes []PermissionModeInfo) string {
@@ -437,6 +500,98 @@ func setAgentMode(e *Engine, agent Agent, sessions *SessionManager, switcher Mod
 	sessions.clearAllApproveAll()
 	resetLiveApproveAll(e, agent)
 	return newMode
+}
+
+func workspacePoolSnapshot(e *Engine) map[string]*workspaceState {
+	e.interactiveMu.Lock()
+	pool := e.workspacePool
+	e.interactiveMu.Unlock()
+	if pool == nil {
+		return nil
+	}
+	return pool.All()
+}
+
+func setProjectMode(e *Engine, switcher ModeSwitcher, target string) string {
+	switcher.SetMode(target)
+	newMode := switcher.GetMode()
+	e.sessions.clearAllApproveAll()
+	for _, ws := range workspacePoolSnapshot(e) {
+		ws.mu.Lock()
+		if wsSwitcher, ok := ws.agent.(ModeSwitcher); ok {
+			wsSwitcher.SetMode(target)
+		}
+		wsSessions := ws.sessions
+		ws.mu.Unlock()
+		wsSessions.clearAllApproveAll()
+	}
+	resetLiveApproveAll(e, nil)
+	return newMode
+}
+
+type interactiveRecycleItem struct {
+	key   string
+	state *interactiveState
+	as    AgentSession
+}
+
+func collectInteractiveStates(e *Engine, match func(st *interactiveState) bool) []interactiveRecycleItem {
+	e.interactiveMu.Lock()
+	items := make([]interactiveRecycleItem, 0, len(e.interactiveStates))
+	for iKey, st := range e.interactiveStates {
+		if st == nil {
+			continue
+		}
+		st.mu.Lock()
+		hasProcess := st.agentSession != nil || st.agentStartDone != nil
+		ok := hasProcess && match(st)
+		as := st.agentSession
+		st.mu.Unlock()
+		if ok {
+			items = append(items, interactiveRecycleItem{key: iKey, state: st, as: as})
+		}
+	}
+	e.interactiveMu.Unlock()
+	return items
+}
+
+func cleanupInteractiveItems(e *Engine, items []interactiveRecycleItem) {
+	if len(items) == 0 {
+		return
+	}
+	if len(items) == 1 {
+		e.cleanupInteractiveState(items[0].key, items[0].state)
+		return
+	}
+	var wg sync.WaitGroup
+	for _, it := range items {
+		wg.Add(1)
+		go func(item interactiveRecycleItem) {
+			defer wg.Done()
+			e.cleanupInteractiveState(item.key, item.state)
+		}(it)
+	}
+	wg.Wait()
+}
+
+func recycleInteractiveStates(e *Engine, match func(st *interactiveState) bool) {
+	cleanupInteractiveItems(e, collectInteractiveStates(e, match))
+}
+
+func recycleInteractiveStatesForMode(e *Engine, newMode string) {
+	candidates := collectInteractiveStates(e, func(st *interactiveState) bool {
+		return st.modelSettings.Mode == ""
+	})
+	var toCleanup []interactiveRecycleItem
+	for _, c := range candidates {
+		if c.as != nil && c.as.Alive() {
+			if lms, ok := c.as.(LiveModeSwitcher); ok && lms.SetLiveMode(newMode) {
+				continue
+			}
+		}
+		toCleanup = append(toCleanup, c)
+	}
+	cleanupInteractiveItems(e, toCleanup)
 }
 
 func (e *Engine) applyLiveModeChange(sessionKey, mode string) bool {
