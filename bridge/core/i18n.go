@@ -727,6 +727,10 @@ const (
 	MsgStageDraft             MsgKey = "MsgStageDraft"
 	MsgStageBlocked           MsgKey = "MsgStageBlocked"
 	MsgStageReview            MsgKey = "MsgStageReview"
+	MsgStageReportSays        MsgKey = "MsgStageReportSays"
+	MsgStageNeedPublicResult  MsgKey = "MsgStageNeedPublicResult"
+	MsgStageAccepted          MsgKey = "stage_accepted"
+	MsgStageRemaining         MsgKey = "stage_remaining"
 	MsgWholeReport            MsgKey = "MsgWholeReport"
 	MsgStageRework            MsgKey = "MsgStageRework"
 	MsgStageProgressDetail    MsgKey = "MsgStageProgressDetail"
@@ -1525,6 +1529,8 @@ var messages = map[MsgKey]map[Language]string{
 	MsgGoalConfirm:          {LangChinese: "确认里程碑", LangTraditionalChinese: "確認里程碑", LangEnglish: "Confirm milestones", LangJapanese: "マイルストーンを確認", LangSpanish: "Confirmar hitos"},
 	MsgStageInstalled:       {LangEnglish: "Installed locally.", LangChinese: "已安装到本机。"},
 	MsgStageEffective:       {LangEnglish: "The new version is active locally.", LangChinese: "新版已在本机生效。"},
+	MsgStageAccepted:        {LangEnglish: "Stage accepted.", LangChinese: "阶段通过。", LangTraditionalChinese: "階段通過。", LangJapanese: "この段階の確認が完了しました。", LangSpanish: "Etapa aceptada."},
+	MsgStageRemaining:       {LangEnglish: "Remaining: %s", LangChinese: "待办：%s", LangTraditionalChinese: "待辦：%s", LangJapanese: "残りの作業：%s", LangSpanish: "Pendiente: %s"},
 	MsgStageRegression:      {LangEnglish: "Regression checks passed.", LangChinese: "回归检查已通过。"},
 	MsgStageCounted:         {LangEnglish: "%d checks passed.", LangChinese: "%d 项检查通过。"},
 	MsgStageVerified:        {LangEnglish: "The hands-on check passed.", LangChinese: "实测已通过。"},
@@ -1542,6 +1548,20 @@ var messages = map[MsgKey]map[Language]string{
 	MsgStageDraft:           {LangEnglish: "Draft ready for checking.", LangChinese: "已有初稿，还要核对内容。"},
 	MsgStageBlocked:         {LangEnglish: "Waiting on an external dependency. It will be checked again at the scheduled time.", LangChinese: "正在等外部条件就绪，到约定时间会再检查。"},
 	MsgStageReview:          {LangEnglish: "Submitted for review.", LangChinese: "成果已交回，等待验收。"},
+	MsgStageReportSays: {
+		LangEnglish:            "The handback reports: %s",
+		LangChinese:            "交回说：%s",
+		LangTraditionalChinese: "交回說：%s",
+		LangJapanese:           "作業報告では：%s",
+		LangSpanish:            "La entrega reporta: %s",
+	},
+	MsgStageNeedPublicResult: {
+		LangEnglish:            "No short public-safe conclusion is available yet; add a brief result.",
+		LangChinese:            "尚无可公开的简短结论，需补一句简短结果。",
+		LangTraditionalChinese: "尚無可公開的簡短結論，需補一句簡短結果。",
+		LangJapanese:           "公開できる短い結論がまだありません。簡潔な結果を補ってください。",
+		LangSpanish:            "Aún no hay una conclusión breve apta para público; hace falta añadir un resultado breve.",
+	},
 	MsgWholeReport: {
 		LangChinese:            "整件任务已完成。%s\n之前：%s\n现在：%s\n验收：%s\n生效范围：%s",
 		LangEnglish:            "Task complete. %s\nBefore: %s\nNow: %s\nVerified: %s\nRollout: %s",

@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/chenhg5/cc-connect/core/team"
 )
 
 func reportInboxResult(rec *pendingReport) bool {
@@ -90,7 +92,17 @@ func inboxReports(engines []*Engine) []inboxItem {
 			}
 			kind, text, at := "result", rec.Body, rec.DeliveredAt
 			if rec.Closure != nil && rec.Closure.Result == "stage" {
-				text = "阶段通过，仍缺 " + rec.Closure.Remaining + "\n" + rec.Body
+				summary, detail := team.ExitSplit(rec.Body)
+				result := reportResultSummary(rec.Headline)
+				if strings.Contains(summary, "【做了什么】"+result) {
+					result = "【做了什么】" + result
+				}
+				summary = strings.TrimSpace(strings.Replace(summary, result, "", 1))
+				text = stageAcceptanceText(engine.i18n, &rec)
+				if summary != "" {
+					text = joinExitDetail(text, summary)
+				}
+				text = joinExitDetail(text, detail)
 			}
 			if rec.Exception != "" && !rec.delivered() {
 				kind, at = "exception", rec.CreatedAt

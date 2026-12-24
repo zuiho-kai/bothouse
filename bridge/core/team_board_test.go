@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/chenhg5/cc-connect/core/team"
@@ -261,24 +262,29 @@ func TestBoardDisableStopsPublisher(t *testing.T) {
 // #1492 N7: the lead role flips off and back on within one refresh interval. The old loop must
 // exit when it wakes (a newer loop runs), or two loops each post the board.
 func TestBoardQuickOffOnLeavesOneLoop(t *testing.T) {
-	oldInterval := teamBoardInterval
-	teamBoardInterval = 20 * time.Millisecond
-	t.Cleanup(func() { teamBoardInterval = oldInterval })
-	e := NewEngine("lead", &stubAgent{}, nil, "", LangEnglish)
-	e.team = &teamState{dir: t.TempDir(), board: true, inject: true}
-	done := make(chan struct{})
-	go func() {
-		e.runTeamBoard(0)
-		close(done)
-	}()
-	defer e.cancel()
-	e.SetTeamBoard(false)
-	e.SetTeamBoard(true) // a new loop starts before the old one woke
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("the old board loop still runs next to the new one")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		oldInterval := teamBoardInterval
+		teamBoardInterval = 20 * time.Millisecond
+		t.Cleanup(func() { teamBoardInterval = oldInterval })
+		e := NewEngine("lead", &stubAgent{}, nil, "", LangEnglish)
+		e.team = &teamState{dir: t.TempDir(), board: true, inject: true}
+		done := make(chan struct{})
+		go func() {
+			e.runTeamBoard(0)
+			close(done)
+		}()
+		defer func() {
+			e.cancel()
+			synctest.Wait()
+		}()
+		e.SetTeamBoard(false)
+		e.SetTeamBoard(true) // a new loop starts before the old one woke
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("the old board loop still runs next to the new one")
+		}
+	})
 }
 
 type stubBoardRemover struct {

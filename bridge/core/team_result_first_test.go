@@ -1,0 +1,510 @@
+package core
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/chenhg5/cc-connect/core/team"
+)
+
+// A milestone post must carry the result the workspace actually found, not only the fixed
+// milestone label; the fixed label stays as the fallback when no public result sentence exists.
+func TestWorkspaceStageResultLeadsWithResearchConclusion(t *testing.T) {
+	engine, platform, _, _ := heldFixture(t)
+	engine.i18n.SetLang(LangChinese)
+	engine.SetProactiveProgress(true)
+	chat := "discord:chat1"
+	group := stageGroup{engine.dataDir, chat}
+	if err := engine.ClaimTeamWorkspaceTask(chat, "ws1", "工作区1", "", "research comparison", 46); err != nil {
+		t.Fatal(err)
+	}
+	engine.taskPoster().post(engine.ctx, platform, exitWSKey, taskPostStage, "已完成改前改后的对比：新方案启动快 20%，等待时间更短。")
+	flushStages(group)
+	posts := platform.sentTo(chat)
+	if len(posts) != 1 {
+		t.Fatalf("stage posts = %q, want one", posts)
+	}
+	t.Logf("isolated platform text: %q", posts[0])
+	if !strings.Contains(posts[0], "新方案启动快 20%，等待时间更短") {
+		t.Fatalf("research conclusion missing from user-facing stage post: %q", posts[0])
+	}
+	for _, overclaim := range []string{"已上线", engine.i18n.T(MsgStageEffective)} {
+		if strings.Contains(posts[0], overclaim) {
+			t.Fatalf("comparison stage claims deployment or activation: %q", posts[0])
+		}
+	}
+}
+
+// A blocked handback is still a result report: first what is already true, then what blocks it.
+func TestWaitingReportStageLeadsWithProgressAndBlocker(t *testing.T) {
+	engine, platform, _, _ := heldFixture(t)
+	engine.i18n.SetLang(LangChinese)
+	engine.SetProactiveProgress(true)
+	chat := "discord:chat1"
+	group := stageGroup{engine.dataDir, chat}
+	if err := engine.ClaimTeamWorkspaceTask(chat, "ws1", "工作区1", "", "collect samples", 46); err != nil {
+		t.Fatal(err)
+	}
+	body := "#46 28 份样本已收齐，还没结论；卡在管理员授权。\n\n细节：\n等外部：卡在管理员授权\n再看：2h"
+	exitByCommand(t, engine, exitWSKey, body)
+	flushStages(group)
+	posts := platform.sentTo(chat)
+	if len(posts) != 1 {
+		t.Fatalf("blocked stage posts = %q, want one", posts)
+	}
+	t.Logf("isolated platform text: %q", posts[0])
+	result := "28 份样本已收齐，还没结论；卡在管理员授权"
+	fixed := engine.i18n.T(MsgStageAuthorization)
+	if !strings.Contains(posts[0], result) || !strings.Contains(posts[0], fixed) || strings.Index(posts[0], result) > strings.Index(posts[0], fixed) {
+		t.Fatalf("blocked stage does not lead with verified progress and blocker: %q", posts[0])
+	}
+}
+
+// A report whose result sentence is too long or sensitive is not exposed piecemeal. Its
+// review-stage notice says what is missing, then keeps the accurate blocker and next step.
+func TestWaitingReportStageUnpublicResultAsksForBriefSummary(t *testing.T) {
+	evidence := strings.Repeat("验证记录覆盖启动等待输出错误处理和回退路径，", 8)
+	for _, test := range []struct {
+		name, result, leak string
+	}{
+		{"long", "修复已合并，" + evidence + "还没上线。", "验证记录覆盖"},
+		{"sensitive", "修复已合并，证据在 /tmp/private，还没上线。", "/tmp/private"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			engine, platform, _, _ := heldFixture(t)
+			engine.i18n.SetLang(LangChinese)
+			engine.SetProactiveProgress(true)
+			chat := "discord:chat1"
+			group := stageGroup{engine.dataDir, chat}
+			if err := engine.ClaimTeamWorkspaceTask(chat, "ws1", "工作区1", "", "verify fix", 46); err != nil {
+				t.Fatal(err)
+			}
+			body := "#46 " + test.result + "\n\n细节：\n等外部：卡在管理员授权\n再看：2h"
+			exitByCommand(t, engine, exitWSKey, body)
+			flushStages(group)
+			posts := platform.sentTo(chat)
+			if len(posts) != 1 {
+				t.Fatalf("unpublic report stage posts = %q, want one", posts)
+			}
+			post := posts[0]
+			t.Logf("isolated platform text: %q", post)
+			if strings.Contains(post, "...") || strings.Contains(post, "…") || strings.Contains(post, test.leak) {
+				t.Fatalf("unpublic report result leaked or was truncated: %q", post)
+			}
+			missing := engine.i18n.T(MsgStageNeedPublicResult)
+			blocker := engine.i18n.T(MsgStageAuthorization)
+			missingAt, blockerAt := strings.Index(post, missing), strings.Index(post, blocker)
+			if missingAt < 0 || blockerAt < 0 || missingAt > blockerAt || !strings.Contains(post, "授权后才能继续") {
+				t.Fatalf("missing-result notice or accurate blocker/next step missing/out of order: %q", post)
+			}
+		})
+	}
+}
+
+// A passed stage of a longer goal is not a deployment claim: the released note leads with the
+// verified result from the report summary and keeps the remaining unchecked rollout explicit.
+func TestStageAcceptanceDeliveryLeadsWithResultWithoutClaimingDeployment(t *testing.T) {
+	engine, platform, _, item := heldFixture(t)
+	engine.i18n.SetLang(LangChinese)
+	item.ClosureOriginal = "修复后在实际入口可用"
+	item.GoalVersion = 1
+	item.Bound = time.Now().UTC().Format(time.RFC3339Nano)
+	writeReviewBoard(t, engine, *item)
+	body := "#46 修复已合并，11 项隔离回归通过，还没上线。\n\n细节：隔离环境验收记录已核对。"
+	hline := "修复已合并，11 项隔离回归通过，还没上线。"
+	if !engine.holdReportForLead(engine.ctx, platform, "chat1", "ws1", "橘", body, exitWSKey, 46, hline, "", "", item) {
+		t.Fatal("report was not held")
+	}
+	rec := engine.heldReportFor(46)
+	if rec == nil || rec.Closure == nil {
+		t.Fatalf("expected a goal closure review: %+v", rec)
+	}
+	engine.teamExit.mu.Lock()
+	saved := engine.loadReportsLocked()[rec.Key]
+	saved.Closure.goalDecision = goalDecision{Result: "stage", Required: []string{"R1"}, Stages: map[string]string{"R1": "隔离回归通过"}, Remaining: "实际入口可用验收"}
+	saved.Closure.Worker = "worker"
+	saved.Closure.Reviewer = "reviewer"
+	saved.Closure.Coverage = "隔离回归证据已核"
+	if err := engine.saveReportsLocked(); err != nil {
+		engine.teamExit.mu.Unlock()
+		t.Fatal(err)
+	}
+	engine.teamExit.mu.Unlock()
+	if err := engine.deliverHeldReport(rec.Key, "逐条：隔离回归证据成立", false); err != nil {
+		t.Fatal(err)
+	}
+	posts := platform.sentTo("discord:chat1")
+	if len(posts) != 1 {
+		t.Fatalf("stage acceptance posts = %q, want one", posts)
+	}
+	t.Logf("isolated platform text: %q", posts[0])
+	result := "修复已合并，11 项隔离回归通过，还没上线"
+	stage := "阶段通过"
+	if !strings.Contains(posts[0], result) || !strings.Contains(posts[0], stage) || strings.Index(posts[0], result) > strings.Index(posts[0], stage) {
+		t.Fatalf("stage acceptance does not lead with the verified result: %q", posts[0])
+	}
+	for _, overclaim := range []string{"已上线", "新版已在本机生效", "（验收通过）"} {
+		if strings.Contains(posts[0], overclaim) {
+			t.Fatalf("stage acceptance overclaims deployment or final acceptance: %q", posts[0])
+		}
+	}
+}
+
+// Final delivery keeps the result or failure reason in the first sentence after the
+// hold → accept → deliver path. A failed task is labeled as unfinished, never as accepted.
+func TestResultReportFinalDeliveryKeepsResultFirst(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		failed     bool
+		result     string
+		wantStatus string
+	}{
+		{"success", false, "修复已合并，启动等待缩短 20%。", "验收通过"},
+		{"failed", true, "修复未达标，真实入口仍报错。", "任务未完成"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			engine, platform, _, item := heldFixture(t)
+			body := "[report] #46 背景：用户要修启动等待。\n" + test.result + "\n要你做的：没有。\n给你的：无\n我加的：无\n细节：隔离回归记录已核。"
+			hline := "背景：用户要修启动等待。\n" + test.result + "\n要你做的：没有。\n给你的：无\n我加的：无"
+			if !engine.holdReportForLead(engine.ctx, platform, "chat1", "ws1", "橘", body, exitWSKey, 46, hline, "", "", item) {
+				t.Fatal("report was not held")
+			}
+			rec := engine.heldReportFor(46)
+			if rec == nil {
+				t.Fatal("missing held report")
+			}
+			if test.failed {
+				engine.teamExit.mu.Lock()
+				saved := engine.loadReportsLocked()[rec.Key]
+				saved.Failed = true
+				if err := engine.saveReportsLocked(); err != nil {
+					engine.teamExit.mu.Unlock()
+					t.Fatal(err)
+				}
+				engine.teamExit.mu.Unlock()
+			}
+			if err := engine.deliverHeldReport(rec.Key, "逐条：隔离回归证据成立", false); err != nil {
+				t.Fatal(err)
+			}
+			posts := platform.sentTo("discord:chat1")
+			if len(posts) != 1 {
+				t.Fatalf("final report posts to owner chat = %q, want one", posts)
+			}
+			platform.mu.Lock()
+			total := len(platform.out)
+			platform.mu.Unlock()
+			if total != 1 {
+				t.Fatalf("final report delivery count = %d, want one routed copy", total)
+			}
+			post := posts[0]
+			t.Logf("isolated platform text: %q", post)
+			first := strings.SplitN(post, "\n", 2)[0]
+			if !strings.Contains(first, test.result) || !strings.Contains(first, test.wantStatus) {
+				t.Fatalf("first line lacks the result/reason or accurate status: %q", post)
+			}
+			if test.failed && strings.Contains(post, "验收通过") {
+				t.Fatalf("failed final report claims acceptance: %q", post)
+			}
+		})
+	}
+}
+
+func workspaceFactPost(t *testing.T, text string) (string, *Engine) {
+	t.Helper()
+	engine, platform, _, _ := heldFixture(t)
+	engine.i18n.SetLang(LangChinese)
+	engine.SetProactiveProgress(true)
+	chat := "discord:chat1"
+	group := stageGroup{engine.dataDir, chat}
+	if err := engine.ClaimTeamWorkspaceTask(chat, "ws1", "工作区1", "", "verify result", 46); err != nil {
+		t.Fatal(err)
+	}
+	engine.taskPoster().post(engine.ctx, platform, exitWSKey, taskPostStage, text)
+	flushStages(group)
+	posts := platform.sentTo(chat)
+	if len(posts) != 1 {
+		t.Fatalf("stage posts to owner chat = %q, want one", posts)
+	}
+	platform.mu.Lock()
+	total := len(platform.out)
+	platform.mu.Unlock()
+	if total != 1 {
+		t.Fatalf("stage delivery count = %d, want one routed copy", total)
+	}
+	t.Logf("isolated platform text: %q", posts[0])
+	return posts[0], engine
+}
+
+// A stage sentence and the conclusion immediately after it are one short progress line: the
+// user-facing milestone keeps that whole line, while later tool output stays out.
+func TestWorkspaceStageKeepsFollowingConclusion(t *testing.T) {
+	post, _ := workspaceFactPost(t, "改前改后对比已完成。结论：新方案启动快 20%，等待更短。\nBash cat /tmp/private")
+	if !strings.Contains(post, "结论：新方案启动快 20%，等待更短") {
+		t.Fatalf("following conclusion missing: %q", post)
+	}
+	if strings.Contains(post, "Bash") || strings.Contains(post, "/tmp") {
+		t.Fatalf("tool output or private path leaked: %q", post)
+	}
+}
+
+// A negative outcome in the next sentence is part of the result, not noise to drop.
+func TestWorkspaceStageKeepsNegativeOutcome(t *testing.T) {
+	post, _ := workspaceFactPost(t, "11项隔离回归通过。尚未上线。")
+	if !strings.Contains(post, "尚未上线") {
+		t.Fatalf("negative outcome missing: %q", post)
+	}
+}
+
+// An overlong or sensitive result is neither cut into a partial sentence nor repeated. The
+// user still gets the accurate milestone and next check, plus an explicit request for the
+// short public-safe result the workspace should have written.
+func TestWorkspaceStageUnpublicResultAsksForBriefSummary(t *testing.T) {
+	evidence := strings.Repeat("验证记录覆盖启动等待输出错误处理和回退路径，", 8)
+	for _, test := range []struct {
+		name, input, leak string
+	}{
+		{"long", "11项隔离回归通过，" + evidence + "尚未上线。", "验证记录覆盖"},
+		{"sensitive", "11项隔离回归通过，证据在 /tmp/private。", "/tmp/private"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			post, engine := workspaceFactPost(t, test.input)
+			if strings.Contains(post, "...") || strings.Contains(post, "…") || strings.Contains(post, test.leak) {
+				t.Fatalf("unpublic result leaked or was truncated: %q", post)
+			}
+			missing := engine.i18n.T(MsgStageNeedPublicResult)
+			fixed := engine.i18n.Tf(MsgStageIsolated, 11)
+			next := engine.i18n.T(MsgStageNeedCheck)
+			missingAt, fixedAt, nextAt := strings.Index(post, missing), strings.Index(post, fixed), strings.Index(post, next)
+			if missingAt < 0 || fixedAt < 0 || nextAt < 0 || missingAt > fixedAt || fixedAt > nextAt {
+				t.Fatalf("missing-result notice, accurate milestone or next check missing/out of order: %q", post)
+			}
+		})
+	}
+}
+
+// The copied result already says the milestone; its fixed label is not appended a second time,
+// while the remaining handback warning stays.
+func TestWorkspaceStageResultSkipsDuplicateFixedStatus(t *testing.T) {
+	post, engine := workspaceFactPost(t, "改前改后对比已完成。结论：新方案启动快 20%，等待更短。")
+	if strings.Contains(post, engine.i18n.T(MsgStageCompared)) {
+		t.Fatalf("fixed comparison label duplicated the result: %q", post)
+	}
+	if !strings.Contains(post, engine.i18n.T(MsgStageNeedReturn)) {
+		t.Fatalf("remaining handback warning missing: %q", post)
+	}
+}
+
+// Two facts established by the same sentence (here: effective and 11 isolated checks) repeat
+// that sentence once. The second fixed label stays out, but the second fact still drives next.
+func TestWorkspaceStageSameResultTextDoesNotRepeatFixedStatus(t *testing.T) {
+	original := "新版已接管，11项隔离回归通过，还没上线。"
+	post, engine := workspaceFactPost(t, original)
+	if strings.Count(post, original) != 1 {
+		t.Fatalf("original result not intact exactly once: %q", post)
+	}
+	if fixed := engine.i18n.Tf(MsgStageIsolated, 11); strings.Contains(post, fixed) {
+		t.Fatalf("duplicate fixed isolated-regression status present: %q", post)
+	}
+	if !strings.Contains(post, engine.i18n.T(MsgStageNeedCheck)) {
+		t.Fatalf("next check derived from the repeated-text fact missing: %q", post)
+	}
+}
+
+// Quiet automatic queue/stall notices already describe the machine state; they do not invent
+// a missing-result conclusion for the workspace.
+func TestWorkspaceStageQuietFactsDoNotInventPublicResult(t *testing.T) {
+	engine := &Engine{i18n: NewI18n(LangChinese)}
+	stages := workspaceStages{Pending: []stageFact{{Stage: MsgStageQueued}, {Stage: MsgStageStalled}}}
+	got := stages.message(engine)
+	if strings.Contains(got, engine.i18n.T(MsgStageNeedPublicResult)) {
+		t.Fatalf("quiet automatic notice asks for a result it cannot have: %q", got)
+	}
+	if !strings.Contains(got, engine.i18n.T(MsgStageQueued)) || !strings.Contains(got, engine.i18n.T(MsgStageStalled)) {
+		t.Fatalf("quiet automatic state missing: %q", got)
+	}
+}
+
+func TestWorkspaceDutyHandbackAsksForResultAndEvidence(t *testing.T) {
+	for name, body := range map[string]string{"lead-workspace": team.LeadWorkspaceDutyBody, "member-workspace": team.MemberWorkspaceDutyBody} {
+		for _, want := range []string{"结果和影响", "做到哪、卡在哪", "逐条", "验收", "证据"} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("%s handback duty lacks %q:\n%s", name, want, body)
+			}
+		}
+	}
+}
+
+// Stage acceptance has the same missing-result duty as an automatic milestone: when the
+// summary cannot be repeated publicly, the notice says so before the accurate partial stage.
+func TestStageAcceptanceDeliveryUnpublicResultAsksForBriefSummary(t *testing.T) {
+	evidence := strings.Repeat("验证记录覆盖启动等待输出错误处理和回退路径，", 8)
+	for _, test := range []struct {
+		name, result, leak string
+	}{
+		{"long", "修复已合并，" + evidence + "还没上线。", "验证记录覆盖"},
+		{"sensitive", "修复已合并，证据在 /tmp/private，还没上线。", "/tmp/private"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			engine, platform, _, item := heldFixture(t)
+			engine.i18n.SetLang(LangChinese)
+			item.ClosureOriginal = "修复后在实际入口可用"
+			item.GoalVersion = 1
+			item.Bound = time.Now().UTC().Format(time.RFC3339Nano)
+			writeReviewBoard(t, engine, *item)
+			body := "#46 " + test.result + "\n\n细节：隔离环境验收记录已核对。"
+			if !engine.holdReportForLead(engine.ctx, platform, "chat1", "ws1", "橘", body, exitWSKey, 46, test.result, "", "", item) {
+				t.Fatal("report was not held")
+			}
+			rec := engine.heldReportFor(46)
+			if rec == nil || rec.Closure == nil {
+				t.Fatalf("expected a goal closure review: %+v", rec)
+			}
+			engine.teamExit.mu.Lock()
+			saved := engine.loadReportsLocked()[rec.Key]
+			saved.Closure.goalDecision = goalDecision{Result: "stage", Required: []string{"R1"}, Stages: map[string]string{"R1": "隔离回归通过"}, Remaining: "实际入口可用验收"}
+			saved.Closure.Worker = "worker"
+			saved.Closure.Reviewer = "reviewer"
+			saved.Closure.Coverage = "隔离回归证据已核"
+			if err := engine.saveReportsLocked(); err != nil {
+				engine.teamExit.mu.Unlock()
+				t.Fatal(err)
+			}
+			engine.teamExit.mu.Unlock()
+			if err := engine.deliverHeldReport(rec.Key, "逐条：隔离回归证据成立", false); err != nil {
+				t.Fatal(err)
+			}
+			posts := platform.sentTo("discord:chat1")
+			if len(posts) != 1 {
+				t.Fatalf("unpublic stage acceptance posts = %q, want one", posts)
+			}
+			platform.mu.Lock()
+			total := len(platform.out)
+			platform.mu.Unlock()
+			if total != 1 {
+				t.Fatalf("unpublic stage acceptance delivery count = %d, want one routed copy", total)
+			}
+			post := posts[0]
+			t.Logf("isolated platform text: %q", post)
+			if strings.Contains(post, "...") || strings.Contains(post, "…") || strings.Contains(post, test.leak) {
+				t.Fatalf("unpublic stage acceptance leaked or was truncated: %q", post)
+			}
+			missing := engine.i18n.T(MsgStageNeedPublicResult)
+			stage := "阶段通过。\n待办：实际入口可用验收。"
+			missingAt, stageAt := strings.Index(post, missing), strings.Index(post, stage)
+			if missingAt < 0 || stageAt < 0 || missingAt > stageAt {
+				t.Fatalf("missing-result notice or accurate remaining stage missing/out of order: %q", post)
+			}
+			for _, overclaim := range []string{"已上线", "（验收通过）"} {
+				if strings.Contains(post, overclaim) {
+					t.Fatalf("unpublic stage acceptance overclaims deployment or final acceptance: %q", post)
+				}
+			}
+		})
+	}
+}
+
+func waitingReportResultPost(t *testing.T, text string) (string, *Engine) {
+	t.Helper()
+	engine, platform, _, _ := heldFixture(t)
+	engine.i18n.SetLang(LangChinese)
+	engine.SetProactiveProgress(true)
+	chat := "discord:chat1"
+	group := stageGroup{engine.dataDir, chat}
+	if err := engine.ClaimTeamWorkspaceTask(chat, "ws1", "工作区1", "", "verify result", 46); err != nil {
+		t.Fatal(err)
+	}
+	body := "#46 " + text + "\n\n细节：\n等外部：卡在管理员授权\n再看：2h"
+	exitByCommand(t, engine, exitWSKey, body)
+	flushStages(group)
+	posts := platform.sentTo(chat)
+	if len(posts) != 1 {
+		t.Fatalf("waiting report posts to owner chat = %q, want one", posts)
+	}
+	platform.mu.Lock()
+	total := len(platform.out)
+	platform.mu.Unlock()
+	if total != 1 {
+		t.Fatalf("waiting report delivery count = %d, want one routed copy", total)
+	}
+	t.Logf("isolated platform text: %q", posts[0])
+	return posts[0], engine
+}
+
+// A qualifier inside quotes or code is part of the result. It is either repeated with the
+// whole original sentence or the sentence is refused; it is never stripped so that only the
+// positive "passed" fragment survives.
+func TestWorkspaceStageQuotedOrCodeQualifierDoesNotBecomeResultFragment(t *testing.T) {
+	for _, test := range []struct {
+		name, input, hidden string
+		public              bool
+	}{
+		{"safe-quote", "11项隔离回归通过，“尚未上线”。", "", true},
+		{"private-quote", "11项隔离回归通过，证据在“/tmp/private”。", "/tmp/private", false},
+		{"inline-code", "11项隔离回归通过，`尚未上线`。", "尚未上线", false},
+	} {
+		for _, surface := range []struct {
+			name    string
+			waiting bool
+		}{
+			{"workspace", false},
+			{"waiting-report", true},
+		} {
+			t.Run(test.name+"/"+surface.name, func(t *testing.T) {
+				var post string
+				var engine *Engine
+				if surface.waiting {
+					post, engine = waitingReportResultPost(t, test.input)
+				} else {
+					post, engine = workspaceFactPost(t, test.input)
+				}
+				missing := engine.i18n.T(MsgStageNeedPublicResult)
+				next := engine.i18n.T(MsgStageNeedCheck)
+				fixed := engine.i18n.Tf(MsgStageIsolated, 11)
+				if surface.waiting {
+					fixed = engine.i18n.T(MsgStageAuthorization)
+					next = "授权后才能继续"
+				}
+				if test.public {
+					if !strings.Contains(post, test.input) {
+						t.Fatalf("safe quoted qualifier not repeated with the whole original result: %q", post)
+					}
+					if strings.Contains(post, missing) {
+						t.Fatalf("safe public result asks for a missing conclusion: %q", post)
+					}
+					if !strings.Contains(post, next) {
+						t.Fatalf("accurate next step missing for public result: %q", post)
+					}
+					return
+				}
+				if strings.Contains(post, test.input) || strings.Contains(post, "11项隔离回归通过。") || strings.Contains(post, "11项隔离回归通过，") {
+					t.Fatalf("unqualified passed fragment or unsafe original result escaped: %q", post)
+				}
+				if test.hidden != "" && strings.Contains(post, test.hidden) {
+					t.Fatalf("unsafe quoted/code qualifier escaped: %q", post)
+				}
+				missingAt, fixedAt, nextAt := strings.Index(post, missing), strings.Index(post, fixed), strings.Index(post, next)
+				if missingAt < 0 || fixedAt < 0 || nextAt < 0 || missingAt > fixedAt || fixedAt > nextAt {
+					t.Fatalf("missing-result notice, accurate stage or next step missing/out of order: %q", post)
+				}
+			})
+		}
+	}
+}
+
+// Facts in a fenced code block remain examples/quotations, not workspace progress.
+func TestWorkspaceStageCodeBlockFactDoesNotTrigger(t *testing.T) {
+	engine, platform, _, _ := heldFixture(t)
+	engine.i18n.SetLang(LangChinese)
+	engine.SetProactiveProgress(true)
+	chat := "discord:chat1"
+	group := stageGroup{engine.dataDir, chat}
+	if err := engine.ClaimTeamWorkspaceTask(chat, "ws1", "工作区1", "", "verify result", 46); err != nil {
+		t.Fatal(err)
+	}
+	engine.taskPoster().post(engine.ctx, platform, exitWSKey, taskPostStage, "```\n11项隔离回归通过。\n```")
+	flushStages(group)
+	if posts := platform.sentTo(chat); len(posts) != 0 {
+		t.Fatalf("code block fact triggered a stage post: %q", posts)
+	}
+}

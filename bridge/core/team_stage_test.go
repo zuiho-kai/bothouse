@@ -95,8 +95,8 @@ func TestWorkspaceStageTurnClaim3106(t *testing.T) {
 	claim := engine.workspaceHandoffID(workspace)
 	post(claim)
 	post(claim)
-	if got := platform.sentTo(chat); len(got) != 1 || !strings.Contains(got[0], engine.i18n.T(MsgStageMerged)) {
-		t.Fatalf("current merge = %q", got)
+	if got := platform.sentTo(chat); len(got) != 1 || strings.Count(got[0], "改动已合入") != 1 {
+		t.Fatalf("current merge original = %q", got)
 	}
 }
 
@@ -218,13 +218,15 @@ func TestWorkspaceStageReview3106(t *testing.T) {
 	}
 	flushStages(group)
 	posts := platform.sentTo(chat)
-	if len(posts) != 2 || !strings.Contains(posts[0], engine.i18n.T(MsgStageReview)) || !strings.Contains(posts[1], engine.i18n.T(MsgStageRework)) || strings.Contains(strings.Join(posts, ""), "private") || strings.Contains(strings.Join(posts, ""), "已上线") {
+	claim := engine.i18n.Tf(MsgStageReportSays, "改好了，已上线。")
+	if len(posts) != 2 || !strings.Contains(posts[0], engine.i18n.T(MsgStageReview)) || !strings.Contains(posts[0], claim) || !strings.Contains(posts[1], engine.i18n.T(MsgStageRework)) || strings.Contains(strings.Join(posts, ""), "private") || strings.Contains(posts[1], "已上线") {
 		t.Fatalf("review = %q", posts)
 	}
 }
 
 func TestWorkspaceStageMultipleFacts(t *testing.T) {
 	engine, platform, _, _ := heldFixture(t)
+	engine.i18n.SetLang(LangChinese)
 	engine.SetProactiveProgress(true)
 	chat := "discord:chat1"
 	group := stageGroup{engine.dataDir, chat}
@@ -244,12 +246,28 @@ func TestWorkspaceStageMultipleFacts(t *testing.T) {
 	if len(posts) != 1 {
 		t.Fatalf("expected one combined message: %q", posts)
 	}
-	for _, expected := range []MsgKey{MsgStageMerged, MsgStageEffective, MsgStageIndependentPass, MsgStageNeedReturn} {
-		if !strings.Contains(posts[0], engine.i18n.T(expected)) {
-			t.Fatalf("missing %s: %q", expected, posts)
+	platform.mu.Lock()
+	total := len(platform.out)
+	platform.mu.Unlock()
+	if total != 1 {
+		t.Fatalf("combined stage delivery count = %d, want one routed copy", total)
+	}
+	text := posts[0]
+	facts := []string{"修复已合并，现在装机并跑回归。", "新版已接管，11 项隔离回归通过。", "独立实测通过。", engine.i18n.T(MsgStageNeedReturn)}
+	at := -1
+	for _, fact := range facts {
+		here := strings.Index(text, fact)
+		if here < 0 || here <= at {
+			t.Fatalf("facts/next missing or out of order at %q: %q", fact, text)
+		}
+		at = here
+	}
+	for _, fixed := range []MsgKey{MsgStageMerged, MsgStageEffective, MsgStageIndependentPass} {
+		if strings.Contains(text, engine.i18n.T(fixed)) {
+			t.Fatalf("fixed %s label duplicated its original fact: %q", fixed, text)
 		}
 	}
-	if !strings.Contains(posts[0], "11") || strings.Contains(posts[0], "private") || strings.Contains(posts[0], engine.i18n.T(MsgStageReview)) {
-		t.Fatalf("wrong milestone: %q", posts)
+	if strings.Count(text, "11 项隔离回归通过") != 1 || strings.Contains(text, "private") || strings.Contains(text, "Bash") || strings.Contains(text, engine.i18n.T(MsgStageReview)) {
+		t.Fatalf("wrong milestone count, private filtering, or review suppression: %q", text)
 	}
 }

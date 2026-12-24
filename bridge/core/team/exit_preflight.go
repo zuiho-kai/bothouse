@@ -54,7 +54,7 @@ func ReportPreflight(draft, notes string) []string {
 func ReportSkeleton(id int, notes string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "[report] #%d 背景：%s：这件事是什么、用户当时怎么说的、当初有哪几项）\n", id, ReportBlank)
-	fmt.Fprintf(&b, "%s：做了哪几项、各改成什么、上线没有）\n", ReportBlank)
+	fmt.Fprintf(&b, "%s：一两句大白话写结果和影响；没结论写做到哪、卡在哪；分清研究结论、隔离实测、合并、上线）\n", ReportBlank)
 	fmt.Fprintf(&b, "要你做的：%s：要用户拍板或只有用户能做的事；没有就写「没有」）\n", ReportBlank)
 	fmt.Fprintf(&b, "给你的：%s：要用户看的网址或文件完整路径，和上面几段一起贴给用户，文件当附件发；没有就写「无」）\n", ReportBlank)
 	fmt.Fprintf(&b, "我加的：%s：用户原话里没有、自己加的设定，每条写清只管什么、原来怎样现在怎样；会让用户少拿到或换掉原话要的，先照原话做回去，做不到写进「做了什么」说卡在哪；没有就写「无」）\n", ReportBlank)
