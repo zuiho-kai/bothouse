@@ -13,6 +13,7 @@ on:
       - bridge/contrib/hooks/**
       - bridge/core/agent_hooks*.go
       - bridge/core/context_envelope*.go
+      - bridge/core/engine_sched*.go
       - bridge/core/interactive_turn*.go
       - bridge/core/progress_result*.go
       - bridge/core/turn_break_cards.go
@@ -40,6 +41,7 @@ on:
       - bridge/contrib/hooks/**
       - bridge/core/agent_hooks*.go
       - bridge/core/context_envelope*.go
+      - bridge/core/engine_sched*.go
       - bridge/core/interactive_turn*.go
       - bridge/core/progress_result*.go
       - bridge/core/turn_break_cards.go
