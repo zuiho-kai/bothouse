@@ -84,3 +84,26 @@ func TestWorkspaceCardOpensDetails(t *testing.T) {
 		t.Fatal("chat card: 细节 panel must stay folded")
 	}
 }
+
+func TestProgressToolOutcomeAcrossViews(t *testing.T) {
+	ok, bad, zero, nonzero := true, false, 0, 1
+	for _, tc := range []struct {
+		item model.ProgressCardEntry
+		dot  string
+	}{
+		{model.ProgressCardEntry{}, "⚪"},
+		{model.ProgressCardEntry{Status: "completed"}, "⚪"},
+		{model.ProgressCardEntry{Status: "success"}, "🟢"},
+		{model.ProgressCardEntry{Success: &ok}, "🟢"},
+		{model.ProgressCardEntry{ExitCode: &zero}, "🟢"},
+		{model.ProgressCardEntry{Success: &bad, Status: "completed"}, "🔴"},
+		{model.ProgressCardEntry{Success: &ok, ExitCode: &nonzero}, "🔴"},
+		{model.ProgressCardEntry{ExitCode: &zero, Status: "error"}, "🔴"},
+	} {
+		tc.item.Kind, tc.item.Tool = model.ProgressEntryToolResult, "Bash"
+		card := buildProgressCardJSON(&core.ProgressCardPayload{Items: []model.ProgressCardEntry{tc.item}, Lang: "zh", State: core.ProgressCardStateRunning}, true)
+		if strings.Count(card, tc.dot) != 2 {
+			t.Errorf("want %s in brief and detail, got %s", tc.dot, card)
+		}
+	}
+}

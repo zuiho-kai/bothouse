@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/chenhg5/cc-connect/core/model"
+	"github.com/chenhg5/cc-connect/platform/internal/progress"
 
 	"github.com/chenhg5/cc-connect/core"
 
@@ -4123,25 +4124,14 @@ func progressNoOutputText(lang string) string {
 }
 
 func progressResultDot(item model.ProgressCardEntry) string {
-	if item.Success != nil {
-		if *item.Success {
-			return "🟢"
-		}
-		return "🔴"
-	}
-	if item.ExitCode != nil {
-		if *item.ExitCode == 0 {
-			return "🟢"
-		}
-		return "🔴"
-	}
-	if strings.EqualFold(strings.TrimSpace(item.Status), "completed") || strings.EqualFold(strings.TrimSpace(item.Status), "success") || strings.EqualFold(strings.TrimSpace(item.Status), "succeeded") || strings.EqualFold(strings.TrimSpace(item.Status), "ok") {
+	switch progress.ToolOutcome(item) {
+	case progress.Succeeded:
 		return "🟢"
-	}
-	if strings.EqualFold(strings.TrimSpace(item.Status), "failed") || strings.EqualFold(strings.TrimSpace(item.Status), "error") {
+	case progress.Failed:
 		return "🔴"
+	default:
+		return "⚪"
 	}
-	return "⚪"
 }
 
 func progressToolElement(iconToken string, content string) map[string]any {

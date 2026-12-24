@@ -6,6 +6,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/chenhg5/cc-connect/core/model"
+	"github.com/chenhg5/cc-connect/platform/internal/progress"
 
 	"github.com/bwmarrin/discordgo"
 	"github.com/chenhg5/cc-connect/core"
@@ -106,12 +107,12 @@ func buildDiscordProgressEmbedPage(payload *core.ProgressCardPayload, view cardV
 func buildDiscordProgressBrief(payload *core.ProgressCardPayload) string {
 	type step struct {
 		tool  string
-		state int // 0 running, 1 ok, 2 failed
+		state progress.Outcome // empty until a result arrives
 	}
 	var steps []step
 	open := func(tool string) int {
 		for i := len(steps) - 1; i >= 0; i-- {
-			if steps[i].state == 0 && (tool == "" || steps[i].tool == tool) {
+			if steps[i].state == "" && (tool == "" || steps[i].tool == tool) {
 				return i
 			}
 		}
@@ -123,10 +124,7 @@ func buildDiscordProgressBrief(payload *core.ProgressCardPayload) string {
 		case model.ProgressEntryToolUse:
 			steps = append(steps, step{tool: tool})
 		case model.ProgressEntryToolResult:
-			st := 1
-			if discordProgressItemFailed(item) {
-				st = 2
-			}
+			st := progress.ToolOutcome(item)
 			if i := open(tool); i >= 0 {
 				steps[i].state = st
 			} else {
@@ -146,7 +144,7 @@ func buildDiscordProgressBrief(payload *core.ProgressCardPayload) string {
 			}
 		case model.ProgressEntryError:
 			if i := open(""); i >= 0 {
-				steps[i].state = 2
+				steps[i].state = progress.Failed
 			}
 		}
 	}
@@ -167,14 +165,12 @@ func buildDiscordProgressBrief(payload *core.ProgressCardPayload) string {
 		}
 		name = trimDiscordRunes(name, maxDiscordProgressLineLen)
 		switch {
-		case s.state == 1 && zh:
-			lines = append(lines, "✅ "+name+" · 成功")
-		case s.state == 1:
-			lines = append(lines, "✅ "+name+" · ok")
-		case s.state == 2 && zh:
-			lines = append(lines, "❌ "+name+" · 失败")
-		case s.state == 2:
-			lines = append(lines, "❌ "+name+" · failed")
+		case s.state == progress.Succeeded:
+			lines = append(lines, "✅ "+name+" · "+discordProgressOKText(payload.Lang))
+		case s.state == progress.Failed:
+			lines = append(lines, "❌ "+name+" · "+strings.ToLower(discordProgressFailedText(payload.Lang)))
+		case s.state == progress.Unknown:
+			lines = append(lines, "⚪ "+name+" · "+discordProgressUnknownText(payload.Lang))
 		case running && zh:
 			lines = append(lines, "🔧 "+name+" · 进行中")
 		case running:
@@ -188,20 +184,6 @@ func buildDiscordProgressBrief(payload *core.ProgressCardPayload) string {
 		return " "
 	}
 	return desc
-}
-
-func discordProgressItemFailed(item model.ProgressCardEntry) bool {
-	if item.Success != nil {
-		return !*item.Success
-	}
-	if item.ExitCode != nil && *item.ExitCode != 0 {
-		return true
-	}
-	switch strings.ToLower(strings.TrimSpace(item.Status)) {
-	case "failed", "failure", "error":
-		return true
-	}
-	return false
 }
 
 // progressCardRender is the 细节/简略 renderer of a progress card message.
@@ -275,11 +257,7 @@ func buildDiscordToolUseSummary(item model.ProgressCardEntry, lang string) strin
 func buildDiscordToolResultSummary(item model.ProgressCardEntry, lang string) string {
 	toolName := strings.TrimSpace(item.Tool)
 	text := compactDiscordProgressText(item.Text)
-	meta := make([]string, 0, 3)
-
-	if status := discordProgressStatusText(item, lang); status != "" {
-		meta = append(meta, status)
-	}
+	meta := []string{discordProgressStatusText(item, lang)}
 	if item.ExitCode != nil {
 		meta = append(meta, fmt.Sprintf("exit %d", *item.ExitCode))
 	}
@@ -294,9 +272,6 @@ func buildDiscordToolResultSummary(item model.ProgressCardEntry, lang string) st
 		if !duplicate {
 			meta = append(meta, text)
 		}
-	}
-	if len(meta) == 0 {
-		meta = append(meta, discordProgressNoOutputText(lang))
 	}
 	if toolName == "" {
 		return strings.Join(meta, " · ")
@@ -447,18 +422,18 @@ func discordProgressLatestOnlyText(lang string) string {
 	}
 }
 
-func discordProgressNoOutputText(lang string) string {
+func discordProgressUnknownText(lang string) string {
 	switch normalizeDiscordProgressLang(lang) {
 	case "zh":
-		return "无输出"
+		return "结果未知"
 	case "zh-tw":
-		return "無輸出"
+		return "結果未知"
 	case "ja":
-		return "出力なし"
+		return "結果不明"
 	case "es":
-		return "Sin salida"
+		return "resultado desconocido"
 	default:
-		return "No output"
+		return "outcome unknown"
 	}
 }
 
@@ -493,23 +468,17 @@ func discordProgressOKText(lang string) string {
 }
 
 func discordProgressStatusText(item model.ProgressCardEntry, lang string) string {
-	status := strings.ToLower(strings.TrimSpace(item.Status))
-	switch status {
-	case "completed", "complete", "success", "succeeded", "ok":
-		if status == "completed" || status == "complete" {
+	switch progress.ToolOutcome(item) {
+	case progress.Failed:
+		return strings.ToLower(discordProgressFailedText(lang))
+	case progress.Succeeded:
+		if status := strings.ToLower(strings.TrimSpace(item.Status)); status == "completed" || status == "complete" {
 			return strings.ToLower(discordProgressCompletedText(lang))
 		}
 		return discordProgressOKText(lang)
-	case "failed", "failure", "error":
-		return strings.ToLower(discordProgressFailedText(lang))
+	default:
+		return discordProgressUnknownText(lang)
 	}
-	if item.Success != nil {
-		if *item.Success {
-			return discordProgressOKText(lang)
-		}
-		return strings.ToLower(discordProgressFailedText(lang))
-	}
-	return strings.TrimSpace(item.Status)
 }
 
 func normalizeDiscordProgressLang(lang string) string {
