@@ -370,10 +370,14 @@ func TestManagementSync_ModeModelProviderToWorkspacePool(t *testing.T) {
 
 	t.Run("post_model_syncs_workspace_and_recycles_live_respecting_overrides", func(t *testing.T) {
 		_, ts, e := testManagementServer(t, "tok")
-		provs := []ProviderConfig{{Name: "p1", APIKey: "k1", BaseURL: "https://p1.example", Model: "gpt-4.1"}}
+		provs := []ProviderConfig{
+			{Name: "p1", APIKey: "k1", BaseURL: "https://p1.example", Model: "gpt-4.1"},
+			{Name: "p2", APIKey: "k2", BaseURL: "https://p2.example", Model: "p2-model"},
+		}
 		mainAgent := &syncTestAgent{model: "gpt-4.1", providers: slices.Clone(provs), active: "p1"}
 		wsAgent := &syncTestAgent{model: "gpt-4.1", providers: slices.Clone(provs), active: "p1"}
 		wsOverrideAgent := &syncTestAgent{model: "dir-pinned", providers: slices.Clone(provs), active: "p1"}
+		wsOtherProvAgent := &syncTestAgent{model: "p2-model", providers: slices.Clone(provs), active: "p2"}
 		p := &stubPlatformEngine{n: "test"}
 		e.agent = mainAgent
 		e.platforms = []Platform{p}
@@ -390,6 +394,11 @@ func TestManagementSync_ModeModelProviderToWorkspacePool(t *testing.T) {
 		_, overrideSessions := bindTestWorkspace(t, e, overrideDir, overrideKey, wsOverrideAgent)
 		overrideIKey := overrideDir + ":" + overrideKey
 
+		otherProvDir := normalizeWorkspacePath(t.TempDir())
+		otherProvKey := "test:ws:otherprov"
+		_, otherProvSessions := bindTestWorkspace(t, e, otherProvDir, otherProvKey, wsOtherProvAgent)
+		otherProvIKey := otherProvDir + ":" + otherProvKey
+
 		wsSess := wsSessions.GetOrCreateActive(wsKey)
 		wsState := e.getOrCreateInteractiveStateWith(wsIKey, p, "ctx", wsSess, wsSessions, wsAgent, wsKey)
 		wsOldSession := wsState.agentSession
@@ -397,6 +406,10 @@ func TestManagementSync_ModeModelProviderToWorkspacePool(t *testing.T) {
 		overrideSess := overrideSessions.GetOrCreateActive(overrideKey)
 		overrideState := e.getOrCreateInteractiveStateWith(overrideIKey, p, "ctx", overrideSess, overrideSessions, wsOverrideAgent, overrideKey)
 		overrideOldSession := overrideState.agentSession
+
+		otherProvSess := otherProvSessions.GetOrCreateActive(otherProvKey)
+		otherProvState := e.getOrCreateInteractiveStateWith(otherProvIKey, p, "ctx", otherProvSess, otherProvSessions, wsOtherProvAgent, otherProvKey)
+		otherProvOldSession := otherProvState.agentSession
 
 		if r := mgmtPost(t, ts.URL+"/api/v1/projects/test-project/model", "tok", map[string]string{"model": "gpt-5"}); !r.OK {
 			t.Fatalf("mgmt post model failed: %+v", r)
@@ -419,6 +432,15 @@ func TestManagementSync_ModeModelProviderToWorkspacePool(t *testing.T) {
 		}
 		if !overrideOldSession.Alive() {
 			t.Fatal("workspace with directory model override was unnecessarily recycled")
+		}
+		if wsOtherProvAgent.GetModel() != "p2-model" {
+			t.Fatalf("workspace on different provider had model overwritten: got %q", wsOtherProvAgent.GetModel())
+		}
+		if active := wsOtherProvAgent.GetActiveProvider(); active == nil || active.Model != "p2-model" {
+			t.Fatalf("workspace on different provider had provider model overwritten: %+v", active)
+		}
+		if !otherProvOldSession.Alive() {
+			t.Fatal("workspace on different provider was unnecessarily recycled")
 		}
 	})
 
@@ -483,13 +505,12 @@ func TestCmdMode_ChannelAccessControlledDoesNotFakeSuccessOrPolluteGlobal(t *tes
 	ptr := func(s string) *string { return &s }
 
 	for _, tc := range []struct {
-		name     string
-		ownMode  string
-		level    string
-		wantMode string
+		name    string
+		ownMode string
+		level   string
 	}{
-		{name: "differs_from_agent_own_mode", ownMode: "default", level: "readonly", wantMode: "plan"},
-		{name: "matches_agent_own_mode", ownMode: "default", level: "ask", wantMode: "default"},
+		{name: "differs_from_agent_own_mode", ownMode: "default", level: "readonly"},
+		{name: "matches_agent_own_mode", ownMode: "default", level: "ask"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			agent := &syncTestAgent{name: "claudecode", mode: tc.ownMode}
@@ -526,7 +547,6 @@ func TestCmdMode_ChannelAccessControlledDoesNotFakeSuccessOrPolluteGlobal(t *tes
 					t.Fatalf("channel-controlled /mode card should not offer a mode selector: %+v", card.Elements)
 				}
 			}
-			_ = tc.wantMode
 		})
 	}
 

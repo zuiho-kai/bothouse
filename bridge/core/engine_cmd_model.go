@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -177,6 +178,17 @@ func parseModelSwitchArgs(args []string) (string, bool) {
 	return "", false
 }
 
+func activeProviderName(agent Agent) string {
+	ps, ok := agent.(ProviderSwitcher)
+	if !ok {
+		return ""
+	}
+	if active := ps.GetActiveProvider(); active != nil {
+		return active.Name
+	}
+	return ""
+}
+
 // switchModel applies a runtime model selection to the global engine agent,
 // syncs eligible cached workspace agents, recycles affected live states, and
 // persists the change so reloads keep the selected default.
@@ -185,6 +197,7 @@ func (e *Engine) switchModel(target string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	globalProvider := activeProviderName(e.agent)
 	affected := map[Agent]bool{e.agent: true}
 	for wsDir, ws := range workspacePoolSnapshot(e) {
 		if e.projectState != nil && e.projectState.WorkspaceModelOverride(wsDir) != "" {
@@ -192,7 +205,7 @@ func (e *Engine) switchModel(target string) (string, error) {
 		}
 		ws.mu.Lock()
 		wsAgent := ws.agent
-		updated := applyModelToAgent(wsAgent, resolved)
+		updated := applyModelToAgent(wsAgent, resolved, globalProvider)
 		ws.mu.Unlock()
 		if updated {
 			affected[wsAgent] = true
@@ -204,19 +217,24 @@ func (e *Engine) switchModel(target string) (string, error) {
 	return resolved, nil
 }
 
-func applyModelToAgent(agent Agent, target string) bool {
+func applyModelToAgent(agent Agent, target, expectedProvider string) bool {
 	switcher, ok := agent.(ModelSwitcher)
 	if !ok {
 		return false
 	}
 	if providerSwitcher, ok := agent.(ProviderSwitcher); ok {
 		if active := providerSwitcher.GetActiveProvider(); active != nil {
+			if active.Name != expectedProvider {
+				return false
+			}
 			if updated, found := SetProviderModel(providerSwitcher.ListProviders(), active.Name, target); found {
 				providerSwitcher.SetProviders(updated)
 				switcher.SetModel(target)
 				providerSwitcher.SetActiveProvider(active.Name)
 				return true
 			}
+		} else if expectedProvider != "" {
+			return false
 		}
 	}
 	switcher.SetModel(target)
@@ -253,24 +271,16 @@ func (e *Engine) switchModelOnAgent(agent Agent, target string, persistConfig bo
 		return target, nil
 	}
 
-	providers := providerSwitcher.ListProviders()
-	updated, found := SetProviderModel(providers, active.Name, target)
-	if !found {
+	if _, found := SetProviderModel(providerSwitcher.ListProviders(), active.Name, target); !found || !persistConfig {
 		switcher.SetModel(target)
 		return target, nil
 	}
-	if !persistConfig {
-		switcher.SetModel(target)
-		return target, nil
-	}
-	if persistConfig && e.providerModelSaveFunc != nil {
+	if e.providerModelSaveFunc != nil {
 		if err := e.providerModelSaveFunc(active.Name, target); err != nil {
 			return "", fmt.Errorf("save provider model %q: %w", active.Name, err)
 		}
 	}
-	providerSwitcher.SetProviders(updated)
-	switcher.SetModel(target)
-	providerSwitcher.SetActiveProvider(active.Name)
+	applyModelToAgent(agent, target, active.Name)
 	return target, nil
 }
 
@@ -519,60 +529,69 @@ func setProjectMode(e *Engine, switcher ModeSwitcher, target string) string {
 	return newMode
 }
 
-func recycleInteractiveStates(e *Engine, match func(st *interactiveState) bool) {
-	type item struct {
-		key   string
-		state *interactiveState
-	}
-	e.interactiveMu.Lock()
-	items := make([]item, 0, len(e.interactiveStates))
-	for iKey, st := range e.interactiveStates {
-		if st == nil {
-			continue
-		}
-		st.mu.Lock()
-		active := (st.agentSession != nil || st.agentStartDone != nil) && match(st)
-		st.mu.Unlock()
-		if active {
-			items = append(items, item{key: iKey, state: st})
-		}
-	}
-	e.interactiveMu.Unlock()
-	for _, it := range items {
-		e.cleanupInteractiveState(it.key, it.state)
-	}
+type interactiveRecycleItem struct {
+	key   string
+	state *interactiveState
+	as    AgentSession
 }
 
-func recycleInteractiveStatesForMode(e *Engine, newMode string) {
-	type liveCandidate struct {
-		key   string
-		state *interactiveState
-		as    AgentSession
-	}
+func collectInteractiveStates(e *Engine, match func(st *interactiveState) bool) []interactiveRecycleItem {
 	e.interactiveMu.Lock()
-	candidates := make([]liveCandidate, 0, len(e.interactiveStates))
+	items := make([]interactiveRecycleItem, 0, len(e.interactiveStates))
 	for iKey, st := range e.interactiveStates {
 		if st == nil {
 			continue
 		}
 		st.mu.Lock()
 		hasProcess := st.agentSession != nil || st.agentStartDone != nil
-		overrideMode := st.modelSettings.Mode
+		ok := hasProcess && match(st)
 		as := st.agentSession
 		st.mu.Unlock()
-		if hasProcess && overrideMode == "" {
-			candidates = append(candidates, liveCandidate{key: iKey, state: st, as: as})
+		if ok {
+			items = append(items, interactiveRecycleItem{key: iKey, state: st, as: as})
 		}
 	}
 	e.interactiveMu.Unlock()
+	return items
+}
+
+func cleanupInteractiveItems(e *Engine, items []interactiveRecycleItem) {
+	if len(items) == 0 {
+		return
+	}
+	if len(items) == 1 {
+		e.cleanupInteractiveState(items[0].key, items[0].state)
+		return
+	}
+	var wg sync.WaitGroup
+	for _, it := range items {
+		wg.Add(1)
+		go func(item interactiveRecycleItem) {
+			defer wg.Done()
+			e.cleanupInteractiveState(item.key, item.state)
+		}(it)
+	}
+	wg.Wait()
+}
+
+func recycleInteractiveStates(e *Engine, match func(st *interactiveState) bool) {
+	cleanupInteractiveItems(e, collectInteractiveStates(e, match))
+}
+
+func recycleInteractiveStatesForMode(e *Engine, newMode string) {
+	candidates := collectInteractiveStates(e, func(st *interactiveState) bool {
+		return st.modelSettings.Mode == ""
+	})
+	var toCleanup []interactiveRecycleItem
 	for _, c := range candidates {
 		if c.as != nil && c.as.Alive() {
 			if lms, ok := c.as.(LiveModeSwitcher); ok && lms.SetLiveMode(newMode) {
 				continue
 			}
 		}
-		e.cleanupInteractiveState(c.key, c.state)
+		toCleanup = append(toCleanup, c)
 	}
+	cleanupInteractiveItems(e, toCleanup)
 }
 
 func (e *Engine) applyLiveModeChange(sessionKey, mode string) bool {

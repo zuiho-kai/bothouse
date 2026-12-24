@@ -349,14 +349,13 @@ func syncWorkspaceActiveProvider(e *Engine, providers []ProviderConfig, provName
 	}
 }
 
-func (e *Engine) switchProvider(p Platform, msg *Message, sessions *SessionManager, switcher ProviderSwitcher, name string) {
+func applyProviderSwitch(e *Engine, sessions *SessionManager, switcher ProviderSwitcher, sessionKey, interactiveKey, name string) bool {
 	if !switcher.SetActiveProvider(name) {
-		e.reply(p, msg.ReplyCtx, fmt.Sprintf(e.i18n.T(MsgProviderNotFound), name))
-		return
+		return false
 	}
-	e.cleanupInteractiveState(e.interactiveKeyForSessionKey(msg.SessionKey))
+	e.cleanupInteractiveState(interactiveKey)
 
-	s := sessions.GetOrCreateActive(msg.SessionKey)
+	s := sessions.GetOrCreateActive(sessionKey)
 	s.SetAgentSessionID("", "")
 	s.ClearHistory()
 	// Persist the provider choice so that a subsequent --resume after a
@@ -375,7 +374,14 @@ func (e *Engine) switchProvider(p Platform, msg *Message, sessions *SessionManag
 			slog.Error("failed to save provider", "error", err)
 		}
 	}
+	return true
+}
 
+func (e *Engine) switchProvider(p Platform, msg *Message, sessions *SessionManager, switcher ProviderSwitcher, name string) {
+	if !applyProviderSwitch(e, sessions, switcher, msg.SessionKey, e.interactiveKeyForSessionKey(msg.SessionKey), name) {
+		e.reply(p, msg.ReplyCtx, fmt.Sprintf(e.i18n.T(MsgProviderNotFound), name))
+		return
+	}
 	e.reply(p, msg.ReplyCtx, fmt.Sprintf(e.i18n.T(MsgProviderSwitched), name))
 }
 

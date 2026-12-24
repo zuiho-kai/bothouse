@@ -266,17 +266,7 @@ func (e *Engine) executeCardAction(cmd, args, sessionKey string) {
 		if provName == "clear" {
 			provName = ""
 		}
-		if switcher.SetActiveProvider(provName) {
-			e.cleanupInteractiveState(interactiveKey)
-			s := sessions.GetOrCreateActive(sessionKey)
-			s.SetAgentSessionID("", "")
-			s.ClearHistory()
-			s.SetActiveProvider(provName)
-			sessions.Save()
-			if sessions == e.sessions && e.providerSaveFunc != nil {
-				_ = e.providerSaveFunc(provName)
-			}
-		}
+		applyProviderSwitch(e, sessions, switcher, sessionKey, interactiveKey, provName)
 
 	case "/provider/add":
 		if args == "" {
