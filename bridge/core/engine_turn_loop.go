@@ -399,10 +399,13 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 				e.cancelAgentSessionIdleClose(state)
 				continue
 			}
+			// Defer idle close when native auto-compact is pending so the close
+			// goroutine cannot delete state before applyPendingAutoCompact reads it.
+			autoCompactDue := state.autoCompactDue
 			state.processClaimed = false
 			session.Unlock()
 			state.mu.Unlock()
-			if alive || closeAfterFailure {
+			if (alive || closeAfterFailure) && !autoCompactDue {
 				e.scheduleAgentSessionIdleClose(sessionKey, state)
 			}
 			startRetiredQueue(e, session, sessions, sessionKey, agent, workspaceDir)

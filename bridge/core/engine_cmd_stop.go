@@ -244,6 +244,13 @@ func (e *Engine) cmdCompress(p Platform, msg *Message) {
 		return
 	}
 
+	session := sessions.GetOrCreateActive(msg.SessionKey)
+	if !session.TryLock() {
+		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgPreviousProcessing))
+		return
+	}
+
+	stateKey := iKey
 	e.interactiveMu.Lock()
 	state, hasState := e.interactiveStates[iKey]
 	e.interactiveMu.Unlock()
@@ -254,24 +261,79 @@ func (e *Engine) cmdCompress(p Platform, msg *Message) {
 			e.interactiveMu.Lock()
 			state, hasState = e.interactiveStates[found]
 			e.interactiveMu.Unlock()
+			if hasState && state != nil {
+				stateKey = found
+			}
 		}
 	}
 
-	if !hasState || state == nil || state.agentSession == nil || !state.agentSession.Alive() {
-		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgCompressNoSession))
-		return
+	live := false
+	if hasState && state != nil {
+		e.cancelAgentSessionIdleClose(state)
+		state.mu.Lock()
+		if state.agentSession != nil && state.agentSession.Alive() && !state.stopped {
+			state.processClaimed = true
+			live = true
+		}
+		state.mu.Unlock()
 	}
-
-	session := sessions.GetOrCreateActive(msg.SessionKey)
-	if !session.TryLock() {
-		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgPreviousProcessing))
-		return
+	if !live {
+		id := session.GetAgentSessionID()
+		if id == "" || id == ContinueSession {
+			session.UnlockWithoutUpdate()
+			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgCompressNoSession))
+			return
+		}
 	}
 
 	e.send(p, msg.ReplyCtx, e.i18n.T(MsgCompressing))
 
-	if !e.startMessageWorker(func() { e.runCompress(state, session, sessions, iKey, p, msg.ReplyCtx, false) }) {
-		session.Unlock()
+	if !e.startMessageWorker(func() {
+		if !live {
+			var agentOverride Agent
+			if agent != e.agent {
+				agentOverride = agent
+			}
+			if err := e.applyPendingSwitchOnAgent(agent, iKey, msg.SessionKey); err != nil {
+				session.UnlockWithoutUpdate()
+				e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgError, err))
+				return
+			}
+			state = e.getOrCreateInteractiveStateWith(iKey, p, msg.ReplyCtx, session, sessions, agentOverride, msg.SessionKey)
+			if state == nil || state.agentSession == nil {
+				session.UnlockWithoutUpdate()
+				if state != nil && state.startErrNotice != "" {
+					e.reply(p, msg.ReplyCtx, state.startErrNotice)
+				} else if state != nil && state.startErr != "" {
+					e.reply(p, msg.ReplyCtx, fmt.Sprintf(e.i18n.T(MsgError), state.startErr))
+				} else {
+					e.reply(p, msg.ReplyCtx, e.i18n.T(MsgCompressNoSession))
+				}
+				return
+			}
+			if state.resumeStartFailed {
+				state.mu.Lock()
+				state.processClaimed = false
+				state.mu.Unlock()
+				session.UnlockWithoutUpdate()
+				e.scheduleAgentSessionIdleClose(iKey, state)
+				return
+			}
+			stateKey = iKey
+			if workspaceDir != "" {
+				state.mu.Lock()
+				state.workspaceDir = workspaceDir
+				state.mu.Unlock()
+			}
+		}
+		e.runCompress(state, session, sessions, stateKey, p, msg.ReplyCtx, false)
+	}) {
+		if live {
+			state.mu.Lock()
+			state.processClaimed = false
+			state.mu.Unlock()
+		}
+		session.UnlockWithoutUpdate()
 	}
 }
 
@@ -298,7 +360,13 @@ func (e *Engine) runCompress(state *interactiveState, session *Session, sessions
 
 	drainEvents(state.agentSession.Events())
 
-	compressor, ok := e.agent.(ContextCompressor)
+	state.mu.Lock()
+	agent := state.agent
+	state.mu.Unlock()
+	if agent == nil {
+		agent = e.agent
+	}
+	compressor, ok := agent.(ContextCompressor)
 	if !ok || compressor.CompressCommand() == "" {
 		if !auto {
 			e.reply(p, replyCtx, e.i18n.T(MsgCompressNotSupported))
@@ -417,6 +485,9 @@ func (e *Engine) processCompressEvents(state *interactiveState, session *Session
 				}
 			}
 
+			state.mu.Lock()
+			state.eventsNeedResync = false
+			state.mu.Unlock()
 			session.ResetTurnCtx() // maomao fork: the next turn resends the context blocks
 
 			// After compress succeeds, process any queued messages instead of dropping them.
@@ -430,6 +501,7 @@ func (e *Engine) processCompressEvents(state *interactiveState, session *Session
 			// emit per-turn EventError while staying alive.
 			if !state.agentSession.Alive() {
 				e.notifyDroppedQueuedMessages(state, event.Error)
+				e.cleanupInteractiveState(sessionKey, state)
 			} else {
 				// Agent survived — try to process queued messages.
 				e.drainQueuedMessagesAfterCompress(state, session, sessions, sessionKey, unlocked)
