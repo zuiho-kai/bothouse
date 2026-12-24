@@ -1460,6 +1460,7 @@ test('cloud-web #120: permission prompt → button → card_action → card stat
   const hub = makeHub();
   hub.store.setWorkspacePath(1, '/project');
   const gw = new CloudWebGateway(hub, { token: 't', logger: quiet });
+  gw.access = { table: () => new Map([['dou', { levels: { full: { mode: 'bypassPermissions', level: 'full' } } }]]) };
   const bot = connect(gw, 'bot=dou&name=大豆包');
   assert.ok(CAPABILITIES.includes('buttons'));
   const buttons = [[{ Text: '允许', Data: 'perm:allow' }, { Text: '拒绝', Data: 'perm:deny' }], [{ Text: '允许所有 (本次会话)', Data: 'perm:allow_all' }]];
