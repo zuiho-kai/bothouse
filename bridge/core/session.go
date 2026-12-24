@@ -442,6 +442,23 @@ func (s *Session) checkApproveAll(mode, accountHome string) bool {
 	return true
 }
 
+func (sm *SessionManager) clearAllApproveAll() {
+	if sm == nil {
+		return
+	}
+	sm.mu.RLock()
+	sessions := make([]*Session, 0, len(sm.sessions))
+	for _, s := range sm.sessions {
+		if s != nil {
+			sessions = append(sessions, s)
+		}
+	}
+	sm.mu.RUnlock()
+	for _, s := range sessions {
+		s.clearApproveAll()
+	}
+}
+
 // CompareAndSetAgentSessionID sets the agent session ID only if it is currently
 // empty or still holds the erroneous persisted ContinueSession sentinel.
 // Returns true if the value was set, false if a real session ID was already stored.

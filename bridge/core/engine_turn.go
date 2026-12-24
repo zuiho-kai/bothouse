@@ -1201,7 +1201,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 			platform: p, replyCtx: replyCtx, agent: agent, eventsNeedResync: true,
 			startErr: diagnostic, startErrNotice: agentStartupNotice(e.i18n, err, diagnostic),
 		}
-		adoptPendingMessages(placeholder, newState, true)
+		adoptPendingMessages(placeholder, newState, false)
 		e.interactiveStates[sessionKey] = newState
 		return newState
 	}

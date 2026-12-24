@@ -10,10 +10,11 @@ import (
 )
 
 type approveAllTestSession struct {
-	id     string
-	events chan Event
-	closed atomic.Bool
-	onSend func(s *approveAllTestSession)
+	id       string
+	events   chan Event
+	closed   atomic.Bool
+	liveMode bool
+	onSend   func(s *approveAllTestSession)
 
 	mu            sync.Mutex
 	permResponses []PermissionResult
@@ -36,6 +37,7 @@ func (s *approveAllTestSession) RespondPermission(_ string, res PermissionResult
 func (s *approveAllTestSession) Events() <-chan Event     { return s.events }
 func (s *approveAllTestSession) CurrentSessionID() string { return s.id }
 func (s *approveAllTestSession) Alive() bool              { return !s.closed.Load() }
+func (s *approveAllTestSession) SetLiveMode(string) bool  { return s.liveMode }
 func (s *approveAllTestSession) Close() error {
 	s.closed.Store(true)
 	return nil
@@ -48,14 +50,17 @@ func (s *approveAllTestSession) responses() []PermissionResult {
 }
 
 type approveAllTestAgent struct {
-	mu       sync.Mutex
-	mode     string
-	home     string
-	forkID   bool
-	failRes  bool
-	starts   []string
-	sessions []*approveAllTestSession
-	onSend   func(turn int, s *approveAllTestSession)
+	mu        sync.Mutex
+	mode      string
+	home      string
+	forkID    bool
+	failRes   bool
+	failFresh int
+	liveMode  bool
+	listed    []AgentSessionInfo
+	starts    []string
+	sessions  []*approveAllTestSession
+	onSend    func(turn int, s *approveAllTestSession)
 }
 
 func (a *approveAllTestAgent) Name() string { return "approve-all-test" }
@@ -93,6 +98,10 @@ func (a *approveAllTestAgent) StartSession(_ context.Context, id string) (AgentS
 	if id != "" && a.failRes {
 		return nil, context.DeadlineExceeded
 	}
+	if id == "" && a.failFresh > 0 {
+		a.failFresh--
+		return nil, context.DeadlineExceeded
+	}
 	turn := len(a.starts) + 1
 	a.starts = append(a.starts, id)
 	sid := id
@@ -100,7 +109,7 @@ func (a *approveAllTestAgent) StartSession(_ context.Context, id string) (AgentS
 		sid = "conv-" + string(rune('0'+turn))
 	}
 	onSend := a.onSend
-	s := &approveAllTestSession{id: sid, events: make(chan Event, 8)}
+	s := &approveAllTestSession{id: sid, events: make(chan Event, 8), liveMode: a.liveMode}
 	s.onSend = func(sess *approveAllTestSession) {
 		if onSend != nil {
 			onSend(turn, sess)
@@ -110,7 +119,23 @@ func (a *approveAllTestAgent) StartSession(_ context.Context, id string) (AgentS
 	return s, nil
 }
 func (a *approveAllTestAgent) ListSessions(context.Context) ([]AgentSessionInfo, error) {
-	return nil, nil
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	seen := make(map[string]bool, len(a.sessions)+len(a.listed))
+	out := make([]AgentSessionInfo, 0, len(a.sessions)+len(a.listed))
+	for _, info := range a.listed {
+		if info.ID != "" && !seen[info.ID] {
+			seen[info.ID] = true
+			out = append(out, info)
+		}
+	}
+	for _, s := range a.sessions {
+		if s.id != "" && !seen[s.id] {
+			seen[s.id] = true
+			out = append(out, AgentSessionInfo{ID: s.id, Summary: s.id})
+		}
+	}
+	return out, nil
 }
 func (a *approveAllTestAgent) Stop() error { return nil }
 
@@ -355,6 +380,254 @@ func TestSessionApproveAll_ClearsOnResetModeAndAccountChange(t *testing.T) {
 		state2.mu.Unlock()
 		if got {
 			t.Fatal("approveAll survived resume failure fallback to fresh session")
+		}
+	})
+
+	t.Run("resume_fallback_failed_fresh_start_retry", func(t *testing.T) {
+		agent := &approveAllTestAgent{mode: "default"}
+		e, p := newApproveAllTestEngine(t, agent)
+		key := "test:chat:fallback-retry"
+		sess := grantApproveAllAfterClose(t, e, p, agent, key)
+
+		agent.mu.Lock()
+		agent.failRes = true
+		agent.failFresh = 1
+		agent.mu.Unlock()
+
+		// Resume fails, clears the session grant, and the fresh fallback start also fails.
+		failed := e.getOrCreateInteractiveStateWith(key, p, "ctx", sess, e.sessions, nil, "")
+		if failed.startErr == "" {
+			t.Fatal("expected start failure on fallback fresh start")
+		}
+		if sess.GetAgentSessionID() != "" {
+			t.Fatalf("expected cleared session ID after resume fallback, got %q", sess.GetAgentSessionID())
+		}
+
+		// Subsequent retry starts a brand-new session and must not inherit stale approveAll.
+		state2 := e.getOrCreateInteractiveStateWith(key, p, "ctx", sess, e.sessions, nil, "")
+		if state2.startErr != "" {
+			t.Fatalf("retry start failed: %s", state2.startErr)
+		}
+		state2.mu.Lock()
+		got := state2.approveAll
+		state2.mu.Unlock()
+		if got {
+			t.Fatal("approveAll leaked from failed fresh start into subsequent session")
+		}
+	})
+
+	t.Run("cmd_mode_revokes_inactive_session_after_switch", func(t *testing.T) {
+		agent := &approveAllTestAgent{mode: "default"}
+		e, p := newApproveAllTestEngine(t, agent)
+		key := "test:chat:switch-mode"
+		sessA := grantApproveAllAfterClose(t, e, p, agent, key)
+
+		// Switch to session B, toggle mode away and back, then return to session A.
+		e.sessions.NewSession(key, "b")
+		e.cmdMode(p, &Message{SessionKey: key, ReplyCtx: "ctx"}, []string{"plan"})
+		e.cmdMode(p, &Message{SessionKey: key, ReplyCtx: "ctx"}, []string{"default"})
+		if _, err := e.sessions.SwitchSession(key, sessA.ID); err != nil {
+			t.Fatalf("SwitchSession(A): %v", err)
+		}
+
+		stateA := e.getOrCreateInteractiveStateWith(key, p, "ctx", sessA, e.sessions, nil, "")
+		stateA.mu.Lock()
+		got := stateA.approveAll
+		stateA.mu.Unlock()
+		if got {
+			t.Fatal("session A approveAll survived mode change performed in session B")
+		}
+	})
+
+	t.Run("cmd_mode_revokes_other_live_session_sharing_agent", func(t *testing.T) {
+		agent := &approveAllTestAgent{mode: "default"}
+		e, p := newApproveAllTestEngine(t, agent)
+		key1, key2 := "test:chat:live1", "test:chat:live2"
+
+		sess1 := e.sessions.GetOrCreateActive(key1)
+		state1 := e.getOrCreateInteractiveStateWith(key1, p, "ctx1", sess1, e.sessions, nil, "")
+		state1.mu.Lock()
+		state1.pending = &pendingPermission{RequestID: "r1", ToolName: "Bash", Resolved: make(chan struct{})}
+		state1.mu.Unlock()
+		if !e.handlePendingPermission(p, &Message{SessionKey: key1, Content: "allow all", ReplyCtx: "ctx1", IsPermissionResponse: true}, "allow all", key1) {
+			t.Fatal("expected allow all to be handled")
+		}
+
+		e.cmdMode(p, &Message{SessionKey: key2, ReplyCtx: "ctx2"}, []string{"plan"})
+		state1.mu.Lock()
+		liveGot := state1.approveAll
+		state1.mu.Unlock()
+		if liveGot {
+			t.Fatal("live session approveAll survived mode change on shared agent")
+		}
+		if sess1.checkApproveAll("default", "") {
+			t.Fatal("saved session approveAll survived mode change on shared agent")
+		}
+	})
+
+	t.Run("card_mode_revokes_other_sessions_live_and_idle", func(t *testing.T) {
+		for _, liveMode := range []bool{false, true} {
+			name := "idle"
+			if liveMode {
+				name = "live"
+			}
+			t.Run(name, func(t *testing.T) {
+				agent := &approveAllTestAgent{mode: "default", liveMode: liveMode}
+				e, p := newApproveAllTestEngine(t, agent)
+				key := "test:chat:card-mode-" + name
+				sessA := grantApproveAllAfterClose(t, e, p, agent, key)
+
+				sessB := e.sessions.NewSession(key, "b")
+				if liveMode {
+					_ = e.getOrCreateInteractiveStateWith(key, p, "ctx", sessB, e.sessions, nil, "")
+				}
+				e.executeCardAction("/mode", "plan", key)
+				e.executeCardAction("/mode", "default", key)
+				if _, err := e.sessions.SwitchSession(key, sessA.ID); err != nil {
+					t.Fatalf("SwitchSession(A): %v", err)
+				}
+
+				stateA := e.getOrCreateInteractiveStateWith(key, p, "ctx", sessA, e.sessions, nil, "")
+				stateA.mu.Lock()
+				got := stateA.approveAll
+				stateA.mu.Unlock()
+				if got {
+					t.Fatalf("session A approveAll survived card /mode change (live=%v)", liveMode)
+				}
+			})
+		}
+	})
+
+	t.Run("card_mode_revokes_workspace_live_session_grant", func(t *testing.T) {
+		mainAgent := &approveAllTestAgent{mode: "default"}
+		e, p := newApproveAllTestEngine(t, mainAgent)
+		wsAgent := &approveAllTestAgent{mode: "default", liveMode: true}
+		wsSessions := NewSessionManager(filepath.Join(t.TempDir(), "ws_sessions.json"))
+
+		wsKey := "test:chat:card-mode-ws"
+		wsSess := wsSessions.GetOrCreateActive(wsKey)
+		wsSess.SetAgentSessionID("ws-conv-1", wsAgent.Name())
+		wsSess.setApproveAll(effectiveApproveAllMode(wsAgent, ""), "")
+
+		_ = e.getOrCreateInteractiveStateWith(wsKey, p, "ctx", wsSess, wsSessions, wsAgent, "")
+		e.executeCardAction("/mode", "plan", wsKey)
+
+		if wsSess.checkApproveAll("default", "") {
+			t.Fatal("workspace session saved approveAll survived card /mode change")
+		}
+		resumed := e.getOrCreateInteractiveStateWith(wsKey, p, "ctx", wsSess, wsSessions, wsAgent, "")
+		resumed.mu.Lock()
+		got := resumed.approveAll
+		resumed.mu.Unlock()
+		if got {
+			t.Fatal("workspace session approveAll restored on resume after card /mode change")
+		}
+	})
+
+	t.Run("management_patch_mode_revokes_grants", func(t *testing.T) {
+		_, ts, e := testManagementServer(t, "tok")
+		agent := &approveAllTestAgent{mode: "default"}
+		p := &stubPlatformEngine{n: "test"}
+		e.agent = agent
+		e.platforms = []Platform{p}
+
+		idleKey, liveKey := "test:chat:mgmt-idle", "test:chat:mgmt-live"
+		sessIdle := grantApproveAllAfterClose(t, e, p, agent, idleKey)
+
+		sessLive := e.sessions.GetOrCreateActive(liveKey)
+		stateLive := e.getOrCreateInteractiveStateWith(liveKey, p, "ctx", sessLive, e.sessions, nil, "")
+		stateLive.mu.Lock()
+		stateLive.pending = &pendingPermission{RequestID: "r1", ToolName: "Bash", Resolved: make(chan struct{})}
+		stateLive.mu.Unlock()
+		if !e.handlePendingPermission(p, &Message{SessionKey: liveKey, Content: "allow all", ReplyCtx: "ctx", IsPermissionResponse: true}, "allow all", liveKey) {
+			t.Fatal("expected allow all to be handled")
+		}
+
+		if r := mgmtPatch(t, ts.URL+"/api/v1/projects/test-project", "tok", map[string]string{"mode": "plan"}); !r.OK {
+			t.Fatalf("mgmt patch plan failed: %+v", r)
+		}
+		if r := mgmtPatch(t, ts.URL+"/api/v1/projects/test-project", "tok", map[string]string{"mode": "default"}); !r.OK {
+			t.Fatalf("mgmt patch default failed: %+v", r)
+		}
+
+		stateLive.mu.Lock()
+		liveGot := stateLive.approveAll
+		stateLive.mu.Unlock()
+		if liveGot {
+			t.Fatal("live approveAll survived management mode patch")
+		}
+		stateIdle := e.getOrCreateInteractiveStateWith(idleKey, p, "ctx", sessIdle, e.sessions, nil, "")
+		stateIdle.mu.Lock()
+		idleGot := stateIdle.approveAll
+		stateIdle.mu.Unlock()
+		if idleGot {
+			t.Fatal("idle session approveAll survived management mode patch away and back")
+		}
+	})
+
+	t.Run("switch_account_home_revokes_main_and_workspace_grants", func(t *testing.T) {
+		mainAgent := &approveAllTestAgent{mode: "default", home: "/acct-1"}
+		e, p := newApproveAllTestEngine(t, mainAgent)
+		mainKey := "test:chat:acct-main"
+		mainSess := grantApproveAllAfterClose(t, e, p, mainAgent, mainKey)
+
+		wsDir := t.TempDir()
+		wsAgent := &approveAllTestAgent{mode: "default", home: "/acct-1"}
+		wsSessions := NewSessionManager(filepath.Join(t.TempDir(), "ws_sessions.json"))
+		e.workspacePool = newWorkspacePool(0)
+		ws := e.workspacePool.GetOrCreate(wsDir)
+		ws.agent = wsAgent
+		ws.sessions = wsSessions
+
+		wsKey := "test:chat:acct-ws"
+		wsSess := wsSessions.GetOrCreateActive(wsKey)
+		wsSess.SetAgentSessionID("ws-conv-1", wsAgent.Name())
+		wsSess.setApproveAll(effectiveApproveAllMode(wsAgent, ""), "/acct-1")
+
+		liveKey := "test:chat:acct-live"
+		liveSess := e.sessions.GetOrCreateActive(liveKey)
+		liveState := e.getOrCreateInteractiveStateWith(liveKey, p, "ctx", liveSess, e.sessions, nil, "")
+		liveState.mu.Lock()
+		liveState.pending = &pendingPermission{RequestID: "r1", ToolName: "Bash", Resolved: make(chan struct{})}
+		liveState.mu.Unlock()
+		if !e.handlePendingPermission(p, &Message{SessionKey: liveKey, Content: "allow all", ReplyCtx: "ctx", IsPermissionResponse: true}, "allow all", liveKey) {
+			t.Fatal("expected allow all to be handled")
+		}
+
+		// No-op switch to the same home preserves grants.
+		changed, err := switchAccountHome(e, "/acct-1", nil)
+		if err != nil || changed {
+			t.Fatalf("no-op switchAccountHome = (%v, %v), want (false, nil)", changed, err)
+		}
+		if !mainSess.checkApproveAll("default", "/acct-1") || !wsSess.checkApproveAll("default", "/acct-1") {
+			t.Fatal("no-op account switch cleared grants")
+		}
+
+		// Switching away and back while idle/live must revoke main, live, and workspace grants.
+		changed, err = switchAccountHome(e, "/acct-2", nil)
+		if err != nil || !changed {
+			t.Fatalf("switchAccountHome(/acct-2) = (%v, %v), want (true, nil)", changed, err)
+		}
+		changed, err = switchAccountHome(e, "/acct-1", nil)
+		if err != nil || !changed {
+			t.Fatalf("switchAccountHome(/acct-1) = (%v, %v), want (true, nil)", changed, err)
+		}
+
+		liveState.mu.Lock()
+		liveGot := liveState.approveAll
+		liveState.mu.Unlock()
+		if liveGot {
+			t.Fatal("live interactiveState approveAll survived account switch away and back")
+		}
+		mainState := e.getOrCreateInteractiveStateWith(mainKey, p, "ctx", mainSess, e.sessions, nil, "")
+		mainState.mu.Lock()
+		mainGot := mainState.approveAll
+		mainState.mu.Unlock()
+		if mainGot {
+			t.Fatal("main session approveAll resurrected after account switch away and back")
+		}
+		if wsSess.checkApproveAll("default", "/acct-1") {
+			t.Fatal("workspace session approveAll resurrected after account switch away and back")
 		}
 	})
 }
