@@ -13,7 +13,7 @@ Skipped: MEMORY.md / log.md / CLAUDE.md at the root, README.md, hidden dirs, bin
 dirs without README.md (e.g. refs/media/, written by a script).
 Tokenizer and scoring are the same as /tmp/wiki-retrieval-eval/bm25.py (report.md, 2026-10-18).
 """
-import collections, datetime, hashlib, importlib.util, math, os, re, sys
+import collections, datetime, hashlib, importlib.util, json, math, os, re, sys
 from pathlib import Path
 
 _FLOOR_TAG = re.compile(r"\s*<!-- 帖 t[0-9a-f]{10}·\d+楼.*?-->\s*$")  # 楼层帖标注（#1177，同 forum_scores.TAG）：算编号、显示时去掉
@@ -158,6 +158,69 @@ def load_synonyms(root):
         if len(words) > 1:
             groups.append(words)
     return groups
+
+
+def board_hits(query, board_dir=None):
+    """Search open task cards and their handoff files with the same small fuzzy layer.
+
+    The wiki index deliberately excludes the task board. This helper keeps a short
+    board lookup available for queries such as a misspelled tool name, without
+    mixing live task state into the durable memory pages.
+    """
+    root = Path(board_dir or os.environ.get("BOARD_DIR") or Path.home() / ".bothouse" / "team")
+    board = root / "board.jsonl"
+    if not board.is_file() or not query.strip():
+        return []
+    terms = analyze(query)
+    latin_terms = [t for t in terms if _LATIN.fullmatch(t)]
+
+    def match_score(text):
+        words = analyze(text)
+        score = 0
+        for term in terms:
+            if term in words:
+                score += 3
+                continue
+            if _LATIN.fullmatch(term) and term in latin_terms:
+                near = [w for w in words if _LATIN.fullmatch(w) and abs(len(w) - len(term)) <= fuzziness(term)]
+                if any(edits(term, w, fuzziness(term)) <= fuzziness(term) for w in near):
+                    score += 1
+        return score
+
+    out = []
+    try:
+        rows = board.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    for raw in rows:
+        try:
+            row = json.loads(raw)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(row, dict) or row.get("status") not in ("在做", "进行中", "open", "active"):
+            continue
+        what = str(row.get("what") or "")
+        where = str(row.get("where") or "")
+        who = str(row.get("who") or "")
+        score = match_score(" ".join((what, where, who, str(row.get("status") or ""))))
+        handoff = Path(where).expanduser()
+        lines = []
+        if score and handoff.is_file():
+            try:
+                for n, line in enumerate(handoff.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
+                    if match_score(line):
+                        lines.append(f"{handoff}:{n}  {line}")
+            except OSError:
+                pass
+        if score:
+            card = f"#{row.get('id')} {what}｜{where}｜{row.get('status')}｜{who}"
+            out.append((score, card, lines))
+    out.sort(key=lambda x: -x[0])
+    result = []
+    for _, card, lines in out:
+        result.append(card)
+        result.extend(lines)
+    return result
 
 
 def _pages(root):

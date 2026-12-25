@@ -3,7 +3,7 @@
 
   python3 -I bin/test_search.py
 """
-import os, sys, tempfile, unittest
+import json, os, sys, tempfile, unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -32,6 +32,19 @@ class T(unittest.TestCase):
         # 中文二字切分 + 英文词（>=2 字符）+ 3 位以上数字；单字、两位数字不要
         self.assertEqual(S.toks("代理端口 Clash 7890 a 12 中"),
                          ["代理", "理端", "端口", "clash", "7890"])
+
+    def test_board_hits_includes_matching_card_and_handoff(self):
+        with tempfile.TemporaryDirectory() as d:
+            handoff = Path(d) / "handoff.md"
+            handoff.write_text("# 交接\n用户说 cloab 并行加速生视频\n", encoding="utf-8")
+            rows = [{"id": 7, "what": "换谷歌号用 Colab", "where": str(handoff), "status": "在做", "who": "工作区1"},
+                    {"id": 8, "what": "别的活", "where": "-", "status": "在做", "who": "龙娘"}]
+            (Path(d) / "board.jsonl").write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows), encoding="utf-8")
+            out = S.board_hits("cloab", board_dir=d)
+            self.assertEqual(out[0], f"#7 换谷歌号用 Colab｜{handoff}｜在做｜工作区1")
+            self.assertIn(f"{handoff}:2  用户说 cloab", out[1])
+            self.assertEqual(S.board_hits("龙娘", board_dir=d), ["#8 别的活｜-｜在做｜龙娘"])
+            self.assertEqual(S.board_hits("cloab", board_dir=Path(d) / "none"), [])
 
     def test_current_lines_rank_before_old_and_catalog_lines_but_all_still_appear(self):
         with tempfile.TemporaryDirectory() as d:
