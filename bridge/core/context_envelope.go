@@ -10,9 +10,11 @@ import (
 )
 
 type turnEnvelope struct {
-	standing   string
-	background []string
-	blocks     []turnBlock
+	request      string // the sender's own words, without quoted messages or backfill
+	chat, recall bool
+	standing     string
+	background   []string
+	blocks       []turnBlock
 }
 
 type turnBlock struct {

@@ -235,9 +235,13 @@ var featureSwitches = []FeatureSwitch{
 	p("auto_compress.enabled", false, false, "自动压缩上下文", "上下文太长时自动压缩一次。",
 		"Auto compress", "Compress the context when it grows too long.",
 		func(p *ProjectConfig) **bool { return &p.AutoCompress.Enabled }),
-	p("cold_cache_fresh.enabled", true, false, "久没说话换新会话", "隔了很久再说话时开新会话并带上摘要，不重读整段旧上下文。",
-		"Fresh session on cold cache", "After a long pause start a fresh session with a summary instead of re-reading the old context.",
-		func(p *ProjectConfig) **bool { return &p.ColdCacheFresh.Enabled }),
+	{Key: "cold_cache_fresh.enabled", Scope: FeatureScopeProject, Name: "久没说话换新会话", Desc: "隔了很久再说话时开新会话，带上最近对话。Codex 默认续聊。",
+		NameEN: "Fresh session on cold cache", DescEN: "After a long pause start a fresh session with recent dialogue. Codex resumes by default.",
+		def: (*ProjectConfig).ColdCacheIdleDefault,
+		get: func(_ *Config, p *ProjectConfig) bool {
+			return boolOr(p.ColdCacheFresh.Enabled, p.ColdCacheIdleDefault())
+		},
+		set: func(_ *Config, p *ProjectConfig, on bool) { p.ColdCacheFresh.Enabled = &on }},
 	p("image_fresh.enabled", false, false, "图片太多换新会话", "上下文里图片攒多了，下一条消息开新会话，只带文字。",
 		"Fresh session on many images", "Once images pile up in the context, the next message starts a fresh session with text only.",
 		func(p *ProjectConfig) **bool { return &p.ImageFresh.Enabled }),

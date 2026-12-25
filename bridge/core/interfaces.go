@@ -843,6 +843,9 @@ type SessionSettings struct {
 	// Mode: the permission mode this session starts with when its channel picked a level for the
 	// member (channel_access.go); "" = the agent's own mode.
 	Mode string
+	// RetryWriterConflict is set only on the second ordinary resume attempt.
+	// An adapter may fork the persisted thread if it still has another writer.
+	RetryWriterConflict bool
 }
 
 // NativeCommandAgent is an optional interface for agents whose backend runs its own slash

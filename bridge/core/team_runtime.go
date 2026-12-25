@@ -2,6 +2,8 @@ package core
 
 import (
 	"encoding/json"
+	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -56,15 +58,34 @@ func (scope TeamRuntimeScope) environment() []string {
 	return env
 }
 
-func (engine *Engine) teamRuntimePrompt(content string, message *Message, platform Platform, session *Session, agent Agent, workspaceDir string) string {
-	prompt := engine.buildSenderPrompt(content, message.UserID, message.UserName, message.Platform, message.SessionKey, message.ChannelKey)
-	prompt = engine.withSharedMemoryHint(prompt, agent, message, workspaceDir)
-	request := userTextOf(message)
-	if ref := message.Reference; ref != nil {
-		request = strings.TrimPrefix(strings.TrimPrefix(request, ref.Full), ref.Short)
+// A channel mention, color or code review number can coincide with a real board ID.
+var nonBoardNumber = regexp.MustCompile(`(?i)(?:<|\b(?:pr|issue|pull request)\s*)#[0-9]+|#[a-f0-9]{6}(?:[a-f0-9]{2})?\b`)
+
+func (engine *Engine) mentionsChatTask(key, request string) bool {
+	if engine.team == nil || !strings.Contains(request, "#") {
+		return false
 	}
-	return engine.withChannelAgentInstructions(prompt, message.UserID, message.FromBot, platform, message.SessionKey, session, agent, request)
+	ids := make(map[int]bool)
+	for _, match := range taskStateReference.FindAllStringSubmatch(nonBoardNumber.ReplaceAllString(request, ""), -1) {
+		if id, err := strconv.Atoi(match[1]); err == nil && id > 0 {
+			ids[id] = true
+		}
+	}
+	if len(ids) == 0 {
+		return false
+	}
+	chat := teamChatKey(key)
+	for _, item := range readTeamTaskBoard(taskBoardDir(engine)) {
+		if ids[item.ID] && !item.Probe && taskOwnerOf(item) == chat {
+			return true
+		}
+	}
+	return false
 }
+
+// Asking about previous messages uses channel backfill. Search long-term memory
+// only when the sender asks to consult it.
+var memoryLookup = regexp.MustCompile(`(?i)(?:查|搜|翻|检索|读取|看看|\bsearch|\bcheck|\blook up).{0,8}(?:记忆|\bwiki\b|\bmemory\b)|(?:记忆|\bwiki\b).{0,5}(?:查|搜|检索)`)
 
 func prepareContextTurn(engine *Engine, content string, message *Message, platform Platform, session *Session, state *interactiveState, agent Agent, workspaceDir, trigger string) (string, string) {
 	if agent == nil {
@@ -72,11 +93,29 @@ func prepareContextTurn(engine *Engine, content string, message *Message, platfo
 	}
 	engine.checkRulesContext(session, agent)
 	beginContextDelivery(engine, session, state, agent, message.SessionKey, message.UserID, message.TurnCtxSender, workspaceDir)
-	prefix := engine.teamRuntimePrompt("", message, platform, session, agent, workspaceDir)
-	envelope := turnEnvelope{standing: prefix, background: message.background}
+	// Select context from this turn, not from the channel's board or old dialogue.
+	request := userTextOf(message)
+	ref := message.Reference
+	if ref != nil {
+		request = strings.TrimPrefix(strings.TrimPrefix(request, ref.Full), ref.Short)
+	}
+	task := engine.isTeamWorkspaceChat(message.SessionKey) || trigger == TurnTriggerWorkspace ||
+		message.TaskForum != nil && message.TaskForum.Board > 0 ||
+		ref != nil && ref.task != nil && !ref.task.unsure ||
+		trigger == TurnTriggerTimer && strings.HasPrefix(message.TurnCtxQuery, "#") ||
+		trigger == TurnTriggerUser && engine.mentionsChatTask(message.SessionKey, request)
+	recall := trigger == TurnTriggerUser && !message.FromBot && memoryLookup.MatchString(request)
+	envelope := turnEnvelope{request: request, chat: !task, recall: recall, background: message.background}
+	prefix := engine.buildSenderPrompt("", message.UserID, message.UserName, message.Platform, message.SessionKey, message.ChannelKey)
+	prefix = engine.withSharedMemoryHint(prefix, agent, message, workspaceDir)
+	prefix = engine.withChannelAgentInstructions(prefix, message.UserID, message.FromBot, platform, message.SessionKey, session, agent, envelope)
+	envelope.standing = prefix
 	query := message.TurnCtxQuery
 	if query == "" && !message.TurnCtx {
-		query = userTextOf(message)
+		query = request
+	}
+	if post := message.TaskForum; post != nil && post.Board > 0 {
+		query += " #" + strconv.Itoa(post.Board)
 	}
 	content = engine.withTurnBlocksRef(session, message.SessionKey, query, message.TurnCtxSender, trigger, content, message.TurnCtx, message.Reference, envelope)
 	return content, prefix + withVoiceNote(content, message.FromVoice && !message.voiceMarked)

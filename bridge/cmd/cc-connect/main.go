@@ -2774,13 +2774,16 @@ func wireImageFresh(engine *core.Engine, proj config.ProjectConfig) {
 }
 
 // coldCacheFreshSettings resolves [projects.cold_cache_fresh].
-// Enabled unless enabled = false; defaults: 60 min idle, 80000 min tokens,
-// 300000 max context tokens.
-func coldCacheFreshSettings(c config.ColdCacheFreshConfig) (enabled bool, idleMins, minTokens, maxTokens int) {
+// Codex resumes across idle periods by default. The size limit applies independently.
+func coldCacheFreshSettings(proj config.ProjectConfig) (enabled bool, idleMins, minTokens, maxTokens int) {
+	c := proj.ColdCacheFresh
 	if c.Enabled != nil && !*c.Enabled {
 		return false, 0, 0, 0
 	}
-	idleMins, minTokens, maxTokens = 60, 80000, 300000 // source: see comment above
+	idleMins, minTokens, maxTokens = 60, 80000, 300000
+	if c.Enabled == nil && !proj.ColdCacheIdleDefault() {
+		idleMins = 0
+	}
 	if c.IdleMins != nil && *c.IdleMins > 0 {
 		idleMins = *c.IdleMins
 	}
@@ -2795,12 +2798,12 @@ func coldCacheFreshSettings(c config.ColdCacheFreshConfig) (enabled bool, idleMi
 
 // wireColdCacheFresh applies [projects.cold_cache_fresh].
 func wireColdCacheFresh(engine *core.Engine, proj config.ProjectConfig) {
-	enabled, idle, minTokens, maxTokens := coldCacheFreshSettings(proj.ColdCacheFresh)
+	enabled, idle, minTokens, maxTokens := coldCacheFreshSettings(proj)
 	if !enabled {
 		engine.SetColdCacheFresh(false, 0, 0, 0)
 		return
 	}
-	if t := proj.AgentSessionIdleTimeoutMins; t != nil && *t > idle {
+	if t := proj.AgentSessionIdleTimeoutMins; idle > 0 && t != nil && *t > idle {
 		slog.Warn("cold_cache_fresh: idle_mins is below agent_session_idle_timeout_mins; a still-running process is reused without the check",
 			"project", proj.Name, "idle_mins", idle, "agent_session_idle_timeout_mins", *t)
 	}

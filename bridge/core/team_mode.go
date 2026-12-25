@@ -156,6 +156,24 @@ func SetTeamMembers(e *Engine, n int) {
 	}
 }
 
+// Ordinary chat keeps operator instructions. Team and tool manuals are read on demand.
+func (e *Engine) chatRules(sessionKey, mode string, session *Session, agent Agent) string {
+	audience := houseRulesAudience(e, sessionKey)
+	var parts []string
+	if !e.skipTeamModeRules.Load() && !soloMember(e, sessionKey) && audience != "" {
+		parts = append(parts, "派活或协作前查 `bothouse rules show "+audience+" "+mode+"`。")
+	}
+	if house := dropLinesAgentLoads(readHouseRules(e.dataDir, audience), agent); house != "" {
+		parts = append(parts, house)
+	}
+	if _, native := agent.(SystemPromptSupporter); !native {
+		path := BridgeGuidePath()
+		ensureGuide(path, bridgeGuideFull())
+		parts = append(parts, "文字直接回复，发文件、定时等工具按需查 `"+path+"`。密钥只用 `bothouse secret ask`。无事可单行回 NO_REPLY。"+localListenHint)
+	}
+	return e.injectBlock(session, "chat_rules", strings.Join(parts, "\n"))
+}
+
 // contextRules is what goes once per agent context (teamRulesOnce): the team-mode rules unless
 // inject_team_rules is off, then the local house rules (<data dir>/rules/house.md, kept even when
 // inject_team_rules is off: they are the owner's own rules), plus the bridge directory (bridgeInstructionsBrief) for agents that do

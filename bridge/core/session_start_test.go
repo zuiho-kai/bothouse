@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,52 @@ import (
 	"strings"
 	"testing"
 )
+
+type writerConflictAgent struct {
+	stubAgent
+	starts []string
+}
+
+type forkedSession struct{ stubAgentSession }
+
+func (*forkedSession) ForkedFrom() string { return "original" }
+
+func (a *writerConflictAgent) StartSession(ctx context.Context, id string) (AgentSession, error) {
+	a.starts = append(a.starts, id)
+	settings, _ := SessionSettingsFromContext(ctx)
+	if !settings.RetryWriterConflict {
+		return nil, errors.New("thread already has an active writer")
+	}
+	return &forkedSession{}, nil
+}
+
+func TestWriterConflictForkMaintainsHistoryWithoutGrants(t *testing.T) {
+	const key = "test:room"
+	agent := &writerConflictAgent{}
+	p := &stubPlatformEngine{n: "test"}
+	e := NewEngine("test", agent, []Platform{p}, "", LangChinese)
+	t.Cleanup(func() { e.Stop() })
+	session := e.sessions.GetOrCreateActive(key)
+	session.SetAgentSessionID("original", agent.Name())
+	old := &inputTestSession{id: "original"}
+	state := &interactiveState{agentSession: old}
+	beginContextDelivery(e, session, state, agent, key, "a", "a", "work")
+	session.takeOnce("rules", "already sent")
+	session.confirmContextDelivery(state, old)
+	session.setApproveAll(effectiveApproveAllMode(agent, ""), "")
+
+	state = e.getOrCreateInteractiveStateWith(key, p, "ctx", session, e.sessions, nil, "")
+	if strings.Join(agent.starts, ",") != "original,original" || session.GetAgentSessionID() != "stub-session" {
+		t.Fatalf("starts=%v bound=%s", agent.starts, session.GetAgentSessionID())
+	}
+	if state.modelSettings.RetryWriterConflict || state.approveAll || session.approveAll || state.resumeStartFailed || session.HandoffFrom != "" {
+		t.Fatal("fork retained retry or permission state, or triggered a fresh handoff")
+	}
+	beginContextDelivery(e, session, state, agent, key, "a", "a", "work")
+	if !session.TurnCtx.delivery.continuous || session.takeOnce("rules", "already sent") {
+		t.Fatal("native fork replayed standing instructions")
+	}
+}
 
 func TestSessionStartReportsActualResume(t *testing.T) {
 	for _, tc := range []struct {

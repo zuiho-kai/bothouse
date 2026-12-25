@@ -49,6 +49,19 @@ def management(config):
     return get
 
 
+def standard_build(binary, commit):
+    # A binary-only update can leave the previous bundle's core.js on disk.
+    # The switch verifies the app signature first. Only the standard Go build
+    # (cmd/cc-connect/next.go) ignores that resource.
+    metadata = json.loads(subprocess.check_output(
+        ['go', 'version', '-m', '-json', str(binary)], stderr=subprocess.DEVNULL, timeout=8))
+    settings = {s['Key']: s.get('Value') for s in metadata['Settings']}
+    revision = settings.get('vcs.revision', '')
+    return (metadata['Path'] == 'github.com/chenhg5/cc-connect/cmd/cc-connect'
+            and settings.get('-tags') == 'goolm' and settings.get('vcs.modified') == 'false'
+            and re.fullmatch('[0-9a-f]{40}', revision) and revision.startswith(commit))
+
+
 def loaded_version(binary, status, summary, expected):
     output = subprocess.check_output([str(binary), '--version'], text=True,
                                      stderr=subprocess.DEVNULL, timeout=8)
@@ -60,10 +73,13 @@ def loaded_version(binary, status, summary, expected):
             re.search(r'(?m)^commit:[ \t]*' + commit + r'[ \t]*$', output), 'binary_mismatch')
     if expected:
         require(commit == expected, 'unexpected_commit')
-    # Older signed builds did not report a runtime or a Next clock. An app
-    # carrying core.js may never claim those legacy semantics.
+    # Next Mac releases always publish the full commit, including on rollback.
     core = binary.parent.parent/'Resources/next/core.js'
-    if core.exists() or status.get('next_runtime') or status.get('next_clock'):
+    if (len(commit) < 40 and core.is_file() and not core.is_symlink() and core.stat().st_size
+            and status.get('next_ready') is False and status.get('next_runtime') == ''
+            and status.get('next_clock') is False and standard_build(binary, commit)):
+        summary.update(next_runtime='none', next_clock=False)
+    elif core.exists() or status.get('next_runtime') or status.get('next_clock'):
         require(core.is_file() and not core.is_symlink() and core.stat().st_size
                 and status.get('next_runtime') == 'in_process' and summary['next_ready']
                 and status.get('next_clock') is True, 'next_runtime_mismatch')

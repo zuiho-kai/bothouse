@@ -22,8 +22,9 @@ func TestTeamRulesOncePerContext(t *testing.T) {
 	e.dataDir = t.TempDir()
 	t.Cleanup(func() { e.cancel(); _ = e.Stop() })
 	addTeamPeer(t, e, "橘", false)
+	exitBoardItemChat(t, e, 42, "本频道任务", teamChatKey(exitWSKey))
 
-	exitSay(e, p, exitWSKey, "ws1", "第一句")
+	exitSay(e, p, exitWSKey, "ws1", "#42 第一句")
 	if first := inputPrompt(t, in); !strings.Contains(first, rulesHead) || !strings.Contains(first, "第一句") {
 		t.Fatalf("first turn lacks the rules:\n%s", first)
 	}
@@ -31,7 +32,7 @@ func TestTeamRulesOncePerContext(t *testing.T) {
 	session := e.sessions.GetOrCreateActive(exitWSKey)
 	inputWait(t, func() bool { return !session.Busy() })
 
-	exitSay(e, p, exitWSKey, "ws1", "第二句")
+	exitSay(e, p, exitWSKey, "ws1", "#42 第二句")
 	second := inputPrompt(t, in)
 	if strings.Contains(second, rulesHead) || !strings.Contains(second, "第二句") {
 		t.Fatalf("second turn repeats the rules:\n%s", second)
@@ -41,7 +42,7 @@ func TestTeamRulesOncePerContext(t *testing.T) {
 	inputDone(in, "ok")
 	inputWait(t, func() bool { return !session.Busy() })
 
-	exitSay(e, p, exitWSKey, "ws1", "第三句")
+	exitSay(e, p, exitWSKey, "ws1", "#42 第三句")
 	if third := inputPrompt(t, in); !strings.Contains(third, rulesHead) {
 		t.Fatalf("rules not resent after compaction:\n%s", third)
 	}
@@ -53,9 +54,10 @@ func TestTeamRulesOncePerContext(t *testing.T) {
 func TestTeamRulesOnceWithoutSize(t *testing.T) {
 	e, a, p := exitFixture(t, nil)
 	addTeamPeer(t, e, "橘", false)
+	exitBoardItemChat(t, e, 42, "本频道任务", teamChatKey(exitWSKey))
 	session := e.sessions.GetOrCreateActive(exitWSKey)
 	turn := func(say string) string {
-		exitSay(e, p, exitWSKey, "ws1", say)
+		exitSay(e, p, exitWSKey, "ws1", "#42 "+say)
 		got := inputPrompt(t, a)
 		inputDone(a, "ok")
 		inputWait(t, func() bool { return !session.Busy() })

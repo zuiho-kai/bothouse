@@ -212,6 +212,7 @@ type appServerRequestUserInputAnswer struct {
 
 type appServerSession struct {
 	subTaskTracker
+	forkedFrom    string       // set only by a successful thread/fork at startup
 	configArgs    []string     // extra `-c` overrides for app-server, e.g. bridge tools (scope.go)
 	emitSeq       atomic.Int64 // bumped on every emitted event; the model-retry notice checks it went quiet
 	billingMu     sync.Mutex
@@ -437,6 +438,8 @@ func (s *appServerSession) initialize() error {
 	return nil
 }
 
+func (s *appServerSession) ForkedFrom() string { return s.forkedFrom }
+
 func (s *appServerSession) ensureThread(resumeID string) error {
 	if resumeID != "" && resumeID != core.ContinueSession {
 		params := s.threadRequestParams()
@@ -448,14 +451,34 @@ func (s *appServerSession) ensureThread(resumeID string) error {
 
 		var resp threadResumeResponse
 		if err := s.request("thread/resume", params, &resp); err != nil {
-			return err
+			settings, _ := core.SessionSettingsFromContext(s.ctx)
+			if !settings.RetryWriterConflict || !core.IsActiveWriterConflict(err) {
+				return err
+			}
+			// Leave the desktop writer untouched. Fork the saved history in
+			// this same app-server with the same model and permission settings.
+			delete(params, "persistExtendedHistory")
+			delete(params, "experimentalRawEvents")
+			params["cwd"] = s.workDir
+			params["deferGoalContinuation"] = true
+			if err := s.request("thread/fork", params, &resp); err != nil {
+				return fmt.Errorf("codex app-server fork after writer conflict: %w", err)
+			}
+			if resp.Thread.ID == "" || resp.Thread.ID == resumeID {
+				return fmt.Errorf("codex app-server fork returned no new thread id")
+			}
+			s.forkedFrom = resumeID
 		}
 		if resp.Thread.ID == "" {
 			return fmt.Errorf("codex app-server resume returned empty thread id")
 		}
 		s.applyThreadRuntimeState(resp.Cwd, resp.Model, resp.ReasoningEffort)
 		s.threadID.Store(resp.Thread.ID)
-		slog.Info("codex app-server thread resumed", "thread_id", resp.Thread.ID)
+		if s.forkedFrom != "" {
+			slog.Info("codex app-server continued on a fork after writer conflict", "source", resumeID, "thread_id", resp.Thread.ID)
+		} else {
+			slog.Info("codex app-server thread resumed", "thread_id", resp.Thread.ID)
+		}
 		return nil
 	}
 
