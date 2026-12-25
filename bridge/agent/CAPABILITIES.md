@@ -757,6 +757,17 @@ Codex 的子任务做完后，结果只写进父会话线程、不会自己开�
 - acp, claudecode, codex, copilot, devin, dsh, pi, tmux: 有
 - antigravity, cursor, gemini, iflow, kimi, opencode, qoder, reasonix: 没有：适配器没接这项（这个 CLI 自己能不能做没核）
 
+## anon:ForkedFrom
+
+写入冲突后，标记当前 app-server 会话是否由原线程分支而来，桥据此保留历史并清除旧授权。
+
+退路：没有这项时桥把会话 ID 变化当作普通新会话，不复制授权状态；恢复失败仍走完整提示的普通新会话退路。
+
+出处：core/engine_turn.go:1249-1259、agent/codex/appserver_session.go:441
+
+- codex: 有
+- acp, antigravity, claudecode, copilot, cursor, devin, dsh, gemini, iflow, kimi, opencode, pi, qoder, reasonix, tmux: 没有：适配器没接这项（这个 CLI 自己能不能做没核）
+
 ## anon:DefaultModel
 
 管理页角色状态里，没有会话模型时，问 agent 的「角色默认模型」来显示（方法签名带 ctx：DefaultModel(context.Context) string）。
