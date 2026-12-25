@@ -26,6 +26,8 @@ import {
   activeChatMemoryProvider,
   type ChatContent,
   type ChatContentPatch,
+  type ChatMemoryCaptureInput,
+  type ChatMemoryRecallInput,
   type ChatTurn,
 } from '../chat-memory-provider.ts';
 
@@ -160,7 +162,23 @@ export function createChatMemory(deps: ChatMemoryInput) {
   const recallPatch = async (petId: string, content: ChatContent): Promise<ChatContentPatch | undefined> => {
     const provider = activeChatMemoryProvider();
     const recall = provider?.recall;
-    if (!provider || !recall) return undefined;
+    const recallInput: ChatMemoryRecallInput = { petId, scope: { petId }, ...content };
+    if (!provider) return undefined;
+    if (provider.shadowRecall) {
+      const startedAt = Date.now();
+      void Promise.resolve()
+        .then(() => provider.shadowRecall?.(recallInput))
+        .then(() => log.info(`[dsh-pet] 记忆影子召回完成 id=${provider.id} ms=${Date.now() - startedAt}`))
+        .catch((error) => {
+          log.warn(
+            '[dsh-pet] 记忆影子召回失败 id=' + provider.id + '：' +
+              (error instanceof Error ? error.message : String(error)),
+          );
+        });
+    }
+    if (!recall) {
+      return undefined;
+    }
     let timer: NodeJS.Timeout | undefined;
     try {
       const TIMED_OUT = Symbol('timeout');
@@ -168,7 +186,7 @@ export function createChatMemory(deps: ChatMemoryInput) {
         timer = setTimeout(() => resolve(TIMED_OUT), RECALL_TIMEOUT_MS);
         timer.unref?.();
       });
-      const result = await Promise.race([Promise.resolve(recall.call(provider, { petId, ...content })), timeout]);
+      const result = await Promise.race([Promise.resolve(recall.call(provider, recallInput)), timeout]);
       if (result === TIMED_OUT) {
         // 超时照常不改内容，但记一笔：原来超时静默，看不出是召回慢还是没召回（#2047 同类条）
         log.warn('[dsh-pet] 记忆召回超时 id=' + provider.id + '：' + RECALL_TIMEOUT_MS + 'ms 内没回，这一轮不带召回');
@@ -203,8 +221,14 @@ export function createChatMemory(deps: ChatMemoryInput) {
     const provider = activeChatMemoryProvider();
     const capture = provider?.capture;
     if (!provider || !capture) return;
+    const captureInput: ChatMemoryCaptureInput = {
+      petId,
+      scope: { petId },
+      ...turn,
+      provenance: { source: 'desktop-pet', capturedAt: turn.ts, providerId: provider.id },
+    };
     void Promise.resolve()
-      .then(() => capture.call(provider, { petId, ...turn }))
+      .then(() => capture.call(provider, captureInput))
       .catch((error) => {
         log.warn(
           '[dsh-pet] 记忆接收失败 id=' + provider.id + '：' + (error instanceof Error ? error.message : String(error)),

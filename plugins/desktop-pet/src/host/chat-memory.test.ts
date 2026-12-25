@@ -512,6 +512,29 @@ describe('createChatMemory —— 第三方记忆提供者', () => {
     }
   });
 
+  test('影子召回：旁路收到隔离键和当前内容，但不阻塞或修改本轮', async () => {
+    let input: Record<string, unknown> | undefined;
+    registerChatMemoryProvider({
+      id: 'shadow',
+      shadowRecall: (value) => {
+        input = value as unknown as Record<string, unknown>;
+      },
+    });
+    const ws = tempWorkspace({ chatImageEnabled: false, chatAnimationEnabled: false });
+    const captured: Record<string, unknown>[] = [];
+    try {
+      const r = await createMemory('正常回复', ws, undefined, undefined, captured).chatWithPet('main', '原问题');
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(r.ok, true);
+      assert.equal(userTextOf(captured[0]), '原问题');
+      assert.equal(input?.petId, 'main');
+      assert.deepEqual(input?.scope, { petId: 'main' });
+      assert.equal(input?.userText, '原问题');
+    } finally {
+      rmSync(ws.dir, { recursive: true, force: true });
+    }
+  });
+
   test('召回抛错：回复照常，内容不修改', async () => {
     registerChatMemoryProvider({
       id: 'pc',
@@ -559,6 +582,12 @@ describe('createChatMemory —— 第三方记忆提供者', () => {
       assert.equal(captured.length, 1);
       const input = captured[0]!;
       assert.equal(input.petId, 'main');
+      assert.deepEqual(input.scope, { petId: 'main' });
+      assert.deepEqual(input.provenance, {
+        source: 'desktop-pet',
+        capturedAt: input.ts,
+        providerId: 'pc',
+      });
       assert.equal(input.userText, '你好');
       assert.equal(input.replyText, '你好呀～');
       assert.equal(typeof input.ts, 'number');

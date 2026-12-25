@@ -42,6 +42,12 @@ describe('registerChatMemoryProvider', () => {
     assert.throws(() => registerChatMemoryProvider({ id: 'x', recall: 1 } as never), TypeError);
   });
 
+  test('允许只有 shadowRecall 的旁路实现', () => {
+    const def: ChatMemoryProvider = { id: 'shadow', shadowRecall: () => {} };
+    registerChatMemoryProvider(def);
+    assert.equal(activeChatMemoryProvider(), def);
+  });
+
   test('list 报原生标识与当前第三方 id', () => {
     assert.deepEqual(listChatMemoryProviders(), { builtin: [NATIVE_MEMORY_ID], external: [] });
     registerChatMemoryProvider({ id: 'pc', recall: async () => undefined });

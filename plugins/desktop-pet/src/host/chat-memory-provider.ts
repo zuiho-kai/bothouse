@@ -31,6 +31,39 @@ export interface ChatContentPatch {
   readonly userText?: string;
 }
 
+/** 记忆后端的隔离键。外部后端不得只用 provider 自己的全局默认空间。 */
+export interface ChatMemoryScope {
+  /** 当前桌宠实例。 */
+  readonly petId: string;
+  /** 预留给宿主的账号、项目或频道隔离键。未提供时只按 petId 隔离。 */
+  readonly ownerId?: string;
+  readonly projectId?: string;
+  readonly channelId?: string;
+}
+
+/** 让外部后端保留可追溯来源，而不是只保存一段无出处的文本。 */
+export interface ChatMemoryProvenance {
+  readonly source: 'desktop-pet';
+  readonly capturedAt: number;
+  readonly providerId: string;
+}
+
+export type ChatMemoryRecallInput = ChatContent & {
+  readonly petId: string;
+  readonly scope: ChatMemoryScope;
+};
+
+export type ChatMemoryCaptureInput = {
+  readonly petId: string;
+  readonly scope: ChatMemoryScope;
+  readonly userText: string;
+  readonly replyText: string;
+  readonly action?: string;
+  readonly image?: string;
+  readonly ts: number;
+  readonly provenance: ChatMemoryProvenance;
+};
+
 /**
  * 第三方记忆实现：对话前修改内容、落盘后接收，两者都是可选的。
  *
@@ -47,22 +80,22 @@ export interface ChatMemoryProvider {
    * @returns 要覆盖的字段；不改任何字段时返回 undefined。
    */
   recall?(
-    input: ChatContent & { readonly petId: string },
+    input: ChatMemoryRecallInput,
   ): Promise<ChatContentPatch | undefined> | ChatContentPatch | undefined;
+  /**
+   * 影子召回：只供对照实验，结果不会改写本轮内容，也不会拖慢本轮回复。
+   * 适合把 Mem0、Hindsight、ALMA 等接在旁路，先记录命中、来源和延迟再决定是否切换。
+   */
+  shadowRecall?(
+    input: ChatMemoryRecallInput,
+  ): void | Promise<void>;
   /**
    * 落盘后接收这一轮问答。
    *
    * 核心不等待：返回值被忽略，抛错只记日志，不影响回复。
    * @param input - 本轮问答与元信息；action/image 只是名字，不含素材本体。
    */
-  capture?(input: {
-    readonly petId: string;
-    readonly userText: string;
-    readonly replyText: string;
-    readonly action?: string;
-    readonly image?: string;
-    readonly ts: number;
-  }): void | Promise<void>;
+  capture?(input: ChatMemoryCaptureInput): void | Promise<void>;
 }
 
 /** 当前生效的第三方实现；null = 没注册，走原生路径。 */
@@ -79,8 +112,8 @@ export function registerChatMemoryProvider(def: ChatMemoryProvider): () => void 
   if (!def || typeof def !== 'object') throw new TypeError('memory provider 定义必须是对象');
   if (typeof def.id !== 'string' || def.id.length === 0) throw new TypeError('id 必须是非空字符串');
   if (def.id === NATIVE_MEMORY_ID) throw new TypeError('不能占用原生实现标识: ' + NATIVE_MEMORY_ID);
-  if (typeof def.recall !== 'function' && typeof def.capture !== 'function') {
-    throw new TypeError('recall 与 capture 至少要有一个是函数');
+  if (typeof def.recall !== 'function' && typeof def.capture !== 'function' && typeof def.shadowRecall !== 'function') {
+    throw new TypeError('recall、shadowRecall 与 capture 至少要有一个是函数');
   }
   current = def;
   return () => {
