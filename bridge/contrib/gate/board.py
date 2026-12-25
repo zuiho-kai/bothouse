@@ -1240,6 +1240,29 @@ def link(nid, url, field="card"):
 # 把暂停的活又跑了三次（用户 2026-10-28「为什么又重新跑了一次，什么问题修一下」）。
 FORWARD_HEAD = "## 转交结果"
 
+# 能写「## 转交结果」的交接文件后缀：.md 是现在的交接，.prompt 是 th 上一版交接（盘上还有，board add 直接指它）。
+# where 允许填分支、合并请求、成品路径；只看 os.path.isfile 就往末尾追加，会把代码、配置、成品写坏。
+HANDOFF_SUFFIXES = (".md", ".markdown", ".prompt")
+
+
+def is_handoff_file(path):
+    """path 能不能写「## 转交结果」：是盘上的普通文件，且是 .md/.markdown/.prompt 交接，
+    或没有后缀、正文里已经有「## 转交结果」节的老交接（旧用例的 handoff 不都带后缀）。
+    .py/.json/.go/.log/.mp4/… 和没后缀又不像交接的都不算——它们不是交接，写进去只会把文件弄坏。"""
+    p = str(path or "").strip()
+    if not p or "://" in p or not os.path.isfile(p):
+        return False
+    suffix = os.path.splitext(p)[1].lower()
+    if suffix in HANDOFF_SUFFIXES:
+        return True
+    if suffix:
+        return False
+    try:
+        with open(p, encoding="utf-8", errors="replace") as fh:
+            return any(line.rstrip() == FORWARD_HEAD for line in fh)
+    except OSError:
+        return False
+
 
 def _forward_bytes(path, line):
     """读原文、插进「## 转交结果」节，返回要写回去的完整字节；这里一个字都不写。
@@ -1270,11 +1293,19 @@ def _forward_bytes(path, line):
 
 
 def append_forward(path, line):
-    """把 line 追加进交接文件的「## 转交结果」节，整份内容原子替换。
+    """把 line 追加进交接文件的「## 转交结果」节，整份内容原子替换；不是交接文件就跳过、返回 False。
 
     先写同目录临时文件 + fsync，再 os.replace：中途失败时原文件一个字节都不变，
     也不会出现「写了一半」的交接文件被工作区读到。
+
+    这里拦掉非交接文件（只看 os.path.isfile 不够）：条目允许把 where 填成代码、配置、成品路径，
+    暂停/挪待办/提问时往里追加 Markdown 会把它们写坏（曾把 ~/wiki/bin/ingest.py 和 config.json 写坏）。
+    跳过只打一行说明，不抛异常——暂停、挪待办、提问本身照常完成。
     """
+    if not is_handoff_file(path):
+        print(f"board: {path} 不是交接文件（交接是 .md/.markdown/.prompt），"
+              "「## 转交结果」没写进去，这个文件一个字节都没动", file=sys.stderr)
+        return False
     data = _forward_bytes(path, line)
     target = os.path.abspath(path)
     d = os.path.dirname(target) or "."
@@ -1302,6 +1333,7 @@ def append_forward(path, line):
             os.fsync(dfd)
         finally:
             os.close(dfd)
+    return True
 
 
 def done_records():

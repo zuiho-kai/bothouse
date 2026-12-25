@@ -37,7 +37,9 @@ board.add = _add_with_owner
 
 
 def cli(*args):
-    env = {**os.environ, "BOARD_DIR": TMP}
+    # GATE_DIR 钉到本仓这份 board.py：外面 shell 若设了 GATE_DIR（指向部署中的运行时），
+    # lead/board 会绕过测试目标，跑到线上那份去（会拿真板数据、也验不到这里的改动）。
+    env = {**os.environ, "BOARD_DIR": TMP, "GATE_DIR": str(HERE)}
     if args[:1] == ("add",):
         if len(args) >= 5 and "--short" not in args:
             args = (*args, "--short", "测试")  # board add 要短名（10-30）
@@ -453,6 +455,77 @@ class AppendForward(unittest.TestCase):
         board.append_forward(str(p), "11:20 第一行\n第二行\n第三行")
         got = self.read(p)
         self.assertIn("- 11:20 第一行\n第二行\n第三行\n\n## 检查点", got)
+
+    def test_non_handoff_file_is_left_byte_identical(self):
+        """where 可以是代码、配置、成品路径：往里追加「## 转交结果」会把文件写坏（曾写坏 ingest.py、config.json）。
+        不是交接文件的一个字节都不碰，也不抛异常——暂停/挪待办/提问照常完成。"""
+        bodies = {
+            "ingest.py": "import json\n\n\ndef main():\n    print(json.dumps({'ok': True}))\n",
+            "config.json": '{"name": "wiki", "watch": true}\n',
+        }
+        for name, body in bodies.items():
+            with self.subTest(name=name):
+                p = self.dir / name
+                p.write_text(body, encoding="utf-8")
+                original = p.read_bytes()
+                self.assertFalse(board.is_handoff_file(str(p)))
+                with contextlib.redirect_stderr(io.StringIO()) as err:
+                    self.assertFalse(board.append_forward(str(p), "11:20 新结果"))
+                self.assertEqual(p.read_bytes(), original)
+                self.assertIn("不是交接文件", err.getvalue())
+                self.assertEqual([f.name for f in self.dir.glob(".forward-*")], [])  # 没留下临时文件
+
+    def test_handoff_suffixes_still_append(self):
+        """.md/.markdown/.prompt 和无后缀的老交接照旧写进「## 转交结果」。"""
+        for name in ("a.md", "b.markdown", "c.prompt"):
+            with self.subTest(name=name):
+                p = self.dir / name
+                p.write_text("# 交接\n\n## 交给工作区\n做 A。\n", encoding="utf-8")
+                self.assertTrue(board.append_forward(str(p), "11:20 新结果"))
+                self.assertIn("## 转交结果\n- 11:20 新结果", self.read(p))
+        p = self.dir / "legacy-handoff"
+        p.write_text("# 交接\n\n## 转交结果\n- 早期一条\n", encoding="utf-8")
+        board.append_forward(str(p), "11:20 新结果")
+        self.assertIn("- 早期一条\n- 11:20 新结果", self.read(p))
+
+    def test_missing_path_and_url_are_not_handoff(self):
+        self.assertFalse(board.is_handoff_file(""))
+        self.assertFalse(board.is_handoff_file(str(self.dir / "nope.md")))
+        self.assertFalse(board.is_handoff_file("https://github.com/zuiho-kai/bothouse/pull/1"))
+        self.assertFalse(board.append_forward("https://example.com/x.md", "11:20 新结果"))
+
+
+class AppendForwardNotAHandoff(unittest.TestCase):
+    """暂停/挪待办/提问命中非交接文件：条目状态照常变，文件字节不变。"""
+
+    def setUp(self):
+        for f in Path(TMP).glob("board*"):
+            f.unlink()
+        self.dir = Path(tempfile.mkdtemp())  # 夹具不落 TMP 根：那里别的用例会数文件
+
+    def test_pause_and_backlog_leave_code_files_untouched(self):
+        py, cfg = self.dir / "ingest.py", self.dir / "config.json"
+        py.write_text("import json\n\n\ndef main():\n    print(json.dumps({'ok': True}))\n", encoding="utf-8")
+        cfg.write_text('{"name": "wiki", "watch": true}\n', encoding="utf-8")
+        before = (py.read_bytes(), cfg.read_bytes())
+        board.set_prune_conf(on=False)  # 这里只看写文件；暂停挂的自动收起定时见 test_board_prune.py
+        try:
+            self.assertEqual(cli("add", "改 ingest", str(py), "在做", "工作区1", "--short", "改 ingest"), (0, "#1"))
+            self.assertEqual(cli("add", "改配置", str(cfg), "在做", "工作区1", "--short", "改配置"), (0, "#2"))
+            self.assertEqual(cli("pause", "1", "能定：先停；还缺：无；下一棒：肥鱼")[0], 0)
+            self.assertEqual(cli("backlog", "2", "--why", "排在后面")[0], 0)
+            self.assertTrue(board.items()[0].get("paused"))
+            self.assertTrue(board.items()[1].get("backlog"))
+            self.assertEqual((py.read_bytes(), cfg.read_bytes()), before)
+            # 提问同样只记「等你」，文件不动；命令本身不失败
+            self.assertEqual(cli("add", "改脚本第三件", str(py), "在做", "工作区1", "--short", "第三件"), (0, "#3"))
+            code, out = cli("ask", "3")
+            self.assertEqual(code, 0, out)  # 跳过不影响命令成功
+            self.assertIn("已记等你", out)
+            self.assertIn("不是交接文件", out)  # 可解释地跳过：留一行说明
+            self.assertEqual((py.read_bytes(), cfg.read_bytes()), before)
+        finally:
+            board.set_prune_conf(on=True)
 
 
 class Increments(unittest.TestCase):
