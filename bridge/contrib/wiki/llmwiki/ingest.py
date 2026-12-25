@@ -1018,6 +1018,14 @@ for _name in [n for n in globals() if n.startswith("SOP_") and isinstance(global
     globals()[_name] = manual(globals()[_name])
 
 
+def _has_table(db, name):
+    return bool(db.execute("select 1 from sqlite_master where type='table' and name=?", (name,)).fetchone())
+
+
+def _fails_has_offset(db):
+    return "offset" in {row[1] for row in db.execute("pragma table_info(fails)")}
+
+
 def failures(db, sid):
     """Failed runs counted for this session's unread content.
 
@@ -1025,9 +1033,40 @@ def failures(db, sid):
     delta read and kept its row, so a count whose position the session has since moved past describes
     content that is no longer waiting; it must not shrink or flag what arrived after it.
     """
-    row = db.execute("select n from fails where id=? and coalesce(offset, 0) = "
-                     "coalesce((select offset from ingested where id=?), 0)", (sid, sid)).fetchone()
+    if not _has_table(db, "fails"):
+        return 0
+    if _has_table(db, "ingested") and _fails_has_offset(db):
+        row = db.execute("select n from fails where id=? and coalesce(offset, 0) = "
+                         "coalesce((select offset from ingested where id=?), 0)", (sid, sid)).fetchone()
+    else:
+        row = db.execute("select n from fails where id=?", (sid,)).fetchone()
     return row[0] if row else 0
+
+
+def capped_ids(db, sids=None):
+    """{sid: n} for sessions whose unread failure count reached MAX_FAILS (content kept unaccepted, not retried)."""
+    if not _has_table(db, "fails"):
+        return {}
+    if sids is None:
+        if _has_table(db, "ingested") and _fails_has_offset(db):
+            rows = db.execute(
+                "select f.id, f.n from fails f left join ingested i on i.id=f.id "
+                "where f.n >= ? and coalesce(f.offset, 0) = coalesce(i.offset, 0)",
+                (MAX_FAILS,)).fetchall()
+        else:
+            rows = db.execute("select id, n from fails where n >= ?", (MAX_FAILS,)).fetchall()
+        return {sid: n for sid, n in rows}
+    out = {}
+    for sid in dict.fromkeys(sids):
+        n = failures(db, sid)
+        if n >= MAX_FAILS:
+            out[sid] = n
+    return out
+
+
+def _log_capped(capped):
+    for sid, n in sorted(capped.items(), key=lambda row: row[1], reverse=True):
+        log(f"CAPPED {sid[:8]}: {n} failed runs; not retried until the count is cleared, content kept in place")
 
 
 def log(msg):
@@ -2034,7 +2073,8 @@ def extract(path, offset, stop=None):
                 if not (label.startswith(CHANNEL) and not label.endswith("USER")):
                     labels.add(label.split(" ")[0])
         elif e[0] == "tool":
-            out.append(f"[{e[1]}] {str(e[2])[:300]}")
+            tool_text = "\n  ".join(str(e[2])[:300].splitlines())
+            out.append(f"[{e[1]}] {tool_text}")
     if is_record(path):  # cwd is recorded when it changes: the one in effect where the delta starts; last title
         before = [e[1] for e in events(path, 0, offset)[0] if e[0] == "cwd"] if offset else []
         starts = evs and evs[0][0] == "cwd"  # changed on the delta's first line
@@ -3218,10 +3258,18 @@ def run(a, engines=None):
             continue
         items.append(it)
     db.commit()
+    retry_pending_selffix(db)
     if not items:
         if late_delivery:
             delivery_pass(db, engines)
         return  # nothing new: no ingest call
+    if capped := capped_ids(db, [it["id"] for it in items]):
+        _log_capped(capped)
+        items = [it for it in items if it["id"] not in capped]
+    if not items:
+        if late_delivery:
+            delivery_pass(db, engines)
+        return
     if os.environ.get("WIKI_NEWEST_FIRST") and not a.nightly:  # Source: #852 nightly drains old backlog.
         items.sort(key=lambda it: it["path"].stat().st_mtime, reverse=True)
     elif a.nightly:
@@ -3239,7 +3287,7 @@ def run(a, engines=None):
     if budget.stopped():
         return
     split_pass(db)
-    ingest_batches(db, items, engines or [ENGINE, FALLBACK_ENGINE], pending=pending)
+    ingest_batches(db, items, engines or [ENGINE, FALLBACK_ENGINE], pending=pending, _retried=True)
     if late_delivery and not budget.stopped():
         delivery_pass(db, engines)
 
@@ -3260,8 +3308,11 @@ def batches_of(items):
             batches.append(cur)
             cur, size = [], 0
         if len(chunk) > MAX_CHARS:  # oversized: its own batches
-            batches += [[(it, chunk[i:i + MAX_CHARS])]
-                        for i in range(it.get("_part", 0) * MAX_CHARS, len(chunk), MAX_CHARS)]
+            for i in range(it.get("_part", 0) * MAX_CHARS, len(chunk), MAX_CHARS):
+                piece = chunk[i:i + MAX_CHARS]
+                if i > 0 and chunk[i - 1] != "\n" and propose.USER_TURN.match(piece):
+                    piece = "  " + piece  # mid-line cut right before a false column-0 USER:
+                batches.append([(it, piece)])
             continue
         cur.append((it, chunk))
         size += len(chunk)
@@ -4092,13 +4143,55 @@ def devin_json(prompt, schema, label, model):
         return False, codex_retry.Failure(f"devin reply does not match the schema: {e}", "model")
 
 
+def has_user_turn(text):
+    """True when `text` contains a real USER / USER→<name> speaker turn (never tool output like USER=foo)."""
+    in_tool = False
+    for line in text.splitlines():
+        if line == "":
+            in_tool = False
+            continue
+        if line.startswith("=== SESSION "):
+            in_tool = False
+            continue
+        if propose.TOOL_LINE.match(line):
+            in_tool = True
+            continue
+        if not in_tool and propose.USER_TURN.match(line):
+            return True
+    return False
+
+
+def session_has_user_turn(path):
+    """True/False from `path`'s structured input events; None when `path` is absent (synthetic tests)."""
+    if not path or not Path(path).exists():
+        return None
+    try:
+        evs, _ = events(path, 0)
+    except OSError:
+        return None
+    bridge = bridged(path)
+    for e in evs:
+        if e[0] != "in":
+            continue
+        text, speaker, cli = e[1].strip(), e[2], e[4]
+        if cli and cli_skip(text):
+            continue
+        for label, _ in said_by(speaker, text) if speaker else speakers(text, bridge):
+            if label == "USER" or label.startswith("USER→"):
+                return True
+    return False
+
+
 def role_rules(sources, text=""):
     said, by_session, words = [], {}, {}
     sessions = propose.session_transcripts(text)
     for p in sources:
         words[str(p)] = user_texts(p, strict=True)
         own = sessions.get(p.stem[:8], text if len(sources) == 1 else "")
-        if not words[str(p)] and re.search(r"^USER", own, re.M):
+        has_user = session_has_user_turn(p)
+        if has_user is None:
+            has_user = has_user_turn(own)
+        if not words[str(p)] and has_user:
             raise discord_said.Unavailable(f"the user's words of {p.stem[:8]} are unreadable now; retry later")
         said.extend(words[str(p)])
         by_session[p.stem[:8]] = words[str(p)]
@@ -4371,15 +4464,36 @@ def openai_route(engines):
     return (engines or [ENGINE])[0].partition(":")[0] == "openai"
 
 
-def ingest_batches(db, items, engines, pending=False):
+def _batches_isolating_failed(db, items):
+    """Pack healthy sessions together up to MAX_CHARS; keep previously-failed sessions in solo batches."""
+    batches, healthy = [], []
+    for it in items:
+        if failures(db, it["id"]) > 0:
+            if healthy:
+                batches.extend(batches_of(healthy))
+                healthy = []
+            batches.extend(batches_of([it]))
+        else:
+            healthy.append(it)
+    if healthy:
+        batches.extend(batches_of(healthy))
+    return batches
+
+
+def ingest_batches(db, items, engines, pending=False, _retried=False):
     global PREFETCH
+    if not _retried:
+        retry_pending_selffix(db)
     paused = paused_ids(db)
     if held := sorted({it["id"][:8] for it in items if it["id"] in paused}):
         log(f"ingest: {len(held)} session(s) paused for self-fix, not re-run until --selffix-done: {', '.join(held)}")
         items = [it for it in items if it["id"] not in paused]
+    if capped := capped_ids(db, [it["id"] for it in items]):
+        _log_capped(capped)
+        items = [it for it in items if it["id"] not in capped]
     if not items:
         return
-    batches = batches_of(items)  # reuse the existing input budget: small sessions share both tool-less calls
+    batches = _batches_isolating_failed(db, items)  # small healthy sessions share calls; failed ones run solo
     if family((engines or [ENGINE])[0]) in ("codex", "openai", "devin"):
         batches = [[(it, re.sub(r"\A=== SESSION [^\n]*\n", "", piece)) for it, piece in b] for b in batches]
         batches = [[(it, f"=== SESSION {it['id'][:8]} | {it['date']} ===\n{piece}") for it, piece in b] for b in batches]
@@ -4388,21 +4502,28 @@ def ingest_batches(db, items, engines, pending=False):
                              "".join(piece for _, piece in b), list(dict.fromkeys(it["path"] for it, _ in b)))
                             for b in batches)
     try:
-        _ingest_batches(db, batches, engines, pending)
+        _ingest_batches(db, batches, engines, pending, _retried=True)
     finally:
         if PREFETCH is not None:
             PREFETCH.close()
             PREFETCH = None
 
 
-def _ingest_batches(db, batches, engines, pending):
+def _ingest_batches(db, batches, engines, pending, _retried=False):
+    if not _retried:
+        retry_pending_selffix(db)
     paused = paused_ids(db)
     if held := sorted({it["id"][:8] for b in batches for it, _ in b if it["id"] in paused}):
         log(f"ingest: {len(held)} session(s) paused for self-fix, not re-run until --selffix-done: {', '.join(held)}")
         batches = [b for b in ([(it, p) for it, p in b if it["id"] not in paused] for b in batches) if b]
+    if capped := capped_ids(db, [it["id"] for b in batches for it, _ in b]):
+        _log_capped(capped)
+        batches = [b for b in ([(it, p) for it, p in b if it["id"] not in capped] for b in batches) if b]
     global quota_hit, CRASHED, ROUTE_DOWN, OUT_OF_TIME, BLOCK_PENDING
     remaining = collections.Counter(it["id"] for batch in batches for it, _ in batch)
-    for batch in batches:
+    queue = [(b, False) for b in batches]
+    while queue:
+        batch, isolated = queue.pop(0)
         if not round_ready("ingest"):
             log("wiki deadline reached between batches; unread offsets and partial checkpoints retained")
             break
@@ -4496,6 +4617,16 @@ def _ingest_batches(db, batches, engines, pending):
                                           f"请查。日志看 {LOG}（model provider unavailable 行）。")
             db.commit()
             break
+        elif len(ids) > 1 and not (budget.exhausted() or OUT_OF_TIME):
+            by_id = {}
+            for it, piece in batch:
+                by_id.setdefault(it["id"], []).append((it, piece))
+            log(f"{label}: multi-session batch failed; splitting into {len(by_id)} single-session batches to isolate")
+            if crashed:
+                alert(db, ["crash:" + crashed.split(":")[0]], f"wiki 自动整理脚本出错（{crashed[:200]}），{label} 已拆为单会话隔离重试。"
+                                                            f"traceback 看 {LOG}（CRASHED 行）。")
+            queue[:0] = [(solo, True) for solo in by_id.values()]
+            continue
         else:
             # #2246: a batch the checks rejected and whose fix round then found no time is a failed batch, not only
             # the deadline. Uncounted, it stayed first in the queue (12-01 15:35 → 12-02 08:17, 9 runs) and every
@@ -4527,7 +4658,7 @@ def _ingest_batches(db, batches, engines, pending):
         # run() keeps a pending round of the other routes to one session, but an oversized session still splits
         # into several batches here: stop after the first so each round's cost stays one batch. The openai route
         # takes several batches per round.
-        if (pending and not openai_route(engines)) or \
+        if (pending and not openai_route(engines) and not (queue and queue[0][1])) or \
                 (not res and any(len(session_chunk(it)) > MAX_CHARS for it, _ in batch)):
             return  # never skip ahead within an unfinished record
 
@@ -7019,6 +7150,28 @@ def _selffix_table(db):  # a db made before #2051 (or a test's own schema) has n
     db.execute("create table if not exists selffix(kind text primary key, ids text, at real)")
 
 
+def _selffix_pending_table(db):
+    db.execute("create table if not exists selffix_pending(kind text primary key, ids text, why text, at real)")
+
+
+def retry_pending_selffix(db):
+    """Retry self-fix notifications that failed for capped sessions (capped sessions will not run another batch)."""
+    if not DREAM_NOTIFY or not _has_table(db, "selffix_pending"):
+        return
+    rows = db.execute("select kind, ids, why from selffix_pending order by at").fetchall()
+    if not rows:
+        return
+    capped = capped_ids(db)
+    for kind, raw_ids, why in rows:
+        paused = paused_ids(db)
+        still = [i for i in json.loads(raw_ids) if i in capped and i not in paused]
+        if not still:
+            db.execute("delete from selffix_pending where kind=?", (kind,))
+            db.commit()
+            continue
+        self_fix(db, kind, still, why)
+
+
 def paused_ids(db):
     """Session ids an open self-fix paused (table selffix)."""
     _selffix_table(db)
@@ -7044,13 +7197,19 @@ def self_fix(db, kind, ids, why):
     and says one line: what was fixed, or what blocks it. One self-fix per kind while it is open; more sessions failing
     for it join the pause. A trial copy (REPO is not HOME) only logs the command; a failed timer only logs and the next
     failing batch tries again."""
+    if not DREAM_NOTIFY:  # a role wiki has no owner channel; MAX_FAILS caps retries without losing unread offsets
+        log(f"self-fix {kind[:80]}: no dream_notify configured, {len(ids)} session(s) stay capped/pending")
+        return
     _selffix_table(db)
     row = db.execute("select ids, at from selffix where kind=?", (kind,)).fetchone()
     if row:
         joined = sorted(set(json.loads(row[0])) | set(ids))
         db.execute("update selffix set ids=? where kind=?", (json.dumps(joined), kind))
+        if _has_table(db, "selffix_pending"):
+            db.execute("delete from selffix_pending where kind=?", (kind,))
         hours = (time.time() - (row[1] or 0)) / 3600
         if hours * 3600 < SELF_FIX_RENOTIFY:
+            db.commit()
             log(f"self-fix {kind[:80]}: already open, {len(joined)} session(s) paused")
             return
         # #2246: the 11-27 16:02 self-fix was never closed; 21 sessions sat paused 5 days and later failures joined
@@ -7079,19 +7238,42 @@ def self_fix(db, kind, ids, why):
         err = f"{type(e).__name__}: {e}"
     log(f"self-fix {kind[:80]} → {DREAM_NOTIFY}: " + (f"FAILED {err}" if err else f"started, {len(ids)} session(s) paused"))
     if not err:
-        db.execute("insert or replace into selffix values (?,?,?)", (kind, json.dumps(sorted(set(ids))), time.time()))
+        merged = set(ids)
+        if _has_table(db, "selffix_pending"):
+            pending_row = db.execute("select ids from selffix_pending where kind=?", (kind,)).fetchone()
+            if pending_row:
+                capped_now = capped_ids(db)
+                merged |= {i for i in json.loads(pending_row[0]) if i in capped_now}
+            db.execute("delete from selffix_pending where kind=?", (kind,))
+        db.execute("insert or replace into selffix values (?,?,?)", (kind, json.dumps(sorted(merged)), time.time()))
         db.commit()
+    else:
+        capped_now = capped_ids(db)
+        capped = [i for i in ids if i in capped_now]
+        if capped:
+            _selffix_pending_table(db)
+            pending_row = db.execute("select ids from selffix_pending where kind=?", (kind,)).fetchone()
+            prev = {i for i in json.loads(pending_row[0]) if i in capped_now} if pending_row else set()
+            merged = sorted(prev | set(capped))
+            db.execute("insert or replace into selffix_pending values (?,?,?,?)",
+                       (kind, json.dumps(merged), why, time.time()))
+            db.commit()
 
 
 def selffix_done(db):
-    """`--selffix-done`: the owner fixed it — every open self-fix closes, its sessions' failure counts and the streaks
+    """`--selffix-done`: the owner fixed it — every open self-fix closes, capped failure counts and streaks
     reset, and the next run re-ingests them."""
     _selffix_table(db)
     rows = db.execute("select kind, ids from selffix").fetchall()
-    ids = {i for _, j in rows for i in json.loads(j)}
+    pending_ids = set()
+    if _has_table(db, "selffix_pending"):
+        pending_ids = {i for (j,) in db.execute("select ids from selffix_pending") for i in json.loads(j)}
+        db.execute("delete from selffix_pending")
+    ids = {i for _, j in rows for i in json.loads(j)} | pending_ids | set(capped_ids(db))
     db.executemany("delete from fails where id=?", [(i,) for i in ids])
     db.execute("delete from selffix")
-    db.execute("delete from reject_streak")
+    if _has_table(db, "reject_streak"):
+        db.execute("delete from reject_streak")
     db.commit()
     log(f"self-fix done: {len(rows)} closed, {len(ids)} session(s) unpaused — the next run re-ingests them")
     return len(rows), len(ids)

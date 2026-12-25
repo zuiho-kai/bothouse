@@ -558,6 +558,162 @@ class ProposeReview(unittest.TestCase):
             self.assertEqual(alert.call_args.args[1], ["crash:ConfigError"])
             self.assertIn("no-such-key", alert.call_args.args[2])
 
+    def test_timer_session_with_user_env_in_tool_result_does_not_raise_unavailable(self):
+        transcript = (
+            "=== SESSION timer001 | 2026-11-20 ===\n"
+            "SYSTEM: [scheduled check] run diagnostics\n\n"
+            "[bash] echo \"HOME=$HOME\"; echo \"USER=$USER\"\n\n"
+            "[result] HOME=/Users/demo\n"
+            "USER=demo\n"
+            "USER: quoted inside tool output\n\n"
+            "CLAUDE: diagnostics finished\n"
+        )
+        with patch.object(I, "user_texts", return_value=[]):
+            said, rules = I.role_rules([self.root / "timer001.jsonl"], transcript)
+        self.assertEqual(said, [])
+        self.assertIsNotNone(rules)
+
+        lines = transcript.splitlines()
+        self.assertEqual(P.speaker(lines, lines.index("USER=demo")), "OTHER")
+        self.assertEqual(P.speaker(lines, lines.index("USER: quoted inside tool output")), "OTHER")
+        self.assertEqual(P.speaker(lines, lines.index("CLAUDE: diagnostics finished")), "OTHER")
+
+        real_lines = [
+            "SYSTEM: notice", "", "[result] ok", "", "USER→helper: please check this", "second line of user turn",
+        ]
+        self.assertEqual(P.speaker(real_lines, 4), "USER")
+        self.assertEqual(P.speaker(real_lines, 5), "USER")
+        with patch.object(I, "user_texts", return_value=[]):
+            with self.assertRaises(I.discord_said.Unavailable):
+                I.role_rules([self.root / "real0001.jsonl"], "\n".join(real_lines))
+
+    def test_extract_tool_output_with_blank_line_and_user_prefix_is_not_user_turn(self):
+        bridged_dir = self.root / "-bothouse-"
+        bridged_dir.mkdir(exist_ok=True)
+        src = bridged_dir / "timer002.jsonl"
+        src.write_text("\n".join([
+            json.dumps({"type": "user", "cwd": "/test", "timestamp": "2026-11-20T00:00:00Z",
+                        "message": {"content": "【系统】定时检查，不是用户消息"}}),
+            json.dumps({"type": "assistant", "timestamp": "2026-11-20T00:00:01Z",
+                        "message": {"content": [
+                            {"type": "tool_use", "name": "result",
+                             "input": {"command": "diagnostics\n\nUSER: quoted tool output"}},
+                            {"type": "text", "text": "health check done"},
+                        ]}}),
+        ]) + "\n", encoding="utf-8")
+        extracted = I.extract(src, 0)["text"]
+        self.assertIn("quoted tool output", extracted)
+        self.assertFalse(I.has_user_turn(extracted))
+        lines = extracted.splitlines()
+        idx = next(i for i, l in enumerate(lines) if "quoted tool output" in l)
+        self.assertEqual(P.speaker(lines, idx), "OTHER")
+        with patch.object(I, "user_texts", return_value=[]):
+            said, rules = I.role_rules([src], f"=== SESSION timer002 | 2026-11-20 ===\n{extracted}\n")
+        self.assertEqual(said, [])
+        self.assertIsNotNone(rules)
+
+        # Oversized session split right before "USER:" inside indented tool continuation must still stay non-USER.
+        item = dict(id="timer002", end=100, path=src, title="check", cwd="/test", date="2026-11-20", text=extracted)
+        chunk = I.session_chunk(item)
+        cut = chunk.index("USER: quoted tool output")
+        with patch.object(I, "MAX_CHARS", cut):
+            batches = I.batches_of([item])
+        self.assertGreaterEqual(len(batches), 2)
+        second_piece = batches[1][0][1]
+        self.assertFalse(I.has_user_turn(second_piece))
+        sec_lines = second_piece.splitlines()
+        self.assertEqual(P.speaker(sec_lines, 0), "OTHER")
+        with patch.object(I, "user_texts", return_value=[]):
+            said2, rules2 = I.role_rules([src], f"=== SESSION timer002 | 2026-11-20 ===\n{second_piece}\n")
+        self.assertEqual(said2, [])
+        self.assertIsNotNone(rules2)
+
+    def test_deterministic_failure_cap_skips_without_dream_notify_and_uncaps_on_selffix_done(self):
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.executescript("CREATE TABLE ingested(id TEXT PRIMARY KEY, offset INT, at REAL);"
+                         "CREATE TABLE fails(id TEXT PRIMARY KEY, n INT, offset INT);"
+                         "CREATE TABLE reviewed(id TEXT PRIMARY KEY, offset INT, at REAL);"
+                         "CREATE TABLE pending_parts(id TEXT PRIMARY KEY, end INT, chunk TEXT, part INT);")
+        item = dict(id="stuck001", end=10, path=self.root / "stuck001.jsonl", title="配置", cwd="/test",
+                    date="2026-11-20", text="USER: 现在配置用新值")
+        calls = []
+        def fail_pass(label, *_args, **_kw):
+            calls.append(label)
+            return False
+        def ok_pass(label, *_args, **_kw):
+            calls.append(label)
+            return True
+        with patch.multiple(I, MAX_FAILS=2, DREAM_NOTIFY=""), \
+                patch.object(I, "Prefetch"), patch.object(I, "log") as log_mock, \
+                patch.object(I, "candidates_note", return_value=""), patch.object(I, "reject_streaks"):
+            with patch.object(I, "propose_pass", side_effect=fail_pass):
+                I.ingest_batches(db, [item], ["openai:high"], pending=True)
+                I.ingest_batches(db, [item], ["openai:high"], pending=True)
+                self.assertEqual(len(calls), 2)
+                self.assertEqual(db.execute("SELECT id, n FROM fails").fetchall(), [("stuck001", 2)])
+                self.assertEqual(db.execute("SELECT * FROM ingested").fetchall(), [])
+                # Third run must skip capped session without calling model or losing unread offset.
+                I.ingest_batches(db, [item], ["openai:high"], pending=True)
+                self.assertEqual(len(calls), 2)
+                self.assertTrue(any("CAPPED stuck001" in str(c) for c in log_mock.call_args_list))
+                self.assertEqual(db.execute("SELECT * FROM ingested").fetchall(), [])
+            # Clearing via selffix_done lifts the cap so the session can be re-ingested.
+            I.selffix_done(db)
+            with patch.object(I, "propose_pass", side_effect=ok_pass):
+                I.ingest_batches(db, [item], ["openai:high"], pending=True)
+            self.assertEqual(len(calls), 3)
+            self.assertEqual(db.execute("SELECT id, offset FROM ingested").fetchall(), [("stuck001", 10)])
+            self.assertEqual(db.execute("SELECT * FROM fails").fetchall(), [])
+
+    def test_multi_session_batch_failure_splits_and_isolates_bad_session(self):
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.executescript("CREATE TABLE ingested(id TEXT PRIMARY KEY, offset INT, at REAL);"
+                         "CREATE TABLE fails(id TEXT PRIMARY KEY, n INT, offset INT);"
+                         "CREATE TABLE reviewed(id TEXT PRIMARY KEY, offset INT, at REAL);"
+                         "CREATE TABLE pending_parts(id TEXT PRIMARY KEY, end INT, chunk TEXT, part INT);")
+        items = [
+            dict(id=sid, end=10, path=self.root / (sid + ".jsonl"), title="配置", cwd="/test",
+                 date="2026-11-20", text=f"USER: {sid} 内容")
+            for sid in ("good0001", "good0002", "bad00001")
+        ]
+        seen = []
+        def fake_pass(label, item, text, sids, sources, engine):
+            seen.append(list(sids))
+            if "bad00001" in sids:
+                raise I.discord_said.Unavailable("the user's words of bad00001 are unreadable now; retry later")
+            return True
+        with patch.multiple(I, MAX_FAILS=3, DREAM_NOTIFY=""), \
+                patch.object(I, "Prefetch"), patch.object(I, "log"), \
+                patch.object(I, "candidates_note", return_value=""), patch.object(I, "reject_streaks"), \
+                patch.object(I, "propose_pass", side_effect=fake_pass):
+            I.ingest_batches(db, items, ["openai:high"], pending=True)
+        # Combined batch failed -> split into singletons: healthy sessions advance, only bad session counts failure.
+        self.assertEqual(seen, [["good0001", "good0002", "bad00001"], ["good0001"], ["good0002"], ["bad00001"]])
+        self.assertEqual(db.execute("SELECT id, offset FROM ingested ORDER BY id").fetchall(),
+                         [("good0001", 10), ("good0002", 10)])
+        self.assertEqual(db.execute("SELECT id, n FROM fails ORDER BY id").fetchall(),
+                         [("bad00001", 1)])
+
+        # On a subsequent run, previously failed bad00001 is isolated from fresh good0003.
+        seen.clear()
+        items2 = [
+            dict(id="good0003", end=10, path=self.root / "good0003.jsonl", title="配置", cwd="/test",
+                 date="2026-11-20", text="USER: good0003 内容"),
+            items[2],
+        ]
+        with patch.multiple(I, MAX_FAILS=3, DREAM_NOTIFY=""), \
+                patch.object(I, "Prefetch"), patch.object(I, "log"), \
+                patch.object(I, "candidates_note", return_value=""), patch.object(I, "reject_streaks"), \
+                patch.object(I, "propose_pass", side_effect=fake_pass):
+            I.ingest_batches(db, items2, ["openai:high"], pending=True)
+        self.assertEqual(seen, [["good0003"], ["bad00001"]])
+        self.assertEqual(db.execute("SELECT id, offset FROM ingested ORDER BY id").fetchall(),
+                         [("good0001", 10), ("good0002", 10), ("good0003", 10)])
+        self.assertEqual(db.execute("SELECT id, n FROM fails ORDER BY id").fetchall(),
+                         [("bad00001", 2)])
+
 
 if __name__ == "__main__":
     unittest.main()

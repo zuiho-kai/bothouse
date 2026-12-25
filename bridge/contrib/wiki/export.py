@@ -162,13 +162,19 @@ def tool_arg(p):
 
 
 def codex_meta(path):
-    with open(path) as f:
-        first = f.readline()
+    """The session_meta payload, {} if the file is gone, unreadable, undecodable or not a session (sources() runs
+    outside export()'s per-file try)."""
     try:
-        d = json.loads(first)
-    except ValueError:
+        with open(path, "rb") as f:
+            first = f.readline()
+        d = json.loads(first.decode("utf-8"))
+    except (OSError, UnicodeError, ValueError) as e:
+        print(f"export codex skip {path}: {type(e).__name__}: {e}", file=sys.stderr)
         return {}
-    return d.get("payload", {}) if d.get("type") == "session_meta" else {}
+    if not isinstance(d, dict) or d.get("type") != "session_meta":
+        return {}
+    payload = d.get("payload")
+    return payload if isinstance(payload, dict) else {}
 
 
 def codex_sessions(workdir, codex_home=None):
@@ -480,7 +486,7 @@ def agy_query(path, sql, args=()):
 def agy_workspace(path):
     try:
         rows = agy_query(path, "select data from trajectory_metadata_blob")
-    except sqlite3.Error as e:
+    except (sqlite3.Error, OSError) as e:
         print(f"{path.name}: {e}", file=sys.stderr)
         return None
     return pb_str((pb_all(rows[0][0], META_WORKSPACE) or [b""])[0], WS_URI) if rows else None

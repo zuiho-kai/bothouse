@@ -2916,6 +2916,45 @@ class SelfFix(Fake):
         self.assertIn("FAILED no active session", I.LOG.read_text())
         self.assertEqual(I.paused_ids(I.state()), set())  # nothing paused: the next failing batch tries again
 
+    def test_failed_timer_on_capped_session_retries_notification_without_rerunning_model(self):
+        I.MAX_FAILS = 1
+        I.subprocess.run = lambda cmd, **k: subprocess.CompletedProcess(cmd, 1, "", "no active session")
+        self.batch("model failed", sid="cap00001")
+        self.assertEqual(len(self.runs), 1)
+        self.assertEqual(I.paused_ids(I.state()), set())
+        self.assertEqual(I.capped_ids(I.state()), {"cap00001": 1})
+        # Timer recovers on the next run: pending self-fix notification is retried without wasting another model call.
+        real = self.keep2[4]
+        I.subprocess.run = lambda cmd, **k: (self.sent.append(cmd) or subprocess.CompletedProcess(cmd, 0, "timer added", "")
+                                             if cmd[0] == CC_BIN else real(cmd, **k))
+        self.batch("model failed", sid="cap00001")
+        self.assertEqual(len(self.runs), 1)
+        self.assertEqual(len(self.timers()), 1)
+        self.assertEqual(I.paused_ids(I.state()), {"cap00001"})
+        # After --selffix-done, both pause and cap clear and the session runs again.
+        I.selffix_done(I.state())
+        self.batch(sid="cap00001")
+        self.assertEqual(len(self.runs), 2)
+
+    def test_pending_selffix_retry_does_not_repause_uncapped_session(self):
+        I.MAX_FAILS = 1
+        I.subprocess.run = lambda cmd, **k: subprocess.CompletedProcess(cmd, 1, "", "no active session")
+        self.batch("model failed", sid="cap0000a")
+        self.batch("model failed", sid="cap0000b")
+        self.assertEqual(I.paused_ids(I.state()), set())
+        # Session A advances offset (e.g. rewritten/ingested) so only B remains capped.
+        db = I.state()
+        db.execute("insert or replace into ingested values ('cap0000a', 50, 0)")
+        db.commit()
+        self.assertEqual(I.capped_ids(db), {"cap0000b": 1})
+        # Timer recovers: retry pauses only B and never re-pauses A.
+        real = self.keep2[4]
+        I.subprocess.run = lambda cmd, **k: (self.sent.append(cmd) or subprocess.CompletedProcess(cmd, 0, "timer added", "")
+                                             if cmd[0] == CC_BIN else real(cmd, **k))
+        self.batch("model failed", sid="cap0000b")
+        self.assertEqual(len(self.timers()), 1)
+        self.assertEqual(I.paused_ids(I.state()), {"cap0000b"})
+
     def test_trial_copy_only_logs(self):
         I.HOME = self.tmp / "elsewhere"
         for _ in range(2):
