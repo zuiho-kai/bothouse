@@ -61,7 +61,7 @@ func (scope TeamRuntimeScope) environment() []string {
 // A channel mention, color or code review number can coincide with a real board ID.
 var nonBoardNumber = regexp.MustCompile(`(?i)(?:<|\b(?:pr|issue|pull request)\s*)#[0-9]+|#[a-f0-9]{6}(?:[a-f0-9]{2})?\b`)
 
-func (engine *Engine) mentionsChatTask(key, request string) bool {
+func mentionsChatTask(engine *Engine, key, request string) bool {
 	if engine.team == nil || !strings.Contains(request, "#") {
 		return false
 	}
@@ -103,7 +103,7 @@ func prepareContextTurn(engine *Engine, content string, message *Message, platfo
 		message.TaskForum != nil && message.TaskForum.Board > 0 ||
 		ref != nil && ref.task != nil && !ref.task.unsure ||
 		trigger == TurnTriggerTimer && strings.HasPrefix(message.TurnCtxQuery, "#") ||
-		trigger == TurnTriggerUser && engine.mentionsChatTask(message.SessionKey, request)
+		trigger == TurnTriggerUser && mentionsChatTask(engine, message.SessionKey, request)
 	recall := trigger == TurnTriggerUser && !message.FromBot && memoryLookup.MatchString(request)
 	envelope := turnEnvelope{request: request, chat: !task, recall: recall, background: message.background}
 	prefix := engine.buildSenderPrompt("", message.UserID, message.UserName, message.Platform, message.SessionKey, message.ChannelKey)
