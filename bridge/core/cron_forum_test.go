@@ -11,7 +11,6 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-	"time"
 )
 
 func forumTestStore(t *testing.T) (*CronStore, string) {
