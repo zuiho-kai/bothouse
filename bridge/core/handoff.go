@@ -919,6 +919,15 @@ func teamRulesPrefix(text string) string {
 // quoted reply keeps its start. The words after the backfill (the message itself) stay whole.
 func slimHandoffEntry(text string) string { return slimEntry(text, true) }
 
+const (
+	backfillHeading = "（频道里你上次看到之后的消息"
+	recallHeading   = "（按这次问题重新查到的近期频道历史"
+)
+
+func isBackfillHeading(line string) bool {
+	return strings.HasPrefix(line, backfillHeading) || strings.HasPrefix(line, recallHeading)
+}
+
 // slimEntry is slimHandoffEntry; clip=false keeps each backfilled message and quoted reply whole
 // (dialogueText).
 func slimEntry(text string, clip bool) string {
@@ -930,7 +939,7 @@ func slimEntry(text string, clip bool) string {
 			// a backfilled message this bot account posted outside the session (cron output, progress
 			// posts, handbacks, task links): all its lines go, up to the next message or the end of the
 			// backfill
-			if own = backfill && !isBackfillHead(t) && !isReplyMarkLine(t) && !strings.HasPrefix(t, "（频道里你上次看到之后的消息"); own {
+			if own = backfill && !isBackfillHead(t) && !isReplyMarkLine(t) && !isBackfillHeading(t); own {
 				continue
 			}
 		}
@@ -951,7 +960,7 @@ func slimEntry(text string, clip bool) string {
 		case t == handoffEnd: // an earlier handoff that stripStaleBlocks could not see the start of
 			out = out[:0]
 			continue
-		case strings.HasPrefix(t, "（频道里你上次看到之后的消息"):
+		case isBackfillHeading(t):
 			backfill = true
 			continue
 		case isReplyMarkLine(t):

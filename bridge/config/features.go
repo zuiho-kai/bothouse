@@ -235,8 +235,8 @@ var featureSwitches = []FeatureSwitch{
 	p("auto_compress.enabled", false, false, "自动压缩上下文", "上下文太长时自动压缩一次。",
 		"Auto compress", "Compress the context when it grows too long.",
 		func(p *ProjectConfig) **bool { return &p.AutoCompress.Enabled }),
-	{Key: "cold_cache_fresh.enabled", Scope: FeatureScopeProject, Name: "久没说话换新会话", Desc: "隔了很久再说话时开新会话，带上最近对话。Codex 默认续聊。",
-		NameEN: "Fresh session on cold cache", DescEN: "After a long pause start a fresh session with recent dialogue. Codex resumes by default.",
+	{Key: "cold_cache_fresh.enabled", Scope: FeatureScopeProject, Name: "久没说话换新会话", Desc: "Codex 默认在空闲后续聊，仍按上下文大小换会话。手动关闭后，空闲时间和上下文大小都不会触发换会话。",
+		NameEN: "Fresh session on cold cache", DescEN: "By default, Codex resumes after idle and starts a fresh session at the context size threshold. Manually turning this switch off disables both triggers.",
 		def: (*ProjectConfig).ColdCacheIdleDefault,
 		get: func(_ *Config, p *ProjectConfig) bool {
 			return boolOr(p.ColdCacheFresh.Enabled, p.ColdCacheIdleDefault())

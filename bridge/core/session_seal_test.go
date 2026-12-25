@@ -282,6 +282,31 @@ func TestSealCorrectedOnlyUserWordsAndCutAtNewMessage(t *testing.T) {
 	}
 }
 
+func TestSealPersonTextRecalledHistory(t *testing.T) {
+	now := time.Now()
+	p := &historyPlatform{history: []ChannelHistoryMessage{
+		{ID: "100", Author: "bot", IsBot: true, Content: "改成红色\n不要蓝色", Time: now},
+		{ID: "101", Author: "alice", Content: "换成绿色", Time: now},
+		{ID: "102", Author: "self", IsSelf: true, FromTurn: true, Content: "已经换好", Time: now},
+	}}
+	msg := &Message{ChannelID: "c1", MessageID: "103", Content: "上次聊了什么"}
+	session := &Session{}
+	session.SetLastSeenMsgID("102")
+	back, _, ok := (&Engine{}).channelBackfill(p, msg, session)
+	if !ok || !strings.Contains(back, "改成红色") || !strings.Contains(back, "已经换好") {
+		t.Fatalf("missing recalled bot messages: %q", back)
+	}
+	text := back + "\n（最新，回这条）\n" + msg.Content
+	if got := dialogueText(text); !strings.HasPrefix(got, "旧频道记录（非本条原话）：") ||
+		!strings.HasSuffix(got, "本条消息：\n"+msg.Content) || strings.Contains(got, recallHeading) {
+		t.Fatalf("history mixed into the user's words: %q", got)
+	}
+	if got := sealPersonText(text, true); strings.Contains(got, "改成红色") || strings.Contains(got, "不要蓝色") ||
+		strings.Contains(got, "已经换好") || !strings.Contains(got, "换成绿色") || !strings.Contains(got, msg.Content) {
+		t.Fatalf("wrong attribution: %q", got)
+	}
+}
+
 func TestSealKeepCorrectedAllDroppedSaysNone(t *testing.T) {
 	d := sealKeepCorrected("目标：\n- x\n用户纠正过的：\n- 「助手说的」\n我自己加的：无", nil, nil)
 	if !strings.Contains(d, "用户纠正过的：无") || strings.Contains(d, "助手说的") || len(sealDigestItems(d, sealColCorrected)) != 0 {

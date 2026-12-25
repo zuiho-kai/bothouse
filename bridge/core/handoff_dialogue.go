@@ -134,7 +134,7 @@ func dropCurrentTurn(hist []HistoryEntry, current string) []HistoryEntry {
 
 // dialogueText is a person's turn without the bridge's notes (slimHandoffEntry's rules), each message whole.
 func dialogueText(text string) string {
-	if strings.Contains(text, "（频道里你上次看到之后的消息") || strings.Contains(text, bufferedBacklogNote) {
+	if strings.Contains(text, backfillHeading) || strings.Contains(text, recallHeading) || strings.Contains(text, bufferedBacklogNote) {
 		if before, latest, ok := strings.Cut(text, "\n"+latestMark+"\n"); ok && strings.TrimSpace(latest) != "" {
 			old := slimEntry(before, false)
 			if old != "" {

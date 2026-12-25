@@ -235,7 +235,7 @@ func sealPersonText(text string, own bool) string {
 		case inQuote:
 			inQuote = !strings.HasSuffix(t, "]")
 			continue
-		case strings.HasPrefix(t, "（频道里你上次看到之后的消息"):
+		case isBackfillHeading(t):
 			backfill, skip = true, false
 			continue
 		case isReplyMarkLine(t):
@@ -247,7 +247,7 @@ func sealPersonText(text string, own bool) string {
 		}
 		if backfill {
 			if who, ok := sealBackfillAuthor(t); ok {
-				skip = strings.Contains(who, "（bot）") || strings.Contains(who, "（你这个账号")
+				skip = strings.Contains(who, "（bot）") || strings.Contains(who, "（你这个账号") || strings.Contains(who, "（你的回复）")
 			}
 			if skip {
 				continue

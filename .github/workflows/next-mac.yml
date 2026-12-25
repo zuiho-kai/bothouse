@@ -38,7 +38,7 @@ permissions:
 
 jobs:
   bundle:
-    runs-on: ${{ inputs.mode == 'rollback' && 'ubuntu-latest' || 'macos-15' }}
+    runs-on: ${{ inputs.mode == 'rollback' && 'ubuntu-latest' || 'macos-26' }}
     timeout-minutes: 25
     outputs:
       sha256: ${{ steps.pack.outputs.sha256 }}

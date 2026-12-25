@@ -59,14 +59,14 @@ func (scope TeamRuntimeScope) environment() []string {
 }
 
 // A channel mention, color or code review number can coincide with a real board ID.
-var nonBoardNumber = regexp.MustCompile(`(?i)(?:<|\b(?:pr|issue|pull request)\s*)#[0-9]+|#[a-f0-9]{6}(?:[a-f0-9]{2})?\b`)
+var nonBoardNumber = regexp.MustCompile(`(?i)((?:任务|\btask|\bboard)\s*#[0-9]+\b)|(?:<|\b(?:pr|issue|pull request)\s*)#[0-9]+|#[a-f0-9]{6}(?:[a-f0-9]{2})?\b`)
 
 func mentionsChatTask(engine *Engine, key, request string) bool {
 	if engine.team == nil || !strings.Contains(request, "#") {
 		return false
 	}
 	ids := make(map[int]bool)
-	for _, match := range taskStateReference.FindAllStringSubmatch(nonBoardNumber.ReplaceAllString(request, ""), -1) {
+	for _, match := range taskStateReference.FindAllStringSubmatch(nonBoardNumber.ReplaceAllString(request, "$1"), -1) {
 		if id, err := strconv.Atoi(match[1]); err == nil && id > 0 {
 			ids[id] = true
 		}
@@ -85,14 +85,18 @@ func mentionsChatTask(engine *Engine, key, request string) bool {
 
 // Asking about previous messages uses channel backfill. Search long-term memory
 // only when the sender asks to consult it.
-var memoryLookup = regexp.MustCompile(`(?i)(?:查|搜|翻|检索|读取|看看|\bsearch|\bcheck|\blook up).{0,8}(?:记忆|\bwiki\b|\bmemory\b)|(?:记忆|\bwiki\b).{0,5}(?:查|搜|检索)`)
+var memoryLookup = regexp.MustCompile(`(?i)(?:查|搜|翻|检索|读取|看看|\bread\b|\bsearch\b|\bcheck\b|\blook up\b).{0,8}(?:记忆|\bwiki\b|\b(?:long[- ]term )?memory\b)|(?:记忆|\bwiki\b).{0,5}(?:查|搜|检索)`)
 
 func prepareContextTurn(engine *Engine, content string, message *Message, platform Platform, session *Session, state *interactiveState, agent Agent, workspaceDir, trigger string) (string, string) {
 	if agent == nil {
 		agent = engine.agent
 	}
 	engine.checkRulesContext(session, agent)
-	beginContextDelivery(engine, session, state, agent, message.SessionKey, message.UserID, message.TurnCtxSender, workspaceDir)
+	sender := message.TurnCtxSender
+	if sender == "" && trigger == TurnTriggerUser {
+		sender = personKey(message)
+	}
+	beginContextDelivery(engine, session, state, agent, message.SessionKey, message.UserID, sender, workspaceDir)
 	// Select context from this turn, not from the channel's board or old dialogue.
 	request := userTextOf(message)
 	ref := message.Reference
@@ -117,7 +121,7 @@ func prepareContextTurn(engine *Engine, content string, message *Message, platfo
 	if post := message.TaskForum; post != nil && post.Board > 0 {
 		query += " #" + strconv.Itoa(post.Board)
 	}
-	content = engine.withTurnBlocksRef(session, message.SessionKey, query, message.TurnCtxSender, trigger, content, message.TurnCtx, message.Reference, envelope)
+	content = engine.withTurnBlocksRef(session, message.SessionKey, query, sender, trigger, content, message.TurnCtx, message.Reference, envelope)
 	return content, prefix + withVoiceNote(content, message.FromVoice && !message.voiceMarked)
 }
 

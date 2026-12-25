@@ -70,13 +70,18 @@ func TestContextEnvelopeChatAndTask(t *testing.T) {
 	if got := turn("接着做 #42"); !strings.Contains(got, rulesHead) || !strings.Contains(got, "旧任务停点") {
 		t.Fatalf("task missing rules or state: %s", got)
 	}
+	if got := turn("任务 #123456"); !strings.Contains(got, taskStateHead) {
+		t.Fatalf("explicit six-digit task treated as a color: %s", got)
+	}
 	before := calls.Load()
 	checkChat(turn("今天吃什么"))
 	if calls.Load() != before {
 		t.Fatal("task caused a later ordinary chat to query wiki")
 	}
-	if got := turn("查一下 Wiki 上的记录"); !strings.Contains(got, "recall-line") || strings.Contains(got, taskStateHead) || strings.Contains(got, "manual") {
-		t.Fatalf("explicit recall missing wiki or got unrelated tasks: %s", got)
+	for _, text := range []string{"查一下 Wiki 上的记录", "read memory", "search my long-term memory"} {
+		if got := turn(text); !strings.Contains(got, "recall-line") || strings.Contains(got, taskStateHead) || strings.Contains(got, "manual") {
+			t.Fatalf("explicit recall missing wiki or got unrelated tasks: %s", got)
+		}
 	}
 }
 
@@ -112,5 +117,43 @@ func TestContextEnvelopeScheduled(t *testing.T) {
 				t.Fatalf("wrong scheduled context: %s", got)
 			}
 		})
+	}
+}
+
+func TestContextEnvelopeChatExpiresProfile(t *testing.T) {
+	var calls atomic.Int32
+	gate := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/context") {
+			calls.Add(1)
+			fmt.Fprint(w, `{"wiki":[{"path":"【懂你 alice】","desc":"Alice 的画像"}]}`)
+			return
+		}
+		fmt.Fprint(w, `{"action":"reply"}`)
+	}))
+	defer gate.Close()
+	e, a, p := exitFixture(t, nil)
+	e.SetGate(gate.URL+"/decide", 1000, "reply")
+	e.SetGateBurstWindow(1)
+	const key = "discord:chat1"
+	turn := func(who, text string) string {
+		t.Helper()
+		e.ReceiveMessage(p, &Message{SessionKey: key, Platform: "discord", ChannelID: "chat1", MessageID: text, UserID: who, UserName: who, Content: text, Mentioned: true, ReplyCtx: key})
+		got := inputPrompt(t, a)
+		inputDone(a, "ok")
+		inputWait(t, func() bool { return !e.sessions.GetOrCreateActive(key).Busy() })
+		return got
+	}
+	if got := turn("alice", "查一下记忆"); !strings.Contains(got, "Alice 的画像") {
+		t.Fatalf("missing requested profile: %s", got)
+	}
+	const expired = "【个人资料已失效】"
+	if got := turn("alice", "今天好热"); strings.Contains(got, expired) {
+		t.Fatalf("same sender lost profile: %s", got)
+	}
+	if got := turn("bob", "你好"); !strings.Contains(got, expired) || strings.Contains(got, "Alice 的画像") {
+		t.Fatalf("different sender still has previous profile: %s", got)
+	}
+	if got := turn("bob", "再说一句"); strings.Contains(got, expired) || calls.Load() != 1 {
+		t.Fatalf("repeated expiry or unexpected lookup (%d): %s", calls.Load(), got)
 	}
 }

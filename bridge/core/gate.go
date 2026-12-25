@@ -1338,6 +1338,11 @@ func (e *Engine) turnContext(session *Session, sessionKey, text, sender, trigger
 		if strings.HasPrefix(w.Path, "【懂你 ") || strings.HasPrefix(w.Path, "【个人资料已失效】") {
 			if len(envelopes) > 0 && (sender != "" || strings.HasPrefix(w.Path, "【个人资料已失效】")) {
 				envelopes[0].add("profile", w.Path+" — "+w.Desc)
+				owner := ""
+				if strings.HasPrefix(w.Path, "【懂你 ") {
+					owner = sealAheadHash(sender)
+				}
+				session.takeOnce("profile_sender", owner)
 			}
 			continue
 		}
@@ -1424,6 +1429,13 @@ func (e *Engine) withTurnBlocksRef(session *Session, sessionKey, query, sender, 
 			add("team", e.teamBlock(session, sessionKey))
 		}
 		add("interrupted", session.takeInterrupted())
+	}
+	// A plain turn skips /context, so the gate cannot retract a previous
+	// speaker's profile. Keep the marker in Once so failed sends roll it back.
+	var owner string
+	session.UpdateTurnCtx(func(sent *TurnCtxSent) { owner = sent.Once["profile_sender"] })
+	if owner != "" && owner != sealAheadHash(sender) && session.takeOnce("profile_sender", "") {
+		envelope.add("profile", "【个人资料已失效】发送人已变更，不沿用前一人的资料。")
 	}
 	return envelope.render(e, session, sessionKey, content)
 }
