@@ -2073,7 +2073,8 @@ def extract(path, offset, stop=None):
                 if not (label.startswith(CHANNEL) and not label.endswith("USER")):
                     labels.add(label.split(" ")[0])
         elif e[0] == "tool":
-            out.append(f"[{e[1]}] {str(e[2])[:300]}")
+            tool_text = "\n  ".join(str(e[2])[:300].splitlines())
+            out.append(f"[{e[1]}] {tool_text}")
     if is_record(path):  # cwd is recorded when it changes: the one in effect where the delta starts; last title
         before = [e[1] for e in events(path, 0, offset)[0] if e[0] == "cwd"] if offset else []
         starts = evs and evs[0][0] == "cwd"  # changed on the delta's first line
@@ -3257,6 +3258,7 @@ def run(a, engines=None):
             continue
         items.append(it)
     db.commit()
+    retry_pending_selffix(db)
     if not items:
         if late_delivery:
             delivery_pass(db, engines)
@@ -3285,7 +3287,7 @@ def run(a, engines=None):
     if budget.stopped():
         return
     split_pass(db)
-    ingest_batches(db, items, engines or [ENGINE, FALLBACK_ENGINE], pending=pending)
+    ingest_batches(db, items, engines or [ENGINE, FALLBACK_ENGINE], pending=pending, _retried=True)
     if late_delivery and not budget.stopped():
         delivery_pass(db, engines)
 
@@ -4142,7 +4144,7 @@ def has_user_turn(text):
     """True when `text` contains a real USER / USER→<name> speaker turn (never tool output like USER=foo)."""
     in_tool = False
     for line in text.splitlines():
-        if not line.strip():
+        if line == "":
             in_tool = False
             continue
         if line.startswith("=== SESSION "):
@@ -4451,8 +4453,10 @@ def _batches_isolating_failed(db, items):
     return batches
 
 
-def ingest_batches(db, items, engines, pending=False):
+def ingest_batches(db, items, engines, pending=False, _retried=False):
     global PREFETCH
+    if not _retried:
+        retry_pending_selffix(db)
     paused = paused_ids(db)
     if held := sorted({it["id"][:8] for it in items if it["id"] in paused}):
         log(f"ingest: {len(held)} session(s) paused for self-fix, not re-run until --selffix-done: {', '.join(held)}")
@@ -4471,14 +4475,16 @@ def ingest_batches(db, items, engines, pending=False):
                              "".join(piece for _, piece in b), list(dict.fromkeys(it["path"] for it, _ in b)))
                             for b in batches)
     try:
-        _ingest_batches(db, batches, engines, pending)
+        _ingest_batches(db, batches, engines, pending, _retried=True)
     finally:
         if PREFETCH is not None:
             PREFETCH.close()
             PREFETCH = None
 
 
-def _ingest_batches(db, batches, engines, pending):
+def _ingest_batches(db, batches, engines, pending, _retried=False):
+    if not _retried:
+        retry_pending_selffix(db)
     paused = paused_ids(db)
     if held := sorted({it["id"][:8] for b in batches for it, _ in b if it["id"] in paused}):
         log(f"ingest: {len(held)} session(s) paused for self-fix, not re-run until --selffix-done: {', '.join(held)}")
@@ -7117,6 +7123,27 @@ def _selffix_table(db):  # a db made before #2051 (or a test's own schema) has n
     db.execute("create table if not exists selffix(kind text primary key, ids text, at real)")
 
 
+def _selffix_pending_table(db):
+    db.execute("create table if not exists selffix_pending(kind text primary key, ids text, why text, at real)")
+
+
+def retry_pending_selffix(db):
+    """Retry self-fix notifications that failed for capped sessions (capped sessions will not run another batch)."""
+    if not DREAM_NOTIFY or not _has_table(db, "selffix_pending"):
+        return
+    rows = db.execute("select kind, ids, why from selffix_pending order by at").fetchall()
+    if not rows:
+        return
+    capped = capped_ids(db)
+    for kind, raw_ids, why in rows:
+        still = [i for i in json.loads(raw_ids) if i in capped]
+        if not still:
+            db.execute("delete from selffix_pending where kind=?", (kind,))
+            db.commit()
+            continue
+        self_fix(db, kind, still, why)
+
+
 def paused_ids(db):
     """Session ids an open self-fix paused (table selffix)."""
     _selffix_table(db)
@@ -7150,8 +7177,11 @@ def self_fix(db, kind, ids, why):
     if row:
         joined = sorted(set(json.loads(row[0])) | set(ids))
         db.execute("update selffix set ids=? where kind=?", (json.dumps(joined), kind))
+        if _has_table(db, "selffix_pending"):
+            db.execute("delete from selffix_pending where kind=?", (kind,))
         hours = (time.time() - (row[1] or 0)) / 3600
         if hours * 3600 < SELF_FIX_RENOTIFY:
+            db.commit()
             log(f"self-fix {kind[:80]}: already open, {len(joined)} session(s) paused")
             return
         # #2246: the 11-27 16:02 self-fix was never closed; 21 sessions sat paused 5 days and later failures joined
@@ -7180,8 +7210,23 @@ def self_fix(db, kind, ids, why):
         err = f"{type(e).__name__}: {e}"
     log(f"self-fix {kind[:80]} → {DREAM_NOTIFY}: " + (f"FAILED {err}" if err else f"started, {len(ids)} session(s) paused"))
     if not err:
-        db.execute("insert or replace into selffix values (?,?,?)", (kind, json.dumps(sorted(set(ids))), time.time()))
+        merged = set(ids)
+        if _has_table(db, "selffix_pending"):
+            pending_row = db.execute("select ids from selffix_pending where kind=?", (kind,)).fetchone()
+            if pending_row:
+                merged |= set(json.loads(pending_row[0]))
+            db.execute("delete from selffix_pending where kind=?", (kind,))
+        db.execute("insert or replace into selffix values (?,?,?)", (kind, json.dumps(sorted(merged)), time.time()))
         db.commit()
+    else:
+        capped = [i for i in ids if failures(db, i) >= MAX_FAILS]
+        if capped:
+            _selffix_pending_table(db)
+            pending_row = db.execute("select ids from selffix_pending where kind=?", (kind,)).fetchone()
+            merged = sorted(set(json.loads(pending_row[0])) | set(capped)) if pending_row else sorted(set(capped))
+            db.execute("insert or replace into selffix_pending values (?,?,?,?)",
+                       (kind, json.dumps(merged), why, time.time()))
+            db.commit()
 
 
 def selffix_done(db):
@@ -7189,7 +7234,11 @@ def selffix_done(db):
     reset, and the next run re-ingests them."""
     _selffix_table(db)
     rows = db.execute("select kind, ids from selffix").fetchall()
-    ids = {i for _, j in rows for i in json.loads(j)} | set(capped_ids(db))
+    pending_ids = set()
+    if _has_table(db, "selffix_pending"):
+        pending_ids = {i for (j,) in db.execute("select ids from selffix_pending") for i in json.loads(j)}
+        db.execute("delete from selffix_pending")
+    ids = {i for _, j in rows for i in json.loads(j)} | pending_ids | set(capped_ids(db))
     db.executemany("delete from fails where id=?", [(i,) for i in ids])
     db.execute("delete from selffix")
     if _has_table(db, "reject_streak"):

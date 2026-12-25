@@ -162,17 +162,19 @@ def tool_arg(p):
 
 
 def codex_meta(path):
+    """The session_meta payload, {} if the file is gone, unreadable, undecodable or not a session (sources() runs
+    outside export()'s per-file try)."""
     try:
-        with open(path) as f:
+        with open(path, "rb") as f:
             first = f.readline()
-    except OSError as e:
+        d = json.loads(first.decode("utf-8"))
+    except (OSError, UnicodeError, ValueError) as e:
         print(f"export codex skip {path}: {type(e).__name__}: {e}", file=sys.stderr)
         return {}
-    try:
-        d = json.loads(first)
-    except ValueError:
+    if not isinstance(d, dict) or d.get("type") != "session_meta":
         return {}
-    return d.get("payload", {}) if d.get("type") == "session_meta" else {}
+    payload = d.get("payload")
+    return payload if isinstance(payload, dict) else {}
 
 
 def codex_sessions(workdir, codex_home=None):

@@ -268,7 +268,7 @@ def speaker(lines, i):
     cur = "OTHER"
     for j in range(i + 1):
         line = lines[j]
-        if not line.strip():
+        if line == "":
             in_tool = False
             continue
         if line.startswith("=== SESSION "):

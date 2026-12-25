@@ -107,14 +107,52 @@ class RoleWiki(unittest.TestCase):
             json.dumps({"type": "response_item", "timestamp": "2026-10-16T00:00:01.000Z",
                         "payload": {"type": "message", "role": "user",
                                     "content": [{"type": "input_text", "text": "正常会话内容"}]}}),
-        ]) + "\n")
+        ]) + "\n", encoding="utf-8")
         p = subprocess.run([sys.executable, "-X", "utf8", "-I", str(HERE / "export.py"), "--no-wait", "codexbot"],
                            env=self.env, capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("broken01", p.stderr)
         out = list((self.tmp / "tr" / "codexbot" / "codex").glob("*.jsonl"))
         self.assertEqual(len(out), 1)
-        self.assertIn("正常会话内容", out[0].read_text())
+        self.assertIn("正常会话内容", out[0].read_text(encoding="utf-8"))
+
+    def test_codex_undecodable_file_is_skipped_and_other_sessions_export(self):
+        wd = self.role("codexbad", "codex")
+        codex_home = self.tmp / "codex-home-bad"
+        sess_dir = codex_home / "sessions" / "2026" / "10" / "16"
+        sess_dir.mkdir(parents=True)
+        all_ = json.loads(self.bots.read_text())
+        all_["codexbad"]["codex_home"] = str(codex_home)
+        self.bots.write_text(json.dumps(all_))
+        # Case 1: invalid UTF-8 on line 1
+        (sess_dir / "rollout-2026-10-16T00-00-00-badutf01.jsonl").write_bytes(b"\xff\xfeinvalid\n")
+        # Case 2: valid session_meta on line 1, invalid UTF-8 in later buffered bytes
+        meta = json.dumps({"type": "session_meta", "payload": {"id": "badutf02-1234", "cwd": str(wd),
+                                                               "originator": "bothouse-codex-agent"}}).encode()
+        (sess_dir / "rollout-2026-10-16T00-00-01-badutf02.jsonl").write_bytes(meta + b"\n" + b"\xff\xfe" * 64 + b"\n")
+        # Healthy file that must still export
+        valid = sess_dir / "rollout-2026-10-16T00-00-02-valid002.jsonl"
+        valid.write_text("\n".join([
+            json.dumps({"type": "session_meta", "payload": {"id": "valid002-1234", "cwd": str(wd),
+                                                            "originator": "bothouse-codex-agent"}}),
+            json.dumps({"type": "response_item", "timestamp": "2026-10-16T00:00:02.000Z",
+                        "payload": {"type": "message", "role": "user",
+                                    "content": [{"type": "input_text", "text": "解码隔离后正常导出"}]}}),
+        ]) + "\n", encoding="utf-8")
+        c = subprocess.run([sys.executable, "-X", "utf8", "-I", str(HERE / "export.py"), "--count", "codexbad"],
+                           env=self.env, capture_output=True, text=True)
+        self.assertEqual(c.returncode, 0, c.stderr)
+        self.assertIn("badutf01", c.stderr)
+        self.assertIn("'codex': 2", c.stdout)
+        p = subprocess.run([sys.executable, "-X", "utf8", "-I", str(HERE / "export.py"), "--no-wait", "codexbad"],
+                           env=self.env, capture_output=True, text=True)
+        self.assertEqual(p.returncode, 1, p.stderr)  # badutf02 fails inside per-file export try without aborting round
+        self.assertIn("badutf01", p.stderr)
+        self.assertIn("badutf02", p.stderr)
+        self.assertIn("'failed': 1", p.stdout)
+        out = list((self.tmp / "tr" / "codexbad" / "codex").glob("*.jsonl"))
+        self.assertEqual(len(out), 1)
+        self.assertIn("解码隔离后正常导出", out[0].read_text(encoding="utf-8"))
 
     def test_agy_broken_symlink_is_skipped(self):
         self.role("agybot", "agy")

@@ -587,6 +587,31 @@ class ProposeReview(unittest.TestCase):
             with self.assertRaises(I.discord_said.Unavailable):
                 I.role_rules([self.root / "real0001.jsonl"], "\n".join(real_lines))
 
+    def test_extract_tool_output_with_blank_line_and_user_prefix_is_not_user_turn(self):
+        bridged_dir = self.root / "-bothouse-"
+        bridged_dir.mkdir(exist_ok=True)
+        src = bridged_dir / "timer002.jsonl"
+        src.write_text("\n".join([
+            json.dumps({"type": "user", "cwd": "/test", "timestamp": "2026-11-20T00:00:00Z",
+                        "message": {"content": "【系统】定时检查，不是用户消息"}}),
+            json.dumps({"type": "assistant", "timestamp": "2026-11-20T00:00:01Z",
+                        "message": {"content": [
+                            {"type": "tool_use", "name": "result",
+                             "input": {"command": "diagnostics\n\nUSER: quoted tool output"}},
+                            {"type": "text", "text": "health check done"},
+                        ]}}),
+        ]) + "\n", encoding="utf-8")
+        extracted = I.extract(src, 0)["text"]
+        self.assertIn("quoted tool output", extracted)
+        self.assertFalse(I.has_user_turn(extracted))
+        lines = extracted.splitlines()
+        idx = next(i for i, l in enumerate(lines) if "quoted tool output" in l)
+        self.assertEqual(P.speaker(lines, idx), "OTHER")
+        with patch.object(I, "user_texts", return_value=[]):
+            said, rules = I.role_rules([src], f"=== SESSION timer002 | 2026-11-20 ===\n{extracted}\n")
+        self.assertEqual(said, [])
+        self.assertIsNotNone(rules)
+
     def test_deterministic_failure_cap_skips_without_dream_notify_and_uncaps_on_selffix_done(self):
         db = sqlite3.connect(":memory:")
         self.addCleanup(db.close)
