@@ -217,5 +217,23 @@ class T(unittest.TestCase):
             eval_hit = next(h for h in hits if h[0] == "t/eval.md")
             self.assertIn("216", eval_hit[2])
 
+    def test_page_metadata_match_without_representative_row_does_not_crash(self):
+        """A page-level match may have no printable body row.
+
+        Natural-language queries can match a page description while all of its
+        rows are headings or link-only rows.  Search must skip that page rather
+        than indexing an empty scored_rows list.
+        """
+        with tempfile.TemporaryDirectory() as d:
+            put(d, "x/README.md", "x")
+            put(d, "x/links.md", PAGE.format(
+                name="links", desc="工作区交接 外部任务 夜间整理 原话核对",
+                body="# 目录\n- 相关内容 → [[target]]"))
+            put(d, "x/target.md", PAGE.format(
+                name="target", desc="可检索页面", body="- 工作区交接 外部任务的实际记录"))
+            hits = S.Index(Path(d)).search_pages("工作区交接 外部任务")
+            self.assertTrue(hits)
+            self.assertNotIn("links.md", [row[0] for row in hits])
+
 if __name__ == "__main__":
     unittest.main()

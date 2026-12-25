@@ -421,6 +421,16 @@ class Index:
                         scored_rows.append((ls > 0, v, i))
                 if not scored_rows:
                     scored_rows = [(True, lsc.get(i, 0.0), i) for i in idxs if i in lsc]
+                # A page can match only in its frontmatter/whole-page BM25 score while
+                # every indexed row is a heading or a link-only row.  Such a page has
+                # no safe representative line.  Skip it instead of indexing
+                # scored_rows[0] below, which previously raised IndexError on ordinary
+                # natural-language queries.
+                if not scored_rows:
+                    comb.pop(rel, None)
+                    ps.pop(rel, None)
+                    hit_cnt.pop(rel, None)
+                    continue
                 scored_rows.sort(key=lambda x: (-x[1], -int(x[0])))
                 # 已有直接命中行时，extra 只放命中行（保 test_more_lines_and_jump_last）；靠页级召回无命中行时取代表行
                 has_hit = any(x[0] for x in scored_rows)
