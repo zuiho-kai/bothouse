@@ -612,6 +612,22 @@ class ProposeReview(unittest.TestCase):
         self.assertEqual(said, [])
         self.assertIsNotNone(rules)
 
+        # Oversized session split right before "USER:" inside indented tool continuation must still stay non-USER.
+        item = dict(id="timer002", end=100, path=src, title="check", cwd="/test", date="2026-11-20", text=extracted)
+        chunk = I.session_chunk(item)
+        cut = chunk.index("USER: quoted tool output")
+        with patch.object(I, "MAX_CHARS", cut):
+            batches = I.batches_of([item])
+        self.assertGreaterEqual(len(batches), 2)
+        second_piece = batches[1][0][1]
+        self.assertFalse(I.has_user_turn(second_piece))
+        sec_lines = second_piece.splitlines()
+        self.assertEqual(P.speaker(sec_lines, 0), "OTHER")
+        with patch.object(I, "user_texts", return_value=[]):
+            said2, rules2 = I.role_rules([src], f"=== SESSION timer002 | 2026-11-20 ===\n{second_piece}\n")
+        self.assertEqual(said2, [])
+        self.assertIsNotNone(rules2)
+
     def test_deterministic_failure_cap_skips_without_dream_notify_and_uncaps_on_selffix_done(self):
         db = sqlite3.connect(":memory:")
         self.addCleanup(db.close)

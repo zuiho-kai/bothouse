@@ -3308,8 +3308,11 @@ def batches_of(items):
             batches.append(cur)
             cur, size = [], 0
         if len(chunk) > MAX_CHARS:  # oversized: its own batches
-            batches += [[(it, chunk[i:i + MAX_CHARS])]
-                        for i in range(it.get("_part", 0) * MAX_CHARS, len(chunk), MAX_CHARS)]
+            for i in range(it.get("_part", 0) * MAX_CHARS, len(chunk), MAX_CHARS):
+                piece = chunk[i:i + MAX_CHARS]
+                if i > 0 and chunk[i - 1] != "\n":  # mid-line cut: preserve non-column-0 continuation
+                    piece = "  " + piece
+                batches.append([(it, piece)])
             continue
         cur.append((it, chunk))
         size += len(chunk)
@@ -4158,13 +4161,37 @@ def has_user_turn(text):
     return False
 
 
+def session_has_user_turn(path):
+    """True/False from `path`'s structured input events; None when `path` is absent (synthetic tests)."""
+    if not path or not Path(path).exists():
+        return None
+    try:
+        evs, _ = events(path, 0)
+    except OSError:
+        return None
+    bridge = bridged(path)
+    for e in evs:
+        if e[0] != "in":
+            continue
+        text, speaker, cli = e[1].strip(), e[2], e[4]
+        if cli and cli_skip(text):
+            continue
+        for label, _ in said_by(speaker, text) if speaker else speakers(text, bridge):
+            if label == "USER" or label.startswith("USER→"):
+                return True
+    return False
+
+
 def role_rules(sources, text=""):
     said, by_session, words = [], {}, {}
     sessions = propose.session_transcripts(text)
     for p in sources:
         words[str(p)] = user_texts(p, strict=True)
         own = sessions.get(p.stem[:8], text if len(sources) == 1 else "")
-        if not words[str(p)] and has_user_turn(own):
+        has_user = session_has_user_turn(p)
+        if has_user is None:
+            has_user = has_user_turn(own)
+        if not words[str(p)] and has_user:
             raise discord_said.Unavailable(f"the user's words of {p.stem[:8]} are unreadable now; retry later")
         said.extend(words[str(p)])
         by_session[p.stem[:8]] = words[str(p)]
@@ -7214,16 +7241,19 @@ def self_fix(db, kind, ids, why):
         if _has_table(db, "selffix_pending"):
             pending_row = db.execute("select ids from selffix_pending where kind=?", (kind,)).fetchone()
             if pending_row:
-                merged |= set(json.loads(pending_row[0]))
+                capped_now = capped_ids(db)
+                merged |= {i for i in json.loads(pending_row[0]) if i in capped_now}
             db.execute("delete from selffix_pending where kind=?", (kind,))
         db.execute("insert or replace into selffix values (?,?,?)", (kind, json.dumps(sorted(merged)), time.time()))
         db.commit()
     else:
-        capped = [i for i in ids if failures(db, i) >= MAX_FAILS]
+        capped_now = capped_ids(db)
+        capped = [i for i in ids if i in capped_now]
         if capped:
             _selffix_pending_table(db)
             pending_row = db.execute("select ids from selffix_pending where kind=?", (kind,)).fetchone()
-            merged = sorted(set(json.loads(pending_row[0])) | set(capped)) if pending_row else sorted(set(capped))
+            prev = {i for i in json.loads(pending_row[0]) if i in capped_now} if pending_row else set()
+            merged = sorted(prev | set(capped))
             db.execute("insert or replace into selffix_pending values (?,?,?,?)",
                        (kind, json.dumps(merged), why, time.time()))
             db.commit()
