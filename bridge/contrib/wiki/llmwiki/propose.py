@@ -257,14 +257,31 @@ def norm(s):
     return re.sub(r"[\W_]+", "", s)
 
 
+USER_TURN = re.compile(r"^USER(?:→[^:\n]+)?:(?:\s|$)")
+TOOL_LINE = re.compile(r"^\[[\w -]+\] ")
+OTHER_TURN = re.compile(r"^(?:CLAUDE|TEAM|OTHER|SYSTEM|补漏)\b|^\[[\w -]+\] |^=== SESSION ")
+
+
 def speaker(lines, i):
     """The label of the message line i belongs to (messages span several lines)."""
-    for j in range(i, -1, -1):
-        if lines[j].startswith("USER"):
-            return "USER"
-        if re.match(r"(CLAUDE|TEAM|OTHER|SYSTEM|补漏)\b|\[[\w-]+\] |=== SESSION", lines[j]):
-            return "OTHER"
-    return "OTHER"
+    in_tool = False
+    cur = "OTHER"
+    for j in range(i + 1):
+        line = lines[j]
+        if not line.strip():
+            in_tool = False
+            continue
+        if line.startswith("=== SESSION "):
+            in_tool = False
+            cur = "OTHER"
+        elif TOOL_LINE.match(line):
+            in_tool = True
+            cur = "OTHER"
+        elif not in_tool and USER_TURN.match(line):
+            cur = "USER"
+        elif not in_tool and OTHER_TURN.match(line):
+            cur = "OTHER"
+    return cur
 
 
 def relay_tag(facts):

@@ -89,6 +89,43 @@ class RoleWiki(unittest.TestCase):
         f = next((self.tmp / "tr" / "whale" / "dsh").glob("*.jsonl"))
         self.assertIn("查一下天气", f.read_text())
 
+    def test_codex_broken_symlink_is_skipped_and_other_sessions_export(self):
+        wd = self.role("codexbot", "codex")
+        codex_home = self.tmp / "codex-home"
+        sess_dir = codex_home / "sessions" / "2026" / "10" / "16"
+        sess_dir.mkdir(parents=True)
+        all_ = json.loads(self.bots.read_text())
+        all_["codexbot"]["codex_home"] = str(codex_home)
+        self.bots.write_text(json.dumps(all_))
+        # Broken symlink alongside a healthy rollout file
+        broken = sess_dir / "rollout-2026-10-16T00-00-00-broken01.jsonl"
+        broken.symlink_to(self.tmp / "missing-target.jsonl")
+        valid = sess_dir / "rollout-2026-10-16T00-00-01-valid001.jsonl"
+        valid.write_text("\n".join([
+            json.dumps({"type": "session_meta", "payload": {"id": "valid001-1234", "cwd": str(wd),
+                                                            "originator": "bothouse-codex-agent"}}),
+            json.dumps({"type": "response_item", "timestamp": "2026-10-16T00:00:01.000Z",
+                        "payload": {"type": "message", "role": "user",
+                                    "content": [{"type": "input_text", "text": "正常会话内容"}]}}),
+        ]) + "\n")
+        p = subprocess.run([sys.executable, "-X", "utf8", "-I", str(HERE / "export.py"), "--no-wait", "codexbot"],
+                           env=self.env, capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("broken01", p.stderr)
+        out = list((self.tmp / "tr" / "codexbot" / "codex").glob("*.jsonl"))
+        self.assertEqual(len(out), 1)
+        self.assertIn("正常会话内容", out[0].read_text())
+
+    def test_agy_broken_symlink_is_skipped(self):
+        self.role("agybot", "agy")
+        agy_dir = self.home / ".gemini" / "antigravity-cli" / "conversations"
+        agy_dir.mkdir(parents=True)
+        (agy_dir / "broken-conv.db").symlink_to(self.tmp / "missing-conv.db")
+        p = subprocess.run([sys.executable, "-X", "utf8", "-I", str(HERE / "export.py"), "--no-wait", "agybot"],
+                           env=self.env, capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("broken-conv.db", p.stderr)
+
     def test_switch_and_list(self):
         self.role("whale", "codex")
         self.role("cat", "codex")

@@ -162,8 +162,12 @@ def tool_arg(p):
 
 
 def codex_meta(path):
-    with open(path) as f:
-        first = f.readline()
+    try:
+        with open(path) as f:
+            first = f.readline()
+    except OSError as e:
+        print(f"export codex skip {path}: {type(e).__name__}: {e}", file=sys.stderr)
+        return {}
     try:
         d = json.loads(first)
     except ValueError:
@@ -480,7 +484,7 @@ def agy_query(path, sql, args=()):
 def agy_workspace(path):
     try:
         rows = agy_query(path, "select data from trajectory_metadata_blob")
-    except sqlite3.Error as e:
+    except (sqlite3.Error, OSError) as e:
         print(f"{path.name}: {e}", file=sys.stderr)
         return None
     return pb_str((pb_all(rows[0][0], META_WORKSPACE) or [b""])[0], WS_URI) if rows else None

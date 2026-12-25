@@ -96,6 +96,11 @@ class PendingRound(unittest.TestCase):
                     I.ingest_batches(db, [item], ["fake"], pending=pending)
                     self.assertFalse(db.execute("SELECT * FROM ingested").fetchall())
                     self.assertEqual(db.execute("SELECT n FROM fails").fetchone(), (1,))
+                    with patch.object(I, "model_pass", return_value=True) as retry_pass:
+                        I.ingest_batches(db, [item], ["fake"], pending=pending)
+                    retry_pass.assert_not_called()  # capped at MAX_FAILS until cleared
+                    self.assertFalse(db.execute("SELECT * FROM ingested").fetchall())
+                    I.selffix_done(db)
                     with patch.object(I, "model_pass", return_value=True):
                         I.ingest_batches(db, [item], ["fake"], pending=pending)
                     self.assertEqual(db.execute("SELECT offset FROM ingested").fetchone(), (1,))
