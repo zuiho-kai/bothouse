@@ -636,7 +636,9 @@ func RefreshWikiCronPython(dataDir string, c WizardCron) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	ours := map[string]bool{forumCronDesc: true, reflectorCronDesc: true, threadsCronDesc: true}
+	// Forum settlement resolves ProductPython at execution time. A delayed
+	// refresh of its old shell command would undo the startup migration.
+	ours := map[string]bool{reflectorCronDesc: true, threadsCronDesc: true}
 	for _, w := range wikiCronJobs {
 		ours[w.desc] = true
 	}

@@ -534,14 +534,19 @@ def judge(batch, prompt, fmt, schema):
     判完的批按内容哈希缓存，整夜中途失败后重跑不重判。"""
     text = prompt + "\n\n".join(fmt(i, t) for i, t in enumerate(batch))
     key = hashlib.sha1(text.encode("utf-8")).hexdigest()
+    def complete(rows):
+        return sorted(v["i"] for v in rows) == list(range(len(batch)))
+
     hit = _cache_get(key)
-    if hit is not None:
+    if hit is not None and complete(hit):
         return hit
     CALLS[0] += 1
     err = None
     for n in range(len(RETRY_WAITS) + 1):
         try:
             turns = _codex(text, schema)
+            if not complete(turns):
+                raise RuntimeError("反馈判定缺失或重复，未结算")
             _cache_put(key, turns)
             return turns
         except RuntimeError as e:
@@ -550,6 +555,8 @@ def judge(batch, prompt, fmt, schema):
                 _sleep(RETRY_WAITS[n])
     try:
         turns = _ds(text, schema)
+        if not complete(turns):
+            raise RuntimeError("反馈判定缺失或重复，未结算")
         _cache_put(key, turns)
         return turns
     except ImportError:
@@ -608,10 +615,10 @@ def tag_turns(ts, log=None, cs=None):
     for t in ts:
         t["corrected"] = t["repeat"] = False
     for batch in batches(ts, CORRECT_PROMPT, render_qn):
-        for v in judge(batch, CORRECT_PROMPT, render_qn, CORRECT_SCHEMA):
-            if 0 <= v["i"] < len(batch):
-                batch[v["i"]]["corrected"] = v["corrected"]
-                batch[v["i"]]["repeat"] = v["corrected"] and v["repeat"]
+        results = judge(batch, CORRECT_PROMPT, render_qn, CORRECT_SCHEMA)
+        for v in results:
+            batch[v["i"]]["corrected"] = v["corrected"]
+            batch[v["i"]]["repeat"] = v["corrected"] and v["repeat"]
     mark_signals(ts)
     if cs is None:
         cs = cites()
@@ -644,12 +651,12 @@ def settle(dry):
     floor = st.get("floor", st["since"])
     cursors = st.get("cursors", {})
     ts = turns(floor, cursors)
+    checked = time.time()
     cs = cites()
     stat = {"night": time.strftime("%Y-%m-%d %H:%M"), "turns": len(ts), "corrected": 0, "repeat": 0, "cited_turns": 0,
             "success": 0, "failure": 0, "history": 0, "by_day": {},
             "signals": {"rework": 0, "blocked": 0, "cmd_fail": 0}, "signal_only_failure": 0}
     stat["self_since_last_run"] = sum(v == 1 and at > st.get("checked", st["since"]) for _, at, _, v in cs)
-    checked = time.time()
     t0 = time.time()
     outs, fixes = [], []  # [(会话, 轮时间, [(编号, ±1)])]、[(用户纠正, [(页, 原行)])]
     with open(TAGS if not dry else "/dev/null", "a", encoding="utf-8") as log:
@@ -702,8 +709,13 @@ def settle(dry):
     print(f"调模型 {CALLS[0]} 次，耗时 {time.time() - t0:.0f} 秒", file=sys.stderr)
     if dry:
         return
-    for key, t, items, corrected in outs:
-        memvote.outcome(items, key=key, turn=t, corrected=corrected)
+    # 上一次写了票、尚未保存进度就中断时，仍按原票据认定结算过的条目。
+    if outs:
+        paid = {(r.get("key"), r.get("turn"), r.get("id")) for r in memvote._recs(VOTES) if r.get("by") == "outcome"}
+        for key, t, items, corrected in outs:
+            fresh = [(cid, vote) for cid, vote in items if (key, t, cid) not in paid]
+            if fresh:
+                memvote.outcome(fresh, key=key, turn=t, corrected=corrected)
     with open(NIGHT, "a", encoding="utf-8") as fh:
         fh.write(json.dumps(stat, ensure_ascii=False) + "\n")
     for t in ts:

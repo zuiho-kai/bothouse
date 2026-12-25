@@ -698,8 +698,12 @@ func (s *APIServer) handleCronAdd(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Resolve project: use provided, or pick single engine
+	// The wizard can add this fixed built-in over the running bridge's socket.
+	// Never auto-attach it to the only engine, or require one in a team.
+	forumNight := req.SessionKey == forumNightSession && req.Exec == forumNightExec &&
+		req.Description == forumCronDesc && req.Mute && !req.Poll && req.Event == ""
 	project := req.Project
-	if project == "" {
+	if project == "" && !forumNight {
 		s.mu.RLock()
 		if len(s.engines) == 1 {
 			for name := range s.engines {
@@ -708,7 +712,7 @@ func (s *APIServer) handleCronAdd(w http.ResponseWriter, r *http.Request) {
 		}
 		s.mu.RUnlock()
 	}
-	if project == "" {
+	if project == "" && !forumNight {
 		http.Error(w, "project is required (multiple projects configured)", http.StatusBadRequest)
 		return
 	}
