@@ -252,3 +252,11 @@ node --test next/test/personal-job-identity.test.mjs
 本人在原频道要求切换模型时，保留周期任务 ID、原角色和收件人。单条任务的 executor 选择独立 CLI 和模型，清除后恢复原设置。新会话不导入原私人会话。对新建的独立事件，可按源项目、频道、原模型设置目标项目和模型。管理员先用 `bothouse timer routes get` 取完整规则，保留其他项，再用 `bothouse timer routes put` 从标准输入写回并读回核对。已排队的任务不变。上游脚本在创建任务前自行检查冷却时仍可能不发事件。
 
 复验时对比切换前后的启用数、周期、收件人和任务标识，等真实触发后按执行记录对照模型、用量和原频道收件。费用没报时记未知。开发改口的原文留在历史，作者与复核者从验收条件各收一次变更。按原群回执跨重启追问，核实任务、版本和交付次数。
+
+## Codex 对话连续性修复与 Mac Next 整包恢复 · 2026-12-25
+
+PR #3691 合并后，main `e2176823` 的完整 Next 应用通过 GitHub Mac ARM64 整包构建；PR #3692 补齐 `anon:ForkedFrom` 能力登记。main 随后前进到 `7c341b28`，该提交的 CoNest 检查已通过。Mac 应用仍运行 `4212a81db`，Next 未启用。
+
+Next Mac 安装要求 `ci.yml` 与 `next.yml` 都有同一个 main 完整提交的成功 push 检查。只看 PR 整包通过不够。先合入本记录，使最新 main 重新运行这两条检查，再以该完整提交号启动 `.github/workflows/next-mac.yml` 的 `install`。安装前在 `~/Library/Application Support/BotHouse Next/install-approved-sha` 写入该完整提交号的一次性本机批准。只允许 GitHub Actions 在空闲时切换整包。安装后核验 app 版本、`next_ready=true`、`next_runtime=in_process`、`next_clock=true`，以及六个连接和全部定时配置。
+
+12 月 24 日 21:03 的 Next 安装曾成功。12 月 25 日旧 `bh-deploy` 用非 Next 构建覆盖了主程序，构建标签从 `goolm,nextmac` 变为 `goolm`，虽留下 `core.js`。避免再用旧脚本更换整套桌面应用。
