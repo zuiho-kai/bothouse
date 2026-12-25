@@ -3310,8 +3310,8 @@ def batches_of(items):
         if len(chunk) > MAX_CHARS:  # oversized: its own batches
             for i in range(it.get("_part", 0) * MAX_CHARS, len(chunk), MAX_CHARS):
                 piece = chunk[i:i + MAX_CHARS]
-                if i > 0 and chunk[i - 1] != "\n":  # mid-line cut: preserve non-column-0 continuation
-                    piece = "  " + piece
+                if i > 0 and chunk[i - 1] != "\n" and propose.USER_TURN.match(piece):
+                    piece = "  " + piece  # mid-line cut right before a false column-0 USER:
                 batches.append([(it, piece)])
             continue
         cur.append((it, chunk))
@@ -7163,7 +7163,8 @@ def retry_pending_selffix(db):
         return
     capped = capped_ids(db)
     for kind, raw_ids, why in rows:
-        still = [i for i in json.loads(raw_ids) if i in capped]
+        paused = paused_ids(db)
+        still = [i for i in json.loads(raw_ids) if i in capped and i not in paused]
         if not still:
             db.execute("delete from selffix_pending where kind=?", (kind,))
             db.commit()
