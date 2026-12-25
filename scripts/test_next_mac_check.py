@@ -1,5 +1,6 @@
 """Run with python3.12 -IB scripts/test_next_mac_check.py. No real account or service."""
 import json
+import os
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -9,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 
 CHECK = Path(__file__).with_name('next-mac-check.py')
@@ -142,6 +144,41 @@ allow_from="one,two"
         self.assertEqual(self.run_check()['next_runtime'], 'node')
         self.version(OLD)
         self.assertEqual(self.run_check('after', expected=OLD)['next_runtime'], 'none')
+
+    def test_standard_build_with_leftover_core_upgrades_and_rolls_back(self):
+        core = self.binary.parent.parent/'Resources/next/core.js'
+        core.parent.mkdir(parents=True)
+        core.write_text('unused previous bundle')
+        inactive = dict(next_ready=False, next_runtime='', next_clock=False)
+        self.data['status'].update(inactive)
+        settings = {'-tags': 'goolm', 'vcs.revision': OLD.ljust(40, '0'), 'vcs.modified': 'false'}
+        go = self.root/'go'
+
+        def build(**overrides):
+            info = {'Path': 'github.com/chenhg5/cc-connect/cmd/cc-connect',
+                    'Settings': [{'Key': k, 'Value': v} for k, v in (settings | overrides).items()]}
+            go.write_text(f"#!/bin/sh\necho '{json.dumps(info)}'\n")
+            go.chmod(0o700)
+
+        with mock.patch.dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ['PATH']):
+            for bad in [{'-tags': 'goolm,nextmac'}, {'vcs.revision': NEW}, {'vcs.modified': 'true'}]:
+                build(**bad)
+                self.assertEqual(self.run_check(code=2)['reason'], 'next_runtime_mismatch')
+            build()
+            for field in inactive:
+                del self.data['status'][field]
+                self.run_check(code=2)
+                self.data['status'].update(inactive)
+            self.assertEqual(self.run_check()['next_runtime'], 'none')
+            self.version(NEW)
+            self.assertEqual(self.run_check('after')['next_runtime'], 'in_process')
+            self.data['status'].update(inactive)
+            build(**{'vcs.revision': NEW})
+            self.run_check('after', 2)
+            self.version(OLD)
+            self.data['status'].update(inactive)
+            build()
+            self.assertEqual(self.run_check('after', expected=OLD)['next_runtime'], 'none')
 
     def test_new_app_requires_live_in_process_queue_and_clock(self):
         self.run_check()

@@ -78,12 +78,13 @@ func measureContextEnvelope(t *testing.T, enforce bool) {
 			limit := 500
 			if step == 0 {
 				limit = 5000
-				for _, required := range []string{rulesHead, "定案：用蓝色，不用红色。", "纠正：保留原始编号。", "workspace check"} {
+				for _, required := range []string{"定案：用蓝色，不用红色。", "纠正：保留原始编号。"} {
 					if !strings.Contains(prompt, required) {
 						t.Errorf("cold start lost %q", required)
 					}
 				}
-			} else if strings.Contains(prompt, "fixed-directory") || strings.Contains(prompt, rulesHead) {
+			}
+			if strings.Contains(prompt, "fixed-directory") || strings.Contains(prompt, rulesHead) || strings.Contains(prompt, "workspace check") {
 				t.Errorf("step %d replayed shared context", step)
 			}
 			if cost > limit || strings.Contains(prompt, `"board":119`) || !strings.Contains(prompt, text) {

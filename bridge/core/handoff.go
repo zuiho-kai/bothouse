@@ -63,7 +63,7 @@ func (e *Engine) SetColdCacheFresh(enabled bool, idle time.Duration, minTokens, 
 // re-read a big, uncached context, and records it as the handoff source.
 // Returns the notice for the channel ("" when the session is resumed as usual).
 func (e *Engine) freshOnColdCache(agent Agent, session *Session) string {
-	if !e.coldFreshEnabled {
+	if !e.coldFreshEnabled || e.coldFreshIdle <= 0 {
 		return ""
 	}
 	id := session.GetAgentSessionID()
@@ -450,21 +450,16 @@ func (s *interactiveState) takePromptTooLong() (string, *queuedMessage) {
 // sessionKey picks the channel whose open board items the handoff lists
 // (handoffTaskLines); "" lists none.
 //
-// The first turn carries only what the program copied or read from the bridge's own state (clowder F296:
-// verified state, not a model's retelling): the dialogue word for word (handoffDialogue), the workspace's
-// task, the board, what is owed, the background runs still running, the rule summary and where to look.
-// The cheap model's minutes go into the full handoff stored as cid, marked as possibly wrong.
+// The first turn carries recent dialogue and a reference to the full archive.
+// Task turns may also need the board, outstanding replies and running jobs.
+// Statistics and model-written minutes stay in the archive.
 //
 // current is the message this turn delivers, already in the history: it is not part of the old dialogue.
 func (e *Engine) handoffBlock(session *Session, sessionKey string, current ...string) string {
-	return handoffForTurn(e, session, sessionKey, false, current...)
+	return handoffWithBudget(e, session, sessionKey, false, true, handoffDialogueTokens, current...)
 }
 
-func handoffForTurn(e *Engine, session *Session, sessionKey string, checkpoint bool, current ...string) string {
-	return handoffWithBudget(e, session, sessionKey, checkpoint, handoffDialogueTokens, current...)
-}
-
-func handoffWithBudget(e *Engine, session *Session, sessionKey string, checkpoint bool, budget int, current ...string) string {
+func handoffWithBudget(e *Engine, session *Session, sessionKey string, checkpoint, taskTurn bool, budget int, current ...string) string {
 	id, reason := session.TakeHandoffFrom()
 	if id == "" {
 		return ""
@@ -506,13 +501,13 @@ func handoffWithBudget(e *Engine, session *Session, sessionKey string, checkpoin
 		Owed:      e.handoffOwed(sessionKey, h),
 		Running:   handoffRunningLines(e.dataDir, sessionKey),
 	}
-	seal := sealContextForTurn(e, sessionKey, h, checkpoint)
+	seal := sealContextForTurn(e, sessionKey, h, checkpoint || !taskTurn)
 	full := formatHandoff(id, reason, h, parts.Tasks)
 	if dialogue != "" {
 		full = strings.TrimSuffix(full, handoffEnd) + dialogue + handoffEnd
 	}
-	if parts.Owed != "" {
-		full = strings.TrimSuffix(full, handoffEnd) + parts.Owed + handoffEnd
+	if parts.Owed != "" || parts.Running != "" {
+		full = strings.TrimSuffix(full, handoffEnd) + parts.Owed + parts.Running + handoffEnd
 	}
 	if parts.Note != "" {
 		full = strings.TrimSuffix(full, handoffEnd) + "\n" + parts.Note + handoffEnd
@@ -524,6 +519,10 @@ func handoffWithBudget(e *Engine, session *Session, sessionKey string, checkpoin
 	if seal.Late != nil && cid != "" {
 		go sealLate(e.dataDir, cid, sessionKey, seal.Late, time.Now())
 	}
+	// Channel jobs and reminders remain available through ctx. Only task turns need them up front.
+	if !taskTurn {
+		parts.Tasks, parts.Owed, parts.Running = "", "", ""
+	}
 	if cid != "" && budget < handoffDialogueTokens {
 		if e.team != nil && e.dataDir != "" {
 			parts.Tasks = ""
@@ -532,10 +531,10 @@ func handoffWithBudget(e *Engine, session *Session, sessionKey string, checkpoin
 			parts.Workspace = ""
 		}
 		parts.Dialogue = ""
-		base := formatHandoffIndex(id, reason, h, parts, cid, seal)
+		base := formatHandoffIndex(id, reason, h, parts, cid)
 		parts.Dialogue = handoffDialogue(hist, cutoff, max(128, budget-sealTokens(base)-100))
 	}
-	return formatHandoffIndex(id, reason, h, parts, cid, seal)
+	return formatHandoffIndex(id, reason, h, parts, cid)
 }
 
 // sealSections renders the minutes and the rolling memory (session_seal.go); "" when there is neither.
@@ -562,7 +561,7 @@ func isTimerTurn(text string) bool {
 	return strings.Contains(text, timerSourceMark)
 }
 
-// handoffIndexParts is what the first turn of a fresh context carries besides the head and the rule summary;
+// handoffIndexParts is what the first turn of a fresh context carries besides the head;
 // each part "" when there is none.
 type handoffIndexParts struct {
 	Note      string // formatHandoffNote: what the old context wrote for its successor (handoff_note.go)
@@ -573,29 +572,17 @@ type handoffIndexParts struct {
 	Running   string // handoffRunningLines: background runs still running
 }
 
-// formatHandoffIndex is the handoff a fresh context gets (user 2026-11-04 「做」: an index, the rest fetched on
-// demand). User 12-08 「原生压缩会把执行也一起压缩，这些没什么屁用的」: it carries the dialogue whole and the
-// execution not at all, and nothing a model rewrote (clowder F296): the head with where to look, the dialogue,
-// the workspace's task, the open tasks as 「#编号 标题 · 停点」, what is owed, the runs still running, then the
-// program's rule summary and the rule-only rolling memory lines within sealBootstrapTokens. The cheap model's
-// minutes and memory lines stay in the full handoff stored as cid (no store: cid "", they are left out).
-func formatHandoffIndex(id, reason string, h *SessionHandoff, p handoffIndexParts, cid string, seals ...sealResult) string {
-	var seal sealResult
-	if len(seals) > 0 {
-		seal = seals[0]
-	}
+// formatHandoffIndex keeps the dialogue and work in progress. The archive holds
+// the session transcript pointer, minutes, and operation statistics.
+func formatHandoffIndex(id, reason string, h *SessionHandoff, p handoffIndexParts, cid string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s %s 已换掉（%s）。下面是程序原样取的对话原文和桥里记着的状态，没有经模型改写；可能过时，和频道原文冲突时信原文，要做什么以用户的新消息为准",
-		handoffHead, id, reason)
+	fmt.Fprintf(&b, "%s %s（%s）。旧记录仅供参考，以新消息为准", handoffHead, id, reason)
 	if cid != "" {
-		fmt.Fprintf(&b, "；交接全文（每件活的总目标等）[#%s]，跑 `%s %s` 取", cid, ctxCmd(), cid)
+		fmt.Fprintf(&b, "。交接全文 [#%s]：`%s %s`", cid, ctxCmd(), cid)
+	} else if h != nil && h.Path != "" {
+		fmt.Fprintf(&b, "。会话记录 %s", h.Path)
 	}
-	if h != nil && h.Path != "" {
-		// Claude Code's own compaction points at the transcript the same way ("If you need specific details
-		// from before compaction ... read the full transcript at").
-		fmt.Fprintf(&b, "；会话记录 %s（含工具调用和输出）", h.Path)
-	}
-	b.WriteString("。要旧会话读过的文件内容、命令输出、核过的数字时，先取交接全文，不够再在会话记录里 grep，不要重新查一遍或再问用户）\n")
+	b.WriteString("）\n")
 	b.WriteString(p.Note)
 	b.WriteString(p.Dialogue)
 	b.WriteString(p.Workspace)
@@ -612,28 +599,6 @@ func formatHandoffIndex(id, reason string, h *SessionHandoff, p handoffIndexPart
 	}
 	b.WriteString(p.Owed)
 	b.WriteString(p.Running)
-	var memory []string
-	for _, l := range seal.Memory {
-		if !sealMemoryByModel(l) {
-			memory = append(memory, l)
-		}
-	}
-	if seal.Rules != "" || len(memory) > 0 {
-		// the dialogue has its own budget; the rest stays within sealBootstrapTokens as before
-		left := sealBootstrapTokens - sealTokens(strings.TrimPrefix(b.String(), p.Dialogue)+handoffEnd)
-		if r := sealCut(seal.Rules, left-40); r != "" {
-			b.WriteString("\n## 上个会话的规则摘要（程序按操作记录写的）\n" + r + "\n")
-			left -= sealTokens(r) + 40
-		}
-		if m := sealCut(strings.Join(memory, "\n"), left-30); m != "" {
-			b.WriteString("\n## 更早的会话（滚动记忆里程序写的行，新的在上）\n" + m + "\n")
-		}
-	}
-	if seal.ByModel || seal.Late != nil || len(memory) < len(seal.Memory) {
-		if cid != "" {
-			fmt.Fprintf(&b, "\n便宜模型写的交接纪要和滚动记忆在交接全文 [#%s] 里，可能有误，要看自己取。\n", cid)
-		}
-	}
 	b.WriteString(handoffEnd)
 	return b.String()
 }
@@ -954,6 +919,15 @@ func teamRulesPrefix(text string) string {
 // quoted reply keeps its start. The words after the backfill (the message itself) stay whole.
 func slimHandoffEntry(text string) string { return slimEntry(text, true) }
 
+const (
+	backfillHeading = "（频道里你上次看到之后的消息"
+	recallHeading   = "（按这次问题重新查到的近期频道历史"
+)
+
+func isBackfillHeading(line string) bool {
+	return strings.HasPrefix(line, backfillHeading) || strings.HasPrefix(line, recallHeading)
+}
+
 // slimEntry is slimHandoffEntry; clip=false keeps each backfilled message and quoted reply whole
 // (dialogueText).
 func slimEntry(text string, clip bool) string {
@@ -965,7 +939,7 @@ func slimEntry(text string, clip bool) string {
 			// a backfilled message this bot account posted outside the session (cron output, progress
 			// posts, handbacks, task links): all its lines go, up to the next message or the end of the
 			// backfill
-			if own = backfill && !isBackfillHead(t) && !isReplyMarkLine(t) && !strings.HasPrefix(t, "（频道里你上次看到之后的消息"); own {
+			if own = backfill && !isBackfillHead(t) && !isReplyMarkLine(t) && !isBackfillHeading(t); own {
 				continue
 			}
 		}
@@ -986,7 +960,7 @@ func slimEntry(text string, clip bool) string {
 		case t == handoffEnd: // an earlier handoff that stripStaleBlocks could not see the start of
 			out = out[:0]
 			continue
-		case strings.HasPrefix(t, "（频道里你上次看到之后的消息"):
+		case isBackfillHeading(t):
 			backfill = true
 			continue
 		case isReplyMarkLine(t):

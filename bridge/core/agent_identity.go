@@ -33,14 +33,20 @@ func (e *Engine) SetAgentIdentityEnabled(on bool) { e.skipAgentIdentity.Store(!o
 
 // withChannelAgentInstructions builds a channel turn: every standing block goes once per agent
 // context through injectBlock (nil session = every delivery).
-func (e *Engine) withChannelAgentInstructions(prompt, userID string, fromBot bool, p Platform, sessionKey string, session *Session, agent Agent, currentRequest ...string) string {
-	rules := e.contextRules(e.teamLayer().WithRoleDuty(e.rulesForSession(e.channelDispatchMode(p, sessionKey), sessionKey), sessionKey), sessionKey, session, agent)
-	e.noticeHouseRulesOver(sessionKey, fromBot)
-	request := ""
-	if len(currentRequest) > 0 {
-		request = currentRequest[0]
+func (e *Engine) withChannelAgentInstructions(prompt, userID string, fromBot bool, p Platform, sessionKey string, session *Session, agent Agent, inputs ...turnEnvelope) string {
+	var turn turnEnvelope
+	if len(inputs) > 0 {
+		turn = inputs[0]
 	}
-	prompt = e.withStandingBlocks(rules, prompt, userID, fromBot, session, agent, request)
+	mode := e.channelDispatchMode(p, sessionKey)
+	var rules string
+	if turn.chat {
+		rules = e.chatRules(sessionKey, mode, session, agent)
+	} else {
+		rules = e.contextRules(e.teamLayer().WithRoleDuty(e.rulesForSession(mode, sessionKey), sessionKey), sessionKey, session, agent)
+	}
+	e.noticeHouseRulesOver(sessionKey, fromBot)
+	prompt = e.withStandingBlocks(rules, prompt, userID, fromBot, session, agent, turn.request)
 	if provider, ok := p.(ChannelReplyGuidanceProvider); ok {
 		if guidance := e.injectBlock(session, "channel_reply_guidance", provider.ChannelReplyGuidance()); guidance != "" {
 			return channelReplyGuidanceHead + "\n" + guidance + "\n\n" + prompt

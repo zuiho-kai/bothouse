@@ -815,6 +815,12 @@ func agentSessionNeedsRecycle(as AgentSession) bool {
 	return ok && rc.NeedsRecycle()
 }
 
+// IsActiveWriterConflict reports the error Codex returns when another app-server
+// owns the thread, including when the desktop app opened it between turns.
+func IsActiveWriterConflict(err error) bool {
+	return err != nil && strings.Contains(strings.ToLower(err.Error()), "already has an active writer")
+}
+
 // When agentOverride is non-nil it is used instead of e.agent to start the session.
 // ccSessionKey, when non-empty, is used for CC_SESSION_KEY env injection; otherwise sessionKey is used.
 func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, replyCtx any, session *Session, sessions *SessionManager, agentOverride Agent, ccSessionKey string, inputs ...*inputTurn) *interactiveState {
@@ -1113,11 +1119,13 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 	startElapsed := time.Since(startAt)
 	// A Codex app-server can still be releasing the thread after it exits.
 	// Retry the same ID once before treating it as unavailable.
-	if err != nil && startSessionID != "" && input == nil && strings.Contains(strings.ToLower(err.Error()), "already has an active writer") {
+	if startSessionID != "" && input == nil && IsActiveWriterConflict(err) {
 		select {
 		case <-time.After(750 * time.Millisecond):
 			agentSession, err = startWithSessionEnv(agent, agentEnv, func() (AgentSession, error) {
-				return agent.StartSession(WithSessionSettings(e.ctx, settings), startSessionID)
+				retry := settings
+				retry.RetryWriterConflict = true
+				return agent.StartSession(WithSessionSettings(e.ctx, retry), startSessionID)
 			})
 		case <-e.ctx.Done():
 			err = e.ctx.Err()
@@ -1228,6 +1236,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		}
 	}
 
+	forked := false
 	if newID := agentSession.CurrentSessionID(); newID != "" {
 		// Track the latest session ID Claude reports. Each --resume forks a new
 		// session_id, so the stored ID must follow the live process or a later
@@ -1236,6 +1245,17 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		// polluting sessionNames with every forked ID.
 		wasEmpty := session.GetAgentSessionID() == ""
 		if session.GetAgentSessionID() != newID {
+			// A native fork contains the original prompt history. Keep the
+			// delivery receipt for the same scope, but never copy a grant.
+			if fork, ok := agentSession.(interface{ ForkedFrom() string }); ok && !startedFresh && fork.ForkedFrom() == startSessionID {
+				forked = true
+				session.clearApproveAll()
+				session.UpdateTurnCtx(func(sent *TurnCtxSent) {
+					if d := sent.delivery; d != nil && d.confirmedID == startSessionID {
+						d.confirmedID = newID
+					}
+				})
+			}
 			session.SetAgentSessionID(newID, agent.Name())
 			if wasEmpty {
 				pendingName := session.GetName()
@@ -1276,7 +1296,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		// a resume asked for (isResume) that fell back to a fresh session
 		resumeStartFailed: resumeFallback,
 	}
-	adoptPendingMessages(placeholder, newState, !resumeFallback)
+	adoptPendingMessages(placeholder, newState, !resumeFallback && !forked)
 	e.interactiveStates[sessionKey] = newState
 
 	slog.Info("session spawned", "session_key", sessionKey, "agent_session", session.GetAgentSessionID(), "is_resume", !startedFresh, "elapsed", startElapsed)

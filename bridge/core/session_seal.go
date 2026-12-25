@@ -24,7 +24,7 @@ import (
 	"github.com/chenhg5/cc-connect/core/team"
 )
 
-// Session seal replaces an old agent context with structured handoff minutes rather than raw transcripts:
+// Session seal archives structured handoff minutes alongside the old dialogue:
 //  1. the old context's operations come from the bridge's own event stream (events.jsonl, uniform across CLIs)
 //     and are compressed by rules into one line per call (tool, input head, failure, elapsed time);
 //  2. an auxiliary model writes concise handoff minutes from the rule summary and call lines, capped at
@@ -32,20 +32,18 @@ import (
 //  3. one line goes into the channel's rolling memory (goal, user decisions, and user corrections), or
 //     the rule summary when minutes are unavailable.
 //
-// The handoff block is capped at sealBootstrapTokens; the full old handoff stays in the context store under [#id].
+// Minutes and statistics stay in the full handoff in the context store under [#id].
 // Reference: clowder-ai SessionSealer.ts, HandoffDigestGenerator.ts, buildThreadMemory.ts, SessionBootstrap.ts.
 const (
 	sealDigestMaxInput  = 16000 // from clowder-ai HandoffDigestGenerator.ts MAX_INPUT_CHARS
 	sealDigestChatRunes = 200   // from clowder-ai HandoffDigestGenerator.ts slice(0, 200)
 	sealCallInputRunes  = 80    // from clowder-ai TranscriptFormatter.ts MAX_KEY_MESSAGE_LEN
-	sealBootstrapTokens = 3000  // raised from clowder-ai 2000 so recent user messages and stop point do not crowd out minutes
 	sealMemoryKeep      = 3000  // from clowder-ai SessionSealer.ts min(3000, 3% window)
 	sealStreamToolDone  = "tool_done"
 )
 
-// sealDigestTimeout bounds synchronous waiting for handoff minutes before a fresh context starts.
-// Minutes are usually pre-generated ahead of time (seal_ahead.go); if still running, the turn waits
-// up to sealDigestTimeout, starts on the rule summary, and appends late minutes to the stored handoff.
+// Only task turns without a checkpoint wait up to sealDigestTimeout for minutes.
+// Chat and checkpoint turns archive the minutes in the background.
 var sealDigestTimeout = 8 * time.Second
 
 // sealDigestLateTimeout bounds background completion after sealDigestTimeout expires so late minutes
@@ -237,7 +235,7 @@ func sealPersonText(text string, own bool) string {
 		case inQuote:
 			inQuote = !strings.HasSuffix(t, "]")
 			continue
-		case strings.HasPrefix(t, "（频道里你上次看到之后的消息"):
+		case isBackfillHeading(t):
 			backfill, skip = true, false
 			continue
 		case isReplyMarkLine(t):
@@ -249,7 +247,7 @@ func sealPersonText(text string, own bool) string {
 		}
 		if backfill {
 			if who, ok := sealBackfillAuthor(t); ok {
-				skip = strings.Contains(who, "（bot）") || strings.Contains(who, "（你这个账号")
+				skip = strings.Contains(who, "（bot）") || strings.Contains(who, "（你这个账号") || strings.Contains(who, "（你的回复）")
 			}
 			if skip {
 				continue
@@ -739,17 +737,6 @@ func sealDigestItems(digest, col string) []string {
 
 // sealMemoryLine is a sealed session's line in the rolling memory, from its minutes:
 // 「时间段｜目标：…｜用户拍板的：…｜用户纠正过的：…」; "" when the minutes have none of the three.
-// sealMemoryByModel: a rolling memory line built from the cheap model's minutes (sealMemoryLine), not the
-// program's rule summary.
-func sealMemoryByModel(line string) bool {
-	for _, col := range sealMemoryCols {
-		if strings.Contains(line, "｜"+col+"：") {
-			return true
-		}
-	}
-	return false
-}
-
 func sealMemoryLine(evs []sealEvent, digest string) string {
 	var parts []string
 	for _, col := range sealMemoryCols {
@@ -827,42 +814,12 @@ func sealTokens(s string) int {
 	return cjk + other/4
 }
 
-// sealCut keeps the head of s within tokens (whole lines first; a single long line is cut).
-func sealCut(s string, tokens int) string {
-	if tokens <= 0 {
-		return ""
-	}
-	if sealTokens(s) <= tokens {
-		return s
-	}
-	var out []string
-	used := 0
-	for _, l := range strings.Split(s, "\n") {
-		n := sealTokens(l) + 1
-		if used+n > tokens {
-			if len(out) == 0 {
-				r := []rune(l)
-				for len(r) > 0 && sealTokens(string(r))+1 > tokens {
-					r = r[:len(r)*9/10]
-				}
-				if len(r) > 0 {
-					out = append(out, string(r)+"…")
-				}
-			}
-			break
-		}
-		used += n
-		out = append(out, l)
-	}
-	return strings.Join(out, "\n")
-}
-
 // sealResult is what sealing the old context produced for the new one's handoff.
 type sealResult struct {
 	Digest  string                // minutes (model) or the rule summary ("" when the stream had nothing)
 	ByModel bool                  // Digest came from the model
 	Rules   string                // the rule summary, written by the program from the event stream (Digest when !ByModel)
-	Late    <-chan sealLateDigest // the model is still writing past sealDigestTimeout (nil otherwise)
+	Late    <-chan sealLateDigest // minutes to append in the background (nil otherwise)
 	Memory  []string              // rolling memory of the earlier contexts, newest first (the one just sealed excluded)
 	Events  int
 	Calls   int
@@ -894,7 +851,7 @@ func (e *Engine) sealOldContext(sessionKey string, h *SessionHandoff) sealResult
 	return sealContextForTurn(e, sessionKey, h, false)
 }
 
-func sealContextForTurn(e *Engine, sessionKey string, h *SessionHandoff, checkpoint bool) sealResult {
+func sealContextForTurn(e *Engine, sessionKey string, h *SessionHandoff, async bool) sealResult {
 	var res sealResult
 	if e.dataDir == "" || sessionKey == "" {
 		return res
@@ -921,13 +878,18 @@ func sealContextForTurn(e *Engine, sessionKey string, h *SessionHandoff, checkpo
 		defer cancel()
 		out, err := e.sealDigest(ctx, sessionKey, input)
 		if err == nil {
-			out = sealKeepCorrected(sanitizeDigest(out), evs, h.Tail) // also for minutes that come late
+			out = sealKeepCorrected(sanitizeDigest(out), evs, h.Tail)
+			bot := ""
+			if g := e.gate.Load(); g != nil {
+				bot = g.bot()
+			}
+			appendSealCorrected(e.dataDir, bot, sessionKey, evs[len(evs)-1].At, sealDigestItems(out, sealColCorrected))
 		}
 		done <- sealLateDigest{Out: out, Err: err}
 	}()
 	var out string
 	var err error
-	if checkpoint {
+	if async {
 		res.Late = done
 	} else {
 		select {
@@ -944,12 +906,7 @@ func sealContextForTurn(e *Engine, sessionKey string, h *SessionHandoff, checkpo
 		if l := sealMemoryLine(evs, d); l != "" {
 			line = l
 		}
-		bot := ""
-		if g := e.gate.Load(); g != nil {
-			bot = g.bot()
-		}
-		appendSealCorrected(e.dataDir, bot, sessionKey, evs[len(evs)-1].At, sealDigestItems(d, sealColCorrected))
-	} else if !checkpoint {
+	} else if !async {
 		slog.Warn("session seal: minutes fell back to the rule summary", "session", sessionKey, "error", err, "took", time.Since(start))
 	}
 	mem = mergeSealMemory(mem, line, sealMemoryKeep)

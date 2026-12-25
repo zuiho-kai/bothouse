@@ -127,34 +127,56 @@ func TestSealDigestInputCapped(t *testing.T) {
 	}
 }
 
-// Model-written minutes and memory lines stay out of the first turn; only the rule summary and
-// rule-only memory lines are injected within sealBootstrapTokens apart from the dialogue.
-func TestHandoffIndexWithSealCapped(t *testing.T) {
-	h := &SessionHandoff{Path: "/x.jsonl", Tail: []HistoryEntry{{Role: "user", Content: "继续", Timestamp: time.Now()}}}
-	var mem []string
-	for i := 0; i < 200; i++ {
-		mem = append(mem, fmt.Sprintf("会话 %d（%s）", i, strings.Repeat("记", 100)))
+// Ordinary chat must not wait for a model or carry usage statistics. The old
+// transcript, rolling memory and the eventual minutes are still retrievable.
+func TestHandoffChatKeepsDialogueAndArchivesStatistics(t *testing.T) {
+	const key = "test:chat"
+	dir := t.TempDir()
+	at := time.Now().Add(-time.Hour)
+	h := &SessionHandoff{Path: "/x.jsonl", LastActivity: at.Add(10 * time.Minute)}
+	e := &Engine{dataDir: dir, name: "p", agent: &sealAheadAgent{h: h}}
+	s := &Session{}
+	s.AddHistory("user", "保留原图")
+	s.SetHandoffFrom("old", "换会话")
+	writeSealEvents(t, dir, key, at, 3)
+	_ = AppendStreamEvent(dir, StreamEvent{Time: at.Add(3 * time.Minute), Type: StreamEventMessage, Project: "p", SessionKey: key,
+		Text: "保留原图", Data: map[string]any{"trigger": "user", "human": true}})
+	saveSealMemory(sealMemoryPath(dir, e.name, key), sealMemory{Lines: []string{
+		"会话 31（13 条消息、24 次调用）", "目标：模型写的目标",
+	}})
+	oldFn := sealDigestFn
+	defer func() { sealDigestFn = oldFn }()
+	release := make(chan struct{})
+	sealDigestFn = func(context.Context, string) (string, error) {
+		<-release
+		return "目标：\n- 后台纪要\n用户纠正过的：\n- 「保留原图」", nil
 	}
-	mem = append([]string{"12-07 10:00–11:00｜目标：模型写的目标"}, mem...)
-	seal := sealResult{Digest: strings.Repeat("纪要内容。\n", 400), ByModel: true, Rules: "规则摘要：3 次调用", Calls: 9, Memory: mem}
-	dialogue := handoffDialogue(h.Tail, time.Time{}, handoffDialogueTokens)
-	out := formatHandoffIndex("old", "空闲", h, handoffIndexParts{Dialogue: dialogue, Tasks: "#1 活 · 停点：在做"}, "abcd1234", seal)
-	if n := sealTokens(strings.TrimPrefix(out, dialogue)); n > sealBootstrapTokens+sealTokens(dialogue) {
-		t.Fatalf("handoff %d tokens > %d", n, sealBootstrapTokens)
+	start := time.Now()
+	out := handoffWithBudget(e, s, key, false, false, 500, "下一条消息")
+	close(release)
+	if elapsed := time.Since(start); elapsed >= sealDigestTimeout {
+		t.Fatalf("chat waited for the digest: %s", elapsed)
 	}
-	for _, want := range []string{"## 上个会话的规则摘要", "规则摘要：3 次调用", "## 更早的会话", "会话 0（", "#1 活", "继续", "便宜模型写的交接纪要", "[#abcd1234]", handoffEnd} {
+	for _, want := range []string{"## 对话原文", "保留原图", "[#", handoffEnd} {
 		if !strings.Contains(out, want) {
-			t.Fatalf("missing %q in\n%s", want, out)
+			t.Fatalf("missing %q in %s", want, out)
 		}
 	}
-	for _, bad := range []string{"纪要内容", "模型写的目标"} {
+	for _, bad := range []string{"规则摘要", "更早的会话", "会话 31", "次调用", "模型写的目标", "/x.jsonl"} {
 		if strings.Contains(out, bad) {
-			t.Fatalf("model-written %q in the first turn:\n%s", bad, out)
+			t.Fatalf("chat carried %q in %s", bad, out)
 		}
 	}
-	// no seal: no minutes mentioned
-	if plain := formatHandoffIndex("old", "空闲", h, handoffIndexParts{Dialogue: dialogue}, "abcd1234"); strings.Contains(plain, "纪要") {
-		t.Fatalf("plain index mentions minutes:\n%s", plain)
+	_, rest, _ := strings.Cut(out, "[#")
+	cid, _, _ := strings.Cut(rest, "]")
+	inputWait(t, func() bool {
+		full, _ := ReadCtx(dir, cid)
+		return strings.Contains(full, "后台纪要") && strings.Contains(full, "3 次调用") &&
+			strings.Contains(full, "会话 31") && strings.Contains(full, "/x.jsonl")
+	})
+	raw, _ := os.ReadFile(sealCorrectedPath(dir))
+	if strings.Count(string(raw), "保留原图") != 1 {
+		t.Fatalf("missing or duplicated correction: %s", raw)
 	}
 }
 
@@ -257,6 +279,31 @@ func TestSealCorrectedOnlyUserWordsAndCutAtNewMessage(t *testing.T) {
 	raw, _ := os.ReadFile(sealCorrectedPath(dir))
 	if err := json.Unmarshal(raw, &rec); err != nil || len(rec.Lines) != 3 || rec.Lines[0] != "「别再催了」（12-05 23:00）" || rec.Lines[1] != "「改成三条」" || rec.Lines[2] != "「别用便宜模型」" {
 		t.Fatalf("corrected.jsonl = %q (err %v)", raw, err)
+	}
+}
+
+func TestSealPersonTextRecalledHistory(t *testing.T) {
+	now := time.Now()
+	p := &historyPlatform{history: []ChannelHistoryMessage{
+		{ID: "100", Author: "bot", IsBot: true, Content: "改成红色\n不要蓝色", Time: now},
+		{ID: "101", Author: "alice", Content: "换成绿色", Time: now},
+		{ID: "102", Author: "self", IsSelf: true, FromTurn: true, Content: "已经换好", Time: now},
+	}}
+	msg := &Message{ChannelID: "c1", MessageID: "103", Content: "上次聊了什么"}
+	session := &Session{}
+	session.SetLastSeenMsgID("102")
+	back, _, ok := (&Engine{}).channelBackfill(p, msg, session)
+	if !ok || !strings.Contains(back, "改成红色") || !strings.Contains(back, "已经换好") {
+		t.Fatalf("missing recalled bot messages: %q", back)
+	}
+	text := back + "\n（最新，回这条）\n" + msg.Content
+	if got := dialogueText(text); !strings.HasPrefix(got, "旧频道记录（非本条原话）：") ||
+		!strings.HasSuffix(got, "本条消息：\n"+msg.Content) || strings.Contains(got, recallHeading) {
+		t.Fatalf("history mixed into the user's words: %q", got)
+	}
+	if got := sealPersonText(text, true); strings.Contains(got, "改成红色") || strings.Contains(got, "不要蓝色") ||
+		strings.Contains(got, "已经换好") || !strings.Contains(got, "换成绿色") || !strings.Contains(got, msg.Content) {
+		t.Fatalf("wrong attribution: %q", got)
 	}
 }
 

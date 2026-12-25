@@ -808,11 +808,16 @@ type AutoCompressConfig struct {
 	MinGapMins *int  `toml:"min_gap_mins,omitempty"` // minimum minutes between auto-compress runs (default 30)
 }
 
-// ColdCacheFreshConfig (maomao fork): when resuming would re-read a big context
-// whose prompt cache has expired, start a fresh agent session instead and hand
-// over the old transcript's compaction summary and recent dialogue.
+// ColdCacheIdleDefault preserves Codex conversations across idle periods. A
+// configured idle threshold opts back in. The size limit is independent.
+func (p *ProjectConfig) ColdCacheIdleDefault() bool {
+	c := p.ColdCacheFresh
+	return p.Agent.Type != "codex" || c.IdleMins != nil || c.MinTokens != nil
+}
+
+// ColdCacheFreshConfig controls replacement after idle and at the context size limit.
 type ColdCacheFreshConfig struct {
-	Enabled   *bool `toml:"enabled,omitempty"`    // default true; false turns it off
+	Enabled   *bool `toml:"enabled,omitempty"`    // false disables both limits, true opts in to idle replacement
 	IdleMins  *int  `toml:"idle_mins,omitempty"`  // minutes since the last reply (default 60); checked only when the agent process starts, so keep it >= agent_session_idle_timeout_mins
 	MinTokens *int  `toml:"min_tokens,omitempty"` // context size worth leaving (default 80000)
 	// MaxContextTokens: once the last reply's context reaches this, the next message starts fresh whatever the idle time (default 300000)

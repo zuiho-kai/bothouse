@@ -315,7 +315,7 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 		Content:      content,
 		ReplyCtx:     replyCtx,
 		ModeOverride: job.Mode,
-		// maomao fork: a routine turn also gets the summary/wiki/team blocks.
+		// Only a workspace run needs task context.
 		TurnCtx:      true,
 		TurnCtxQuery: content,
 		boardLabel:   "⏰ " + boardJobDesc(job.Description, job.Prompt, job.Exec), // maomao fork: channel task board
@@ -742,10 +742,11 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 		handoffSeenMark: handoffSeenMark,
 	}
 	// A handoff wake-up (th give, again, no) starts or resumes a whole task in a workspace
-	// session: give it the same wiki recall, standing practices and decisions a chat turn gets (cron does the
-	// same above). The prompt names the handoff file, which is how the gate's context service tells a start.
+	// session. A reminder tied to a board only needs the board reference.
 	if job.Handoff {
 		msg.TurnCtx, msg.TurnCtxQuery = true, content
+	} else if job.ReplyBoard > 0 && job.resume == nil {
+		msg.TurnCtxQuery = fmt.Sprintf("#%d", job.ReplyBoard)
 	}
 	// #624 K4: a resume delivered through a timer job is the interrupted turn
 	// carried on, not a scheduled run.

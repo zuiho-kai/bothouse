@@ -341,6 +341,106 @@ func TestChannelBackfillCapsHistoryAt4000Runes(t *testing.T) {
 	}
 }
 
+func TestChannelBackfillCompactsBotBroadcastsUntilHistoryIsRequested(t *testing.T) {
+	now := time.Now()
+	long := "开头摘要 " + strings.Repeat("细节 ", 140) + " 结尾细节"
+	p := &historyPlatform{history: []ChannelHistoryMessage{
+		{ID: "100", Author: "zuiho", Content: "已看过", Time: now},
+		{ID: "101", Author: "橘", IsBot: true, Content: long, Time: now},
+		{ID: "102", Author: "zuiho", Content: "继续看看", Time: now},
+	}}
+	e := NewEngine("test", &stubAgent{}, []Platform{p}, "", LangEnglish)
+	defer e.Stop()
+	session := e.sessions.GetOrCreateActive("discord:c1")
+	session.SetLastSeenMsgID("100")
+
+	got, _, ok := e.channelBackfill(p, &Message{ChannelID: "c1", MessageID: "103", Content: "现在怎么做"}, session)
+	if !ok || !strings.Contains(got, "原文编号 101") || strings.Contains(got, "结尾细节") {
+		t.Fatalf("ordinary turn should use a bot excerpt:\n%s", got)
+	}
+	markSeen(p, session, &Message{MessageID: "102"})
+
+	history, _, ok := e.channelBackfill(p, &Message{ChannelID: "c1", MessageID: "104", Content: "之前发生了什么"}, session)
+	if !ok || !strings.Contains(history, "结尾细节") || strings.Contains(history, "原文编号 101") {
+		t.Fatalf("history question should reread the original bot message:\n%s", history)
+	}
+}
+
+func TestChannelBackfillRequiresRecallIntent(t *testing.T) {
+	p := &historyPlatform{history: []ChannelHistoryMessage{
+		{ID: "100", Content: "已读原文", Time: time.Now().Add(-8 * time.Hour)},
+	}}
+	session := &Session{}
+	session.SetLastSeenMsgID("100")
+	for _, tc := range []struct {
+		text   string
+		recall bool
+	}{
+		{"昨天吃了面，今天吃什么", false},
+		{"历史小说推荐", false},
+		{"刚才买了东西", false},
+		{"I bought a book yesterday", false},
+		{"上次聊了什么", true},
+		{"刚才你说了什么", true},
+		{"查一下聊天记录", true},
+		{"What did we decide yesterday?", true},
+	} {
+		got, _, ok := (&Engine{}).channelBackfill(p, &Message{ChannelID: "c1", MessageID: "101", Content: tc.text}, session)
+		if !ok || strings.Contains(got, "已读原文") != tc.recall {
+			t.Errorf("%q: expected recall=%t, got %q", tc.text, tc.recall, got)
+		}
+	}
+}
+
+func TestChannelBackfillReplyDoesNotReopenHistory(t *testing.T) {
+	now := time.Now()
+	ref := &MessageReference{ID: "101", ChannelID: "c1", Full: "[replying to bob: 昨天的决定是什么]\n"}
+	p := &historyPlatform{history: []ChannelHistoryMessage{
+		{ID: "100", Content: "看过了", Time: now},
+		{ID: "101", Content: "昨天的决定", IsBot: true, Time: now},
+		{ID: "102", Content: "没看过", Time: now},
+	}}
+	msg := &Message{ChannelID: "c1", MessageID: "103", Content: ref.Full + "用这个", Reference: ref}
+	session := &Session{}
+	session.SetLastSeenMsgID("100")
+	got, _, ok := (&Engine{}).channelBackfill(p, msg, session)
+	if !ok || strings.Contains(got, "看过了") || !strings.Contains(got, "没看过") ||
+		strings.Count(got+msg.Content, "昨天的决定") != 1 {
+		t.Fatalf("reply lost the quote or expanded unrelated history: %s %s", got, msg.Content)
+	}
+}
+
+func TestChannelBackfillOmitsBotStatusOnly(t *testing.T) {
+	now := time.Now()
+	queued := messages[MsgMessageQueued][LangChinese] + "\n" + fmt.Sprintf(messages[MsgMessageQueuedWaiting][LangChinese], "4s", 2)
+	footer := "*model · out 325 · in 68.1k cw 0 cr 62.1k · ctx 26%*"
+	p := &historyPlatform{history: []ChannelHistoryMessage{
+		{ID: "100", Content: "[回复 alice：问题] " + queued, IsBot: true, Time: now},
+		{ID: "101", Content: "第一段\n\n" + footer, IsBot: true, Time: now},
+		{ID: "102", Content: "第二段\n\n*[ctx: ~8%] · model · high · 额度暂不可查询*", IsBot: true, Time: now},
+		{ID: "103", Content: "*一 · 二*\n\n*model · high · 额度查询中*", IsBot: true, Time: now},
+		{ID: "104", Content: queued + "\n" + footer, Time: now},
+	}}
+	got, _, ok := (&Engine{}).channelBackfill(p, &Message{ChannelID: "c1", MessageID: "105"}, &Session{})
+	if !ok || strings.Count(got, queued) != 1 || strings.Count(got, footer) != 1 || strings.Contains(got, "额度") ||
+		!strings.Contains(got, "第一段") || !strings.Contains(got, "第二段") || !strings.Contains(got, "*一 · 二*") {
+		t.Fatal(got)
+	}
+}
+
+func TestChannelBackfillExcerptKeepsAttachmentWithItsAuthor(t *testing.T) {
+	now := time.Now()
+	p := &historyPlatform{history: []ChannelHistoryMessage{
+		{ID: "101", Author: "bot", IsBot: true, Content: strings.Repeat("广播", 200), Time: now},
+		{ID: "102", Author: "self", IsBot: true, IsSelf: true, Content: "定稿", Time: now,
+			Attachments: []ChannelHistoryAttachment{{FileName: "final.md"}}},
+	}}
+	got, _, ok := (&Engine{}).channelBackfill(p, &Message{ChannelID: "c1", MessageID: "103"}, &Session{})
+	if !ok || !strings.Contains(got, "原文编号 101") || !strings.Contains(got, "定稿（你自己发的附件 final.md") {
+		t.Fatal(got)
+	}
+}
+
 // #1097 (11-24): a file this bot posted (bothouse send --file) is not downloaded again as if it had
 // come in; the note says it is already in the channel. Another member's file still is.
 func TestChannelBackfill_SkipsOwnAttachments(t *testing.T) {

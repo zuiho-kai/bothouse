@@ -157,10 +157,76 @@ type ChannelHistoryReader interface {
 const (
 	backfillFetchLimit  = 50
 	backfillFirstWindow = 3 * time.Hour // no last-seen mark yet: how far back to look
-	backfillMaxMsgRunes = 2000          // a Discord post at most: a cron digest must not lose its second half
+	// An explicit history question is allowed to revisit the recent channel window,
+	// including posts a previous turn already marked seen.
+	backfillHistoryWindow = 24 * time.Hour
+	backfillMaxMsgRunes   = 2000 // a Discord post at most: a cron digest must not lose its second half
 	// Source: caps cold-turn scrollback context to recent messages (~4k runes instead of 8k).
-	backfillMaxTotalRune = 4000
+	backfillMaxTotalRune    = 4000
+	backfillBotExcerptRunes = 320
 )
+
+// historyQuestion is deliberately conservative. A reply or quoted message already
+// carries its target. These words cover an explicit request to revisit prior events,
+// while ordinary questions continue to use the light recent-context path.
+func historyQuestion(content string, ref *MessageReference) bool {
+	if ref != nil && ref.Full != "" {
+		content = strings.Replace(content, ref.Full, "", 1)
+	}
+	text := strings.ToLower(strings.TrimSpace(content))
+	has := func(terms ...string) bool {
+		for _, term := range terms {
+			if strings.Contains(text, term) {
+				return true
+			}
+		}
+		return false
+	}
+	if has("发生了什么", "回顾一下", "还记得", "what happened", "do you remember") {
+		return true
+	}
+	// A date or the word "history" alone does not ask for channel history.
+	past := has("之前", "以前", "上次", "那次", "刚才", "刚刚", "昨天", "earlier", "previous", "last time", "yesterday")
+	records := has("聊天记录", "历史消息", "对话记录", "聊天历史", "chat history", "message history")
+	return (past || records) && has("说了什么", "说的什么", "怎么说", "聊了什么", "聊到哪", "讨论了什么",
+		"决定是什么", "怎么定", "做了什么", "回顾", "回忆", "查一下", "查查", "翻一下", "找一下", "总结",
+		"what did we", "what did you", "what did i", "recap", "look up", "show me", "summarize")
+}
+
+// Only clean bridge-generated status text on bot posts. Keep human quotes,
+// ordinary Markdown and actual error reports unchanged.
+func backfillBotText(text string) string {
+	if strings.Contains(text, "📬") {
+		first, rest, _ := strings.Cut(text, "\n")
+		for lang, queued := range messages[MsgMessageQueued] {
+			// Some platforms prepend a reply excerpt before the acknowledgement.
+			if first == queued || strings.HasSuffix(first, "] "+queued) {
+				prefix, _, _ := strings.Cut(messages[MsgMessageQueuedWaiting][lang], "%s")
+				if rest == "" || prefix != "" && strings.HasPrefix(rest, prefix) {
+					return ""
+				}
+			}
+		}
+	}
+	last := strings.LastIndexByte(text, '\n') + 1
+	footer := text[last:]
+	if agentFooterLineRe.MatchString(footer) {
+		return strings.TrimSpace(text[:last])
+	}
+	if strings.HasPrefix(footer, "*") && strings.HasSuffix(footer, "*") && strings.Contains(footer, " · ") {
+		if strings.HasPrefix(footer, "*[ctx: ~") {
+			return strings.TrimSpace(text[:last])
+		}
+		for _, key := range []MsgKey{MsgQuotaUnsupported, MsgQuotaNoData, MsgQuotaPending, MsgQuotaFetchFailed} {
+			for _, status := range messages[key] {
+				if strings.HasSuffix(footer, " · "+status+"*") {
+					return strings.TrimSpace(text[:last])
+				}
+			}
+		}
+	}
+	return text
+}
 
 // SnowflakeAfter is snowflakeAfter for platforms.
 func SnowflakeAfter(a, b string) bool { return snowflakeAfter(a, b) }
@@ -201,7 +267,7 @@ func (e *Engine) channelBackfill(p Platform, msg *Message, session *Session) (st
 	if ref := msg.Reference; ref != nil && ref.ChannelID == msg.ChannelID && ref.Full != "" && strings.Contains(msg.Content, ref.Full) {
 		quotedID = ref.ID
 	}
-	back, images, _, ok := e.channelBackfillBefore(p, msg.ChannelID, msg.MessageID, session, msg.Images, quotedID)
+	back, images, _, ok := e.channelBackfillBefore(p, msg.ChannelID, msg.MessageID, session, msg.Images, quotedID, historyQuestion(msg.Content, msg.Reference))
 	if ok {
 		msg.BackfillFrom, msg.BackfillRan = from, true
 	}
@@ -218,7 +284,7 @@ func (e *Engine) cronChannelBackfill(p Platform, sessionKey string, session *Ses
 	session.backfillMu.Lock() // see Session.backfillMu
 	defer session.backfillMu.Unlock()
 	from := session.GetLastSeenMsgID()
-	back, images, newest, ok := e.channelBackfillBefore(p, extractChannelID(sessionKey), "", session, msg.Images, "")
+	back, images, newest, ok := e.channelBackfillBefore(p, extractChannelID(sessionKey), "", session, msg.Images, "", false)
 	if !ok {
 		return
 	}
@@ -254,10 +320,11 @@ func withScheduledMark(content string) string {
 	return scheduledMark + "\n" + content
 }
 
-// channelBackfillBefore formats the messages before beforeID ("" = up to the newest) that the
-// session has not seen, with the images of the messages it shows (together with own, the
-// turn's own images, kept under imageContextBudget); newest is the ID of the newest message read.
-func (e *Engine) channelBackfillBefore(p Platform, channelID, beforeID string, session *Session, own []ImageAttachment, quotedID string) (back string, images []ImageAttachment, newest string, ok bool) {
+// channelBackfillBefore reads the missed channel messages. Normal chat turns keep
+// human messages verbatim and use short excerpts for long bot broadcasts. A history
+// question deliberately re-reads the recent channel window so the original bot text is
+// available even after an earlier turn marked it seen.
+func (e *Engine) channelBackfillBefore(p Platform, channelID, beforeID string, session *Session, own []ImageAttachment, quotedID string, history bool) (back string, images []ImageAttachment, newest string, ok bool) {
 	r, ok := p.(ChannelHistoryReader)
 	if !ok || channelID == "" {
 		return "", nil, "", false
@@ -276,22 +343,34 @@ func (e *Engine) channelBackfillBefore(p Platform, channelID, beforeID string, s
 	var shown []ChannelHistoryMessage // the message behind each line
 	truncated := len(msgs) == backfillFetchLimit
 	for _, m := range msgs {
+		missed := now.Sub(m.Time) <= backfillFirstWindow
 		if lastSeen != "" {
-			if !messageAfter(p, m.ID, lastSeen) {
+			missed = messageAfter(p, m.ID, lastSeen)
+		}
+		if !missed {
+			if !history || now.Sub(m.Time) > backfillHistoryWindow {
 				truncated = false
 				continue
 			}
-		} else if time.Since(m.Time) > backfillFirstWindow {
-			truncated = false
-			continue
+			// Revisit text only. freshContextImages handles the old images once.
+			m.Attachments = nil
+			if strings.TrimSpace(m.Content) == "" {
+				continue
+			}
 		}
-		if m.FromTurn {
+		if m.FromTurn && !history {
 			// Only what the agent's own turns posted. Skipping every post under
 			// this bot's name hid the 10:30 trending digest (a --exec cron job),
 			// and "rsa" was then misread (2026-10-13).
 			continue
 		}
 		text := strings.TrimSpace(m.Content)
+		if (m.IsBot || m.IsSelf) && text != "" {
+			text = backfillBotText(text)
+			if text == "" && len(m.Attachments) == 0 {
+				continue
+			}
+		}
 		if quotedID != "" && m.ID == quotedID {
 			text = ""
 			var files []ChannelHistoryAttachment
@@ -308,8 +387,11 @@ func (e *Engine) channelBackfillBefore(p Platform, channelID, beforeID string, s
 		if text == "" && len(m.Attachments) == 0 {
 			text = "（空消息或只有附件）"
 		}
-		if r := []rune(text); len(r) > backfillMaxMsgRunes {
-			text = string(r[:backfillMaxMsgRunes]) + "…"
+		runes := []rune(text)
+		if !history && m.IsBot && !m.ReplyToSelf && len(m.MentionIDs) == 0 && len(runes) > backfillBotExcerptRunes {
+			text = string(runes[:backfillBotExcerptRunes]) + "…（机器人消息，原文编号 " + m.ID + "）"
+		} else if len(runes) > backfillMaxMsgRunes {
+			text = string(runes[:backfillMaxMsgRunes]) + "…"
 		}
 		text += e.mediaNoteFor(m.ID) // maomao fork: a parsed video link carries its result path
 		lines = append(lines, historyPrefix(m, now)+text)
@@ -348,7 +430,10 @@ func (e *Engine) channelBackfillBefore(p Platform, channelID, beforeID string, s
 	// The head and each line's age say these all came before the current message (issue #182:
 	// 橘 took 龙娘's「391」from 80 minutes earlier for her answer to the message that had just @-ed them).
 	head := "（频道里你上次看到之后的消息，按时间顺序，都是本条消息之前的旧消息；这是真实记录，先读它再回答）"
-	if truncated {
+	if history {
+		head = "（按这次问题重新查到的近期频道历史，按时间顺序；这是原始记录，先读它再回答）"
+	}
+	if truncated && !history {
 		head = shortHead
 	}
 	return head + "\n" + strings.Join(lines[start:], "\n"), images, newest, true
@@ -359,6 +444,8 @@ func (e *Engine) channelBackfillBefore(p Platform, channelID, beforeID string, s
 func historyPrefix(m ChannelHistoryMessage, now time.Time) string {
 	who := m.Author
 	switch {
+	case m.FromTurn:
+		who += "（你的回复）"
 	case m.IsSelf:
 		who += "（你这个账号，但不是你在会话里写的，如定时任务输出）"
 	case m.IsBot:

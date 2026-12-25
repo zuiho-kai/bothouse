@@ -1326,12 +1326,23 @@ func (e *Engine) turnContext(session *Session, sessionKey, text, sender, trigger
 	}
 	var wiki []string
 	for _, w := range out.Wiki {
+		// The context service returns standing team material alongside search results.
+		if len(envelopes) > 0 && envelopes[0].chat && (strings.HasPrefix(w.Path, "【主角色") ||
+			strings.HasPrefix(w.Path, "【任务板 ") || strings.HasPrefix(w.Path, "【常驻做法") ||
+			strings.HasPrefix(w.Path, "【今天别的频道") || strings.HasPrefix(w.Path, "【记忆能力")) {
+			continue
+		}
 		if req["task_source"] == "workspace" && strings.HasPrefix(w.Path, "【任务板 ") {
 			continue
 		}
 		if strings.HasPrefix(w.Path, "【懂你 ") || strings.HasPrefix(w.Path, "【个人资料已失效】") {
 			if len(envelopes) > 0 && (sender != "" || strings.HasPrefix(w.Path, "【个人资料已失效】")) {
 				envelopes[0].add("profile", w.Path+" — "+w.Desc)
+				owner := ""
+				if strings.HasPrefix(w.Path, "【懂你 ") {
+					owner = sealAheadHash(sender)
+				}
+				session.takeOnce("profile_sender", owner)
 			}
 			continue
 		}
@@ -1378,41 +1389,53 @@ func (e *Engine) withTurnBlocksRef(session *Session, sessionKey, query, sender, 
 		envelope.add(name, c)
 	}
 	add("reply_task", e.replyTaskBlock(session, ref))
-	if ref != nil && ref.task != nil && !ref.task.unsure && ref.task.board > 0 {
-		query += fmt.Sprintf(" #%d", ref.task.board)
+	taskTurn := !envelope.chat
+	checkpoint := ""
+	if taskTurn {
+		if ref != nil && ref.task != nil && !ref.task.unsure && ref.task.board > 0 {
+			query += fmt.Sprintf(" #%d", ref.task.board)
+		}
+		checkpoint = taskCheckpointBlock(e, session, sessionKey, query, ref)
+		add("task_checkpoint", checkpoint)
+		taskQuery := query
+		if ref != nil && ref.OwnMessageURL != "" {
+			taskQuery = strings.TrimPrefix(taskQuery, ref.Full)
+		}
+		add("task_state", (workspaceStateChecker{e}).taskSnapshot(session, sessionKey, taskQuery))
 	}
-	checkpoint := taskCheckpointBlock(e, session, sessionKey, query, ref)
-	add("task_checkpoint", checkpoint)
-	taskQuery := query
-	if ref != nil && ref.OwnMessageURL != "" {
-		taskQuery = strings.TrimPrefix(taskQuery, ref.Full)
-	}
-	add("task_state", (workspaceStateChecker{e}).taskSnapshot(session, sessionKey, taskQuery))
 	add("outbound", session.takeOutboundContext())
 	add("lead_handoff", e.leadHandoffBlock(session, sessionKey))
-	add("handoff", handoffWithBudget(e, session, sessionKey, checkpoint != "", envelope.remaining(session), content))
-	add("memory", e.memoryBlock(session)) // before the handoff: the index, then what the old context did
-	// A workspace chat does one handed-over job by itself (#1625): the life page, the member-directory note and
-	// the teammate status are written for the lead chatting in its channel, so a workspace turn skips them.
-	// Measured 11-11 (#1469) and 11-14 (#1625): Fable 5.2 reads every block it gets, so this noise cost it most.
+	add("handoff", handoffWithBudget(e, session, sessionKey, checkpoint != "", taskTurn, envelope.remaining(session), content))
 	ws := e.isTeamWorkspaceChat(sessionKey)
-	if !ws {
-		add("life_page", e.lifePageBlock())   // once per context, cron and timer included (lifepage.go)
-		add("member", e.memberBlock(session)) // once per context and note kind, with or without the gate
-	}
-	// What the user approved in this chat's open tasks: once per context, a workspace too, since that is
-	// where the approved product gets changed (deliver_approved.go).
-	add("approved", e.deliverApprovedBlock(session, sessionKey))
-	// once per context, when it nears the size limit (handoff_note.go); every agent, with or without turn context
-	add("handoff_note", handoffNotePrompt(session, e.i18n))
-	// Every role, a workspace too: who has no quota right now (team_quota_block.go, #2868).
-	add(teamQuotaBlockName, teamQuotaBlock(e, session))
-	if turnCtx {
-		add("turn_ctx", e.turnContext(session, sessionKey, query, sender, trigger, &envelope))
+	if taskTurn || envelope.recall {
+		add("memory", e.memoryBlock(session))
 		if !ws {
+			add("life_page", e.lifePageBlock())
+		}
+	}
+	if taskTurn {
+		if !ws {
+			add("member", e.memberBlock(session))
+		}
+		add("approved", e.deliverApprovedBlock(session, sessionKey))
+		add(teamQuotaBlockName, teamQuotaBlock(e, session))
+	}
+	add("handoff_note", handoffNotePrompt(session, e.i18n))
+	if turnCtx {
+		if taskTurn || envelope.recall {
+			add("turn_ctx", e.turnContext(session, sessionKey, query, sender, trigger, &envelope))
+		}
+		if taskTurn && !ws {
 			add("team", e.teamBlock(session, sessionKey))
 		}
 		add("interrupted", session.takeInterrupted())
+	}
+	// A plain turn skips /context, so the gate cannot retract a previous
+	// speaker's profile. Keep the marker in Once so failed sends roll it back.
+	var owner string
+	session.UpdateTurnCtx(func(sent *TurnCtxSent) { owner = sent.Once["profile_sender"] })
+	if owner != "" && owner != sealAheadHash(sender) && session.takeOnce("profile_sender", "") {
+		envelope.add("profile", "【个人资料已失效】发送人已变更，不沿用前一人的资料。")
 	}
 	return envelope.render(e, session, sessionKey, content)
 }

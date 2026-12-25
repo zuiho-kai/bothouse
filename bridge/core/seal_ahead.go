@@ -157,7 +157,9 @@ func (e *Engine) sealAheadAfterTurn(sessionKey, chat string, session *Session) {
 		e.sealWriteAhead(sessionKey, id, session)
 		return
 	}
-	e.armSealAhead(sessionKey, session, e.coldFreshIdle)
+	if e.coldFreshIdle > 0 {
+		e.armSealAhead(sessionKey, session, e.coldFreshIdle)
+	}
 }
 
 // armSealAhead writes the minutes once the context has been idle for coldFreshIdle (freshOnColdCache's rule).
@@ -183,7 +185,7 @@ func (e *Engine) armSealAhead(sessionKey string, session *Session, wait time.Dur
 
 // armSealAheadOnStart arms the idle timers a restart dropped.
 func (e *Engine) armSealAheadOnStart() {
-	if !e.coldFreshEnabled || e.sessions == nil {
+	if !e.coldFreshEnabled || e.coldFreshIdle <= 0 || e.sessions == nil {
 		return
 	}
 	for _, key := range e.sessions.UserKeys() {
