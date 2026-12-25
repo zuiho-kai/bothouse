@@ -503,7 +503,7 @@ func applyWizardWiki(res *WizardResult, env WizardEnv, req WizardRequest, projec
 	}
 	addStep(res, "wiki cron", err, detail)
 	if mainDir != "" && env.DataDir != "" {
-		ok, ferr := AddForumCronJob(c, project, sessionKey, filepath.Join(env.DataDir, "gate"), mainDir)
+		ok, ferr := AddForumCronJob(c)
 		fd := "already there: " + forumCronDesc
 		if ok {
 			fd = "added: " + forumCronDesc
@@ -533,7 +533,7 @@ const forumCronDesc = "记忆论坛夜间结算"
 // and moves lines a correction overturns into the page's 「## 历史」 (the main wiki's bin/invalidate.py). Only for
 // a main wiki the wizard made (that one is written; the user's own is never written). 05:30 = the author's launchd
 // job (com.zuiho.gate-exp-score), after the wiki's 03:00 nightly. Muted: nothing goes to the channel.
-func AddForumCronJob(c WizardCron, project, sessionKey, gateDir, wikiDir string) (bool, error) {
+func AddForumCronJob(c WizardCron) (bool, error) {
 	jobs, err := c.List()
 	if err != nil {
 		return false, err
@@ -543,15 +543,9 @@ func AddForumCronJob(c WizardCron, project, sessionKey, gateDir, wikiDir string)
 			return false, nil
 		}
 	}
-	cmd := shellRun(wikiPython(), "-X", "utf8", "-I", cmdQuote(filepath.Join(gateDir, "score_night.py")))
-	if runtime.GOOS == "windows" {
-		cmd = "$env:GATE_DEFAULT_BOT=" + cmdQuote(project) + "; $env:GATE_WIKI=" + cmdQuote(wikiDir) + "; " + cmd
-	} else {
-		cmd = "GATE_DEFAULT_BOT=" + cmdQuote(project) + " GATE_WIKI=" + cmdQuote(wikiDir) + " " + cmd
-	}
 	noLimit := 0
-	j := &CronJob{ID: GenerateCronID(), Project: project, SessionKey: sessionKey, CronExpr: "30 5 * * *",
-		Exec: cmd, Description: forumCronDesc, Enabled: true, Mute: true, TimeoutMins: &noLimit, CreatedAt: time.Now()}
+	j := &CronJob{ID: GenerateCronID(), SessionKey: forumNightSession, CronExpr: "30 5 * * *",
+		Exec: forumNightExec, Description: forumCronDesc, Enabled: true, Mute: true, TimeoutMins: &noLimit, CreatedAt: time.Now()}
 	return true, c.Add(j)
 }
 
@@ -642,7 +636,9 @@ func RefreshWikiCronPython(dataDir string, c WizardCron) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	ours := map[string]bool{forumCronDesc: true, reflectorCronDesc: true, threadsCronDesc: true}
+	// Forum settlement resolves ProductPython at execution time. A delayed
+	// refresh of its old shell command would undo the startup migration.
+	ours := map[string]bool{reflectorCronDesc: true, threadsCronDesc: true}
 	for _, w := range wikiCronJobs {
 		ours[w.desc] = true
 	}
@@ -742,7 +738,7 @@ func EnsureWizardWikiCron(dataDir string, c WizardCron, sub string) ([]string, e
 			return added, err
 		}
 		if mainDir != "" {
-			ok, ferr := AddForumCronJob(c, project, session, filepath.Join(dataDir, "gate"), mainDir)
+			ok, ferr := AddForumCronJob(c)
 			if ferr != nil {
 				return added, ferr
 			}

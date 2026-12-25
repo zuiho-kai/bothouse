@@ -71,6 +71,7 @@ NODE = os.environ.get("SCORE_NODE") or shutil.which("node") or "node"
 
 WS_START = "你是工作区频道里的主角色"  # th 叫醒工作区的开头（同 ctxsvc._NOT_USER）
 sys.path.insert(0, str(EXP))
+import filelock, forum_scores  # 固定 gate 自己的模块，主 wiki 的 bin 可能有同名旧版
 import memvote  # 引用（by=self）和成功/失败（by=outcome）都记在 votes.jsonl
 
 _FLOOR_TAG = re.compile(r"\s*<!-- 帖 t[0-9a-f]{10}·\d+楼.*?-->\s*$")  # 楼层帖标注（#1177，同 forum_scores.TAG）：算编号、显示时去掉
@@ -81,8 +82,10 @@ def _bare(s):
 
 
 if (WIKI / "bin" / "invalidate.py").is_file():
+    # invalidate 和它的依赖会把 wiki/bin 加到搜索路径首位。保留延迟导入 search 的路径，gate 优先。
     sys.path.insert(0, str(WIKI / "bin"))
-    import invalidate  # 写入时冲突检测（照 Graphiti），被推翻的旧行挪进同页「## 历史」
+    import invalidate
+    sys.path.insert(0, str(EXP))
 else:
     invalidate = None
 
@@ -100,14 +103,14 @@ def _chat_of(task):
     return None
 
 
-def turns(since):
+def turns(since, cursors=None):
     """一轮 = 一条用户消息或一次工作区开工（五个角色、所有聊天频道和工作区都算）。
     同一频道同一句话各角色都推了：合成一轮、推过的条取并集（一句话不该让同一条被投好几票）。
     反馈 = 同频道用户下一句；工作区开工轮 = 同会话下一条（对它的回复），没有就取交回的聊天频道里用户下一句。"""
     recs = []
     try:
         lines = PUSH.read_text(encoding="utf-8").splitlines()
-    except OSError:
+    except FileNotFoundError:
         return []
     iso = datadir.isolator()
     for ln in lines:
@@ -126,9 +129,11 @@ def turns(since):
         by.setdefault(r["key"], []).append(r)
     merged = {}
     for key, rs in by.items():
+        # 每个会话单独记进度，避免活跃频道越过另一频道还在等反馈的轮。升级沿用原进度，不回放。
+        start = cursors.get(key, since) if cursors is not None else since
         users = [r for r in rs if r.get("user")]
         for a in rs:
-            if a["ts"] <= since:
+            if a["ts"] <= start:
                 continue
             if a["ws"]:
                 b = next((r for r in rs if r["ts"] > a["ts"]), None)
@@ -478,7 +483,6 @@ def _codex(text, schema):
 def _ds(text, schema):
     """codex 退避用完还不通时的可选辅助模型回退（通过 SCORE_AUX_* / BOTHOUSE_AUX_* 显式配置）。
     未配置或没有 llmjson 时抛 ImportError，让调用方照旧保留主路径 codex 错误。"""
-    import forum_scores  # 同目录；wiki_module 只从 wiki 程序目录取 llmjson（全系统一份源）
     llmjson = forum_scores.wiki_module("llmjson")
     base = (os.environ.get("SCORE_AUX_BASE") or llmjson.BASE or os.environ.get("BOTHOUSE_AUX_BASE_URL", "")).strip() or None
     model = (os.environ.get("SCORE_AUX_MODEL") or llmjson.MODEL or os.environ.get("BOTHOUSE_AUX_MODEL", "")).strip() or None
@@ -530,14 +534,19 @@ def judge(batch, prompt, fmt, schema):
     判完的批按内容哈希缓存，整夜中途失败后重跑不重判。"""
     text = prompt + "\n\n".join(fmt(i, t) for i, t in enumerate(batch))
     key = hashlib.sha1(text.encode("utf-8")).hexdigest()
+    def complete(rows):
+        return sorted(v["i"] for v in rows) == list(range(len(batch)))
+
     hit = _cache_get(key)
-    if hit is not None:
+    if hit is not None and complete(hit):
         return hit
     CALLS[0] += 1
     err = None
     for n in range(len(RETRY_WAITS) + 1):
         try:
             turns = _codex(text, schema)
+            if not complete(turns):
+                raise RuntimeError("反馈判定缺失或重复，未结算")
             _cache_put(key, turns)
             return turns
         except RuntimeError as e:
@@ -546,6 +555,8 @@ def judge(batch, prompt, fmt, schema):
                 _sleep(RETRY_WAITS[n])
     try:
         turns = _ds(text, schema)
+        if not complete(turns):
+            raise RuntimeError("反馈判定缺失或重复，未结算")
         _cache_put(key, turns)
         return turns
     except ImportError:
@@ -599,17 +610,18 @@ def full_line(ref):
     return rel, ""
 
 
-def tag_turns(ts, log=None):
+def tag_turns(ts, log=None, cs=None):
     """全部轮判 corrected/repeat（只看 q、next）。每轮出一行；log 给了就写进去。"""
     for t in ts:
         t["corrected"] = t["repeat"] = False
     for batch in batches(ts, CORRECT_PROMPT, render_qn):
-        for v in judge(batch, CORRECT_PROMPT, render_qn, CORRECT_SCHEMA):
-            if 0 <= v["i"] < len(batch):
-                batch[v["i"]]["corrected"] = v["corrected"]
-                batch[v["i"]]["repeat"] = v["corrected"] and v["repeat"]
+        results = judge(batch, CORRECT_PROMPT, render_qn, CORRECT_SCHEMA)
+        for v in results:
+            batch[v["i"]]["corrected"] = v["corrected"]
+            batch[v["i"]]["repeat"] = v["corrected"] and v["repeat"]
     mark_signals(ts)
-    cs = cites()
+    if cs is None:
+        cs = cites()
     for t in ts:
         row = {"t": t["t"], "key": t["key"], "bots": t.get("bots"), "q": t["q"][:200], "next": own_words(t["next"])[:200],  # 去掉被引用的 bot 长文，只存用户自己的话（#2339）
                "corrected": t["corrected"], "repeat": t["repeat"], "signals": t.get("signals", []),
@@ -626,15 +638,29 @@ def main(dry=False, replay=None):
             n = sum(1 for _ in tag_turns(turns(0), fh))
         print(f"判了 {n} 轮 → {replay}")
         return
+    if dry:
+        return settle(dry=True)
+    # 独立系统定时与桥可能同时唤醒。持锁后再读进度，第二个入口不重复判票。
+    with open(DATA / ".score-night.lock", "a") as lock:
+        filelock.lock(lock)
+        return settle(dry=False)
+
+
+def settle(dry):
     st = json.loads(STATE.read_text()) if STATE.exists() else {"since": 0}
-    ts = turns(st["since"])
+    floor = st.get("floor", st["since"])
+    cursors = st.get("cursors", {})
+    ts = turns(floor, cursors)
+    checked = time.time()
+    cs = cites()
     stat = {"night": time.strftime("%Y-%m-%d %H:%M"), "turns": len(ts), "corrected": 0, "repeat": 0, "cited_turns": 0,
             "success": 0, "failure": 0, "history": 0, "by_day": {},
             "signals": {"rework": 0, "blocked": 0, "cmd_fail": 0}, "signal_only_failure": 0}
+    stat["self_since_last_run"] = sum(v == 1 and at > st.get("checked", st["since"]) for _, at, _, v in cs)
     t0 = time.time()
     outs, fixes = [], []  # [(会话, 轮时间, [(编号, ±1)])]、[(用户纠正, [(页, 原行)])]
     with open(TAGS if not dry else "/dev/null", "a", encoding="utf-8") as log:
-        for row in tag_turns(ts, log):
+        for row in tag_turns(ts, log, cs):
             d = stat["by_day"].setdefault(row["t"][:10], {"turns": 0, "corrected": 0, "repeat": 0})
             d["turns"] += 1
             if row["corrected"]:
@@ -674,17 +700,33 @@ def main(dry=False, replay=None):
                                             scorecard.lessons(list(scorecard._recs(scorecard.CARDS)), log=lambda m: print(m, file=sys.stderr))]
         except Exception as ex:
             print(f"成绩单没出：{ex}", file=sys.stderr)
+            stat["first_try"] = {"error": type(ex).__name__}
+    cards = stat.get("first_try", {})
+    failed = bool(cards.get("error") or cards.get("failed"))
+    stat["status"] = "scorecard_failed" if failed else "ok"
+    stat["input"] = "matched" if outs else ("no_matching_citations" if ts else "no_completed_turns")
     print(json.dumps(stat, ensure_ascii=False))
     print(f"调模型 {CALLS[0]} 次，耗时 {time.time() - t0:.0f} 秒", file=sys.stderr)
     if dry:
         return
-    for key, t, items, corrected in outs:
-        memvote.outcome(items, key=key, turn=t, corrected=corrected)
+    # 上一次写了票、尚未保存进度就中断时，仍按原票据认定结算过的条目。
+    if outs:
+        paid = {(r.get("key"), r.get("turn"), r.get("id")) for r in memvote._recs(VOTES) if r.get("by") == "outcome"}
+        for key, t, items, corrected in outs:
+            fresh = [(cid, vote) for cid, vote in items if (key, t, cid) not in paid]
+            if fresh:
+                memvote.outcome(fresh, key=key, turn=t, corrected=corrected)
     with open(NIGHT, "a", encoding="utf-8") as fh:
         fh.write(json.dumps(stat, ensure_ascii=False) + "\n")
-    if ts:
-        STATE.write_text(json.dumps({"since": max(t["ts"] for t in ts)}))
+    for t in ts:
+        cursors[t["key"]] = max(cursors.get(t["key"], floor), t["ts"])
+    tmp = STATE.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"since": max(cursors.values(), default=floor), "floor": floor,
+                               "cursors": cursors, "checked": checked}))
+    tmp.replace(STATE)
+    # 成绩单只补未完成的任务。已结算的轮保留进度，调度器仍能看到部分失败。
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
-    main(dry="--dry" in sys.argv, replay=sys.argv[sys.argv.index("--replay") + 1] if "--replay" in sys.argv else None)
+    sys.exit(main(dry="--dry" in sys.argv, replay=sys.argv[sys.argv.index("--replay") + 1] if "--replay" in sys.argv else None))

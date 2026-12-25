@@ -75,6 +75,30 @@ class T(unittest.TestCase):
 
     COVER = tag(E + timedelta(hours=3), key="discord:other", corrected=False)  # 把 tags 覆盖到收口+2h 之后
 
+    def test_model_module_retry_after_load_failure(self):
+        import forum_scores
+        import importlib.machinery
+        loader = importlib.machinery.SourceFileLoader
+        original = loader.exec_module
+        calls = []
+
+        def load(self, mod):
+            if mod.__name__ != "llmjson":
+                return original(self, mod)
+            calls.append(mod)
+            if len(calls) == 1:
+                raise ImportError("temporary")
+            mod.resolve_aux = lambda *a, **kw: (None, None, None, [])
+            mod.ask = lambda *a, **kw: reply()
+
+        with patch.dict(sys.modules), patch.object(loader, "exec_module", load):
+            sys.modules.pop("llmjson", None)
+            with self.assertRaisesRegex(ImportError, "temporary"):
+                scorecard.ask("probe", "#1")
+            self.assertNotIn("llmjson", sys.modules)
+            self.assertEqual(scorecard.ask("probe", "#2"), reply())
+            self.assertIs(forum_scores.wiki_module("llmjson"), calls[1])
+
     def test_clean_is_first_try(self):
         new, failed = self.run_([task(1)], [self.COVER])
         self.assertEqual((len(new), failed), (1, []))

@@ -117,11 +117,20 @@ def page_key(rel, root=None):
 WIKI_FIRST = {"llmjson"}  # 这些模块的唯一源在 bridge/contrib/wiki/llmwiki/，gate 目录不带副本
 
 
+_wiki_lock = threading.RLock()
+
+
 def wiki_module(name):
     """载入 wiki 程序目录里和 gate 共用的模块（forum_rules；forum_engine = 新论坛开关和查询，#2224）：
     本目录 → 仓库检出/装好的数据目录旁的 wiki/llmwiki → wiki-programs/llmwiki → 主 wiki 的 bin。
     都没有就报错，不各自再抄一份（以前 forum_rules 四份各写各的）。"""
-    import importlib.util, sys
+    # 成绩单的多条线程会同时第一次取 llmjson。等模块执行完再让其他线程读它。
+    with _wiki_lock:
+        return _load_wiki_module(name)
+
+
+def _load_wiki_module(name):
+    import importlib.util
     if name in sys.modules:
         return sys.modules[name]
     here = Path(__file__).resolve().parent
@@ -134,7 +143,11 @@ def wiki_module(name):
             spec = importlib.util.spec_from_file_location(name, f)
             mod = importlib.util.module_from_spec(spec)
             sys.modules[name] = mod
-            spec.loader.exec_module(mod)
+            try:
+                spec.loader.exec_module(mod)
+            except BaseException:
+                sys.modules.pop(name, None)  # 导入失败不能留下半个模块，让下一组可以重试
+                raise
             return mod
     raise ImportError(f"找不到 {name}.py（找过 {here}、{here.parent}/wiki/llmwiki、{here.parent}/wiki-programs/llmwiki、"
                       f"{WIKI}/bin）：桥装 wiki 程序时会放到 <数据目录>/wiki/llmwiki/")
