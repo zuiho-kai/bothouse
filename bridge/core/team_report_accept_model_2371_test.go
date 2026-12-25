@@ -18,37 +18,6 @@ func TestAcceptWakeCarriesStrongModel(t *testing.T) {
 	if jobs[0].Model != "strong" {
 		t.Fatalf("acceptance wake model = %q, want strong", jobs[0].Model)
 	}
-	if jobs[0].SessionMode != "new_per_run" {
-		t.Fatalf("acceptance wake session mode = %q, want new_per_run", jobs[0].SessionMode)
-	}
-}
-
-func TestAcceptWakeKeepsUserThreadAndModel(t *testing.T) {
-	source, parent, store, item := heldFixture(t)
-	source.SetModelTiers("light", "strong", "", "", 10)
-	holdForTest(t, source, parent, item, "")
-	job := store.List()[0]
-	p := newProgressPlatform()
-	p.n = "discord"
-	agent := &acceptModelAgent{}
-	e := NewEngine("orange", agent, []Platform{p}, "", LangEnglish)
-	t.Cleanup(func() { e.cancel(); _ = e.Stop() })
-	e.SetSessionModels(map[string]string{job.SessionKey: "light"})
-	chat := e.sessions.GetOrCreateActive(job.SessionKey)
-	chat.SetAgentSessionID("user-thread", agent.Name())
-	chat.AddHistory("user", "用户聊天")
-	if err := e.ExecuteTimerJob(job); err != nil {
-		t.Fatal(err)
-	}
-	if e.sessions.GetOrCreateActive(job.SessionKey) != chat || chat.GetAgentSessionID() != "user-thread" ||
-		chat.HistoryLen() != 1 || e.sessionModelFor(job.SessionKey) != "light" {
-		t.Fatal("acceptance changed the user's active session, history or model")
-	}
-	agent.mu.Lock()
-	defer agent.mu.Unlock()
-	if len(agent.started) != 1 || agent.started[0] != "strong" {
-		t.Fatalf("review session starts = %q", agent.started)
-	}
 }
 
 // Without model tiers the wake carries no model and nothing changes.

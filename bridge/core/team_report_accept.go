@@ -123,10 +123,6 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 		job := &TimerJob{
 			ID: GenerateTimerID(), Project: lead.name, SessionKey: p.Name() + ":" + parent,
 			ScheduledAt: time.Now(), CreatedAt: time.Now(), Silent: &silent, ReplyBoard: hid, ReportID: rec.Key,
-			// Acceptance is background work. Keep its reply target and report ID on the
-			// parent channel, while running the reasoning in a side session so the
-			// review cannot fill the user's next chat turn with task history.
-			SessionMode: "new_per_run",
 			Prompt:      thinAcceptPrompt(e.dataDir, channelLabel(p.Name(), ws), bot, body, check, item, goalOfStep(e, hid), rec.Waiting, show) + passNextLine(lead, p.Name(), item, rec),
 			Description: "工作区汇报待验收 #" + fmt.Sprint(hid),
 		}
