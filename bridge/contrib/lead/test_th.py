@@ -850,7 +850,7 @@ class ThTest(unittest.TestCase):
 
     def test_again_user_adds_the_section_an_old_task_file_lacks(self):
         p, nid = self.asked()
-        p.write_text("# 旧活\n\n## 目标\n改分页\n", encoding="utf-8")
+        p.write_text("# 旧活\n\n## 目标\n改分页\n\n## 验收标准\n1. 返回分页结果\n", encoding="utf-8")
         self.human('用 20 条')
         self.assertEqual(self.th("again", "--user", nid, "用 20 条").returncode, 0)
         self.assertIn("「用 20 条」", self.quotes(p))
@@ -1384,6 +1384,140 @@ class ThTest(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("第 3 次补话", r.stdout)
         self.assertEqual([x["cmd"] for x in self.fuse_log()], ["again"] * 3)
+
+    def test_say_again_and_hold_never_append_to_a_non_handoff_where(self):
+        """where 指向代码或普通非交接 Markdown 时，say 转话与 again 续派都不往里写，且 say 提示不误报已写入。"""
+        cases = [
+            ("worker.py", "def run():\n    return 1\n"),
+            ("README.md", "# 项目说明\n这里没有交接节标题。\n"),
+        ]
+        for filename, body in cases:
+            with self.subTest(filename=filename):
+                target = self.root / filename
+                target.write_text(body, encoding="utf-8")
+                before = target.read_bytes()
+                nid = self.board_row(target, ws="test:900", status="已交接", paused=None, pause_why=None)
+                r = self.th("say", str(nid), "分页大小默认 20")
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn("不是交接文件", r.stderr)
+                prompt = self.timers()[-1][self.timers()[-1].index("--prompt") + 1]
+                self.assertIn("分页大小默认 20", prompt)  # 话照样送到
+                self.assertIn("未写入任务文件", prompt)
+                self.assertNotIn("已记进", prompt)
+                rows = self.board()
+                row = next(x for x in rows if x["id"] == nid)
+                row.update(paused="12-11 20:00", pause_why="等用户")
+                row.pop("ws", None)
+                (self.root / "board" / "board.jsonl").write_text(
+                    "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in rows), encoding="utf-8")
+                r = self.th("again", str(nid), "再加一个总数字段")
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn("不是交接文件", r.stderr)
+                after_row = next(x for x in self.board() if x["id"] == nid)
+                self.assertEqual(after_row["status"], "已交接")  # 续派本身照常完成
+                self.assertEqual(target.read_bytes(), before)
+
+    def test_say_appends_to_handoff_md_and_reports_skip_when_append_forward_returns_false(self):
+        """合规交接 .md 正常追加并提示已记进；append_forward 返回 False 或无路径时不误报已写入。"""
+        task_md = self.root / "handoff.md"
+        task_md.write_text(TASK, encoding="utf-8")
+        nid = self.board_row(task_md, ws="test:900", status="已交接", paused=None, pause_why=None)
+        r = self.th("say", str(nid), "先核对分页参数")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("先核对分页参数", task_md.read_text(encoding="utf-8"))
+        prompt = self.timers()[-1][self.timers()[-1].index("--prompt") + 1]
+        self.assertIn(f"已记进 {task_md}「转交结果」节", prompt)
+
+        empty_nid = self.board_row("", ws="test:900", status="已交接", paused=None, pause_why=None)
+        r_empty = self.th("say", str(empty_nid), "补充无文件路径")
+        self.assertEqual(r_empty.returncode, 0, r_empty.stderr)
+        self.assertIn("没有交接文件", r_empty.stderr)
+        empty_prompt = self.timers()[-1][self.timers()[-1].index("--prompt") + 1]
+        self.assertIn("补充无文件路径", empty_prompt)
+        self.assertIn("未写入任务文件", empty_prompt)
+        self.assertNotIn("已记进", empty_prompt)
+
+        fake_gate = self.root / "fake_gate"
+        fake_gate.mkdir()
+        real_gate = str(HERE.parent / "gate")
+        (fake_gate / "board.py").write_text(
+            "import importlib.util, pathlib\n"
+            f"_spec = importlib.util.spec_from_file_location('_real_board', {str(Path(real_gate) / 'board.py')!r})\n"
+            "_real = importlib.util.module_from_spec(_spec)\n"
+            "_spec.loader.exec_module(_real)\n"
+            "for _k, _v in vars(_real).items():\n"
+            "    if not _k.startswith('__'):\n"
+            "        globals()[_k] = _v\n"
+            "def append_forward(path, line):\n"
+            "    return False\n",
+            encoding="utf-8",
+        )
+        env = dict(self.env, GATE_DIR=str(fake_gate))
+        r_skip = subprocess.run(
+            [sys.executable, "-I", str(HERE / "th"), "say", str(nid), "返回值拒绝测试"],
+            capture_output=True, text=True, env=env, cwd=self.root, timeout=30,
+        )
+        self.assertEqual(r_skip.returncode, 0, r_skip.stderr)
+        skip_prompt = self.timers()[-1][self.timers()[-1].index("--prompt") + 1]
+        self.assertIn("返回值拒绝测试", skip_prompt)
+        self.assertIn("未写入任务文件", skip_prompt)
+        self.assertNotIn("已记进", skip_prompt)
+
+    def test_is_handoff_fallback_matches_board_rules(self):
+        """当运行中的 board 没有 is_handoff_file 时，th 兜底判断与新版规则一致（原始路径不 strip）。"""
+        code = (
+            "import importlib.machinery, importlib.util, os, sys\n"
+            f"sys.path.insert(0, {str(HERE)!r})\n"
+            f"sys.path.insert(0, {str(HERE.parent / 'gate')!r})\n"
+            "import board\n"
+            "delattr(board, 'is_handoff_file')\n"
+            f"loader = importlib.machinery.SourceFileLoader('th_mod', {str(HERE / 'th')!r})\n"
+            "spec = importlib.util.spec_from_loader('th_mod', loader)\n"
+            "th_mod = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(th_mod)\n"
+            f"os.chdir({str(self.root)!r})\n"
+            "import json\n"
+            "print(json.dumps({p: th_mod.is_handoff(p) for p in sys.argv[1:]}))\n"
+        )
+        (self.root / "plain.md").write_text("# 标题\n正文\n", encoding="utf-8")
+        (self.root / "heading.md").write_text("###  用户原话  \n内容\n", encoding="utf-8")
+        (self.root / " lead.md").write_text("## 验收标准\n1. ok\n", encoding="utf-8")
+        (self.root / "legacy_noext").write_text("## 转交结果\n- 1\n", encoding="utf-8")
+        (self.root / "plain_noext").write_text("普通文本\n", encoding="utf-8")
+        (self.root / "old.prompt").write_text("无标题的旧交接\n", encoding="utf-8")
+        (self.root / "code.py").write_text("## 用户原话\n# comment\n", encoding="utf-8")
+        inputs = [
+            "plain.md", "heading.md", " lead.md", "legacy_noext",
+            "plain_noext", "old.prompt", "code.py", "   ", "",
+            "https://example.com/a.md", "missing.md",
+        ]
+        r = subprocess.run([sys.executable, "-I", "-c", code, *inputs],
+                           capture_output=True, text=True, env=self.env, cwd=self.root, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = json.loads(r.stdout)
+        self.assertEqual(got, {
+            "plain.md": False,
+            "heading.md": True,
+            " lead.md": True,
+            "legacy_noext": True,
+            "plain_noext": False,
+            "old.prompt": True,
+            "code.py": False,
+            "   ": False,
+            "": False,
+            "https://example.com/a.md": False,
+            "missing.md": False,
+        })
+
+    def test_hold_on_a_non_handoff_task_file_still_dispatches_without_writing_it(self):
+        p = self.root / "notes.txt"
+        p.write_text(TASK.replace("把列表接口改成分页", "A3 上跑一轮出图"), encoding="utf-8")
+        before = p.read_bytes()
+        self.human('A3 上跑一轮出图')
+        r = self.th("give", "--notes", str(p), "--hold", "A3@23:59", "A3 上跑一轮出图")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(p.read_bytes(), before)
+        self.assertEqual(self.board()[0]["occupy"]["machine"], "A3")
 
     def test_a_machine_with_an_owner_refuses_a_second_task_until_it_is_released(self):
         p = self.root / "a.md"

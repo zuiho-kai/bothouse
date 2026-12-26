@@ -198,6 +198,47 @@ def attach_prev_leg(path, nid, key):
         print(f"th: 上一棒留下的东西没附上（{type(e).__name__}: {e}），照常派活", file=sys.stderr)
 
 
+_HANDOFF_HEAD_RE = re.compile(r"#{1,6}[ \t]*(.+?)[ \t]*$")
+_HANDOFF_HEAD_NAMES = frozenset((board.FORWARD_HEAD.lstrip("# "), "交给工作区", "用户原话", "验收标准", "停止条件"))
+
+
+def is_handoff(path):
+    """where 指向的文件能不能写交接 Markdown。板上的 where 允许填代码、配置、成品路径，
+    往里追加交接节会把它们写坏；不是交接文件就一个字节都不动。"""
+    fn = getattr(board, "is_handoff_file", None)
+    if fn:
+        return bool(fn(path))
+    # 运行中的 board 还没有这个判断时，按同样口径兜住（原始路径不 strip）
+    p = str(path or "")
+    if not p.strip() or "://" in p or not os.path.isfile(p):
+        return False
+    suffix = os.path.splitext(p)[1].lower()
+    if suffix == ".prompt":
+        return True
+    if suffix and suffix not in (".md", ".markdown"):
+        return False
+    try:
+        with open(p, encoding="utf-8", errors="replace") as fh:
+            return any(
+                (m := _HANDOFF_HEAD_RE.match(line.rstrip())) and m.group(1) in _HANDOFF_HEAD_NAMES
+                for line in fh
+            )
+    except OSError:
+        return False
+
+
+def handoff_or_skip(path, what):
+    """不是交接文件就不写，打一行说明；暂停、续派、转话本身照常完成。"""
+    if is_handoff(path):
+        return True
+    if not str(path or "").strip():
+        print(f"th: 任务没有交接文件，{what}未写入", file=sys.stderr)
+    else:
+        print(f"th: {path} 不是交接文件（仅写 .prompt，或带交接节的 .md/.markdown/无后缀文件），"
+              f"{what}没写进去，这个文件一个字节都没动", file=sys.stderr)
+    return False
+
+
 def opt(argv, name):
     """取出 --name 值，返回（值或 None，剩下的参数）。"""
     if name not in argv:
@@ -506,8 +547,9 @@ def give(argv):
             + "\n确实不同：在任务文件里写一行「和 #<编号> 不重：<理由>」再交。")
     if read_task(path) != raw_task:
         die('核对期间任务文件已变，请按当前内容重新交活', EXIT_CONFIG)
-    attach_source(path, chat)
-    if machine:
+    if is_handoff(path):
+        attach_source(path, chat)
+    if machine and handoff_or_skip(path, "占用说明"):
         secs = int(until - time.time())
         with open(path, "a", encoding="utf-8") as fh:
             fh.write(f"\n\n## 占用（程序附）\n这件活占着 {machine}，{time.strftime('%m-%d %H:%M', time.localtime(until))} 必关，"
@@ -898,7 +940,7 @@ def redo(nid, head, why, user=False, model=None):
     up = up if to[6] == "hard" else ""  # 接活角色没配难活档、或这件活手带了模型：不升
     try:
         text = ""
-        if has_file:
+        if has_file and handoff_or_skip(path, "续派记录"):
             attach_source(path, chat)
             if user:
                 keep_user_words(path, why)
@@ -912,12 +954,12 @@ def redo(nid, head, why, user=False, model=None):
     except BaseException:
         board._park_once(_bridge.cc(), key, chat)
         board.restore(it)
-        if has_file:
+        if has_file and handoff_or_skip(path, "回滚说明"):
             board.append_forward(path, f"{board._now()} ⚠️ 上面最后一句没送到工作区，#{nid} 已退回接回前的状态。")
         raise
     if up:
         note = f"{board._now()} 升档：#{nid} 改用难活档 {to[4]}（原来 {it.get('model') or '角色自己的模型'}），原因：{up}。"
-        if has_file:
+        if has_file and handoff_or_skip(path, "升档说明"):
             board.append_forward(path, note)
         board.event(nid, "tier_up", it, note)
         print("th: " + note)
@@ -998,11 +1040,14 @@ def say(argv):
         fuse(nid, "say", words, user)
         return
     said = words
-    head = f"主频道转来一条话（已记进 {path or '任务文件'}「转交结果」节），用户原话是准绳，主角色的话只作参考："
-    if path and Path(path).is_file():  # 聊天频道里用户新说的原话先列，主角色这句标「只作参考」
+    recorded = False
+    if handoff_or_skip(path, "转的这句话"):  # 聊天频道里用户新说的原话先列，主角色这句标「只作参考」
         fresh = _source.append_new(path, chat, project, cite=said)
         said = _source.relay_text(fresh, said) or said
-        board.append_forward(path, f"{time.strftime('%Y-%m-%d %H:%M:%S')} {said}")
+        wrote = board.append_forward(path, f"{time.strftime('%Y-%m-%d %H:%M:%S')} {said}")
+        recorded = wrote is not False
+    note = f"已记进 {path}「转交结果」节" if recorded else "未写入任务文件"
+    head = f"主频道转来一条话（{note}），用户原话是准绳，主角色的话只作参考："
     r = _bridge.timer_add(project, str(it["ws"]), "工作区转交", f"{head}\n{said}", "--forward", "--inject-if-busy")
     if r.returncode != 0:
         die(f"#{nid} 没送到工作区：{_bridge.why(r)}")
