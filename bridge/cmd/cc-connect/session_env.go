@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"log/slog"
 	"os"
 	"strings"
 )
@@ -34,6 +35,7 @@ func sessionKeyFromTeamRuntime(raw string) string {
 		SessionKey string `json:"session_key"`
 	}
 	if err := json.Unmarshal([]byte(raw), &scope); err != nil {
+		slog.Warn("session env: failed to parse CC_TEAM_RUNTIME", "error", err)
 		return ""
 	}
 	return strings.TrimSpace(scope.SessionKey)
