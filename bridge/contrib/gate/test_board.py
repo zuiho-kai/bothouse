@@ -484,6 +484,12 @@ class AppendForward(unittest.TestCase):
                 p.write_text("# 交接\n\n## 交给工作区\n做 A。\n", encoding="utf-8")
                 self.assertTrue(board.append_forward(str(p), "11:20 新结果"))
                 self.assertIn("## 转交结果\n- 11:20 新结果", self.read(p))
+        for idx, heading in enumerate(("# 用户原话", "### 验收标准", "##  停止条件")):
+            with self.subTest(heading=heading):
+                p = self.dir / f"task-level-{idx}.md"
+                p.write_text(f"# 任务\n\n{heading}\n内容\n", encoding="utf-8")
+                self.assertTrue(board.append_forward(str(p), "11:20 新结果"))
+                self.assertIn("## 转交结果\n- 11:20 新结果", self.read(p))
         for heading in ("## 用户原话", "## 验收标准", "## 停止条件"):
             with self.subTest(heading=heading):
                 p = self.dir / f"task-{heading.strip('# ')}.md"

@@ -1244,13 +1244,15 @@ FORWARD_HEAD = "## 转交结果"
 # where 允许填分支、合并请求、成品路径；只看 os.path.isfile 就往末尾追加，会把代码、配置、成品写坏。
 HANDOFF_SUFFIXES = (".md", ".markdown", ".prompt")
 HANDOFF_HEADS = (FORWARD_HEAD, "## 交给工作区", "## 用户原话", "## 验收标准", "## 停止条件")
+_HANDOFF_HEAD_RE = re.compile(r"#{1,6}[ \t]*(.+?)[ \t]*$")
+_HANDOFF_HEAD_NAMES = frozenset(h.lstrip("# ") for h in HANDOFF_HEADS)
 
 
 def is_handoff_file(path):
     """path 能不能写「## 转交结果」：是盘上的普通文件，且同时满足——
     - 后缀是 .md/.markdown/.prompt 或无后缀（排除代码、配置、成品等其它格式）；
-    - .md/.markdown 和无后缀文件须已包含交接节标题（如「## 转交结果」「## 交给工作区」
-      「## 用户原话」「## 验收标准」「## 停止条件」），避免往 README/方案/报告等普通 Markdown 里追加。
+    - .md/.markdown 和无后缀文件须已包含交接节标题（1–6 级均可，如「转交结果」「交给工作区」
+      「用户原话」「验收标准」「停止条件」），避免往 README/方案/报告等普通 Markdown 里追加。
     .prompt 是上一版专用交接后缀，可直接写。"""
     p = str(path or "")
     if not p.strip() or "://" in p or not os.path.isfile(p):
@@ -1262,7 +1264,10 @@ def is_handoff_file(path):
         return False
     try:
         with open(p, encoding="utf-8", errors="replace") as fh:
-            return any(line.rstrip() in HANDOFF_HEADS for line in fh)
+            return any(
+                (m := _HANDOFF_HEAD_RE.match(line.rstrip())) and m.group(1) in _HANDOFF_HEAD_NAMES
+                for line in fh
+            )
     except OSError:
         return False
 
