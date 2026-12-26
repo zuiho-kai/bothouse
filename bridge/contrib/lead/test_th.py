@@ -1516,8 +1516,19 @@ class ThTest(unittest.TestCase):
         self.human('A3 上跑一轮出图')
         r = self.th("give", "--notes", str(p), "--hold", "A3@23:59", "A3 上跑一轮出图")
         self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("不是交接文件", r.stderr)
+        self.assertIn("聊天原文和占用说明", r.stderr)
         self.assertEqual(p.read_bytes(), before)
         self.assertEqual(self.board()[0]["occupy"]["machine"], "A3")
+
+        q = self.root / "plain_task.txt"
+        self.request(q, "写一份接口示例清单", "1. 文件包含示例字段")
+        q_before = q.read_bytes()
+        r2 = self.th("give", "--notes", str(q), "写一份接口示例清单")
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        self.assertIn("不是交接文件", r2.stderr)
+        self.assertIn("聊天原文", r2.stderr)
+        self.assertEqual(q.read_bytes(), q_before)
 
     def test_a_machine_with_an_owner_refuses_a_second_task_until_it_is_released(self):
         p = self.root / "a.md"

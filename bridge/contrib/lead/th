@@ -549,13 +549,15 @@ def give(argv):
         die('核对期间任务文件已变，请按当前内容重新交活', EXIT_CONFIG)
     if is_handoff(path):
         attach_source(path, chat)
-    if machine and handoff_or_skip(path, "占用说明"):
-        secs = int(until - time.time())
-        with open(path, "a", encoding="utf-8") as fh:
-            fh.write(f"\n\n## 占用（程序附）\n这件活占着 {machine}，{time.strftime('%m-%d %H:%M', time.localtime(until))} 必关，"
-                     f"别的活这期间派不进来（th 拦）。"
-                     + board.OCCUPY_RUN.format(secs=secs, run_secs=max(60, secs - board.OCCUPY_STOP_GRACE))
-                     + "。机器关了跑 board occupy <编号> --off 撤占用。\n")
+        if machine:
+            secs = int(until - time.time())
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(f"\n\n## 占用（程序附）\n这件活占着 {machine}，{time.strftime('%m-%d %H:%M', time.localtime(until))} 必关，"
+                         f"别的活这期间派不进来（th 拦）。"
+                         + board.OCCUPY_RUN.format(secs=secs, run_secs=max(60, secs - board.OCCUPY_STOP_GRACE))
+                         + "。机器关了跑 board occupy <编号> --off 撤占用。\n")
+    else:
+        handoff_or_skip(path, "聊天原文和占用说明" if machine else "聊天原文")
     text = Path(path).read_text(encoding="utf-8")
     if not text.startswith(raw_task.rstrip()):
         die('附原文时任务范围已变化，未派活', EXIT_CONFIG)
