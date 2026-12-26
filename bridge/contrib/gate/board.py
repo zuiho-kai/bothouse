@@ -1243,23 +1243,26 @@ FORWARD_HEAD = "## 转交结果"
 # 能写「## 转交结果」的交接文件后缀：.md 是现在的交接，.prompt 是 th 上一版交接（盘上还有，board add 直接指它）。
 # where 允许填分支、合并请求、成品路径；只看 os.path.isfile 就往末尾追加，会把代码、配置、成品写坏。
 HANDOFF_SUFFIXES = (".md", ".markdown", ".prompt")
+HANDOFF_HEADS = (FORWARD_HEAD, "## 交给工作区", "## 用户原话", "## 验收标准", "## 停止条件")
 
 
 def is_handoff_file(path):
-    """path 能不能写「## 转交结果」：是盘上的普通文件，且是 .md/.markdown/.prompt 交接，
-    或没有后缀、正文里已经有「## 转交结果」节的老交接（旧用例的 handoff 不都带后缀）。
-    .py/.json/.go/.log/.mp4/… 和没后缀又不像交接的都不算——它们不是交接，写进去只会把文件弄坏。"""
+    """path 能不能写「## 转交结果」：是盘上的普通文件，且同时满足——
+    - 后缀是 .md/.markdown/.prompt 或无后缀（排除代码、配置、成品等其它格式）；
+    - .md/.markdown 和无后缀文件须已包含交接节标题（如「## 转交结果」「## 交给工作区」
+      「## 用户原话」「## 验收标准」「## 停止条件」），避免往 README/方案/报告等普通 Markdown 里追加。
+    .prompt 是上一版专用交接后缀，可直接写。"""
     p = str(path or "")
     if not p.strip() or "://" in p or not os.path.isfile(p):
         return False
     suffix = os.path.splitext(p)[1].lower()
-    if suffix in HANDOFF_SUFFIXES:
+    if suffix == ".prompt":
         return True
-    if suffix:
+    if suffix and suffix not in HANDOFF_SUFFIXES:
         return False
     try:
         with open(p, encoding="utf-8", errors="replace") as fh:
-            return any(line.rstrip() == FORWARD_HEAD for line in fh)
+            return any(line.rstrip() in HANDOFF_HEADS for line in fh)
     except OSError:
         return False
 
@@ -1298,13 +1301,13 @@ def append_forward(path, line):
     先写同目录临时文件 + fsync，再 os.replace：中途失败时原文件一个字节都不变，
     也不会出现「写了一半」的交接文件被工作区读到。
 
-    这里拦掉非交接文件（只看 os.path.isfile 不够）：条目允许把 where 填成代码、配置、成品路径，
-    暂停/挪待办/提问时往里追加 Markdown 会把它们写坏（曾把 ~/wiki/bin/ingest.py 和 config.json 写坏）。
+    这里拦掉非交接文件（只看 os.path.isfile 不够）：条目允许把 where 填成代码、配置、报告等路径，
+    暂停/挪待办/提问时往里追加 Markdown 会把它们写坏。
     跳过只打一行说明，不抛异常——暂停、挪待办、提问本身照常完成。
     """
     if not is_handoff_file(path):
-        print(f"board: {path} 不是交接文件（交接是 .md/.markdown/.prompt），"
-              "「## 转交结果」没写进去，这个文件一个字节都没动", file=sys.stderr)
+        print(f"board: {path} 不是交接文件（仅写 .prompt，或带交接节的 .md/.markdown/无后缀文件），"
+              f"「{FORWARD_HEAD}」没写进去，这个文件一个字节都没动", file=sys.stderr)
         return False
     data = _forward_bytes(path, line)
     target = os.path.abspath(path)

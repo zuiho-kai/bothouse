@@ -457,11 +457,12 @@ class AppendForward(unittest.TestCase):
         self.assertIn("- 11:20 第一行\n第二行\n第三行\n\n## 检查点", got)
 
     def test_non_handoff_file_is_left_byte_identical(self):
-        """where 可以是代码、配置、成品路径：往里追加「## 转交结果」会把文件写坏（曾写坏 ingest.py、config.json）。
+        """where 可以是代码、配置、成品或普通文档路径：往里追加「## 转交结果」会把文件写坏。
         不是交接文件的一个字节都不碰，也不抛异常——暂停/挪待办/提问照常完成。"""
         bodies = {
             "ingest.py": "import json\n\n\ndef main():\n    print(json.dumps({'ok': True}))\n",
             "config.json": '{"name": "wiki", "watch": true}\n',
+            "README.md": "# Project\n\nRegular docs, not a handoff.\n",
         }
         for name, body in bodies.items():
             with self.subTest(name=name):
@@ -476,11 +477,17 @@ class AppendForward(unittest.TestCase):
                 self.assertEqual([f.name for f in self.dir.glob(".forward-*")], [])  # 没留下临时文件
 
     def test_handoff_suffixes_still_append(self):
-        """.md/.markdown/.prompt 和无后缀的老交接照旧写进「## 转交结果」。"""
+        """带交接节的 .md/.markdown、.prompt 和无后缀的老交接照旧写进「## 转交结果」。"""
         for name in ("a.md", "b.markdown", "c.prompt"):
             with self.subTest(name=name):
                 p = self.dir / name
                 p.write_text("# 交接\n\n## 交给工作区\n做 A。\n", encoding="utf-8")
+                self.assertTrue(board.append_forward(str(p), "11:20 新结果"))
+                self.assertIn("## 转交结果\n- 11:20 新结果", self.read(p))
+        for heading in ("## 用户原话", "## 验收标准", "## 停止条件"):
+            with self.subTest(heading=heading):
+                p = self.dir / f"task-{heading.strip('# ')}.md"
+                p.write_text(f"# 任务\n\n{heading}\n内容\n", encoding="utf-8")
                 self.assertTrue(board.append_forward(str(p), "11:20 新结果"))
                 self.assertIn("## 转交结果\n- 11:20 新结果", self.read(p))
         p = self.dir / "legacy-handoff"
@@ -509,10 +516,10 @@ class AppendForward(unittest.TestCase):
             self.assertFalse(Path("handoff.md").exists())
 
             existing = Path("real.md")
-            existing.write_text("# 交接\n", encoding="utf-8")
+            existing.write_text("# 交接\n\n## 交给工作区\n做 B。\n", encoding="utf-8")
             self.assertFalse(board.is_handoff_file(" real.md"))
             self.assertFalse(board.append_forward(" real.md", "11:21 不应写入"))
-            self.assertEqual(existing.read_text(encoding="utf-8"), "# 交接\n")
+            self.assertEqual(existing.read_text(encoding="utf-8"), "# 交接\n\n## 交给工作区\n做 B。\n")
         finally:
             os.chdir(old_cwd)
 
@@ -534,7 +541,7 @@ class AppendForwardNotAHandoff(unittest.TestCase):
         try:
             self.assertEqual(cli("add", "改 ingest", str(py), "在做", "工作区1", "--short", "改 ingest"), (0, "#1"))
             self.assertEqual(cli("add", "改配置", str(cfg), "在做", "工作区1", "--short", "改配置"), (0, "#2"))
-            self.assertEqual(cli("pause", "1", "能定：先停；还缺：无；下一棒：肥鱼")[0], 0)
+            self.assertEqual(cli("pause", "1", "能定：先停；还缺：无；下一棒：龙娘")[0], 0)
             self.assertEqual(cli("backlog", "2", "--why", "排在后面")[0], 0)
             self.assertTrue(board.items()[0].get("paused"))
             self.assertTrue(board.items()[1].get("backlog"))
