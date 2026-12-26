@@ -35,4 +35,10 @@ func TestTestEnvLeak_OwnTestBridgeRoleVarsPass(t *testing.T) {
 	if why := testEnvLeak(cfg, []string{"about"}); !strings.Contains(why, "CC_PROJECT=claude-code") {
 		t.Fatalf("leaked live channel variables not refused, got %q", why)
 	}
+	t.Setenv("CC_SESSION_KEY", "")
+	t.Setenv("CC_SESSION", "")
+	t.Setenv("CC_TEAM_RUNTIME", `{"version":1,"project":"worker","session_key":"cloud_web:dsh:1"}`)
+	if why := testEnvLeak(cfg, []string{"about"}); !strings.Contains(why, "CC_PROJECT=claude-code") {
+		t.Fatalf("leaked live channel via CC_TEAM_RUNTIME not refused, got %q", why)
+	}
 }
