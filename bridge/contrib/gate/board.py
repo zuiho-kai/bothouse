@@ -1249,8 +1249,8 @@ def is_handoff_file(path):
     """path 能不能写「## 转交结果」：是盘上的普通文件，且是 .md/.markdown/.prompt 交接，
     或没有后缀、正文里已经有「## 转交结果」节的老交接（旧用例的 handoff 不都带后缀）。
     .py/.json/.go/.log/.mp4/… 和没后缀又不像交接的都不算——它们不是交接，写进去只会把文件弄坏。"""
-    p = str(path or "").strip()
-    if not p or "://" in p or not os.path.isfile(p):
+    p = str(path or "")
+    if not p.strip() or "://" in p or not os.path.isfile(p):
         return False
     suffix = os.path.splitext(p)[1].lower()
     if suffix in HANDOFF_SUFFIXES:

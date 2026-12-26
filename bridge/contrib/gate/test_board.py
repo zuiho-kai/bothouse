@@ -490,9 +490,31 @@ class AppendForward(unittest.TestCase):
 
     def test_missing_path_and_url_are_not_handoff(self):
         self.assertFalse(board.is_handoff_file(""))
+        self.assertFalse(board.is_handoff_file("   "))
         self.assertFalse(board.is_handoff_file(str(self.dir / "nope.md")))
         self.assertFalse(board.is_handoff_file("https://github.com/zuiho-kai/bothouse/pull/1"))
         self.assertFalse(board.append_forward("https://example.com/x.md", "11:20 新结果"))
+
+    def test_leading_space_filename_matches_writer_path(self):
+        """检查和写入必须使用同一原始路径：前导空格相对路径存在时不能因 strip() 错检另一个名字。"""
+        old_cwd = os.getcwd()
+        os.chdir(self.dir)
+        try:
+            spaced = Path(" handoff.md")
+            spaced.write_text("# 交接\n\n## 交给工作区\n做 A。\n", encoding="utf-8")
+            self.assertFalse(Path("handoff.md").exists())
+            self.assertTrue(board.is_handoff_file(" handoff.md"))
+            self.assertTrue(board.append_forward(" handoff.md", "11:20 新结果"))
+            self.assertIn("## 转交结果\n- 11:20 新结果", spaced.read_text(encoding="utf-8"))
+            self.assertFalse(Path("handoff.md").exists())
+
+            existing = Path("real.md")
+            existing.write_text("# 交接\n", encoding="utf-8")
+            self.assertFalse(board.is_handoff_file(" real.md"))
+            self.assertFalse(board.append_forward(" real.md", "11:21 不应写入"))
+            self.assertEqual(existing.read_text(encoding="utf-8"), "# 交接\n")
+        finally:
+            os.chdir(old_cwd)
 
 
 class AppendForwardNotAHandoff(unittest.TestCase):
