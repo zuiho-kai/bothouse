@@ -1,0 +1,323 @@
+"""Tests for review-fix swap state machine, anti-self-review guards, and CLI."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+
+def _make_nobridge(root: Path) -> str:
+    script = root / "nobridge"
+    script.write_text(
+        '#!/bin/sh\n'
+        '[ "$2" = transition ] && { echo \'{"known":false}\'; exit 0; }\n'
+        '[ "$2" = check ] && { echo \'{"allowed":true,"message":"current task verified"}\'; exit 0; }\n'
+        'exit 1\n',
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    return str(script)
+
+
+class ReviewSwapUnitTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.board_dir = self.root / "board"
+        self.board_dir.mkdir()
+        self.data_dir = self.root / "data"
+        self.data_dir.mkdir()
+        self.nobridge = _make_nobridge(self.root)
+        self.env_patch = patch.dict(
+            os.environ,
+            {
+                "HOME": str(self.root),
+                "BOARD_DIR": str(self.board_dir),
+                "BOTHOUSE_DATA_DIR": str(self.data_dir),
+                "CC_DATA_DIR": str(self.data_dir),
+                "GATE_SETUP_DIR": str(self.root / "setup"),
+                "CC_BIN": self.nobridge,
+                "CC_PROJECT": "lead-c",
+                "CC_SESSION_KEY": "room:chat",
+            },
+            clear=False,
+        )
+        self.env_patch.start()
+        import board
+        self.board = board
+        self.dir_patch = patch.object(board, "DIR", self.board_dir)
+        self.dir_patch.start()
+
+    def tearDown(self):
+        self.dir_patch.stop()
+        self.env_patch.stop()
+        self._tmp.cleanup()
+
+    def _seed(self, *rows):
+        (self.board_dir / "board.jsonl").write_text(
+            "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows),
+            encoding="utf-8",
+        )
+
+    def _rows(self, name="board.jsonl"):
+        p = self.board_dir / name
+        if not p.exists():
+            return []
+        return [json.loads(line) for line in p.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+    def _cli(self, *args, project="lead-c", session_key="room:chat"):
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "HOME": str(self.root),
+            "BOARD_DIR": str(self.board_dir),
+            "BOTHOUSE_DATA_DIR": str(self.data_dir),
+            "CC_DATA_DIR": str(self.data_dir),
+            "GATE_SETUP_DIR": str(self.root / "setup"),
+            "CC_BIN": self.nobridge,
+            "CC_PROJECT": project,
+        }
+        if session_key is not None:
+            env["CC_SESSION_KEY"] = session_key
+        return subprocess.run(
+            [sys.executable, "-I", str(HERE / "board.py"), *args],
+            env=env,
+            text=True,
+            capture_output=True,
+            timeout=15,
+        )
+
+    def test_constants_and_actor_matching(self):
+        self.assertEqual(self.board.REVIEW_SWAP_LIMIT, 2)
+        self.assertEqual(self.board._strip_ws_prefix("工作区1worker"), "worker")
+        self.assertEqual(self.board._strip_ws_prefix("工作区12 alice"), "alice")
+        self.assertEqual(self.board._strip_ws_prefix("bob"), "bob")
+        self.assertEqual(self.board._strip_ws_prefix(""), "")
+        self.assertEqual(self.board._strip_ws_prefix(None), "")
+
+        self.assertTrue(self.board.actor_matches("Alice", "alice"))
+        self.assertTrue(self.board.actor_matches("工作区1worker", "worker"))
+        self.assertTrue(self.board.actor_matches("worker", "工作区2Worker"))
+        self.assertFalse(self.board.actor_matches("", ""))
+        self.assertFalse(self.board.actor_matches("alice", ""))
+        self.assertFalse(self.board.actor_matches("工作区1", "工作区2"))
+        self.assertFalse(self.board.actor_matches("author-a", "reviewer-b"))
+
+    def test_is_self_review_fix_and_pass_guard(self):
+        item = {
+            "id": 1,
+            "original_author": "author-a",
+            "fix_author": "reviewer-b",
+            "fix_commit": "abc1234",
+            "swap_state": "awaiting_author_verify",
+            "reviewer": "author-a",
+        }
+        self.assertTrue(self.board.is_self_review_fix(item, "reviewer-b"))
+        self.assertTrue(self.board.is_self_review_fix(item, "工作区3REVIEWER-B"))
+        self.assertFalse(self.board.is_self_review_fix(item, "author-a"))
+        self.assertFalse(self.board.is_self_review_fix(item, ""))
+        self.assertFalse(self.board.is_self_review_fix({**item, "swap_state": "escalated"}, "reviewer-b"))
+        self.assertFalse(self.board.is_self_review_fix({**item, "swap_state": ""}, "reviewer-b"))
+
+        with self.assertRaises(ValueError) as ctx:
+            self.board._check_review_fix_pass_allowed(item, viewer="reviewer-b")
+        self.assertIn("reviewer-b", str(ctx.exception))
+
+        self.board._check_review_fix_pass_allowed(item, viewer="author-a")
+
+        with patch.dict(os.environ, {"CC_PROJECT": "reviewer-b"}):
+            with self.assertRaises(ValueError):
+                self.board._check_review_fix_pass_allowed(item)
+
+    def test_review_fix_round1_swap_and_fields(self):
+        self._seed({
+            "id": 10,
+            "what": "implement pagination",
+            "where": "notes.md",
+            "status": "已交回待验收",
+            "who": "工作区1author-a",
+            "dispatcher": "lead-c",
+            "chat": "room:chat",
+            "paused": "12-20 10:00",
+            "pause_why": "temp",
+            "halted": True,
+            "review_rejected": "old issue",
+        })
+        res = self.board.review_fix(10, by="reviewer-b", commit="abc1234def", note="fix boundary condition")
+        self.assertEqual(res["outcome"], "swapped")
+        self.assertEqual(res["verifier"], "author-a")
+        self.assertEqual(res["swap_count"], 1)
+
+        row = self._rows()[0]
+        self.assertEqual(row["original_author"], "author-a")
+        self.assertEqual(row["fix_author"], "reviewer-b")
+        self.assertEqual(row["fix_commit"], "abc1234def")
+        self.assertEqual(row["fix_commits"], ["abc1234def"])
+        self.assertEqual(row["swap_count"], 1)
+        self.assertEqual(row["swap_limit"], 2)
+        self.assertEqual(row["swap_state"], "awaiting_author_verify")
+        self.assertEqual(row["swap_note"], "fix boundary condition")
+        self.assertEqual(row["reviewer"], "author-a")
+        self.assertTrue(row.get("returned_at"))
+        self.assertEqual(row["status"], "待核增量(abc1234)")
+        for cleared in ("review_rejected", "paused", "pause_why", "halted"):
+            self.assertNotIn(cleared, row)
+
+        events = self._rows("board-events.jsonl")
+        self.assertTrue(any(e.get("kind") == "review_fix_swap" and e.get("id") == "10" for e in events))
+
+    def test_review_fix_round2_swap_back_and_cap_escalation(self):
+        self._seed({
+            "id": 11,
+            "what": "fix cache key",
+            "where": "notes.md",
+            "status": "已交回待验收",
+            "who": "工作区1author-a",
+            "executor": "author-a",
+            "dispatcher": "lead-c",
+            "chat": "room:chat",
+        })
+        r1 = self.board.review_fix(11, by="reviewer-b", commit="111aaaa", note="round1 fix")
+        self.assertEqual((r1["outcome"], r1["verifier"], r1["swap_count"]), ("swapped", "author-a", 1))
+
+        r2 = self.board.review_fix(11, by="author-a", commit="222bbbb", note="round2 adjust")
+        self.assertEqual((r2["outcome"], r2["verifier"], r2["swap_count"]), ("swapped", "reviewer-b", 2))
+        row2 = self._rows()[0]
+        self.assertEqual(row2["original_author"], "author-a")
+        self.assertEqual(row2["fix_author"], "author-a")
+        self.assertEqual(row2["fix_commit"], "222bbbb")
+        self.assertEqual(row2["fix_commits"], ["111aaaa", "222bbbb"])
+        self.assertEqual(row2["reviewer"], "reviewer-b")
+        self.assertEqual(row2["swap_state"], "awaiting_author_verify")
+
+        r3 = self.board.review_fix(11, by="reviewer-b", commit="333cccc", note="still disagree")
+        self.assertEqual((r3["outcome"], r3["reason"]), ("escalated", "limit"))
+        row3 = self._rows()[0]
+        self.assertEqual(row3["swap_state"], "escalated")
+        self.assertEqual(row3["swap_limit"], 2)
+        self.assertEqual(row3["swap_count"], 2)
+        self.assertEqual(row3["status"], "审改互换达上限待拍板")
+        self.assertIn("身份互换已达上限（2 次）", row3["swap_note"])
+        self.assertIn("still disagree", row3["swap_note"])
+
+        events = self._rows("board-events.jsonl")
+        self.assertTrue(any(e.get("kind") == "review_swap_escalated" and e.get("id") == "11" for e in events))
+
+    def test_review_fix_custom_limit_and_drift_escalation(self):
+        self._seed(
+            {"id": 12, "what": "task a", "who": "author-a", "dispatcher": "lead-c", "chat": "room:chat"},
+            {"id": 13, "what": "task b", "who": "author-a", "dispatcher": "lead-c", "chat": "room:chat"},
+        )
+        r1 = self.board.review_fix(12, by="reviewer-b", commit="aaa1111", limit=1)
+        self.assertEqual(r1["outcome"], "swapped")
+        r2 = self.board.review_fix(12, by="author-a", commit="bbb2222")
+        self.assertEqual((r2["outcome"], r2["reason"]), ("escalated", "limit"))
+        self.assertIn("1 次", r2["item"]["swap_note"])
+
+        with self.assertRaises(ValueError):
+            self.board.review_fix(13, by="reviewer-b", commit="ccc3333", limit=0)
+
+        rd = self.board.review_fix(13, by="reviewer-b", drift=True, note="requirement ambiguity")
+        self.assertEqual((rd["outcome"], rd["reason"]), ("escalated", "drift"))
+        row13 = next(r for r in self._rows() if r["id"] == 13)
+        self.assertEqual(row13["original_author"], "author-a")
+        self.assertEqual(row13["swap_state"], "escalated")
+        self.assertEqual(row13["swap_note"], "requirement ambiguity")
+        self.assertEqual(row13["status"], "审改分歧待拍板")
+        self.assertEqual(row13["reviewer"], "lead-c")
+        self.assertTrue(row13.get("returned_at"))
+
+    def test_review_fix_validation_errors(self):
+        self._seed({
+            "id": 14,
+            "what": "validate input",
+            "who": "工作区1author-a",
+            "dispatcher": "lead-c",
+            "chat": "room:chat",
+        })
+        self.assertIsNone(self.board.review_fix(999, by="reviewer-b", commit="abc1234"))
+        with self.assertRaises(ValueError):
+            self.board.review_fix(14, by="", commit="abc1234")
+        with self.assertRaises(ValueError):
+            self.board.review_fix(14, by="reviewer-b", commit="")
+        with self.assertRaises(ValueError):
+            self.board.review_fix(14, by="reviewer-b", commit="--amend")
+        with self.assertRaises(ValueError):
+            self.board.review_fix(14, by="author-a", commit="abc1234")
+        with self.assertRaises(ValueError):
+            self.board.review_fix(14, by="工作区2author-a", commit="abc1234")
+
+        self.board.review_fix(14, by="reviewer-b", commit="abc1234")
+        with self.assertRaises(ValueError):
+            self.board.review_fix(14, by="reviewer-b", commit="def5678")
+
+    def test_cli_review_fix_and_anti_self_review_on_done_and_accepted(self):
+        self._seed(
+            {"id": 20, "what": "api fix", "who": "工作区1author-a", "dispatcher": "lead-c", "chat": "room:chat"},
+            {"id": 21, "what": "cli fix", "who": "工作区1author-a", "dispatcher": "lead-c", "chat": "room:chat"},
+        )
+        # Round-1 self-review via CLI should return clear ValueError message, not generic numeric error.
+        bad_self = self._cli("review-fix", "20", "--by", "author-a", "--commit", "aaa1111")
+        self.assertNotEqual(bad_self.returncode, 0)
+        self.assertIn("原作者", bad_self.stderr)
+        self.assertNotIn("要是数字", bad_self.stderr)
+
+        # Valid review-fix via CLI
+        ok_rf = self._cli(
+            "review-fix", "20",
+            "--by", "reviewer-b",
+            "--commit", "aaa1111",
+            "--original-author", "author-a",
+            "--note", "tighten validation",
+            "--limit", "2",
+        )
+        self.assertEqual(ok_rf.returncode, 0, ok_rf.stderr)
+
+        # Fix author cannot self-approve via accepted or done (even with workspace prefix)
+        for proj in ("reviewer-b", "工作区2reviewer-b"):
+            r_acc = self._cli("accepted", "20", project=proj)
+            self.assertNotEqual(r_acc.returncode, 0, proj)
+            self.assertIn("自审", r_acc.stderr)
+            r_done = self._cli("done", "20", "0", project=proj)
+            self.assertNotEqual(r_done.returncode, 0, proj)
+            self.assertIn("自审", r_done.stderr)
+        self.assertEqual(len(self._rows()), 2)
+        self.assertEqual(self._rows("board-done.jsonl"), [])
+
+        # Original author can accept cleanly
+        r_pass = self._cli("accepted", "20", project="author-a")
+        self.assertEqual(r_pass.returncode, 0, r_pass.stderr)
+        done_rows = self._rows("board-done.jsonl")
+        self.assertEqual(len(done_rows), 1)
+        self.assertEqual(done_rows[0]["id"], 20)
+        self.assertTrue(done_rows[0].get("review_accepted_at"))
+
+        # Test done path for original author on #21
+        ok_rf2 = self._cli("review-fix", "21", "--by", "reviewer-b", "--commit", "bbb2222")
+        self.assertEqual(ok_rf2.returncode, 0, ok_rf2.stderr)
+        r_done_ok = self._cli("done", "21", "0", project="author-a")
+        self.assertEqual(r_done_ok.returncode, 0, r_done_ok.stderr)
+        self.assertEqual(self._rows(), [])
+
+    def test_rebind_clears_transient_swap_fields(self):
+        self._seed({
+            "id": 30,
+            "what": "rework task",
+            "who": "工作区1author-a",
+            "dispatcher": "lead-c",
+            "chat": "room:chat",
+        })
+        self.board.review_fix(30, by="reviewer-b", commit="abc1234", note="small fix")
+        self.board.rebind(30, "room:ws2", chat="room:chat")
+        row = self._rows()[0]
+        for key in ("original_author", "fix_author", "fix_commit", "fix_commits", "swap_count", "swap_state", "swap_note"):
+            self.assertNotIn(key, row)
+
+
+if __name__ == "__main__":
+    unittest.main()

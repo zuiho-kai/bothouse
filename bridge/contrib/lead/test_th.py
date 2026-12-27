@@ -2180,6 +2180,121 @@ if a[:2] == ['timer', 'add']:
         self.assertIn("机器@几点必关", r.stderr)
         self.assertEqual(self.board(), [])
 
+    def test_ok_blocks_fix_author_and_allows_original_author_after_review_fix(self):
+        p = self.root / "swap.md"
+        p.write_text(TASK, encoding="utf-8")
+        nid = self.board_row(
+            p,
+            status="待核增量(abc1234)",
+            who="工作区1author-a",
+            executor="author-a",
+            original_author="author-a",
+            fix_author="reviewer-b",
+            fix_commit="abc1234",
+            fix_commits=["abc1234"],
+            swap_count=1,
+            swap_limit=2,
+            swap_state="awaiting_author_verify",
+            reviewer="author-a",
+            returned_at="2026-12-20T10:00:00+00:00",
+            paused=None,
+            pause_why=None,
+        )
+        before = len(self.bridge_calls())
+        self.env["CC_PROJECT"] = "reviewer-b"
+        r_block = self.th("ok", str(nid), "looks good")
+        self.assertNotEqual(r_block.returncode, 0)
+        self.assertIn("自审", r_block.stderr)
+        self.assertEqual(self.bridge_calls()[before:], [])
+
+        self.env["CC_PROJECT"] = "author-a"
+        r_pass = self.th("ok", str(nid), "verified incremental diff")
+        self.assertEqual(r_pass.returncode, 0, r_pass.stderr)
+        self.assertTrue(any(c["argv"][:2] == ["report", "pass"] for c in self.bridge_calls()[before:]))
+
+    def test_back_with_fix_commit_records_review_fix_swap_and_blocks_self_review(self):
+        p = self.root / "swap-back.md"
+        p.write_text(TASK, encoding="utf-8")
+        nid = self.board_row(
+            p,
+            status="已交回待验收",
+            who="工作区1author-a",
+            executor="author-a",
+            dispatcher="lead-proj",
+            paused=None,
+            pause_why=None,
+        )
+        before = len(self.bridge_calls())
+        self.env["CC_PROJECT"] = "author-a"
+        r_self = self.th("back", "--id", str(nid), "--file", "-", "--fix-commit", "abc1234", stdin="fixed issue\n")
+        self.assertNotEqual(r_self.returncode, 0)
+        self.assertIn("原作者", r_self.stderr)
+        self.assertFalse(any(c["argv"][:2] == ["workspace", "exit"] for c in self.bridge_calls()[before:]))
+
+        self.env["CC_PROJECT"] = "reviewer-b"
+        r_ok = self.th(
+            "back", "--id", str(nid), "--file", "-",
+            "--fix-commit", "abc1234",
+            "--fix-note", "fixed null check",
+            stdin="applied small fix\n1. tests pass\n",
+        )
+        self.assertEqual(r_ok.returncode, 0, r_ok.stderr)
+        self.assertTrue(any(c["argv"][:2] == ["workspace", "exit"] for c in self.bridge_calls()[before:]))
+        row = self.goal_row(nid)
+        self.assertEqual(row["original_author"], "author-a")
+        self.assertEqual(row["fix_author"], "reviewer-b")
+        self.assertEqual(row["fix_commit"], "abc1234")
+        self.assertEqual(row["swap_count"], 1)
+        self.assertEqual(row["swap_state"], "awaiting_author_verify")
+        self.assertEqual(row["reviewer"], "author-a")
+        self.assertEqual(row["swap_note"], "fixed null check")
+
+    def test_back_with_drift_escalates_and_rolls_back_on_exit_failure(self):
+        p = self.root / "swap-drift.md"
+        p.write_text(TASK, encoding="utf-8")
+        nid = self.board_row(
+            p,
+            status="已交回待验收",
+            who="工作区1author-a",
+            executor="author-a",
+            dispatcher="lead-proj",
+            paused=None,
+            pause_why=None,
+        )
+        self.env["CC_PROJECT"] = "reviewer-b"
+        r_drift = self.th(
+            "back", "--id", str(nid), "--file", "-",
+            "--drift", "--fix-note", "requirement split",
+            stdin="found requirement drift\n",
+        )
+        self.assertEqual(r_drift.returncode, 0, r_drift.stderr)
+        row = self.goal_row(nid)
+        self.assertEqual(row["swap_state"], "escalated")
+        self.assertEqual(row["status"], "审改分歧待拍板")
+        self.assertEqual(row["swap_note"], "requirement split")
+
+        nid2 = self.board_row(
+            p,
+            status="已交回待验收",
+            who="工作区1author-a",
+            executor="author-a",
+            dispatcher="lead-proj",
+            paused=None,
+            pause_why=None,
+        )
+        before_row = self.goal_row(nid2)
+        self.break_cmd("workspace-exit", "bridge error")
+        r_fail = self.th(
+            "back", "--id", str(nid2), "--file", "-",
+            "--fix-commit", "def5678",
+            stdin="applied fix\n",
+        )
+        self.assertNotEqual(r_fail.returncode, 0)
+        after_row = self.goal_row(nid2)
+        self.assertEqual({k: v for k, v in after_row.items() if k != "wait_kind"}, before_row)
+        for key in ("fix_author", "fix_commit", "swap_state", "swap_count"):
+            self.assertNotIn(key, after_row)
+
 
 class DispatchUrgencyTest(unittest.TestCase):
     """_dispatch：批准后的纯催办仍认批准；没批准、纯提问都不放宽（#3147）。"""
