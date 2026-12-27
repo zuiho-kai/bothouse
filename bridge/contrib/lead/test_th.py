@@ -2549,6 +2549,170 @@ if a[:2] == ['timer', 'add']:
             r_bd_ok = run_board("reviewer-b", close_args[0], str(v), *close_args[1:])
             self.assertEqual(r_bd_ok.returncode, 0, r_bd_ok.stderr)
 
+    def test_linked_review_card_54_case_authority_matrix(self):
+        """Verify all 9 linked-card scenarios x 3 close entry paths x 2 roles (54 cases)."""
+        board_cli = HERE.parent / "gate" / "board.py"
+        # Wire fake bridge 'report pass' to board.py accepted so th ok exercises full persistence end-to-end.
+        fake = Path(self.env["CC_BIN"])
+        content = fake.read_text(encoding="utf-8")
+        handler = (
+            "elif a[:2]==['report','pass']:\n"
+            " import subprocess\n"
+            " nid=a[a.index('--id')+1]\n"
+            f" sys.exit(subprocess.run([sys.executable,'-I',{str(board_cli)!r},'accepted',nid],env=os.environ).returncode)\n"
+        )
+        fake.write_text(content.replace("else: print('ok')\n", handler + "else: print('ok')\n"), encoding="utf-8")
+
+        team = {
+            "lead": {"name": "Lead C", "aliases": ["lead-proj"], "id": "lead-id"},
+            "subs": {
+                "reviewer-b": {"name": "Reviewer B", "aliases": ["rev-b"], "id": "reviewer-id"},
+                "author-a": {"name": "Author A", "aliases": ["auth-a"], "id": "author-id"},
+            },
+        }
+        (self.root / "setup" / "gate-team.json").write_text(json.dumps(team), encoding="utf-8")
+        scope = self.root / "matrix_scope.md"
+        scope.write_text(TASK, encoding="utf-8")
+
+        def run_board(project, *args):
+            return subprocess.run(
+                [sys.executable, "-I", str(board_cli), *map(str, args)],
+                env={**self.env, "CC_PROJECT": project},
+                text=True,
+                capture_output=True,
+                timeout=15,
+            )
+
+        def read_rows(name="board.jsonl"):
+            p = self.root / "board" / name
+            if not p.exists():
+                return []
+            return [json.loads(line) for line in p.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+        def write_rows(rows, name="board.jsonl"):
+            (self.root / "board" / name).write_text(
+                "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows),
+                encoding="utf-8",
+            )
+
+        scenarios = (
+            "active-empty",
+            "archive-empty",
+            "active-stale",
+            "archive-stale",
+            "archive-new-local",
+            "multihop-empty",
+            "multihop-stale-leaf",
+            "multihop-archive-middle",
+            "multihop-five-links",
+        )
+        checked = 0
+        for scenario in scenarios:
+            for action in ("th-ok", "accepted", "done"):
+                for role in ("self", "other"):
+                    with self.subTest(scenario=scenario, action=action, role=role):
+                        write_rows([], "board.jsonl")
+                        write_rows([], "board-done.jsonl")
+                        t = self.board_row(
+                            scope,
+                            executor="author-a",
+                            who="工作区1author-a",
+                            status="已交回",
+                            paused=None,
+                            pause_why=None,
+                        )
+                        v = self.board_row(
+                            scope,
+                            executor="reviewer-b",
+                            who="工作区2reviewer-b",
+                            status="已交回",
+                            task_kind="review",
+                            review_target=t,
+                            paused=None,
+                            pause_why=None,
+                        )
+                        if scenario == "active-empty":
+                            self.assertEqual(run_board("reviewer-b", "review-fix", t, "--by", "reviewer-b", "--commit", "111aaaa").returncode, 0)
+                            fix, other = "reviewer-b", "author-a"
+                        elif scenario == "archive-empty":
+                            self.assertEqual(run_board("reviewer-b", "review-fix", t, "--by", "reviewer-b", "--commit", "111aaaa").returncode, 0)
+                            self.assertEqual(run_board("author-a", "accepted", t).returncode, 0)
+                            fix, other = "reviewer-b", "author-a"
+                        elif scenario in ("active-stale", "archive-stale", "archive-new-local"):
+                            first = t if scenario == "archive-new-local" else v
+                            self.assertEqual(run_board("reviewer-b", "review-fix", first, "--by", "reviewer-b", "--commit", "111aaaa").returncode, 0)
+                            self.assertEqual(run_board("author-a", "review-fix", t, "--by", "author-a", "--commit", "222bbbb").returncode, 0)
+                            if scenario != "archive-new-local":
+                                cur = read_rows()
+                                r = next(x for x in cur if x["id"] == v)
+                                r.update(fix_author="reviewer-b", fix_commit="111aaaa", swap_count=1, reviewer="author-a")
+                                write_rows(cur)
+                            if scenario.startswith("archive-"):
+                                self.assertEqual(run_board("reviewer-b", "accepted", t).returncode, 0)
+                            if scenario == "archive-new-local":
+                                self.assertEqual(run_board("reviewer-b", "review-fix", v, "--by", "reviewer-b", "--commit", "333cccc").returncode, 0)
+                                fix, other = "reviewer-b", "author-a"
+                            else:
+                                fix, other = "author-a", "reviewer-b"
+                        else:
+                            self.assertEqual(run_board("reviewer-b", "review-fix", t, "--by", "reviewer-b", "--commit", "111aaaa").returncode, 0)
+                            fix, other = "reviewer-b", "author-a"
+                            cur = read_rows()
+                            leaf = next(x for x in cur if x["id"] == v)
+                            hops = 4 if scenario == "multihop-five-links" else 1
+                            prev = t
+                            first_mid = max(x["id"] for x in cur) + 10
+                            for idx in range(hops):
+                                mid = first_mid + idx
+                                cur.append({
+                                    "id": mid,
+                                    "what": "intermediate review",
+                                    "executor": "reviewer-b",
+                                    "who": "工作区2reviewer-b",
+                                    "dispatcher": "lead-proj",
+                                    "chat": "test:100",
+                                    "status": "已交回",
+                                    "task_kind": "review",
+                                    "review_target": prev,
+                                })
+                                prev = mid
+                            leaf["review_target"] = prev
+                            if scenario == "multihop-stale-leaf":
+                                leaf.update(
+                                    fix_author="author-a",
+                                    fix_commit="000dddd",
+                                    swap_count=1,
+                                    swap_state="awaiting_author_verify",
+                                    reviewer="reviewer-b",
+                                )
+                            write_rows(cur)
+                            if scenario == "multihop-archive-middle":
+                                self.assertEqual(run_board("author-a", "accepted", first_mid).returncode, 0)
+
+                        who = fix if role == "self" else other
+                        before_active = read_rows("board.jsonl")
+                        before_done = read_rows("board-done.jsonl")
+                        if action == "th-ok":
+                            self.env["CC_PROJECT"] = who
+                            res = self.th("ok", str(v), "verified increment")
+                        elif action == "accepted":
+                            res = run_board(who, "accepted", v)
+                        else:
+                            res = run_board(who, "done", v, "0")
+
+                        after_active = read_rows("board.jsonl")
+                        after_done = read_rows("board-done.jsonl")
+                        closed = (not any(x["id"] == v for x in after_active)) and any(x["id"] == v for x in after_done)
+                        if role == "self":
+                            self.assertNotEqual(res.returncode, 0, f"{scenario}/{action}/{role} should reject {who}: {res.stdout} {res.stderr}")
+                            self.assertEqual(before_active, after_active)
+                            self.assertEqual(before_done, after_done)
+                        else:
+                            self.assertEqual(res.returncode, 0, f"{scenario}/{action}/{role} should allow {who}: {res.stderr}")
+                            self.assertTrue(closed, f"{scenario}/{action}/{role} should archive card {v}")
+                        checked += 1
+        self.assertEqual(checked, 54)
+
 
 class DispatchUrgencyTest(unittest.TestCase):
     """_dispatch：批准后的纯催办仍认批准；没批准、纯提问都不放宽（#3147）。"""

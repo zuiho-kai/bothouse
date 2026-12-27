@@ -3222,61 +3222,141 @@ def _has_swap_guard(item):
     )
 
 
-def _lookup_linked_row(ref_id, active_rows=None, done_rows=None):
-    """Look up ref_id first in active board rows, then in non-auto-pruned done rows."""
+def _linked_ref_id(row):
+    """Return the referenced linked card ID (swap_target preferred over review_target), excluding self."""
+    if not isinstance(row, dict):
+        return None
+    self_id = row.get("id")
+    for field in ("swap_target", "review_target"):
+        ref_id = _parse_board_ref(row.get(field))
+        if ref_id is not None and ref_id != self_id:
+            return ref_id
+    return None
+
+
+def _swap_commits(row):
+    commits = [str(c).strip() for c in (row.get("fix_commits") or []) if str(c).strip()]
+    latest = str(row.get("fix_commit") or "").strip()
+    if latest and latest not in commits:
+        commits.append(latest)
+    return commits
+
+
+def _latest_iso_ts(row, *fields):
+    best = None
+    for field in fields:
+        parsed = _iso_ts(row.get(field))
+        if parsed is None:
+            continue
+        if best is None or (parsed[1] == best[1] and parsed[0] > best[0]):
+            best = parsed
+    return best
+
+
+def _collect_review_fix_chain(item, active_rows=None, done_rows=None):
+    """Collect the full acyclic chain of (row, is_active) starting from item along swap_target/review_target."""
+    if not isinstance(item, dict):
+        return []
+    if _linked_ref_id(item) is None:
+        return [(item, True)]
+
     active = active_rows if active_rows is not None else _read()
-    hit = next((r for r in active if isinstance(r, dict) and r.get("id") == ref_id), None)
-    if hit is not None:
-        return hit, True
-    done = done_rows if done_rows is not None else _read("board-done.jsonl")
-    hit = next(
-        (r for r in reversed(done) if isinstance(r, dict) and r.get("id") == ref_id and not r.get("auto_pruned")),
-        None,
-    )
-    return hit, False
+    done = None
+    item_id = item.get("id")
+    if item_id is not None and any(isinstance(r, dict) and r.get("id") == item_id for r in active):
+        item_active = True
+    elif item.get("done_at") or item.get("review_accepted_at"):
+        item_active = False
+    else:
+        item_active = True
+
+    chain = [(item, item_active)]
+    seen = set()
+    if item_id is not None:
+        seen.add(item_id)
+
+    cur = item
+    while True:
+        ref_id = _linked_ref_id(cur)
+        if ref_id is None or ref_id in seen:
+            break
+        seen.add(ref_id)
+        hit = next((r for r in active if isinstance(r, dict) and r.get("id") == ref_id), None)
+        if hit is not None:
+            chain.append((hit, True))
+            cur = hit
+            continue
+        if done is None:
+            done = done_rows if done_rows is not None else _read("board-done.jsonl")
+        hit = next(
+            (r for r in reversed(done) if isinstance(r, dict) and r.get("id") == ref_id and not r.get("auto_pruned")),
+            None,
+        )
+        if hit is None:
+            break
+        chain.append((hit, False))
+        cur = hit
+    return chain
+
+
+def _archived_target_supersedes(cur, target):
+    """Return True iff archived target's swap state supersedes cur (stale mirror), False if cur has a newer local fix."""
+    cur_swap_ts = _latest_iso_ts(cur, "swap_updated_at", "swap_resolved_at")
+    target_bound_ts = _latest_iso_ts(target, "review_accepted_at", "swap_updated_at", "swap_resolved_at", "returned_at")
+    if cur_swap_ts and target_bound_ts and cur_swap_ts[1] == target_bound_ts[1] and cur_swap_ts[0] > target_bound_ts[0]:
+        return False
+
+    cur_commit = str(cur.get("fix_commit") or "").strip()
+    target_commits = _swap_commits(target)
+    cur_in_target = bool(cur_commit and cur_commit in target_commits)
+    if cur_commit and not cur_in_target:
+        cur_own_commits = [str(c).strip() for c in (cur.get("fix_commits") or []) if str(c).strip()]
+        cur_ret_ts = _latest_iso_ts(cur, "returned_at")
+        has_newer_return = bool(
+            cur_ret_ts and target_bound_ts and cur_ret_ts[1] == target_bound_ts[1] and cur_ret_ts[0] > target_bound_ts[0]
+        )
+        if (cur_commit in cur_own_commits) or has_newer_return:
+            return False
+
+    t_rank = (int(target.get("swap_count") or 0), len(target_commits))
+    c_rank = (int(cur.get("swap_count") or 0), len(_swap_commits(cur)))
+    if t_rank > c_rank:
+        return True
+    if (
+        t_rank == c_rank
+        and cur.get("swap_state") == "awaiting_author_verify"
+        and target.get("swap_state") in ("escalated", "resolved")
+    ):
+        return True
+    target_latest = str(target.get("fix_commit") or "").strip()
+    if cur_in_target and target_latest and cur_commit != target_latest:
+        return True
+    return False
 
 
 def resolve_review_fix_item(item, active_rows=None, done_rows=None):
     """Resolve the single authoritative swap-guard item across linked review_target / swap_target cards."""
-    if not isinstance(item, dict):
+    chain = _collect_review_fix_chain(item, active_rows=active_rows, done_rows=done_rows)
+    if not chain:
         return {}
-    cur = item
-    seen = set()
-    cur_id = cur.get("id")
-    if cur_id is not None:
-        seen.add(cur_id)
-    for _ in range(4):
-        ref_id = _parse_board_ref(cur.get("swap_target") or cur.get("review_target"))
-        if ref_id is None or ref_id in seen:
-            break
-        seen.add(ref_id)
-        target, target_active = _lookup_linked_row(ref_id, active_rows=active_rows, done_rows=done_rows)
-        if target is None:
-            break
-        if target_active:
-            if _has_swap_guard(target):
-                cur = target
-                continue
-            if _has_swap_guard(cur):
-                return cur
-            cur = target
+    guarded = [(idx, row, is_active) for idx, (row, is_active) in enumerate(chain) if _has_swap_guard(row)]
+    if not guarded:
+        return item
+    if len(guarded) == 1:
+        return guarded[0][1]
+
+    active_guarded = [(idx, row) for idx, row, is_active in guarded if is_active]
+    if active_guarded:
+        best_idx, best_row = active_guarded[-1]
+    else:
+        best_idx, best_row, _ = guarded[0]
+
+    for idx, row, is_active in guarded:
+        if idx <= best_idx or is_active:
             continue
-        # Linked target is archived in board-done.jsonl.
-        if _has_swap_guard(target) and not _has_swap_guard(cur):
-            cur = target
-            continue
-        if _has_swap_guard(target) and _has_swap_guard(cur):
-            t_rank = (int(target.get("swap_count") or 0), len(target.get("fix_commits") or []))
-            c_rank = (int(cur.get("swap_count") or 0), len(cur.get("fix_commits") or []))
-            if t_rank > c_rank or (
-                t_rank == c_rank
-                and cur.get("swap_state") == "awaiting_author_verify"
-                and target.get("swap_state") in ("escalated", "resolved")
-            ):
-                cur = target
-                continue
-        break
-    return cur
+        if _archived_target_supersedes(best_row, row):
+            best_idx, best_row = idx, row
+    return best_row
 
 
 def is_self_review_fix(item, viewer, active_rows=None, done_rows=None):
@@ -3339,6 +3419,7 @@ def review_resolve(nid, note, by=None, reset_count=False):
         target_hit["swap_resolution"] = note_clean
         target_hit["swap_resolved_by"] = by_clean
         target_hit["swap_resolved_at"] = resolved_at
+        target_hit["swap_updated_at"] = resolved_at
         target_hit["status"] = "已拍板待复核"
         target_hit["at"] = _now()
         if reset_count:
@@ -3353,6 +3434,7 @@ def review_resolve(nid, note, by=None, reset_count=False):
                 row["swap_resolution"] = note_clean
                 row["swap_resolved_by"] = by_clean
                 row["swap_resolved_at"] = resolved_at
+                row["swap_updated_at"] = resolved_at
                 row["status"] = "已拍板待复核"
                 row["at"] = _now()
                 if reset_count:
@@ -3468,6 +3550,8 @@ def review_fix(nid, by, commit=None, original_author=None, note=None, drift=Fals
                 dst["swap_limit"] = auth_hit["swap_limit"]
             dst["swap_state"] = auth_hit["swap_state"]
             dst["swap_note"] = auth_hit.get("swap_note", "")
+            if auth_hit.get("swap_updated_at"):
+                dst["swap_updated_at"] = auth_hit["swap_updated_at"]
             dst["swap_target"] = target_id
             dst["reviewer"] = auth_hit.get("reviewer") or orig
             if mark_returned:
@@ -3490,12 +3574,14 @@ def review_fix(nid, by, commit=None, original_author=None, note=None, drift=Fals
         if drift:
             if orig and not auth_hit.get("original_author"):
                 auth_hit["original_author"] = orig
+            now_iso = _bound_now()
             auth_hit["swap_state"] = "escalated"
             auth_hit["swap_note"] = str(note or "").strip() or "需求分歧"
+            auth_hit["swap_updated_at"] = now_iso
             auth_hit["status"] = "审改分歧待拍板"
             auth_hit["at"] = _now()
             if not auth_hit.get("returned_at"):
-                auth_hit["returned_at"] = _bound_now()
+                auth_hit["returned_at"] = now_iso
             auth_hit["reviewer"] = canonical_actor(auth_hit.get("dispatcher") or orig)
             _sync_mirror()
             _write(cur)
@@ -3524,13 +3610,15 @@ def review_fix(nid, by, commit=None, original_author=None, note=None, drift=Fals
             if orig and not auth_hit.get("original_author"):
                 auth_hit["original_author"] = orig
             note_clean = str(note or "").strip()
+            now_iso = _bound_now()
             auth_hit["swap_state"] = "escalated"
             auth_hit["swap_limit"] = cap
             auth_hit["swap_note"] = f"身份互换已达上限（{cap} 次）" + (f"：{note_clean}" if note_clean else "")
+            auth_hit["swap_updated_at"] = now_iso
             auth_hit["status"] = "审改互换达上限待拍板"
             auth_hit["at"] = _now()
             if not auth_hit.get("returned_at"):
-                auth_hit["returned_at"] = _bound_now()
+                auth_hit["returned_at"] = now_iso
             auth_hit["reviewer"] = canonical_actor(auth_hit.get("dispatcher") or orig)
             _sync_mirror()
             _write(cur)
@@ -3559,10 +3647,12 @@ def review_fix(nid, by, commit=None, original_author=None, note=None, drift=Fals
         auth_hit["fix_commits"] = commits
         auth_hit["swap_count"] = next_count
         auth_hit["swap_limit"] = cap
+        now_iso = _bound_now()
         auth_hit["swap_state"] = "awaiting_author_verify"
         auth_hit["swap_note"] = str(note or "").strip()
+        auth_hit["swap_updated_at"] = now_iso
         auth_hit["reviewer"] = next_verifier
-        auth_hit["returned_at"] = _bound_now()
+        auth_hit["returned_at"] = now_iso
         auth_hit["status"] = f"待核增量({commit_clean[:7]})"
         auth_hit["at"] = _now()
         for k in ("review_rejected", "paused", "pause_why", "halted"):
@@ -4069,8 +4159,8 @@ def done(nid, rework=None, why=None, cross_channel_why=None, transition=None):
         hit = next((i for i in cur if i["id"] == nid), None)
         if hit is None:
             return False
-        ref_id = _parse_board_ref(hit.get("swap_target") or hit.get("review_target"))
-        done_rows = _read_locked("board-done.jsonl") if (ref_id is not None and ref_id != nid) else ()
+        ref_id = _linked_ref_id(hit)
+        done_rows = _read_locked("board-done.jsonl") if ref_id is not None else ()
         try:
             _check_review_fix_pass_allowed(hit, active_rows=cur, done_rows=done_rows)
         except ValueError as e:
