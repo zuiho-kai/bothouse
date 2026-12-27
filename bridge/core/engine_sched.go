@@ -741,6 +741,9 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 		timerJobID:      job.ID,
 		handoffSeenMark: handoffSeenMark,
 	}
+	if job.SupplementBoard != 0 {
+		msg.supplement = &supplementBinding{Board: job.SupplementBoard, Handoff: job.TaskHandoff}
+	}
 	// A handoff wake-up (th give, again, no) starts or resumes a whole task in a workspace
 	// session. A reminder tied to a board only needs the board reference.
 	if job.Handoff {
@@ -904,6 +907,11 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 	}
 	if job.SupplementBoard != 0 && !currentSupplement(e, job) {
 		session.UnlockWithoutUpdate()
+		if job.resume != nil {
+			// Reassignment while replay waited is final, not a retryable delivery error.
+			e.journalTurnEnd(job.resume.resumedFrom, outcomeStopped(outcomeReasonWorkspaceRefused))
+			return nil
+		}
 		return fmt.Errorf("task #%d handoff changed before delivery", job.SupplementBoard)
 	}
 	if restore := applyAcceptModel(e, job, sessionKey, iKey, agent, sessions); restore != nil {

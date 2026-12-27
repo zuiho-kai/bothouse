@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -230,5 +231,99 @@ func TestSecretaryTimerStaysOnOriginalHandoff(t *testing.T) {
 		if ts.deliverToTask(e, job) || !ts.store.Get(job.ID).Fired || agent.session.normal.Load()+agent.session.strict.Load() != 0 {
 			t.Fatalf("supplement survived a new handoff to #%d: %+v", next, job)
 		}
+	}
+}
+
+func TestSecretarySupplementRestartReplay(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		next     int
+		ordinary bool
+		late     bool
+		want     string
+	}{
+		{name: "unchanged", want: "supplement"},
+		{name: "reclaimed", next: 7},
+		{name: "reclaimed just before delivery", next: 7, late: true},
+		{name: "reassigned", next: 8},
+		{name: "ordinary message survives reassignment", next: 8, ordinary: true, want: "ordinary"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, agent, ts := taskTimerFixture(t)
+			job := ts.store.Get("bg")
+			job.SupplementBoard, job.Forward, job.OwnerOnly, job.SessionMode, job.Prompt = 7, true, true, "reuse", "supplement"
+			mark := RestartDrainPath(e.dataDir)
+			if err := os.MkdirAll(filepath.Dir(mark), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(mark, []byte(strconv.FormatInt(time.Now().Add(time.Minute).Unix(), 10)), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if tc.ordinary {
+				msg := &Message{SessionKey: job.SessionKey, Platform: "discord", Content: "ordinary"}
+				if !holdMessageForRestart(e, msg, job.SessionKey, "", nil) {
+					t.Fatal("ordinary message not held")
+				}
+			}
+			ts.executeJob(job.ID)
+			ClearRestartDrain(e.dataDir)
+			j, err := OpenTurnJournal(TurnJournalPath(e.dataDir, e.name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			entries := j.Inherited()
+			if !ts.store.Get(job.ID).Fired || len(entries) == 0 || !entries[0].Held || len(agent.session.prompts) != 0 {
+				t.Fatalf("expected fired timer with held delivery: %+v", entries)
+			}
+			reassign := func() error {
+				if _, err := e.ParkTeamWorkspaceWhy(job.SessionKey, "", time.Time{}, "workspace park", false); err != nil {
+					return err
+				}
+				return e.ClaimTeamWorkspaceTask("discord:chatA", "ws1", "工作区1", "", "new", tc.next)
+			}
+			if tc.late {
+				e.turnResumeHooks.deliver = func(_ TurnJournalEntry, replay *TimerJob) error {
+					if err := reassign(); err != nil {
+						t.Errorf("reassign: %v", err)
+						return err
+					}
+					return e.ExecuteTimerJob(replay)
+				}
+			} else if tc.next != 0 {
+				if err := reassign(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			e.turnResumeHooks.retryFor = time.Millisecond
+			var prompts []string
+			for _, plan := range planTurnResumes(entries, turnResumeEnv{now: time.Now(), timerWillRerun: e.timerWillRerun}) {
+				if plan.action != turnResumeDeliver {
+					continue
+				}
+				done := make(chan struct{})
+				go func() {
+					e.deliverTurnResume(plan.entry)
+					close(done)
+				}()
+				select {
+				case got := <-agent.session.prompts:
+					prompts = append(prompts, got)
+					inputDone(agent, "ok")
+					<-done
+				case <-done:
+				}
+			}
+			if left := e.turnJournalStore().List(); len(left) != 0 {
+				t.Fatalf("%d replay entries still pending", len(left))
+			}
+			got := strings.Join(prompts, "\n")
+			if tc.want == "" {
+				if len(prompts) > 0 {
+					t.Fatalf("stale supplement reached agent (%d prompts)", len(prompts))
+				}
+			} else if len(prompts) != 1 || !strings.Contains(got, tc.want) || tc.ordinary && strings.Contains(got, "supplement") {
+				t.Fatalf("want only %q after restart, got %d prompts", tc.want, len(prompts))
+			}
+		})
 	}
 }

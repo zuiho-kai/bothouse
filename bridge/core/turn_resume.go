@@ -567,6 +567,13 @@ func (e *Engine) deliverTurnResume(en TurnJournalEntry) {
 			}
 		}
 	}
+	// Reject a stale claim before attaching its session to a reused workspace.
+	// ExecuteTimerJob checks again under the session lock, including on retries.
+	if s := en.Supplement; s != nil && !currentSupplement(e, &TimerJob{SessionKey: en.SessionKey, SupplementBoard: s.Board, TaskHandoff: s.Handoff}) {
+		slog.Info("turn resume: dropping stale supplement", "turn", en.TurnID, "board", s.Board)
+		e.journalTurnEnd(en.TurnID, outcomeStopped(outcomeReasonWorkspaceRefused))
+		return
+	}
 	resumable := turnResumesSession(en) && e.restoreResumeSession(en)
 	prompt := buildTurnResumePrompt(en, !resumable)
 	fallback := ""
@@ -615,6 +622,9 @@ func (e *Engine) deliverTurnResume(en TurnJournalEntry) {
 			noProgress:    noProgress,
 			fallback:      fallback,
 		},
+	}
+	if s := en.Supplement; s != nil {
+		job.SupplementBoard, job.TaskHandoff = s.Board, s.Handoff
 	}
 	if !e.multiWorkspace && en.WorkspaceDir != "" {
 		job.WorkDir = en.WorkspaceDir

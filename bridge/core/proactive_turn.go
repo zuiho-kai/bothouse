@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"log/slog"
+	"strconv"
 )
 
 // User stop and recall paths withdraw the current turn's grant before stopping
@@ -147,6 +148,10 @@ func (e *Engine) respondTurnPermission(state *interactiveState, session AgentSes
 // Different decisions never become one resumed prompt. An explicit message
 // cannot carry a stopped automatic task through recovery as quoted context.
 func turnAuthorizationGroup(en TurnJournalEntry) string {
+	// A supplement must not be folded into a regular message or a later claim.
+	if s := en.Supplement; s != nil {
+		en.InteractiveKey += "\x00supplement:" + strconv.Itoa(s.Board) + ":" + s.Handoff
+	}
 	if en.Authorization == nil {
 		return en.InteractiveKey
 	}
