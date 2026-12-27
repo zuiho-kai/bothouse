@@ -260,3 +260,7 @@ PR #3691 合并后，main `e2176823` 的完整 Next 应用通过 GitHub Mac ARM6
 Next Mac 安装要求 `ci.yml` 与 `next.yml` 都有同一个 main 完整提交的成功 push 检查。只看 PR 整包通过不够。先合入本记录，使最新 main 重新运行这两条检查，再以该完整提交号启动 `.github/workflows/next-mac.yml` 的 `install`。安装前在 `~/Library/Application Support/BotHouse Next/install-approved-sha` 写入该完整提交号的一次性本机批准。只允许 GitHub Actions 在空闲时切换整包。安装后核验 app 版本、`next_ready=true`、`next_runtime=in_process`、`next_clock=true`，以及六个连接和全部定时配置。
 
 12 月 24 日 21:03 的 Next 安装曾成功。12 月 25 日旧 `bh-deploy` 用非 Next 构建覆盖了主程序，构建标签从 `goolm,nextmac` 变为 `goolm`，虽留下 `core.js`。避免再用旧脚本更换整套桌面应用。
+
+## Next Mac 安装前检查 · 2026-12-28
+
+main `e7be65bc` 的 [DSH 插件独装检查](https://github.com/zuiho-kai/bothouse/actions/runs/52145088162/job/161242855794) 取到超出插件兼容范围的 DSH `0.4.0-rc.1`，阻止了安装。独装检查改用仓库锁定的 DSH 版本。安装前仍须核对最新 main 的同一提交在 `ci.yml` 和 `next.yml` 的 push 检查均通过。
