@@ -3214,23 +3214,87 @@ def actor_matches(actor, viewer):
     return bool(ca is not None and cv is not None and ca == cv)
 
 
-def is_self_review_fix(item, viewer):
-    """Return True iff item tracks a review-fix commit (including escalated/resolved states) and viewer is fix_author."""
+def _has_swap_guard(item):
+    return bool(
+        isinstance(item, dict)
+        and item.get("swap_state") in _SWAP_GUARD_STATES
+        and str(item.get("fix_author") or "").strip()
+    )
+
+
+def _lookup_linked_row(ref_id, active_rows=None, done_rows=None):
+    """Look up ref_id first in active board rows, then in non-auto-pruned done rows."""
+    active = active_rows if active_rows is not None else _read()
+    hit = next((r for r in active if isinstance(r, dict) and r.get("id") == ref_id), None)
+    if hit is not None:
+        return hit, True
+    done = done_rows if done_rows is not None else _read("board-done.jsonl")
+    hit = next(
+        (r for r in reversed(done) if isinstance(r, dict) and r.get("id") == ref_id and not r.get("auto_pruned")),
+        None,
+    )
+    return hit, False
+
+
+def resolve_review_fix_item(item, active_rows=None, done_rows=None):
+    """Resolve the single authoritative swap-guard item across linked review_target / swap_target cards."""
     if not isinstance(item, dict):
-        return False
-    if item.get("swap_state") not in _SWAP_GUARD_STATES:
-        return False
-    fix_author = item.get("fix_author")
-    return bool(fix_author) and actor_matches(fix_author, viewer)
+        return {}
+    cur = item
+    seen = set()
+    cur_id = cur.get("id")
+    if cur_id is not None:
+        seen.add(cur_id)
+    for _ in range(4):
+        ref_id = _parse_board_ref(cur.get("swap_target") or cur.get("review_target"))
+        if ref_id is None or ref_id in seen:
+            break
+        seen.add(ref_id)
+        target, target_active = _lookup_linked_row(ref_id, active_rows=active_rows, done_rows=done_rows)
+        if target is None:
+            break
+        if target_active:
+            if _has_swap_guard(target):
+                cur = target
+                continue
+            if _has_swap_guard(cur):
+                return cur
+            cur = target
+            continue
+        # Linked target is archived in board-done.jsonl.
+        if _has_swap_guard(target) and not _has_swap_guard(cur):
+            cur = target
+            continue
+        if _has_swap_guard(target) and _has_swap_guard(cur):
+            t_rank = (int(target.get("swap_count") or 0), len(target.get("fix_commits") or []))
+            c_rank = (int(cur.get("swap_count") or 0), len(cur.get("fix_commits") or []))
+            if t_rank > c_rank or (
+                t_rank == c_rank
+                and cur.get("swap_state") == "awaiting_author_verify"
+                and target.get("swap_state") in ("escalated", "resolved")
+            ):
+                cur = target
+                continue
+        break
+    return cur
 
 
-def _check_review_fix_pass_allowed(item, viewer=None):
-    """Reject self-approval when fix_author attempts to pass their own review-fix commit."""
+def is_self_review_fix(item, viewer, active_rows=None, done_rows=None):
+    """Return True iff the authoritative card (resolving swap_target/review_target) blocks viewer as fix_author."""
+    auth = resolve_review_fix_item(item, active_rows=active_rows, done_rows=done_rows)
+    if not _has_swap_guard(auth):
+        return False
+    return actor_matches(auth.get("fix_author"), viewer)
+
+
+def _check_review_fix_pass_allowed(item, viewer=None, active_rows=None, done_rows=None):
+    """Reject self-approval when fix_author attempts to pass their own review-fix commit (including via linked review cards)."""
     who = (viewer if viewer is not None else os.environ.get("CC_PROJECT", "")).strip()
-    if is_self_review_fix(item, who):
-        fix_author = item.get("fix_author") or who
-        verifier = item.get("reviewer") or item.get("original_author") or "原作者或非修复提交作者"
-        commit = item.get("fix_commit") or ""
+    auth = resolve_review_fix_item(item, active_rows=active_rows, done_rows=done_rows)
+    if _has_swap_guard(auth) and actor_matches(auth.get("fix_author"), who):
+        fix_author = auth.get("fix_author") or who
+        verifier = auth.get("reviewer") or auth.get("original_author") or "原作者或非修复提交作者"
+        commit = auth.get("fix_commit") or ""
         commit_part = f"（{commit}）" if commit else ""
         raise ValueError(
             f"不能自审放行：{fix_author} 是本次复审修复提交{commit_part}的作者，"
@@ -3392,27 +3456,36 @@ def review_fix(nid, by, commit=None, original_author=None, note=None, drift=Fals
 
         orig = canonical_actor(orig_raw)
 
-        def _sync_mirror():
-            if mirror_hit is None:
-                return
-            auth_hit["review_card"] = nid
-            mirror_hit["original_author"] = auth_hit.get("original_author") or orig
+        def _copy_swap_fields(dst, *, mark_returned=False):
+            dst["original_author"] = auth_hit.get("original_author") or orig
             if auth_hit.get("fix_author"):
-                mirror_hit["fix_author"] = auth_hit["fix_author"]
+                dst["fix_author"] = auth_hit["fix_author"]
             if auth_hit.get("fix_commit"):
-                mirror_hit["fix_commit"] = auth_hit["fix_commit"]
+                dst["fix_commit"] = auth_hit["fix_commit"]
             if auth_hit.get("swap_count") is not None:
-                mirror_hit["swap_count"] = auth_hit["swap_count"]
+                dst["swap_count"] = auth_hit["swap_count"]
             if auth_hit.get("swap_limit") is not None:
-                mirror_hit["swap_limit"] = auth_hit["swap_limit"]
-            mirror_hit["swap_state"] = auth_hit["swap_state"]
-            mirror_hit["swap_note"] = auth_hit.get("swap_note", "")
-            mirror_hit["swap_target"] = target_id
-            mirror_hit["reviewer"] = auth_hit.get("reviewer") or orig
-            if not mirror_hit.get("returned_at"):
-                mirror_hit["returned_at"] = _bound_now()
-            mirror_hit["status"] = auth_hit["status"]
-            mirror_hit["at"] = _now()
+                dst["swap_limit"] = auth_hit["swap_limit"]
+            dst["swap_state"] = auth_hit["swap_state"]
+            dst["swap_note"] = auth_hit.get("swap_note", "")
+            dst["swap_target"] = target_id
+            dst["reviewer"] = auth_hit.get("reviewer") or orig
+            if mark_returned:
+                if not dst.get("returned_at"):
+                    dst["returned_at"] = _bound_now()
+                dst["status"] = auth_hit["status"]
+            dst["at"] = _now()
+
+        def _sync_mirror():
+            if mirror_hit is not None:
+                auth_hit["review_card"] = nid
+                _copy_swap_fields(mirror_hit, mark_returned=True)
+            for row in cur:
+                if row["id"] == target_id or row is mirror_hit:
+                    continue
+                r_ref = _parse_board_ref(row.get("swap_target") or row.get("review_target"))
+                if r_ref == target_id and (row.get("swap_state") or row.get("fix_author") or row.get("swap_target") == target_id):
+                    _copy_swap_fields(row, mark_returned=False)
 
         if drift:
             if orig and not auth_hit.get("original_author"):
@@ -3996,8 +4069,10 @@ def done(nid, rework=None, why=None, cross_channel_why=None, transition=None):
         hit = next((i for i in cur if i["id"] == nid), None)
         if hit is None:
             return False
+        ref_id = _parse_board_ref(hit.get("swap_target") or hit.get("review_target"))
+        done_rows = _read_locked("board-done.jsonl") if (ref_id is not None and ref_id != nid) else ()
         try:
-            _check_review_fix_pass_allowed(hit)
+            _check_review_fix_pass_allowed(hit, active_rows=cur, done_rows=done_rows)
         except ValueError as e:
             sys.exit(str(e))
         _check_closure_locked(hit, cur)

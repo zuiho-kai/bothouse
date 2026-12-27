@@ -815,10 +815,6 @@ def ok(argv):
     viewer = _team.project()
     try:
         board._check_review_fix_pass_allowed(cur_it, viewer=viewer)
-        ref_id = board._parse_board_ref(cur_it.get("swap_target") or cur_it.get("review_target"))
-        if ref_id is not None and ref_id != nid:
-            target_it = on_board(ref_id) or board.item_by_id(ref_id) or {}
-            board._check_review_fix_pass_allowed(target_it, viewer=viewer)
     except ValueError as e:
         die(f"#{nid} {e}")
     if files:

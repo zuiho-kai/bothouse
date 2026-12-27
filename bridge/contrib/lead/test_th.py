@@ -2442,6 +2442,113 @@ if a[:2] == ['timer', 'add']:
         self.assertEqual({k: v for k, v in self.goal_row(target2).items() if k != "wait_kind"}, before_target)
         self.assertEqual({k: v for k, v in self.goal_row(review2).items() if k != "wait_kind"}, before_review)
 
+    def test_linked_review_card_guard_consistent_across_th_ok_and_board_close(self):
+        board_cli = HERE.parent / "gate" / "board.py"
+
+        def run_board(project, *args):
+            return subprocess.run(
+                [sys.executable, "-I", str(board_cli), *args],
+                env={**self.env, "CC_PROJECT": project},
+                text=True,
+                capture_output=True,
+                timeout=15,
+            )
+
+        p_impl = self.root / "impl_guard.md"
+        p_impl.write_text(TASK, encoding="utf-8")
+        p_rev = self.root / "rev_guard.md"
+        p_rev.write_text(TASK, encoding="utf-8")
+
+        # Scenario (a): review-fix on target card 1; review card 2 has no mirror fields.
+        for close_args in (["accepted"], ["done", "0"]):
+            t = self.board_row(
+                p_impl,
+                executor="author-a",
+                who="工作区1author-a",
+                status="已交回",
+                paused=None,
+                pause_why=None,
+            )
+            v = self.board_row(
+                p_rev,
+                executor="reviewer-b",
+                who="工作区2reviewer-b",
+                status="已交回",
+                task_kind="review",
+                review_target=t,
+                paused=None,
+                pause_why=None,
+            )
+            r_reg = run_board("reviewer-b", "review-fix", str(t), "--by", "reviewer-b", "--commit", "111aaaa")
+            self.assertEqual(r_reg.returncode, 0, r_reg.stderr)
+
+            self.env["CC_PROJECT"] = "reviewer-b"
+            r_th_self = self.th("ok", str(v), "increment verified")
+            self.assertNotEqual(r_th_self.returncode, 0)
+            self.assertIn("自审", r_th_self.stderr)
+
+            r_bd_self = run_board("reviewer-b", close_args[0], str(v), *close_args[1:])
+            self.assertNotEqual(r_bd_self.returncode, 0, close_args)
+            self.assertIn("自审", r_bd_self.stderr)
+
+            self.env["CC_PROJECT"] = "author-a"
+            r_th_ok = self.th("ok", str(v), "increment verified")
+            self.assertEqual(r_th_ok.returncode, 0, r_th_ok.stderr)
+            r_bd_ok = run_board("author-a", close_args[0], str(v), *close_args[1:])
+            self.assertEqual(r_bd_ok.returncode, 0, r_bd_ok.stderr)
+
+        # Scenario (b): round 1 on review card -> round 2 on target card (plus explicit stale mirror).
+        for close_args in (["accepted"], ["done", "0"]):
+            t = self.board_row(
+                p_impl,
+                executor="author-a",
+                who="工作区1author-a",
+                status="已交回",
+                paused=None,
+                pause_why=None,
+            )
+            v = self.board_row(
+                p_rev,
+                executor="reviewer-b",
+                who="工作区2reviewer-b",
+                status="已交回",
+                task_kind="review",
+                review_target=t,
+                paused=None,
+                pause_why=None,
+            )
+            self.assertEqual(run_board("reviewer-b", "review-fix", str(v), "--by", "reviewer-b", "--commit", "111aaaa").returncode, 0)
+            self.assertEqual(run_board("author-a", "review-fix", str(t), "--by", "author-a", "--commit", "222bbbb").returncode, 0)
+
+            # Force a stale mirror on review card v to prove read-time authority beats stale mirrors everywhere.
+            rows = self.board()
+            for row in rows:
+                if row["id"] == v:
+                    row["fix_author"] = "reviewer-b"
+                    row["fix_commit"] = "111aaaa"
+                    row["swap_count"] = 1
+                    row["reviewer"] = "author-a"
+            (self.root / "board" / "board.jsonl").write_text(
+                "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n",
+                encoding="utf-8",
+            )
+
+            self.env["CC_PROJECT"] = "author-a"
+            r_th_self = self.th("ok", str(v), "verified")
+            self.assertNotEqual(r_th_self.returncode, 0)
+            self.assertIn("自审", r_th_self.stderr)
+
+            r_bd_self = run_board("author-a", close_args[0], str(v), *close_args[1:])
+            self.assertNotEqual(r_bd_self.returncode, 0, close_args)
+            self.assertIn("自审", r_bd_self.stderr)
+
+            # Non-fix-author (reviewer-b) must NOT be falsely blocked by stale mirror on card v.
+            self.env["CC_PROJECT"] = "reviewer-b"
+            r_th_ok = self.th("ok", str(v), "verified round 2")
+            self.assertEqual(r_th_ok.returncode, 0, r_th_ok.stderr)
+            r_bd_ok = run_board("reviewer-b", close_args[0], str(v), *close_args[1:])
+            self.assertEqual(r_bd_ok.returncode, 0, r_bd_ok.stderr)
+
 
 class DispatchUrgencyTest(unittest.TestCase):
     """_dispatch：批准后的纯催办仍认批准；没批准、纯提问都不放宽（#3147）。"""
