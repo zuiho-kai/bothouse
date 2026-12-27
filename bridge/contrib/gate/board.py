@@ -72,6 +72,8 @@
   board link <编号> <卡片链接>             # 给这件事挂一张公开任务卡（Discord 消息链接），board 列表那行末尾出「卡 链接」
   board post <编号> <帖子链接>             # 桥开的任务帖子（Discord「任务」帖子区，core/team_task_forum.go）挂到这件事，列表那行末尾出「帖 链接」
   board refresh                          # 把一小时没进展的工作区条目转暂停（停滞检查定时调用），再自动收起没用的暂停条目
+  board slim [--dry-run]                 # 把超长 closure_original 无损外置到 closure-originals/，压缩 board.jsonl / board-done.jsonl 体积
+  board unslim [--dry-run]               # 无损回退：将全部 closure_original_file 保字节还原为内联字段并逐条校验，确认零外置残留
   board prune [--dry-run]                # 只做自动收起（--dry-run 只列不动）；收起的条目 board resume <编号> 能找回
   board prune --off | --on | --idle <小时> # 整块板子关掉 / 打开自动收起、改闲置门槛（默认开、24 小时），打印当前设定
   board keep-running [on|off|default]    # 本频道持续推进（不带参数看状态）：活都做完或都停了 20 分钟，桥叫主角色一轮续派或收工，只叫一次；
@@ -98,7 +100,7 @@
   --idle <小时> 写它；所有角色的命令和桥跑的定时都只读它。文件没有 = 开、24 小时；文件坏了 = 不收并警告一行。
   返工汇总和团队板「今天做完」都不算自动收起的记录。
 """
-import difflib, json, math, os, re, shlex, shutil, subprocess, sys, tempfile, time
+import copy, difflib, hashlib, json, math, os, re, shlex, shutil, subprocess, sys, tempfile, time
 from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
@@ -131,22 +133,60 @@ def _read(name="board.jsonl"):
         return _read_locked(name)
 
 
-def _read_locked(name="board.jsonl"):
-    """Read a snapshot while the caller holds board.lock."""
+def _split_physical_jsonl_lines(raw_bytes):
+    """Split JSONL bytes strictly on physical LF (0x0A), preserving U+2028/U+2029 inside JSON strings."""
+    if not raw_bytes:
+        return []
+    lines = raw_bytes.split(b"\n")
+    if lines and lines[-1] == b"":
+        lines.pop()
+    return [ln[:-1] if ln.endswith(b"\r") else ln for ln in lines]
+
+
+def _read_locked_strict(name="board.jsonl", *, normalize_goal=False):
+    """Strictly parse every physical LF-delimited JSON object while the caller holds board.lock."""
     try:
-        lines = _path(name).read_text(encoding="utf-8").splitlines()  # 显式 UTF-8（#2261）：写侧可能是 -X utf8 的 board.cmd，读侧可能只带 -I
+        raw_bytes = _path(name).read_bytes()
     except FileNotFoundError:
         return []
     out = []
-    for ln in lines:
+    for lineno, raw_line in enumerate(_split_physical_jsonl_lines(raw_bytes), 1):
         try:
-            item = json.loads(ln)
+            text = raw_line.decode("utf-8")
+        except UnicodeDecodeError as e:
+            raise OSError(f"{name} line {lineno}: invalid UTF-8: {e}") from e
+        try:
+            item = json.loads(text)
+        except ValueError as e:
+            raise OSError(f"{name} line {lineno}: invalid JSON: {e}") from e
+        if not isinstance(item, dict):
+            raise OSError(f"{name} line {lineno}: expected JSON object")
+        if normalize_goal and item.get("goal"):
+            item.setdefault("goal_owner", item.get("dispatcher") or "")
+            item.setdefault("goal_version", 0)
+            item.setdefault("user_paused", bool(item.get("halted")))
+        out.append(item)
+    return out
+
+
+def _read_locked(name="board.jsonl"):
+    """Read a snapshot while the caller holds board.lock."""
+    try:
+        raw_bytes = _path(name).read_bytes()  # 显式 UTF-8（#2261）：写侧可能是 -X utf8 的 board.cmd，读侧可能只带 -I
+    except FileNotFoundError:
+        return []
+    out = []
+    for raw_line in _split_physical_jsonl_lines(raw_bytes):
+        try:
+            item = json.loads(raw_line.decode("utf-8"))
+            if not isinstance(item, dict):
+                continue
             if item.get("goal"):
                 item.setdefault("goal_owner", item.get("dispatcher") or "")
                 item.setdefault("goal_version", 0)
                 item.setdefault("user_paused", bool(item.get("halted")))
             out.append(item)
-        except ValueError:
+        except (UnicodeDecodeError, ValueError):
             continue
     return out
 
@@ -192,12 +232,128 @@ def _default_file_mode():
     return _DEFAULT_FILE_MODE
 
 
-def _write(items, name="board.jsonl"):
+CLOSURE_ORIGINAL_DIR = "closure-originals"
+CLOSURE_ORIGINAL_INLINE_MAX = 4096
+_CLOSURE_ORIGINAL_NAME_RE = re.compile(r"^\d+-([0-9a-f]{16})\.md$")
+
+
+def has_closure_original(item):
+    return bool(item.get("closure_original") or item.get("closure_original_file"))
+
+
+def _closure_original_path(rel_path):
+    if not isinstance(rel_path, str) or not rel_path:
+        return None
+    norm = rel_path.replace("\\", "/")
+    if norm.startswith("/") or ".." in norm.split("/"):
+        return None
+    root = DIR / CLOSURE_ORIGINAL_DIR
+    name = Path(norm).name
+    if not name or norm != f"{CLOSURE_ORIGINAL_DIR}/{name}":
+        return None
+    target = root / name
+    try:
+        if root.is_symlink() or not root.is_dir():
+            return None
+        if target.is_symlink() or not target.is_file():
+            return None
+    except OSError:
+        return None
+    return target
+
+
+def _read_external_closure_original(rel_path):
+    """Read an externalized closure_original file byte-exact (preserving CRLF/CR/LF) and verify digest."""
+    target = _closure_original_path(rel_path)
+    if target is None:
+        raise OSError(f"invalid or missing closure_original_file: {rel_path}")
+    raw = target.read_bytes()
+    if not raw:
+        raise OSError(f"empty closure_original_file: {rel_path}")
+    match = _CLOSURE_ORIGINAL_NAME_RE.match(target.name)
+    if match:
+        actual = hashlib.sha256(raw).hexdigest()[:16]
+        if actual != match.group(1):
+            raise OSError(f"digest mismatch for closure_original_file: {rel_path}")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise OSError(f"invalid UTF-8 in closure_original_file: {rel_path}") from e
+    return text, raw
+
+
+def closure_original_text(item):
+    inline = item.get("closure_original")
+    if isinstance(inline, str) and inline:
+        return inline
+    rel = item.get("closure_original_file")
+    if rel:
+        try:
+            text, _ = _read_external_closure_original(rel)
+            return text
+        except OSError:
+            return ""
+    return ""
+
+
+def _externalize_closure_original(item):
+    """Move oversized closure_original payloads out of JSONL into DIR/closure-originals/."""
+    inline = item.get("closure_original")
+    if not isinstance(inline, str) or not inline:
+        return False
+    raw = inline.encode("utf-8")
+    if len(raw) <= CLOSURE_ORIGINAL_INLINE_MAX:
+        item.pop("closure_original_file", None)
+        return False
+    digest = hashlib.sha256(raw).hexdigest()[:16]
+    nid = item.get("id") or 0
+    folder = DIR / CLOSURE_ORIGINAL_DIR
+    if folder.is_symlink():
+        raise OSError(f"{folder} must not be a symlink")
+    folder.mkdir(parents=True, exist_ok=True)
+    filename = f"{nid}-{digest}.md"
+    rel = f"{CLOSURE_ORIGINAL_DIR}/{filename}"
+    target = folder / filename
+    if target.is_symlink():
+        raise OSError(f"{target} must not be a symlink")
+    if not target.exists():
+        fd, tmp = tempfile.mkstemp(prefix=filename + ".", suffix=".tmp", dir=str(folder))
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(raw)
+            if os.name == "posix":
+                with suppress(OSError):
+                    os.chmod(tmp, _default_file_mode())
+            _replace_with_retry(tmp, target)
+        except BaseException:
+            with suppress(OSError):
+                os.unlink(tmp)
+            raise
+    if target.read_bytes() != raw:
+        raise OSError(f"verification failed for {target}")
+    item["closure_original_file"] = rel
+    item.pop("closure_original", None)
+    return True
+
+
+def _append_done_locked(recs):
+    if not recs:
+        return
+    with open(_path("board-done.jsonl"), "a", encoding="utf-8", newline="\n") as f:
+        for rec in recs:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def _write(items, name="board.jsonl", externalize=True):
     """整份原子替换：临时文件每条用一个唯一名（原来所有进程共抢 board.jsonl.tmp，会互相覆盖/删掉对方
     正在 rename 的文件），os.replace 对 Windows 的瞬时占用错误有界重试；失败时删掉临时文件再抛，原文件不变。"""
     target = _path(name)
-    if name == "board.jsonl":
-        for i in items:  # 等什么只在这里定一次，桥只读这个字段（wait_kind_of）
+    for i in items:
+        if externalize:
+            _externalize_closure_original(i)
+        if name == "board.jsonl":  # 等什么只在这里定一次，桥只读这个字段（wait_kind_of）
             i["wait_kind"] = wait_kind_of(i)
     text = "".join(json.dumps(i, ensure_ascii=False) + "\n" for i in items)
     try:
@@ -207,7 +363,7 @@ def _write(items, name="board.jsonl"):
     fd, tmp = tempfile.mkstemp(prefix=name + ".", suffix=".tmp", dir=str(DIR))
     try:
         # 显式 UTF-8（#2261）：写侧（board.cmd 带 -X utf8）和读侧（只带 -I 的后台进程）钉死同一个编码，不随 Windows 代码页漂
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(text)
         if os.name == "posix" and mode is not None:
             with suppress(OSError):
@@ -812,8 +968,9 @@ def split_waiting_step(snapshot, asked_at, original, parts):
             with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=folder, prefix=f"{item['id']}-", suffix='.md', delete=False) as task:
                 task.write(notes)
             item.update(what=what, short=short_of(what), where=task.name, step_goal=parent['id'])
-            if item.get('closure_original') or item.get('work_tier') == 'hard':
+            if has_closure_original(item) or item.get('work_tier') == 'hard':
                 item.update(closure_original=notes, goal_version=item.get('goal_version', 1))
+                item.pop('closure_original_file', None)
         _whole_steps(parent, parent['goal_steps'] + [item['id'] for item in created])
         _write(rows)
         for item in created:
@@ -938,7 +1095,7 @@ def record_closure(nid, original=None, change=None):
         hit = next((row for row in cur if row['id'] == nid), None)
         if not hit or hit.get('user_paused') or hit.get('halted'):
             sys.exit(f'#{nid} 已叫停或不在任务板上，未更改目标')
-        if not hit.get('closure_original'):
+        if not has_closure_original(hit):
             hit['closure_original'] = hit['what'] if hit.get('goal') else original
             if not hit['closure_original']:
                 sys.exit(f'#{nid} 缺少原始目标，未重新交接')
@@ -963,7 +1120,8 @@ def goal_step(gid, sid):
                 _whole_steps(g, steps)
                 _write(cur)
             return True
-        g.setdefault('closure_original', g['what'])
+        if not has_closure_original(g):
+            g['closure_original'] = g['what']
         if sid not in (g.get("goal_steps") or []):
             g.setdefault("goal_steps", []).append(sid)
         _retire_step_questions(cur, g, [sid])
@@ -2948,7 +3106,7 @@ def backlog(nid, why=None):
 
 
 def _protected(item):
-    return bool(item.get('goal') or 'closure_original' in item)
+    return bool(item.get('goal') or 'closure_original' in item or item.get('closure_original_file'))
 
 
 def _check_closure_locked(hit, cur):
@@ -2998,10 +3156,13 @@ def _check_closure_locked(hit, cur):
     stages = proof.get('stages')
     required = proof.get('required')
     recorded = proof.get('deps')
+    expected_original = closure_original_text(hit)
+    if has_closure_original(hit) and not expected_original:
+        sys.exit(f'#{nid} 原文外置文件缺失或无法读取，不能收口')
     if not (type(proof.get('board')) is int and proof['board'] == nid
             and type(proof.get('version')) is int and proof['version'] == hit.get('goal_version', 0)
             and proof.get('bound', '') == (hit.get('bound') or '')
-            and proof.get('original') == (hit.get('closure_original') or hit.get('what'))
+            and proof.get('original') == (expected_original or hit.get('what'))
             and proof.get('changes', []) == hit.get('closure_changes', [])
             and (recorded is None or isinstance(recorded, list) and all(type(dep) is int for dep in recorded))
             and (recorded or []) == deps and proof.get('result') == 'final' and proof.get('posted') is True
@@ -3071,20 +3232,13 @@ def archive(nid, why, superseded_by=None, cross_channel_why=None, transition=Fal
             return False
         if unreturned_in_workspace(hit):
             sys.exit(NO_SILENT_ARCHIVE.format(nid=nid))
-        if transition:
-            task_state(nid, "closed", f"归档：{note}", archive=True, cross_channel_why=cross_channel_why)
-        rest = [i for i in cur if i["id"] != nid]
-        if hit.get("goal"):
-            _retire_step_questions(rest, hit, [])
-        affected_queued = _unlink_archived_refs(rest, nid)
-        _retire_ask(hit, f"已归档：{reason}")
-        _wake_dependents(rest, nid, f"已归档（{reason}）")
-        _write(rest)
-        tid = hit.pop("guard", None)
-        occ = hit.pop("occupy", None)
+        rec_base = copy.deepcopy(hit)
+        _retire_ask(rec_base, f"已归档：{reason}")
+        tid = rec_base.pop("guard", None)
+        occ = rec_base.pop("occupy", None)
         session = os.environ.get("CC_SESSION_KEY") or os.environ.get("CC_SESSION", "")
         rec = {
-            **hit,
+            **rec_base,
             "status": "已归档",
             "done_at": _now(),
             "archived": True,
@@ -3102,8 +3256,18 @@ def archive(nid, why, superseded_by=None, cross_channel_why=None, transition=Fal
             rec["cross_channel_by"] = _viewer()
             if session:
                 rec["cross_channel_from"] = session
-        with open(_path("board-done.jsonl"), "a") as f:
-            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        # Externalize and verify payload before transitioning state, persisting history, or pruning open board.
+        _externalize_closure_original(rec)
+        if transition:
+            task_state(nid, "closed", f"归档：{note}", archive=True, cross_channel_why=cross_channel_why)
+        rest = [i for i in cur if i["id"] != nid]
+        if hit.get("goal"):
+            _retire_step_questions(rest, hit, [])
+        affected_queued = _unlink_archived_refs(rest, nid)
+        _wake_dependents(rest, nid, f"已归档（{reason}）")
+        _append_done_locked([rec])
+        _write(rest)
+        hit = rec_base
         event(nid, "archived", hit, note=note)
         if isinstance(occ, dict) and occ.get("machine"):
             event(nid, "release", hit, occ["machine"])
@@ -3121,32 +3285,35 @@ def done(nid, rework=None, why=None, cross_channel_why=None, transition=None):
         if hit is None:
             return False
         _check_closure_locked(hit, cur)
+        if transition is not None and unreturned_in_workspace(hit):
+            sys.exit(NO_SILENT_DONE.format(nid=nid))
+        rec_base = copy.deepcopy(hit)
+        _retire_ask(rec_base, '已收口')
+        tid = rec_base.pop("guard", None)  # 交回了：撤兜底
+        rec = {**rec_base, "status": "已完成", "done_at": _now()}  # #597 N3：结束记录不带着原来的「进行中」
+        session = os.environ.get("CC_SESSION_KEY") or os.environ.get("CC_SESSION", "")
+        if hit.get("returned_at") or (hit.get("chat") and session == hit["chat"]):
+            rec["review_accepted_at"] = _bound_now()
+        if rework is not None:  # 不填就不写这两项，汇总时算「未填」
+            rec["rework"] = rework
+            if why:
+                rec["rework_why"] = why
+        if cross_channel_why:
+            rec["cross_channel_why"] = cross_channel_why
+            rec["cross_channel_by"] = _viewer()
+            if session:
+                rec["cross_channel_from"] = session
+        # Externalize and verify payload before transitioning state, persisting history, or pruning open board.
+        _externalize_closure_original(rec)
         if transition is not None:
-            if unreturned_in_workspace(hit):
-                sys.exit(NO_SILENT_DONE.format(nid=nid))
             task_state(nid, 'closed', transition)
         rest = [i for i in cur if i["id"] != nid]
         if hit.get('goal'):
             _retire_step_questions(rest, hit, [])
-        _retire_ask(hit, '已收口')
         _wake_dependents(rest, nid, "已收口")
+        _append_done_locked([rec])
         _write(rest)
-        tid = hit.pop("guard", None)  # 交回了：撤兜底
-        with open(_path("board-done.jsonl"), "a") as f:
-            rec = {**hit, "status": "已完成", "done_at": _now()}  # #597 N3：结束记录不带着原来的「进行中」
-            session = os.environ.get("CC_SESSION_KEY") or os.environ.get("CC_SESSION", "")
-            if hit.get("returned_at") or (hit.get("chat") and session == hit["chat"]):
-                rec["review_accepted_at"] = _bound_now()
-            if rework is not None:  # 不填就不写这两项，汇总时算「未填」
-                rec["rework"] = rework
-                if why:
-                    rec["rework_why"] = why
-            if cross_channel_why:
-                rec["cross_channel_why"] = cross_channel_why
-                rec["cross_channel_by"] = _viewer()
-                if session:
-                    rec["cross_channel_from"] = session
-            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        hit = rec_base
         event(nid, "done", hit, note=f"跨频道：{cross_channel_why}" if cross_channel_why else None)
     _del_timer(tid)
     return hit  # 移出板的条目（绑着工作区时 main 里 park 掉，_park_done）
@@ -3449,15 +3616,197 @@ def auto_prune(dry=False, now=None, check_pr=True, skip=()):
         hits = [i for i in cur if i["id"] in why]
         if not hits:
             return []
-        with open(_path("board-done.jsonl"), "a") as f:
-            for i in hits:
-                f.write(json.dumps({**i, "done_at": _now(), "auto_pruned": why[i["id"]]}, ensure_ascii=False) + "\n")
-                out.append((i, why[i["id"]]))
+        recs = []
+        for i in hits:
+            rec = {**i, "done_at": _now(), "auto_pruned": why[i["id"]]}
+            _externalize_closure_original(rec)
+            recs.append(rec)
+            out.append((i, why[i["id"]]))
+        _append_done_locked(recs)
         rest = [i for i in cur if i not in hits]
         for i in hits:
             _wake_dependents(rest, i["id"], f"被自动收起（{why[i['id']]}）")
         _write(rest)
     return out
+
+
+def unslim(dry=False):
+    """Losslessly restore all externalized closure_original_file references back inline.
+
+    Holds board.lock across both files, reads both boards strictly by physical LF line
+    boundaries (never splitting on U+2028/U+2029 inside JSON strings), rejects any
+    corrupt/unparseable physical line before any write, reads external files byte-exact
+    (preserving CRLF/CR/LF and non-ASCII), saves atomically without re-externalizing,
+    and verifies zero remaining external references and intact rows on disk.
+    """
+    stats = {}
+    prepared = []
+    with _locked():
+        for name in ("board.jsonl", "board-done.jsonl"):
+            path = _path(name)
+            if not path.exists():
+                stats[name] = {"rows": 0, "restored": 0, "remaining_external": 0, "before_bytes": 0, "after_bytes": 0}
+                continue
+            before_bytes = path.stat().st_size
+            rows = _read_locked_strict(name)
+            expected_by_index = {}
+            est_added = 0
+            for idx, row in enumerate(rows):
+                rel = row.get("closure_original_file")
+                if not rel:
+                    continue
+                text, raw_bytes = _read_external_closure_original(rel)
+                existing_inline = row.get("closure_original")
+                if isinstance(existing_inline, str) and existing_inline and existing_inline != text:
+                    raise OSError(f"{name} row #{row.get('id')} has conflicting inline and external closure_original")
+                expected_by_index[idx] = raw_bytes
+                if dry:
+                    est_added += max(0, len(json.dumps(text, ensure_ascii=False).encode("utf-8")) - len(rel.encode("utf-8")) - 32)
+                else:
+                    row["closure_original"] = text
+                    row.pop("closure_original_file", None)
+            prepared.append((name, path, before_bytes, rows, expected_by_index, est_added))
+
+        for name, path, before_bytes, rows, expected_by_index, est_added in prepared:
+            if dry:
+                stats[name] = {
+                    "rows": len(rows),
+                    "restored": len(expected_by_index),
+                    "remaining_external": len(expected_by_index),
+                    "before_bytes": before_bytes,
+                    "after_bytes": before_bytes + est_added,
+                }
+                continue
+            if expected_by_index:
+                _write(rows, name, externalize=False)
+            reloaded = _read_locked_strict(name)
+            if len(reloaded) != len(rows):
+                raise OSError(f"unslim verification failed for {name}: row count mismatch ({len(reloaded)} != {len(rows)})")
+            remaining = sum(1 for r in reloaded if r.get("closure_original_file"))
+            if remaining != 0:
+                raise OSError(f"unslim verification failed for {name}: {remaining} external references remain")
+            for idx, expected_bytes in expected_by_index.items():
+                restored_inline = reloaded[idx].get("closure_original")
+                if not isinstance(restored_inline, str) or restored_inline.encode("utf-8") != expected_bytes:
+                    raise OSError(f"unslim byte verification failed for {name} row index {idx}")
+            if reloaded != rows:
+                raise OSError(f"unslim integrity verification failed for {name}: row content mismatch")
+            after_bytes = path.stat().st_size
+            stats[name] = {
+                "rows": len(reloaded),
+                "restored": len(expected_by_index),
+                "remaining_external": remaining,
+                "before_bytes": before_bytes,
+                "after_bytes": after_bytes,
+            }
+    return stats
+
+
+def slim(dry=False):
+    """Losslessly externalize oversized closure_original payloads across board.jsonl and board-done.jsonl.
+
+    Holds board.lock across both files, strictly validates both boards and all existing
+    external closure_original references (plus target external file paths) before any write
+    for both dry=True and dry=False, rejects missing/mismatched/corrupt inputs without
+    modifying either board or closure-originals/, and verifies post-write row counts, row
+    contents, and restorable closure_original bytes on disk.
+    """
+    stats = {}
+    prepared = []
+    with _locked():
+        folder = DIR / CLOSURE_ORIGINAL_DIR
+        if folder.is_symlink():
+            raise OSError(f"{folder} must not be a symlink")
+        if folder.exists() and not folder.is_dir():
+            raise OSError(f"{folder} must be a directory")
+        for name in ("board.jsonl", "board-done.jsonl"):
+            path = _path(name)
+            if not path.exists():
+                stats[name] = {"rows": 0, "externalized": 0, "before_bytes": 0, "after_bytes": 0}
+                continue
+            before_bytes = path.stat().st_size
+            rows = _read_locked_strict(name)
+            expected_by_index = {}
+            to_externalize = set()
+            est_saved = 0
+            for idx, row in enumerate(rows):
+                rel = row.get("closure_original_file")
+                ext_text = None
+                ext_raw = None
+                if rel:
+                    ext_text, ext_raw = _read_external_closure_original(rel)
+                inline = row.get("closure_original")
+                if isinstance(inline, str) and inline:
+                    if rel and inline != ext_text:
+                        raise OSError(f"{name} row #{row.get('id')} has conflicting inline and external closure_original")
+                    inline_raw = inline.encode("utf-8")
+                    expected_by_index[idx] = inline_raw
+                    if len(inline_raw) > CLOSURE_ORIGINAL_INLINE_MAX:
+                        digest = hashlib.sha256(inline_raw).hexdigest()[:16]
+                        nid = row.get("id") or 0
+                        target = folder / f"{nid}-{digest}.md"
+                        if target.is_symlink():
+                            raise OSError(f"{target} must not be a symlink")
+                        if target.exists() and (not target.is_file() or target.read_bytes() != inline_raw):
+                            raise OSError(f"verification failed for {target}")
+                        to_externalize.add(idx)
+                        est_saved += max(0, len(json.dumps(inline, ensure_ascii=False).encode("utf-8")) - 80)
+                elif rel:
+                    expected_by_index[idx] = ext_raw
+            prepared.append((name, path, before_bytes, rows, expected_by_index, to_externalize, est_saved))
+
+        if dry:
+            for name, path, before_bytes, rows, expected_by_index, to_externalize, est_saved in prepared:
+                stats[name] = {
+                    "rows": len(rows),
+                    "externalized": len(to_externalize),
+                    "before_bytes": before_bytes,
+                    "after_bytes": max(0, before_bytes - est_saved),
+                }
+            return stats
+
+        changed_by_name = {}
+        for name, path, before_bytes, rows, expected_by_index, to_externalize, _ in prepared:
+            changed = 0
+            for idx in sorted(to_externalize):
+                if _externalize_closure_original(rows[idx]):
+                    changed += 1
+            if changed != len(to_externalize):
+                raise OSError(f"slim externalization count mismatch for {name}: {changed} != {len(to_externalize)}")
+            changed_by_name[name] = changed
+
+        for name, path, before_bytes, rows, expected_by_index, to_externalize, _ in prepared:
+            changed = changed_by_name[name]
+            if changed:
+                _write(rows, name, externalize=False)
+            reloaded = _read_locked_strict(name)
+            if len(reloaded) != len(rows):
+                raise OSError(f"slim verification failed for {name}: row count mismatch ({len(reloaded)} != {len(rows)})")
+            if reloaded != rows:
+                raise OSError(f"slim integrity verification failed for {name}: row content mismatch")
+            for idx in to_externalize:
+                if reloaded[idx].get("closure_original") or not reloaded[idx].get("closure_original_file"):
+                    raise OSError(f"slim verification failed for {name} row index {idx}: payload not externalized")
+            for idx, expected_bytes in expected_by_index.items():
+                rel = reloaded[idx].get("closure_original_file")
+                if rel:
+                    _, actual_bytes = _read_external_closure_original(rel)
+                    inline_val = reloaded[idx].get("closure_original")
+                    if isinstance(inline_val, str) and inline_val and inline_val.encode("utf-8") != actual_bytes:
+                        raise OSError(f"slim verification failed for {name} row index {idx}: conflicting inline and external payload")
+                else:
+                    inline_val = reloaded[idx].get("closure_original")
+                    actual_bytes = inline_val.encode("utf-8") if isinstance(inline_val, str) else None
+                if actual_bytes != expected_bytes:
+                    raise OSError(f"slim byte verification failed for {name} row index {idx}")
+            after_bytes = path.stat().st_size
+            stats[name] = {
+                "rows": len(reloaded),
+                "externalized": changed,
+                "before_bytes": before_bytes,
+                "after_bytes": after_bytes,
+            }
+    return stats
 
 
 def _done_completed(nid):
@@ -3663,7 +4012,7 @@ def main(argv):
         argv, cross_why = _split_cross_channel(argv, cmd=cmd)
     if cmd == "archive":
         argv, superseded_by = _split_opt(argv, "--superseded-by", "archive", "替代编号或依据", 'board archive 3 "已由新方案替代" --superseded-by "#10"')
-    if cmd not in ("refresh", "prune", "done", "accepted", "archive"):  # 每个命令顺带收一次（不查 gh，不拖慢命令）；这次要操作的编号先不收
+    if cmd not in ("refresh", "prune", "done", "accepted", "archive", "slim", "unslim"):  # 每个命令顺带收一次（不查 gh，不拖慢命令）；这次要操作的编号先不收
         # 这次点到的编号全都不收：board backlog 1 2 3 一次挪几条时，别把后面那几条先收进完成记录
         ids = {int(x.lstrip("#")) for x in argv[1:] if x.lstrip("#").isdigit()}
         _say_pruned(auto_prune(check_pr=False, skip=ids))
@@ -4012,6 +4361,20 @@ def main(argv):
             print("已挂帖子")
         elif cmd == "refresh" and len(argv) == 1:
             _say_pruned(auto_prune())
+        elif cmd == "slim" and argv[1:] in ([], ["--dry-run"]):
+            dry = argv[1:] == ["--dry-run"]
+            stats = slim(dry=dry)
+            for name in ("board.jsonl", "board-done.jsonl"):
+                st = stats[name]
+                verb = "预计外置" if dry else "已外置"
+                print(f"{name}: {verb} {st['externalized']}/{st['rows']} 条，{st['before_bytes']:,} -> {st['after_bytes']:,} bytes")
+        elif cmd == "unslim" and argv[1:] in ([], ["--dry-run"]):
+            dry = argv[1:] == ["--dry-run"]
+            stats = unslim(dry=dry)
+            for name in ("board.jsonl", "board-done.jsonl"):
+                st = stats[name]
+                verb = "预计还原" if dry else "已还原"
+                print(f"{name}: {verb} {st['restored']}/{st['rows']} 条（剩余外置 {st['remaining_external']}），{st['before_bytes']:,} -> {st['after_bytes']:,} bytes")
         elif cmd == "prune" and argv[1:2] in (["--off"], ["--on"], ["--idle"]):
             on, h = {"--off": False, "--on": True}.get(argv[1]), None
             if argv[1] == "--idle":

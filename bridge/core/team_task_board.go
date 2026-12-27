@@ -1,9 +1,7 @@
 package core
 
 import (
-	"bufio"
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
@@ -80,8 +78,9 @@ type teamTaskBoardItem struct {
 	Milestones      *milestonePlan `json:"milestones,omitempty"`
 	WholeTask       bool           `json:"whole_task,omitempty"`
 	ReviewAccepted  string         `json:"review_accepted_at,omitempty"`
-	ClosureOriginal string         `json:"closure_original,omitempty"`
-	ClosureChanges  []string       `json:"closure_changes,omitempty"`
+	ClosureOriginal     string         `json:"closure_original,omitempty"`
+	ClosureOriginalFile string         `json:"closure_original_file,omitempty"`
+	ClosureChanges      []string       `json:"closure_changes,omitempty"`
 	GoalOwner       string         `json:"goal_owner,omitempty"`
 	GoalVersion     int            `json:"goal_version,omitempty"`
 	UserPaused      bool           `json:"user_paused,omitempty"`
@@ -179,6 +178,8 @@ type teamTaskBoardItem struct {
 	wsStuckWhy string
 	// idleByChat: chat key → sorted idle workspace names in that chat's pool.
 	idleByChat map[string][]string
+	// Internal metadata for loading externalized closure_original files.
+	boardDir string
 }
 
 // notCompleted reports whether a board-done.jsonl row is an auto-pruned pause or audited archive
@@ -223,30 +224,11 @@ const teamBoardMaxRowBytes = 16 << 20
 
 // readTeamTaskBoardFileStrict loads <dir>/<name>; missing files yield nil, nil, while read/scan errors are returned.
 func readTeamTaskBoardFileStrict(dir, name string) ([]teamTaskBoardItem, error) {
-	if dir == "" {
-		return nil, nil
-	}
-	f, err := os.Open(filepath.Join(dir, name))
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
+	snap, err := loadTeamTaskBoardSnapshot(dir, name)
+	if snap == nil {
 		return nil, err
 	}
-	defer f.Close()
-	var items []teamTaskBoardItem
-	sc := bufio.NewScanner(f)
-	sc.Buffer(nil, teamBoardMaxRowBytes)
-	for sc.Scan() {
-		var it teamTaskBoardItem
-		if json.Unmarshal(sc.Bytes(), &it) == nil && it.ID > 0 {
-			if it.Ask != nil {
-				it.askText = readTeamTaskAsk(dir, it.ID)
-			}
-			items = append(items, it)
-		}
-	}
-	return items, sc.Err() // the lenient reader keeps the rows before the error
+	return cloneTeamTaskBoardItems(snap.items), err
 }
 
 // readTeamTaskBoard loads the open items of <dir>/board.jsonl.
@@ -401,11 +383,7 @@ func (e *Engine) teamTaskBoardPlacer() teamTaskBoardPlacer {
 		openHandoffs:   e.TeamOpenWorkspaceHandoffs,
 		idleWorkspaces: e.TeamIdleWorkspaceNames,
 		boardDoneIDs: func() map[int]bool {
-			ids := map[int]bool{}
-			for _, it := range readTeamTaskBoardFile(e.teamStatusDir(), team.TaskBoardDoneFile) {
-				ids[it.ID] = true
-			}
-			return ids
+			return boardDoneIDSet(e.teamStatusDir())
 		},
 	}
 }

@@ -921,15 +921,15 @@ def redo(nid, head, why, user=False, model=None):
     parent = board.goal_of_step(nid)
     if parent and user:
         board.record_closure(parent['id'], change=why)
-        if it.get('closure_original'):
+        if board.has_closure_original(it):
             it = board.record_closure(nid, change=why)
-    elif not parent and (it.get('goal') or it.get('closure_original') or it.get('work_tier') == 'hard'):
+    elif not parent and (it.get('goal') or board.has_closure_original(it) or it.get('work_tier') == 'hard'):
         original = None
-        if not it.get('closure_original') and not it.get('goal'):
+        if not board.has_closure_original(it) and not it.get('goal'):
             if not has_file:
                 die(f'#{nid} 原任务文件缺失，无法安全补录目标', EXIT_CONFIG)
             original = closure_original(path, read_task(path), it.get('dispatch_scope'))
-        if original or user or not it.get('closure_original'):
+        if original or user or not board.has_closure_original(it):
             it = board.record_closure(nid, original, why if user else None)
     asked = board.wait_kind_of(it) in ("user", "lead")
     line = ("主频道带来的话（不是用户说的）：" if not user else _source.USER_ANSWER if asked else "用户原话：") + why
@@ -1090,7 +1090,7 @@ def steps(argv):
         die('要列明受阻步骤和其他已核依赖的工作', EXIT_CONFIG)
     path = item['where']
     text = read_task(path)
-    original = item.get('closure_original') or closure_original(path, text, item['dispatch_scope'])
+    original = board.closure_original_text(item) or closure_original(path, text, item['dispatch_scope'])
     quote, stop = section(original, QUOTE), section(original, STOP)
     if not quote or not stop:
         die('原话或停止条件缺失，不能拆分', EXIT_CONFIG)

@@ -129,20 +129,21 @@ func (m *ManagementServer) handleTeamBoard(w http.ResponseWriter, r *http.Reques
 				seen[it.ID] = true
 			}
 			var today []teamTaskBoardItem
-			done := readTeamTaskBoardFile(dir, team.TaskBoardDoneFile)
-			for i := len(done) - 1; i >= 0; i-- {
-				it := done[i]
-				// Auto-pruned or archived items are not completed work; a reopened item is listed open;
-				// the last line of an item is its newest close, so mark seen before skipping.
-				if seen[it.ID] {
-					continue
-				}
-				seen[it.ID] = true
-				if it.notCompleted() {
-					continue
-				}
-				if at, ok := teamTaskBoardLocal(it.DoneAt, now); ok && sameDay(at, now) {
-					today = append(today, it)
+			if doneSnap, _ := loadTeamTaskBoardSnapshot(dir, team.TaskBoardDoneFile); doneSnap != nil {
+				for i := len(doneSnap.items) - 1; i >= 0; i-- {
+					it := doneSnap.items[i]
+					// Auto-pruned or archived items are not completed work; a reopened item is listed open;
+					// the last line of an item is its newest close, so mark seen before skipping.
+					if seen[it.ID] {
+						continue
+					}
+					seen[it.ID] = true
+					if it.notCompleted() {
+						continue
+					}
+					if at, ok := teamTaskBoardLocal(it.DoneAt, now); ok && sameDay(at, now) {
+						today = append(today, cloneTeamTaskBoardItem(it))
+					}
 				}
 			}
 			// Done items only: the open handoffs were placed with the open list above. Placed here

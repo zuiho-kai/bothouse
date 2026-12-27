@@ -521,6 +521,12 @@ func goalStepPrompt(it teamTaskBoardItem) string {
 		deps[i] = fmt.Sprintf("#%d", d)
 	}
 	cur := strings.Join(deps, "、")
+	orig, origErr := it.closureOriginal()
+	originalText := firstNonEmpty(orig, it.What)
+	if origErr != nil {
+		slog.Error("goal step prompt: failed to load closure_original", "board", it.ID, "file", it.ClosureOriginalFile, "error", origErr)
+		originalText = fmt.Sprintf("（目标原文读取失败：%v，请先核查 %s）", origErr, it.ClosureOriginalFile)
+	}
 	return fmt.Sprintf("[长程目标下一步] 本频道任务板 #%d【%s】这一步 %s 已收口。目标原话：\n%s\n\n"+
 		"下一步归你派（这一步是你派的，或派的人不在），这一轮就派下一步：看这一步的交回，按目标原话挑下一项，写任务文件（用户原话、验收标准），th give 交活时带 --goal %d，不问用户、不等用户说做；"+
 		"能撤回的自己定；不按步数设上限，不做完几步就回头问。按结果停：连着两步量不出进展、要花钱、撤不回、换方向才停下找用户；"+
@@ -528,7 +534,7 @@ func goalStepPrompt(it teamTaskBoardItem) string {
 		"手上在救别的火也先把下一步派出去再回去救火。"+
 		// 放行那一轮已经派了下一棒（#2483 passNextLine），这条排在它后面到：板上当前一步已不是它就不再派。
 		"放行时已经派过下一步（任务板上 #%d 的当前一步已不是 %s）就回 NO_REPLY。",
-		it.ID, teamTaskBoardShort(it), cur, firstNonEmpty(it.ClosureOriginal, it.What)+strings.Join(it.ClosureChanges, "\n"), it.ID, it.ID, it.ID, it.ID, cur)
+		it.ID, teamTaskBoardShort(it), cur, originalText+strings.Join(it.ClosureChanges, "\n"), it.ID, it.ID, it.ID, it.ID, cur)
 }
 
 // goalWakeDesc: the description prefix of the goal-step wake job (wakeDepsReady queues it).
@@ -579,7 +585,11 @@ func depsWokeKey(it teamTaskBoardItem) string {
 
 func closedBoardIDs(dir string) map[int]bool {
 	closed := map[int]bool{}
-	for _, it := range readTeamTaskBoardFile(dir, team.TaskBoardDoneFile) {
+	snap, _ := loadTeamTaskBoardSnapshot(dir, team.TaskBoardDoneFile)
+	if snap == nil {
+		return closed
+	}
+	for _, it := range snap.items {
 		if !it.notCompleted() {
 			closed[it.ID] = true
 		} else {
@@ -640,6 +650,10 @@ func wakeDepsReady(e *Engine, st *teamChatState, items []teamTaskBoardItem, now 
 		chat := e.leadChatOf(it)
 		desc, prompt := fmt.Sprintf("前置齐了 #%d", it.ID), depsReadyPrompt(it)
 		if it.Goal {
+			if _, err := it.closureOriginal(); err != nil {
+				slog.Error("wake deps ready: skipping goal wake because closure_original cannot be loaded", "board", it.ID, "file", it.ClosureOriginalFile, "error", err)
+				continue
+			}
 			desc, prompt = fmt.Sprintf("长程目标下一步 #%d", it.ID), goalStepPrompt(it)
 		}
 		if chat == "" {

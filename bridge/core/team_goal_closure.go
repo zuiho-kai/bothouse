@@ -206,7 +206,7 @@ func finishGoalReviewTurn(engine *Engine, job *TimerJob) {
 }
 
 func protectedGoal(item *teamTaskBoardItem) bool {
-	return item != nil && (item.Goal || item.ClosureOriginal != "")
+	return item != nil && (item.Goal || item.hasClosureOriginal())
 }
 
 func goalReviewJob(engine *Engine, job *TimerJob) bool {
@@ -257,8 +257,14 @@ func newGoalReceipt(engine *Engine, item *teamTaskBoardItem, report *pendingRepo
 	if worker == "" {
 		worker = goalModelID(item.Model)
 	}
+	orig, origErr := root.closureOriginal()
+	originalText := firstNonEmpty(orig, root.What)
+	if origErr != nil {
+		slog.Error("goal closure: failed to load closure_original for receipt", "board", root.ID, "file", root.ClosureOriginalFile, "error", origErr)
+		originalText = ""
+	}
 	receipt := &goalReceipt{Board: root.ID, StepGoal: root.StepGoal, Bound: root.Bound, Version: root.GoalVersion, Deps: root.DependsOn,
-		Original: firstNonEmpty(root.ClosureOriginal, root.What), Changes: root.ClosureChanges, Report: report.Key, Worker: worker}
+		Original: originalText, Changes: root.ClosureChanges, Report: report.Key, Worker: worker}
 	goal := root
 	if receipt.StepGoal > 0 {
 		goal = nil
@@ -288,7 +294,18 @@ func returnedStep(report *pendingReport, item *teamTaskBoardItem) bool {
 }
 
 func (receipt *goalReceipt) matches(item *teamTaskBoardItem) bool {
-	return protectedGoal(item) && receipt.Board == item.ID && receipt.StepGoal == item.StepGoal && receipt.Bound == item.Bound && receipt.Version == item.GoalVersion && slices.Equal(receipt.Deps, item.DependsOn) && receipt.Original == firstNonEmpty(item.ClosureOriginal, item.What) && slices.Equal(receipt.Changes, item.ClosureChanges)
+	if !protectedGoal(item) {
+		return false
+	}
+	orig, err := item.closureOriginal()
+	if err != nil {
+		slog.Warn("goal closure: failed to load closure_original for match", "board", item.ID, "file", item.ClosureOriginalFile, "error", err)
+		return false
+	}
+	if item.hasClosureOriginal() && orig == "" {
+		return false
+	}
+	return receipt.Board == item.ID && receipt.StepGoal == item.StepGoal && receipt.Bound == item.Bound && receipt.Version == item.GoalVersion && slices.Equal(receipt.Deps, item.DependsOn) && receipt.Original == firstNonEmpty(orig, item.What) && slices.Equal(receipt.Changes, item.ClosureChanges)
 }
 
 func (receipt *goalReceipt) current(engine *Engine) bool {
