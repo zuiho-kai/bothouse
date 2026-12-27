@@ -39,6 +39,68 @@ class Channel(unittest.TestCase):
         its = [dict(i, paused=now, at=now) if i.get("paused") else i for i in ITEMS]
         Path(TMP, "board.jsonl").write_text("".join(json.dumps(i, ensure_ascii=False) + "\n" for i in its), encoding="utf-8")
 
+    def test_adapter_sessions_round_trip_through_board(self):
+        sessions = [
+            ("qq:g:123", "qq:g:123"),
+            ("qq:g:456", "qq:g:456"),
+            ("qq:111:456", "qq:g:111"),
+            ("qq:111", "qq:111"),
+            ("dingtalk:g:cid1:staff", "dingtalk:cid1"),
+            ("dingtalk:g:cid2", "dingtalk:cid2"),
+            ("dingtalk:d:cid3:staff", "dingtalk:cid3"),
+            ("relay:bot:discord:123:user", "discord:123"),
+        ]
+        path = Path(TMP, "board.jsonl")
+        path.write_text("", encoding="utf-8")
+        for key, _ in sessions:
+            result = run("board", "add", f"task-{key}", "-", "进行中", "owner", "--short", "检查", key=key)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([(i["chat"], i["sk"]) for i in rows], [(c, c) for _, c in sessions])
+        for index, (key, chat) in enumerate(sessions):
+            with self.subTest(key=key):
+                out = run("board", "list", key=key)
+                self.assertEqual(out.returncode, 0, out.stderr)
+                self.assertIn(f"task-{key}｜", out.stdout)
+                self.assertEqual(out.stdout.count("task-"), 1)
+                self.assertTrue(board.in_chat(rows[index], chat))
+        self.assertTrue(board.in_chat(rows[2], "qq:111:789"))
+        self.assertTrue(board.in_chat(rows[0], "relay:bot:qq:g:123:user"))
+        result = run("board", "update", str(rows[0]["id"]), "跨群改动", key="qq:g:456")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("qq:g:123", result.stderr)
+        self.assertNotIn("跨群改动", path.read_text(encoding="utf-8"))
+
+    def test_explicit_assignment_preserves_owner_when_bound_to_workspace(self):
+        sessions = [
+            ("qq:g:123", "qq:g:123"),
+            ("qq:g:456", "qq:g:456"),
+            ("qq:111:456", "qq:g:111"),
+            ("dingtalk:g:cid1:staff", "dingtalk:cid1"),
+            ("dingtalk:g:cid2", "dingtalk:cid2"),
+            ("discord:123:user", "discord:123"),
+        ]
+        for key, expected in sessions:
+            with self.subTest(key=key):
+                nid = board.add("task", "-", "进行中", "owner", chat=key, ws=WS)
+                item = board.item_by_id(nid)
+                self.assertEqual(item["chat"], expected)
+                self.assertEqual(item["sk"], WS)
+                self.assertTrue(board.visible_here(item, key))
+
+    def test_truncated_owners_and_reused_workspaces_do_not_match_other_groups(self):
+        for ambiguous, key in [("qq:g", "qq:g:123"), ("dingtalk:g", "dingtalk:g:cid1"),
+                               ("dingtalk:d", "dingtalk:d:cid2:staff")]:
+            item = {"id": 1, "chat": ambiguous, "sk": key, "ch": "123"}
+            self.assertFalse(board.owner_chat(item))
+            self.assertFalse(board.visible_here(item, key))
+            self.assertFalse(board.visible_here(item, "discord:123"))
+        for field in ("ws", "ws_was"):
+            item = {"id": 1, "chat": OTHER, field: "qq:g:123"}
+            self.assertTrue(board.visible_here(item, "qq:123:456"))
+            self.assertFalse(board.visible_here(item, "qq:g:456"))
+            self.assertFalse(board.visible_here(item, "discord:123"))
+
     def test_list_only_this_channel(self):
         out = run("board", "list").stdout
         self.assertIn("#836", out)

@@ -520,6 +520,7 @@ func (p *Platform) handleMessage(raw []byte) {
 		Mentioned:          mentioned,
 		FromBot:            m.FromBot,
 		Guest:              m.Guest && !m.FromBot,
+		AddressedOther:     addressedElsewhere,
 		AddressedElsewhere: addressedElsewhere,
 		// A private chat calls the bot (core/gate_local.go built-in busy rules). Only the documented
 		// chat_type "direct" (docs/cloud-web.md); a missing chat_type is not taken as a DM.

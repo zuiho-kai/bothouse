@@ -179,23 +179,42 @@ func (f *askCUJ) next(want string) askTurn {
 	}
 }
 
+// The wake carries a lookup, not the question. Read the current question in
+// the original chat with the exact board number and timestamp from the wake.
+func (f *askCUJ) readQuestion(id, want string) (askTurn, string) {
+	f.t.Helper()
+	prefix := "th ask --id " + id + " --at "
+	turn := f.next(prefix)
+	_, after, _ := strings.Cut(turn.prompt, prefix)
+	stamp, _, _ := strings.Cut(after, " ")
+	if strings.Contains(turn.prompt, want) {
+		f.t.Fatal("question text reached the lead before checking the pending ask")
+	}
+	if got := f.th("discord:chat1", f.worker.name, "ask", "--id", id, "--at", stamp); !strings.Contains(got, want) {
+		f.t.Fatalf("question #%s: got %q, want %q", id, got, want)
+	}
+	return turn, stamp
+}
+
 // ask: the workspace's turn runs th ask. The question wakes the asking role's own session
 // in the chat channel.
-func (f *askCUJ) ask() {
+func (f *askCUJ) ask() string {
 	f.t.Helper()
 	question := filepath.Join(f.lead.dataDir, "ask.md")
 	if err := os.WriteFile(question, []byte("汇报走 A 还是走 B\n- A 只改文案\n- B 连格式一起改\n推荐：B，因为格式也不对\n"), 0600); err != nil {
 		f.t.Fatal(err)
 	}
 	f.th("discord:ws2", f.worker.name, "ask", "--id", "46", "--file", question)
-	f.next("走 A 还是走 B").done("等主角色定")
+	turn, stamp := f.readQuestion("46", "走 A 还是走 B")
+	turn.done("等主角色定")
+	return stamp
 }
 
 // answer: the role's chat-channel session forwards the lead's decision (as on 11-21: 「定案（devin
 // 聊天频道会话定的…）：走 B」); th again hands the task to a workspace again.
-func (f *askCUJ) answer() {
+func (f *askCUJ) answer(stamp string) {
 	f.t.Helper()
-	f.th("discord:chat1", f.worker.name, "again", "46", "定案：走 B")
+	f.th("discord:chat1", f.worker.name, "again", "46", "--at", stamp, "定案：走 B")
 }
 
 type workspaceCLIBinder func(*testing.T, *Engine, *Engine)
@@ -273,7 +292,7 @@ func askFixture(t *testing.T, bind workspaceCLIBinder) *askCUJ {
 	f.call("discord:chat1", worker.name, binary, "workspace", "claim", "--session-key", "discord:chat1", "--title", "修汇报", "--board", "46", "ws2")
 	// The board row is bound after the claim, as th does (board.rebind): a park names the
 	// handoff made at or before that moment.
-	item.Where, item.Bound = notes, time.Now().UTC().Format(time.RFC3339Nano)
+	item.Bound = time.Now().UTC().Format(time.RFC3339Nano)
 	item.WS, item.Who, item.Status = "discord:ws2", "工作区2worker", "在做"
 	row, _ := json.Marshal(item)
 	var fields map[string]any
@@ -303,11 +322,11 @@ func TestCUJ_AskInTurnCLI(t *testing.T) {
 func checkAskInTurnCLI(t *testing.T, f *askCUJ) {
 	first := f.next("接手一整块大活")
 	session := f.worker.sessions.GetOrCreateActive("discord:ws2").ID
-	f.ask()
+	stamp := f.ask()
 	if task, turns := f.working(); task.State != TeamTaskPaused || len(turns) != 1 || turns[0] != "discord:ws2" {
 		t.Fatalf("after the ask: task %+v, turns %v; want paused with its turn still running in ws2", task, turns)
 	}
-	f.answer()
+	f.answer(stamp)
 	var wake, ticket string
 	nextStatus := func(status string) bool {
 		t.Helper()
@@ -375,7 +394,7 @@ func TestCUJ_AskBgWakeCLI(t *testing.T) {
 
 func checkAskBgWakeCLI(t *testing.T, f *askCUJ) {
 	first := f.next("接手一整块大活")
-	f.ask()
+	stamp := f.ask()
 	// The turn starts a command with bgrun and ends; bgrun wakes "its session" when the command ends.
 	f.call("discord:ws2", f.worker.name, "python3", filepath.Join(f.root, "lead", "bgrun"), "cuj", "30", "sleep", "2")
 	first.done("只剩等后台命令和答复，结束本轮")
@@ -393,7 +412,7 @@ func checkAskBgWakeCLI(t *testing.T, f *askCUJ) {
 		t.Fatalf("command ended while the task waits for its answer: task %+v, turns %v, wake fired=%v; want no session working on it",
 			task, turns, f.lead.timerScheduler.store.Get(wake.ID).Fired)
 	}
-	f.answer()
+	f.answer(stamp)
 	resumed := f.next("定案：走 B")
 	task, turns := f.working()
 	if resumed.s.id != first.s.id {
@@ -451,7 +470,8 @@ func checkThCLI(t *testing.T, f *askCUJ) {
 
 	// the workspace asks; the user's answer goes back with again --user
 	f.th("discord:ws1", f.worker.name, "ask", "--id", "47", "--file", write("q.md", "海报要横的还是竖的\n"))
-	f.next("海报要横的还是竖的").done("转给用户")
+	question, _ := f.readQuestion("47", "海报要横的还是竖的")
+	question.done("转给用户")
 	event("竖的")
 	f.th("discord:chat1", f.worker.name, "again", "--user", "47", "竖的")
 	turn.done("等答复")

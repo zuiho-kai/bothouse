@@ -10,6 +10,7 @@
 每次判断写进 GATE_LOG（默认 <数据目录>/gate.jsonl），用来调规则或以后做微调。
 POST /decide  {content, mentioned, busy, has_images, has_files, buffered[]} → {action, reason}
 POST /context {key, text} → 每轮相关的 wiki 页（ctxsvc.py；wiki 目录 GATE_WIKI，默认 ~/wiki）
+POST /secretary {session_key, bot, content} → {"answer": "..."} 或 {}（交回桥接处理）
 
 主 + sub：主 bot（/decide）按下面的规则和 4B 决定回/插入/不回，要别人开口就 @ 她们。
 sub（/decide?bot=<key>）听群里每句话，但只在被 @ 时回；没 @ 时空闲就记作增量（context，
@@ -23,6 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import ctxsvc
+import scorer_remote
 from scorer_remote import RemoteScorer, load_jev
 import lead
 import datadir
@@ -1006,6 +1008,45 @@ def tier_of(req, model=True):
     return ("chat", "task")[sc.choice], "tier model", sc
 
 
+def secretary(req):
+    """只读本条消息，不碰 /decide 的任务、接话记录或 /context。"""
+    if not isinstance(req, dict) or not all(isinstance(req.get(k), str) for k in ("bot", "session_key", "content")):
+        return {}
+    key, content = req["session_key"].strip(), req["content"].strip()
+    if not key or not content or datadir.isolated_chat_of(key, bot=req["bot"].strip()):
+        return {}
+    jev = load_jev(os.environ.get("GATE_JEV") or SETUP_DIR / "jev.json", require_logprobs=False)
+    if not jev:
+        return {}
+    url = jev["url"].rstrip("/")
+    if not url.endswith("/chat/completions"):
+        url += "/chat/completions"
+    from forum_scores import wiki_module
+    llmjson = wiki_module("llmjson")
+
+    def send(messages):
+        payload = {
+            "model": jev.get("model", ""), "max_tokens": 150, "temperature": 0,
+            "response_format": {"type": "json_object"}, "messages": messages,
+        }
+        with scorer_remote.open_chat_completions(
+            url, payload, api_key=jev.get("api_key", ""), no_thinking=jev.get("no_thinking", True), timeout=2.5,
+        ) as response:
+            return json.load(response)["choices"][0]["message"]["content"]
+
+    # One call within the bridge deadline. Ambiguous output must fall back without repair.
+    result = llmjson.ask(
+        content, label="secretary", send=send, tries=1, parse=json.loads,
+        system='仅对纯日常闲聊或常识问答用对方的语言简短回答，输出 JSON {"answer":"..."}。'
+               '涉及工作请求、控制、交办、项目进度、需要上下文或不确定，一律只输出 {}。',
+    )
+    if isinstance(result, dict) and result.keys() == {"answer"} and isinstance(result["answer"], str):
+        answer = result["answer"].strip()
+        if answer:
+            return {"answer": answer}
+    return {}
+
+
 class H(BaseHTTPRequestHandler):
     def _json(self, obj, code=200):
         body = json.dumps(obj, ensure_ascii=False).encode()
@@ -1031,6 +1072,14 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         url = urllib.parse.urlsplit(self.path)
+        if url.path == "/secretary":
+            try:
+                length = int(self.headers.get("Content-Length", 0))
+                result = secretary(json.loads(self.rfile.read(length))) if length > 0 else {}
+            except Exception as e:  # noqa: BLE001 — 秘书失败时交回桥接，日志不带用户消息或服务端响应
+                print(f"secretary: {type(e).__name__}", flush=True)
+                result = {}
+            return self._json(result)
         bot = lead.member(urllib.parse.parse_qs(url.query).get("bot", [""])[0])
         if url.path == "/lead":  # 主角色自己来问 / 自己来当（用户 2026-10-21：「每个角色都可以去选择当主，他自己有个功能接口过去搞」）
             req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")

@@ -1,4 +1,4 @@
-"""同一个理由第二次打回转用户定（用户 12-01「同一个理由第二次打回，直接转给你定，不再打第三圈」）。"""
+"""两次打回理由相似或交回无变化，暂停交主角色核对。"""
 import json
 import os
 from pathlib import Path
@@ -72,22 +72,23 @@ class SameReasonCli(unittest.TestCase):
         sent = args_log.read_text(encoding="utf-8").splitlines() if args_log.exists() else []
         return p.stdout, json.loads(path.read_text()), sent
 
-    def test_same_reason_goes_to_user(self):
+    def test_same_criterion_different_defects_go_to_lead(self):
+        first = "验收标准「三条修法都要上线」，第一项的截图缺失"
+        second = "验收标准「三条修法都要上线」，第三项部署没有成功"
+        out, it, sent = self.run_reject(first, second, prev_handed="完全不同的上一次交回内容")
+        self.assertEqual((it["ask"]["to"], it["wait_kind"], sent), ("lead", "lead", []))
+        note = (Path(it["where"]).parent / "asks" / "35.md").read_text()
+        for words in (first, second, "th again 35", "th ask --id 35", "handoff.report.md"):
+            self.assertIn(words, note)
+            self.assertIn(words, out)
+
+    def test_same_reason_goes_to_lead(self):
         out, it, sent = self.run_reject("打回：用户原话「三条修法都要上线」，第三条没上线",
                                         "打回：「三条修法都要上线」还是没做到")
-        self.assertIn("第二次退回", out)  # th no 认这几个字停下，不发工作区
-        self.assertIn("同一个理由", out)
-        self.assertEqual(it["ask"]["to"], "user")
-        self.assertEqual(it["wait_kind"], "user")  # 任务帖标「等你」并 @ 用户
-        self.assertTrue(board.asking(it))  # 用户答了照提问接回
+        self.assertIn("两次打回理由相似", out)
+        self.assertEqual((it["ask"]["to"], it["wait_kind"], sent), ("lead", "lead", []))
+        self.assertTrue(board.asking(it))
         self.assertNotIn("review_rejected", it)
-        self.assertIn("--ask-user", sent)
-        msg = sent[sent.index("--message") + 1:]
-        text = "\n".join(msg)
-        self.assertIn("同一个问题", text)
-        self.assertNotIn("三条修法都要上线", text + it["ask"]["title"])
-        self.assertNotIn("第三条写进了文档", text)
-        self.assertIn("接着改", text)
 
     def test_different_second_reason_reroutes(self):
         # #2483（用户 12-07「自动搞，自动批，不要每次我说做」）：理由不同、交的东西也变了，不锁死、不问用户，换路接着做
@@ -99,17 +100,14 @@ class SameReasonCli(unittest.TestCase):
         self.assertIn(board.REROUTE_WHY, it["pause_why"])
         self.assertEqual(sent, [])  # 没问用户
 
-    def test_unchanged_report_two_rounds_goes_to_user(self):
-        # 连着两轮交回没有实质改动：停下转用户
+    def test_unchanged_report_two_rounds_goes_to_lead(self):
+        # 连着两轮交回没有实质改动：暂停交主角色复核
         out, it, sent = self.run_reject("打回：用户原话「三条修法都要上线」，第三条没上线",
                                         "打回：验收标准「入口自验附截图」，交回没附截图",
                                         prev_handed="[report] #35 三条修法上了两条，第三条写进了文档\n细节……\n")
-        self.assertIn("第二次退回", out)
         self.assertIn("没有实质改动", out)
         self.assertTrue(it["rework_cap"])
-        self.assertEqual(it["ask"]["to"], "user")
-        self.assertIn("--ask-user", sent)
-        self.assertIn("没有实质改动", "\n".join(sent))
+        self.assertEqual((it["ask"]["to"], it["wait_kind"], sent), ("lead", "lead", []))
 
 if __name__ == "__main__":
     unittest.main()

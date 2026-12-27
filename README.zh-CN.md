@@ -163,6 +163,8 @@ BotHouse 只在本机调度，不经过第三方服务器，也不赚取 API 差
 | DSH（DeepSeek Harness） | 插件接入 | 在 DSH 桌面端或网页端打开频道页和像素工作台，支持下载 AI 生成的附件（[DSH 说明](docs/platforms/dsh.md)） |
 | QQ（官方机器人 / OneBot） | 已支持 | [官方机器人](bridge/docs/qqbot.md)群聊与私聊；接 OneBot / NapCat（开源 QQ 机器人框架）可开启[静默监听](docs/platforms/qq.md#%E9%9D%99%E9%BB%98%E7%9B%91%E5%90%AC%E7%BE%A4%E6%B6%88%E6%81%AF)，本地过滤闲聊，只把有用信息汇总私信给你 |
 
+团队频道同时有三件或更多独立事项在办时，点名主角色问「#2 做到哪了？」就能直接查看该项进度。编号用任务板上的实际编号。发「给 #2 补充：请核对手机版」可给对应的在办工作区排入补充。打开全局任务页，展开目标可查看步骤、依赖和验收依据。默认查进度不额外调用模型。
+
 <a id="extras"></a><a id="desk"></a><a id="screenshots"></a><a id="characters"></a><a id="iot"></a>
 
 ## 桌宠、像素办公室与跨电脑协作

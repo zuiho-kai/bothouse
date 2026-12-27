@@ -56,3 +56,35 @@ func TestIsOldMessage(t *testing.T) {
 		t.Error("message 1s before startup should be within grace period")
 	}
 }
+
+func TestMessageDedup_SecretaryWindow(t *testing.T) {
+	e := NewEngine("lead", &stubAgent{}, nil, "", LangChinese)
+	defer e.Stop()
+	e.SetTeam(t.TempDir(), "lead", true)
+	msg := &Message{SessionKey: "test:main", MessageID: "retry", Content: "进度如何", Mentioned: true}
+	writeReviewBoard(t, e,
+		teamTaskBoardItem{ID: 1, Chat: msg.SessionKey},
+		teamTaskBoardItem{ID: 2, Chat: msg.SessionKey},
+		teamTaskBoardItem{ID: 3, Chat: msg.SessionKey})
+	session := e.sessions.GetOrCreateActive(msg.SessionKey)
+	for _, age := range []time.Duration{59 * time.Second, 61 * time.Second, 119 * time.Second, 121 * time.Second} {
+		at := time.Now().Add(-age)
+		platform := MessageDedup{seen: map[string]time.Time{msg.MessageID: at}}
+		if got := platform.Seen(msg.MessageID); got != (age < time.Minute) {
+			t.Errorf("platform lookup after %v: seen=%v", age, got)
+		}
+		platform.seen[msg.MessageID] = at // Seen also expires old entries.
+		if got := platform.IsDuplicate(msg.MessageID); got != (age < time.Minute) {
+			t.Errorf("platform retry after %v: duplicate=%v", age, got)
+		}
+		front := &e.heard().secretary
+		front.seen.seen = map[string]time.Time{msg.SessionKey + "\x00" + msg.MessageID: at}
+		want := secretaryDuplicate
+		if age > 2*time.Minute {
+			want = secretaryReply
+		}
+		if action, _ := secretaryRoute(e, msg, session, nil); action != want {
+			t.Errorf("secretary retry after %v: action=%d, want %d", age, action, want)
+		}
+	}
+}

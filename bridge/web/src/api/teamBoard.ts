@@ -23,6 +23,17 @@ export interface BoardRow {
   dispatcher?: string;
   assigner?: string;
   at?: string;
+  goal?: boolean;
+  whole_task?: boolean;
+  goal_owner?: string;
+  goal_steps?: number[];
+  step_goal?: number;
+  depends_on?: number[];
+  evidence?: { name: string; proof: string }[];
+  remaining?: string;
+  pr_url?: string;
+  review_accepted_at?: string;
+  review_rejected?: string;
 }
 
 /** Every channel's board in one list, the same board.jsonl `board list --all` reads (#2739). */

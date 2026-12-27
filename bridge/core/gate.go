@@ -88,11 +88,12 @@ type gateState struct {
 
 // gateRuntime is what the gate has collected so far; it outlives configuration changes.
 type gateRuntime struct {
-	mu       sync.Mutex
-	buf      map[string][]string // interactiveKey → silent messages not yet delivered
-	bufVoice map[string][]bool   // #215: whether the same buffered entry came from speech, so the next turn can mark each part at its own place
-	held     map[string]*heldMsg // holdKey → burst being collected (busy or idle)
-	gbuf     map[string][]string // maomao fork: the same messages as the user wrote them (no media notes), for the gate
+	secretary secretaryRuntime
+	mu        sync.Mutex
+	buf       map[string][]string // interactiveKey → silent messages not yet delivered
+	bufVoice  map[string][]bool   // #215: whether the same buffered entry came from speech, so the next turn can mark each part at its own place
+	held      map[string]*heldMsg // holdKey → burst being collected (busy or idle)
+	gbuf      map[string][]string // maomao fork: the same messages as the user wrote them (no media notes), for the gate
 }
 
 func newGateRuntime() *gateRuntime {
@@ -472,6 +473,28 @@ func (e *Engine) applyGate(p Platform, msg *Message, session *Session, interacti
 	ownerDM := msg.Direct && !msg.FromBot && (projectChat || e.isDMOwner(msg.UserID))
 	if ownerDM {
 		msg.Mentioned = true
+	}
+	switch action, answer := secretaryRoute(e, msg, session, g); action {
+	case secretaryDuplicate:
+		return true
+	case secretaryReply:
+		// A send may have reached the platform even on a transport error. Never
+		// replay it as a second reply from a different model.
+		runMessageAccepted(msg)
+		if e.replyWithError(p, msg.ReplyCtx, answer) == nil {
+			session.backfillMu.Lock()
+			markSeen(p, session, msg)
+			session.backfillMu.Unlock()
+		}
+		return true
+	case secretaryQueue:
+		keepUserText(msg)
+		e.withHeardContext(p, msg, session, interactiveKey)
+		e.teamNoteTurn(msg, session)
+		if g != nil {
+			msg.TurnCtx, msg.TurnCtxQuery, msg.TurnCtxSender = true, userTextOf(msg), personKey(msg)
+		}
+		return false
 	}
 	busy := session.Busy()
 	_, queuedRoom := p.(QueuedRoomPlatform)
