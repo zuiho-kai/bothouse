@@ -909,7 +909,7 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 		session.UnlockWithoutUpdate()
 		if job.resume != nil {
 			// Reassignment while replay waited is final, not a retryable delivery error.
-			e.journalTurnEnd(job.resume.resumedFrom, outcomeStopped(outcomeReasonWorkspaceRefused))
+			retireStaleSupplement(e, job.resume.resumedFrom)
 			return nil
 		}
 		return fmt.Errorf("task #%d handoff changed before delivery", job.SupplementBoard)

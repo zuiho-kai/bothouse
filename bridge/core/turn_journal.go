@@ -43,6 +43,10 @@ type supplementBinding struct {
 	Handoff string `json:"handoff"`
 }
 
+func (s *supplementBinding) current(e *Engine, sessionKey string) bool {
+	return currentSupplement(e, &TimerJob{SessionKey: sessionKey, SupplementBoard: s.Board, TaskHandoff: s.Handoff})
+}
+
 const turnJournalMaxUserMessage = 2000 // runes
 
 // turnJournalMaxQueuedMessage caps one queued message. The journal copy is the
