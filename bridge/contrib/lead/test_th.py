@@ -1279,6 +1279,69 @@ if a[0] == 'send':
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.board()[0], original)
 
+    def test_again_stamped_validation_failure_preserves_successful_handoff(self):
+        _, nid = self.asked()
+        original = self.board()[0]
+        timers = len(self.timers())
+        fake = Path(self.env["CC_BIN"])
+        fake.write_text(fake.read_text() + f"""
+if a[:2] == ['model', 'list'] and not os.environ.get('SECOND_AGAIN'):
+    import subprocess
+    subprocess.run([sys.executable, '-I', {str(HERE / "th")!r}, 'again', {nid!r}, '继续新交接'],
+                   env=dict(os.environ, SECOND_AGAIN='1'), stdout=subprocess.DEVNULL, check=True)
+    p = pathlib.Path(os.environ['BOARD_DIR']) / 'board.jsonl'
+    p.with_suffix('.accepted').write_bytes(p.read_bytes())
+""")
+        result = self.th("again", "--model", "missing", nid, "--at", original["ask"]["at"], "旧答复")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(self.timers()), timers + 1)
+        accepted = json.loads((self.root / "board" / "board.accepted").read_text())
+        self.assertNotEqual(accepted["bound"], original.get("bound"))
+        self.assertEqual(self.board(), [accepted])
+
+    def test_again_stamped_failed_wake_preserves_new_binding(self):
+        _, nid = self.asked()
+        stamp = self.board()[0]["ask"]["at"]
+        fake = Path(self.env["CC_BIN"])
+        fake.write_text(fake.read_text() + """
+if a[:2] == ['timer', 'add']:
+    p = pathlib.Path(os.environ['BOARD_DIR']) / 'board.jsonl'
+    row = json.loads(p.read_text())
+    row.update(bound='new', ws='test:901')
+    p.write_text(json.dumps(row))
+    sys.exit("handoff changed")
+""")
+        result = self.th("again", nid, "--at", stamp, "旧答复")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.board()[0]["bound"], "new")
+        self.assertNotIn("ask", self.board()[0])
+
+    def check_stop_during_claim(self, flag):
+        path, nid = self.asked()
+        stamp = self.board()[0]["ask"]["at"]
+        before = path.read_bytes()
+        timers, calls = self.timers(), len(self.bridge_calls())
+        fake = Path(self.env["CC_BIN"])
+        fake.write_text(fake.read_text() + f"""
+if a[:2] == ['workspace', 'claim']:
+    p = pathlib.Path(os.environ['BOARD_DIR']) / 'board.jsonl'
+    row = json.loads(p.read_text())
+    row.update({flag}=True, paused='now', pause_why='用户叫停')
+    p.write_text(json.dumps(row))
+""")
+        result = self.th("again", nid, "--at", stamp, "旧答复")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertTrue(self.board()[0][flag])
+        self.assertTrue(any(c["argv"][:2] == ["workspace", "park"] for c in self.bridge_calls()[calls:]))
+        self.assertEqual(self.timers(), timers)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_again_stamped_halted_during_claim(self):
+        self.check_stop_during_claim("halted")
+
+    def test_again_stamped_user_paused_during_claim(self):
+        self.check_stop_during_claim("user_paused")
+
     def test_again_retains_newer_question_after_claim(self):
         self.check_replaced_question(False)
 

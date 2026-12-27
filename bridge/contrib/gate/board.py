@@ -3063,9 +3063,10 @@ def rebind(nid, ws, chat=None, step=None):
             if ws.startswith("discord:"):
                 hit["ch"] = ws.split(":", 1)[1]
             _write(cur)
+            return hit["bound"]
 
 
-def restore(snap, expected_ask=None):
+def restore(snap, expected_ask=None, expected_bound=None):
     """整条换回改前的样子（snap 是改前从 items() 取的那条）。th give 交接/续做时叫醒工作区失败用：
     update + rebind 已把它记成「已交接」、绑上那个工作区，叫醒没成就得退回原样，不能停在「已交接」（#1492 L3）。
     返回 True 换回了 / False 板上已没有这条。"""
@@ -3073,6 +3074,8 @@ def restore(snap, expected_ask=None):
         cur = _read_locked()
         k = next((n for n, i in enumerate(cur) if i["id"] == snap.get("id")), None)
         if k is None:
+            return False
+        if expected_bound is not None and (cur[k].get("bound", "") != expected_bound or cur[k].get("user_paused")):
             return False
         if expected_ask and not _same_lead_question(cur[k], expected_ask):
             return False

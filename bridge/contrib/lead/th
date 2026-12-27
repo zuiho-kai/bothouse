@@ -875,7 +875,8 @@ def hand_over(it, chat, to, model, path, text, again=""):
         board.set_work_tier(nid, tier)
     board.update(nid, "已交接", who=f"{name}{_team.name_of(project)}", dispatcher=boss, executor=project if fixed else "", same_ws=bool(it.get('step_pending')))
     if not it.get('step_pending'):
-        board.rebind(nid, key, chat=chat)
+        # Keep this handoff's own binding for rollback if the wake fails.
+        it["bound"] = board.rebind(nid, key, chat=chat)
     bad = _model.apply(key, want, effort, project, behind_turn=True)
     if bad:
         die(f"模型 {want} 没切成：{bad}", EXIT_CONFIG)
@@ -979,13 +980,14 @@ def redo(nid, head, why, user=False, model=None, stamp=None):
         to = take(it, chat, model, "hard" if up else None)
     except BaseException:
         if stamp:
-            board.restore(it)
+            board.restore(it, expected_bound=it.get("bound", ""))
         raise
     key, name = to[:2]
     up = up if to[6] == "hard" else ""  # 接活角色没配难活档、或这件活手带了模型：不升
-    if stamp and (on_board(nid) or {}).get("ask"):
+    claimed = on_board(nid) if stamp else it.copy()
+    if stamp and (not claimed or claimed.get("ask") or claimed.get("halted") or claimed.get("user_paused")):
         board._park_once(_bridge.cc(), key, chat)
-        die(f"#{nid} 原提问已失效，未接续。")
+        die(f"#{nid} 已叫停或原提问已失效，未接续。")
     try:
         text = ""
         if has_file and handoff_or_skip(path, "续派记录"):
@@ -999,11 +1001,11 @@ def redo(nid, head, why, user=False, model=None, stamp=None):
         if not stamp:
             board.resume(nid, checked=True, automatic=True)
         scope = it.get('dispatch_scope', '')
-        hand_over(it, chat, to, model, path or "（没有任务文件）", (scope + '\n\n' if scope else '') + (text or str(it.get("what") or "")), again=line)
+        hand_over(claimed, chat, to, model, path or "（没有任务文件）", (scope + '\n\n' if scope else '') + (text or str(it.get("what") or "")), again=line)
     except BaseException:
-        board._park_once(_bridge.cc(), key, chat)
-        board.restore(it)
-        if has_file and handoff_or_skip(path, "回滚说明"):
+        bound = claimed.get("bound", "") if stamp else None
+        board._park_once(_bridge.cc(), key, chat, bound=bound)
+        if board.restore(it, expected_bound=bound) and has_file and handoff_or_skip(path, "回滚说明"):
             board.append_forward(path, f"{board._now()} ⚠️ 上面最后一句没送到工作区，#{nid} 已退回接回前的状态。")
         raise
     if up:
