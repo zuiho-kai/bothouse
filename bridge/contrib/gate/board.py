@@ -1857,7 +1857,7 @@ def pending_ask(nid):
     return {"at": it["ask"].get("at") or it.get("paused_at") or "", "title": it["ask"].get("title") or "", "to": it["ask"].get("to") or "lead"}
 
 
-def ask_to_user(nid, plain=""):
+def ask_to_user(nid, plain="", expected_ask=None):
     """主角色把 #nid 的提问转给用户：去向改 user、暂停原因改「等待用户答复」（wait_kind 变 user，帖子才标「等你」并 @ 用户）。
     plain 是主角色改写的大白话：它替掉 asks/<编号>.md（任务帖读这份），工作区原文挪到 <编号>.raw.md（#1827）。
     返回改后的条目；没有这条、没在提问暂停返回 None。"""
@@ -1865,6 +1865,8 @@ def ask_to_user(nid, plain=""):
         cur = _read_locked()
         hit = next((i for i in cur if i["id"] == nid), None)
         if hit is None or hit.get('user_paused') or not hit.get("paused") or not (asking(hit) or wait_kind_of(hit) == "lead"):
+            return None
+        if expected_ask and not _same_lead_question(hit, expected_ask):
             return None
         if not isinstance(hit.get("ask"), dict):  # 没走 th ask 停下的（两轮未过、老条目）也能转给用户（#2486）
             hit["ask"] = {"at": _bound_now()}
@@ -3073,6 +3075,8 @@ def restore(snap, expected_ask=None):
         if k is None:
             return False
         if expected_ask and not _same_lead_question(cur[k], expected_ask):
+            return False
+        if not expected_ask and cur[k].get("ask") and cur[k]["ask"] != snap.get("ask"):
             return False
         if cur[k].get('goal_version') != snap.get('goal_version') or cur[k].get('halted'):
             return False

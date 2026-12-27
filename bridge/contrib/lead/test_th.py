@@ -1244,7 +1244,7 @@ class ThTest(unittest.TestCase):
 if a[:2] == ['workspace', os.environ['REPLACE_AT']]:
     p = pathlib.Path(os.environ['BOARD_DIR']) / 'board.jsonl'
     rows = [json.loads(s) for s in p.read_text().splitlines()]
-    rows[0]['ask'].update(at='second', title='Q2')
+    rows[0].update(ask=dict(at='second', title='Q2', to='lead'), paused='now', pause_why='等主角色定')
     p.write_text(''.join(json.dumps(row) + '\\n' for row in rows))
 """)
         original = path.read_bytes()
@@ -1255,6 +1255,29 @@ if a[:2] == ['workspace', os.environ['REPLACE_AT']]:
         self.assertTrue(self.goal_row(1)["paused"])
         self.assertEqual(self.timers(), timers)
         self.assertEqual(path.read_bytes(), original)
+
+    def test_ask_forward_does_not_replace_new_question_during_send(self):
+        _, nid = self.asked()
+        stamp = self.board()[0]["ask"]["at"]
+        fake = Path(self.env["CC_BIN"])
+        fake.write_text(fake.read_text() + """
+if a[0] == 'send':
+    p = pathlib.Path(os.environ['BOARD_DIR']) / 'board.jsonl'
+    row = json.loads(p.read_text())
+    row['ask'].update(at='second', title='Q2')
+    p.write_text(json.dumps(row))
+""")
+        result = self.th("ask", "--id", nid, "--at", stamp, "--file", "-", stdin="Q1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.board()[0]["ask"], {"title": "Q2", "at": "second", "to": "lead"})
+
+    def test_again_stamped_claim_failure_keeps_the_original_question(self):
+        _, nid = self.asked()
+        original = self.board()[0]
+        self.break_cmd("workspace-claim", "temporarily unavailable")
+        result = self.th("again", nid, "--at", original["ask"]["at"], "请继续")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.board()[0], original)
 
     def test_again_retains_newer_question_after_claim(self):
         self.check_replaced_question(False)

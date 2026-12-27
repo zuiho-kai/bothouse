@@ -971,12 +971,19 @@ def redo(nid, head, why, user=False, model=None, stamp=None):
                             step_answer=(stamp or it['ask']['at'], line, model)):
             die('提问已处理，未重复接续')
         return '原目标排队（答复已保存，有空位自动接手）'
-    to = take(it, chat, model, "hard" if up else None)
+    # The real workspace claim clears the pause. Consume the exact question
+    # under the board lock first, restoring it if the claim fails.
+    if stamp and not board.resume(nid, checked=True, automatic=True, expected_ask=stamp):
+        die(f"#{nid} 原提问已失效，未接续。")
+    try:
+        to = take(it, chat, model, "hard" if up else None)
+    except BaseException:
+        if stamp:
+            board.restore(it)
+        raise
     key, name = to[:2]
     up = up if to[6] == "hard" else ""  # 接活角色没配难活档、或这件活手带了模型：不升
-    # A new question may have replaced this one during claim. Take the answer
-    # under the board lock before writing it to the handoff or starting the worker.
-    if stamp and not board.resume(nid, checked=True, automatic=True, expected_ask=stamp):
+    if stamp and (on_board(nid) or {}).get("ask"):
         board._park_once(_bridge.cc(), key, chat)
         die(f"#{nid} 原提问已失效，未接续。")
     try:
@@ -1127,13 +1134,15 @@ def say(argv):
     fuse(nid, "say", words, user)
 
 
-def ask_user(nid, chat, text):
+def ask_user(nid, chat, text, stamp):
     """工作区的提问转给用户：发到聊天频道，任务帖标「等你」。"""
     r = _bridge.run("send", "-p", _team.project(), "-s", chat, "--message", text)
     if r.returncode != 0:
         die(f"#{nid} 的问题没发到聊天频道：{_bridge.why(r)}")
-    board.event(nid, "question_sent", board.item_by_id(nid) or {})
-    board.ask_to_user(nid, text)
+    hit = board.ask_to_user(nid, text, expected_ask=stamp)
+    if not hit:
+        die(f"#{nid} 原问题已发出，但等待的问题已变化，未改动新问题。")
+    board.event(nid, "question_sent", hit)
     print(f"th: #{nid} 的问题已发给用户，任务帖标了「等你」，别再说一遍；用户答了用 th again --user {nid} \"<用户原话>\"。")
 
 
@@ -1296,7 +1305,7 @@ def ask(argv):
         print(board.ask_file(nid).read_text(encoding="utf-8").strip())
         return
     if at_lead:
-        return ask_user(nid, chat, text)  # 主角色在聊天频道里接着往上问
+        return ask_user(nid, chat, text, stamp or old["at"])  # 主角色在聊天频道里接着往上问
     if old:
         die(f"#{nid} 上次的提问还没答（{old['at']}），不重发；答复到了会叫你，先停手等着")
     if not chat:
