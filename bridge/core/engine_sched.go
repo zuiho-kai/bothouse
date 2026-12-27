@@ -902,7 +902,7 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 		session.UnlockWithoutUpdate()
 		return cancelScheduledWait(e, msg, job.handover)
 	}
-	if job.SupplementBoard != 0 && !e.currentSupplement(job) {
+	if job.SupplementBoard != 0 && !currentSupplement(e, job) {
 		session.UnlockWithoutUpdate()
 		return fmt.Errorf("task #%d handoff changed before delivery", job.SupplementBoard)
 	}

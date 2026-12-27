@@ -45,7 +45,7 @@ func (e *Engine) taskOfTimer(job *TimerJob) (TeamTask, bool) {
 // closed task's job is dropped.
 func (ts *TimerScheduler) deliverToTask(engine *Engine, job *TimerJob) bool {
 	if job.SupplementBoard != 0 {
-		if !engine.currentSupplement(job) {
+		if !currentSupplement(engine, job) {
 			ts.store.markFired(job.ID, job, fmt.Errorf("task #%d handoff changed", job.SupplementBoard))
 			return false
 		}

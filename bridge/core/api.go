@@ -1082,7 +1082,7 @@ func (s *APIServer) handleTimerAdd(w http.ResponseWriter, r *http.Request) {
 		s.mu.RLock()
 		engine := s.engines[project]
 		s.mu.RUnlock()
-		if !job.Forward || job.Handoff || job.InjectIfBusy || job.IsShellJob() || engine == nil || !engine.currentSupplement(job) {
+		if !job.Forward || job.Handoff || job.InjectIfBusy || job.IsShellJob() || engine == nil || !currentSupplement(engine, job) {
 			http.Error(w, "supplement target is invalid or no longer active", http.StatusConflict)
 			return
 		}

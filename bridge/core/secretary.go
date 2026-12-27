@@ -143,7 +143,7 @@ func secretaryRoute(e *Engine, msg *Message, session *Session, g *gateState) (se
 }
 
 // Read the task and latest claim together. A slot can be reused even by the same task.
-func (e *Engine) currentSupplement(job *TimerJob) bool {
+func currentSupplement(e *Engine, job *TimerJob) bool {
 	teamWorkspaceStore.mu.Lock()
 	defer teamWorkspaceStore.mu.Unlock()
 	st, err := loadTeamWorkspacesLocked(teamWorkspacePath(e.dataDir))
