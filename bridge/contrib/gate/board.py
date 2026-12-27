@@ -62,6 +62,8 @@
   board deliver <编号>                    # 打印这件活的交付记录（<BOARD_DIR>/deliver/<编号>.json，格式见 deliver.py）
   board tier <编号> simple|complex         # 验收档位：不标=简单档（设置里选的便宜模型先审）；审的人拿不准标 complex，
                                          #   桥换复杂档的审核人再审一遍（用户 2026-11-04「简单的交给便宜模型」）
+  board review-fix <编号> --by <复审人> [--commit <提交>] [--original-author <原作者>] [--note "<摘要>"] [--drift] [--limit <上限>]
+                                         # 复审顺手修登记与身份互换：追加新提交后切由原作者（或上一修复作者）核验增量，禁自审，超限或需求分歧升级待拍板
   board watch-pr <编号> <GitHub PR URL>   # 这件事暂停在「等外部」时盯这个合并请求：有新评论、新审核、检查失败或跑完、合并或关闭，
                                          #   桥几分钟内交回工作区接着做（交回正文里的合并请求链接桥自动记，这条用来手动补）
   board main-red                        # 主线红了：找弄红它的合并对应的活，打印要叫醒的（桥每 2 分钟调，见 _main_red.py）
@@ -3033,6 +3035,160 @@ def reject(nid, reason, user_change=False):
 
 
 REWORK_CAP = 2
+REVIEW_SWAP_LIMIT = 2
+_SWAP_WS_PREFIX_RE = re.compile(r"^工作区\d*\s*")
+
+
+def _strip_ws_prefix(who):
+    """Strip leading workspace prefix ('工作区<digits>') and surrounding whitespace."""
+    return _SWAP_WS_PREFIX_RE.sub("", str(who or "").strip()).strip()
+
+
+def actor_matches(actor, viewer):
+    """Return True if non-empty actor and viewer match case-insensitively (directly or without workspace prefix)."""
+    a = str(actor or "").strip()
+    v = str(viewer or "").strip()
+    if not a or not v:
+        return False
+    if a.lower() == v.lower():
+        return True
+    sa = _strip_ws_prefix(a)
+    sv = _strip_ws_prefix(v)
+    return bool(sa and sv and sa.lower() == sv.lower())
+
+
+def is_self_review_fix(item, viewer):
+    """Return True iff item is awaiting author verification and viewer matches fix_author."""
+    if not isinstance(item, dict):
+        return False
+    if item.get("swap_state") != "awaiting_author_verify":
+        return False
+    fix_author = item.get("fix_author")
+    return bool(fix_author) and actor_matches(fix_author, viewer)
+
+
+def _check_review_fix_pass_allowed(item, viewer=None):
+    """Reject self-approval when fix_author attempts to pass their own review-fix commit."""
+    who = (viewer if viewer is not None else os.environ.get("CC_PROJECT", "")).strip()
+    if is_self_review_fix(item, who):
+        fix_author = item.get("fix_author") or who
+        verifier = item.get("reviewer") or item.get("original_author") or "原作者或非修复提交作者"
+        commit = item.get("fix_commit") or ""
+        commit_part = f"（{commit}）" if commit else ""
+        raise ValueError(
+            f"不能自审放行：{fix_author} 是本次复审修复提交{commit_part}的作者，"
+            f"不得自审通过自己的修复提交，请由 {verifier}（或非修复提交作者）核对增量 diff 后放行"
+        )
+
+
+def review_fix(nid, by, commit=None, original_author=None, note=None, drift=False, limit=None):
+    """Record a reviewer's appended fix commit (or drift escalation) and swap verification roles."""
+    by_clean = str(by or "").strip()
+    if not by_clean:
+        raise ValueError("review-fix: --by 复审人不能为空")
+    if limit is not None:
+        try:
+            parsed_limit = int(limit)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"review-fix: --limit 必须是正整数（收到 {limit!r}）") from exc
+        if parsed_limit < 1:
+            raise ValueError(f"review-fix: 互换上限必须 >= 1（收到 {parsed_limit}）")
+    else:
+        parsed_limit = None
+
+    with _locked():
+        cur = _read_locked()
+        hit = next((i for i in cur if i["id"] == nid), None)
+        if hit is None:
+            return None
+
+        who_author = _strip_ws_prefix(hit.get("who"))
+        if who_author in ("-", "待接手"):
+            who_author = ""
+        orig = str(
+            original_author
+            or hit.get("original_author")
+            or hit.get("executor")
+            or who_author
+            or hit.get("dispatcher")
+            or ""
+        ).strip()
+
+        if drift:
+            if orig and not hit.get("original_author"):
+                hit["original_author"] = orig
+            hit["swap_state"] = "escalated"
+            hit["swap_note"] = str(note or "").strip() or "需求分歧"
+            hit["status"] = "审改分歧待拍板"
+            hit["at"] = _now()
+            if not hit.get("returned_at"):
+                hit["returned_at"] = _bound_now()
+            hit["reviewer"] = hit.get("dispatcher") or orig
+            _write(cur)
+            event(nid, "review_swap_escalated", hit, hit["swap_note"])
+            return {"outcome": "escalated", "reason": "drift", "item": copy.deepcopy(hit)}
+
+        commit_clean = str(commit or "").strip()
+        if not commit_clean or commit_clean.lower() == "--amend" or "--amend" in commit_clean.split():
+            raise ValueError("review-fix: 必须提供追加的新提交 SHA/ref（--commit），不得为空或使用 --amend 改写历史")
+
+        prev_fix = str(hit.get("fix_author") or "").strip()
+        if not prev_fix and orig and actor_matches(orig, by_clean):
+            raise ValueError("原作者不能作为首轮复审人登记顺手修")
+        if prev_fix and actor_matches(prev_fix, by_clean):
+            raise ValueError("同一修复提交作者不能连续自审互换")
+
+        cap = parsed_limit if parsed_limit is not None else int(hit.get("swap_limit") or REVIEW_SWAP_LIMIT)
+        if cap < 1:
+            raise ValueError(f"review-fix: 互换上限必须 >= 1（收到 {cap}）")
+
+        next_count = int(hit.get("swap_count") or 0) + 1
+        if next_count > cap:
+            if orig and not hit.get("original_author"):
+                hit["original_author"] = orig
+            note_clean = str(note or "").strip()
+            hit["swap_state"] = "escalated"
+            hit["swap_limit"] = cap
+            hit["swap_note"] = f"身份互换已达上限（{cap} 次）" + (f"：{note_clean}" if note_clean else "")
+            hit["status"] = "审改互换达上限待拍板"
+            hit["at"] = _now()
+            if not hit.get("returned_at"):
+                hit["returned_at"] = _bound_now()
+            hit["reviewer"] = hit.get("dispatcher") or orig
+            _write(cur)
+            event(nid, "review_swap_escalated", hit, hit["swap_note"])
+            return {"outcome": "escalated", "reason": "limit", "item": copy.deepcopy(hit)}
+
+        if prev_fix and not actor_matches(prev_fix, by_clean):
+            next_verifier = prev_fix
+        else:
+            next_verifier = orig
+        if not next_verifier or actor_matches(next_verifier, by_clean):
+            fallback = str(hit.get("dispatcher") or "").strip()
+            if fallback and not actor_matches(fallback, by_clean):
+                next_verifier = fallback
+            else:
+                raise ValueError("review-fix: 无法确定非修复提交作者的核验人")
+
+        hit["original_author"] = orig
+        hit["fix_author"] = by_clean
+        hit["fix_commit"] = commit_clean
+        commits = list(hit.get("fix_commits") or [])
+        commits.append(commit_clean)
+        hit["fix_commits"] = commits
+        hit["swap_count"] = next_count
+        hit["swap_limit"] = cap
+        hit["swap_state"] = "awaiting_author_verify"
+        hit["swap_note"] = str(note or "").strip()
+        hit["reviewer"] = next_verifier
+        hit["returned_at"] = _bound_now()
+        hit["status"] = f"待核增量({commit_clean[:7]})"
+        hit["at"] = _now()
+        for k in ("review_rejected", "paused", "pause_why", "halted"):
+            hit.pop(k, None)
+        _write(cur)
+        event(nid, "review_fix_swap", hit, f"{by_clean}->{next_verifier} {commit_clean}")
+        return {"outcome": "swapped", "verifier": next_verifier, "swap_count": next_count, "item": copy.deepcopy(hit)}
 REROUTE_WHY = "验收退回，换路重开"
 HANDED_KEEP = 4000  # 记下这次被打回的交回正文（前 4000 字），下次打回时比有没有实质改动
 # 两轮交回算「没有实质改动」的门槛：去标点后 difflib 相似度 ≥ 0.9。原样再交一遍、只改几个字是 0.95 以上；
@@ -3150,6 +3306,8 @@ def rebind(nid, ws, chat=None, step=None):
             hit.pop("await_deploy", None)
             hit.pop("deployed", None)
             hit.pop("superseded_by", None)
+            for k in ("original_author", "fix_author", "fix_commit", "fix_commits", "swap_count", "swap_state", "swap_note"):
+                hit.pop(k, None)
             hit["bound"] = _bound_now()  # reoccupy 刚 claim 了一件新交接
             _retire_prior_wait(hit)
             hit.pop("ws_was", None)
@@ -3515,6 +3673,10 @@ def done(nid, rework=None, why=None, cross_channel_why=None, transition=None):
         hit = next((i for i in cur if i["id"] == nid), None)
         if hit is None:
             return False
+        try:
+            _check_review_fix_pass_allowed(hit)
+        except ValueError as e:
+            sys.exit(str(e))
         _check_closure_locked(hit, cur)
         if transition is not None and unreturned_in_workspace(hit):
             sys.exit(NO_SILENT_DONE.format(nid=nid))
@@ -4543,6 +4705,17 @@ def main(argv):
         argv, review_target = _split_opt(argv, "--review-target", cmd, "被复审编号", 'board kind 10 review --review-target "#5"' if cmd == "kind" else 'board add "非作者只读复审" "-" "排队" "待接手" --short "复审10" --review-target "#10"')
     if cmd == "add":
         argv, task_kind = _split_opt(argv, "--kind", cmd, "任务类型(review|task)", 'board add "修复阻塞" "-" "排队" "待接手" --short "修阻塞" --kind task')
+    rf_drift = False
+    rf_by = rf_commit = rf_orig = rf_note = rf_limit = None
+    if cmd == "review-fix":
+        rf_drift = "--drift" in argv[1:]
+        if rf_drift:
+            argv = [argv[0]] + [a for a in argv[1:] if a != "--drift"]
+        argv, rf_by = _split_opt(argv, "--by", cmd, "复审人", 'board review-fix 10 --by reviewer --commit abc1234')
+        argv, rf_commit = _split_opt(argv, "--commit", cmd, "修复提交", 'board review-fix 10 --by reviewer --commit abc1234')
+        argv, rf_orig = _split_opt(argv, "--original-author", cmd, "原作者", 'board review-fix 10 --by reviewer --commit abc1234 --original-author author')
+        argv, rf_note = _split_opt(argv, "--note", cmd, "说明摘要", 'board review-fix 10 --by reviewer --commit abc1234 --note "修复边界条件"')
+        argv, rf_limit = _split_opt(argv, "--limit", cmd, "互换上限", 'board review-fix 10 --by reviewer --commit abc1234 --limit 2')
     if cmd not in ("refresh", "prune", "done", "accepted", "archive", "slim", "unslim"):  # 每个命令顺带收一次（不查 gh，不拖慢命令）；这次要操作的编号先不收
         # 这次点到的编号全都不收：board backlog 1 2 3 一次挪几条时，别把后面那几条先收进完成记录
         ids = {int(x.lstrip("#")) for x in argv[1:] if x.lstrip("#").isdigit()}
@@ -4666,6 +4839,27 @@ def main(argv):
             if not returned(int(argv[1].lstrip("#")), *argv[2:]):
                 sys.exit("条目不存在，未登记交回")
             print("已交回待验收")
+        elif cmd == "review-fix":
+            if len(argv) != 2:
+                sys.exit('用法：board review-fix <编号> --by <复审人> [--commit <提交>] [--original-author <原作者>] [--note "<摘要>"] [--drift] [--limit <上限>]')
+            nid = int(argv[1].lstrip("#"))
+            refuse_foreign([nid], "board review-fix", allow_cross_channel=True)
+            limit_val = None
+            if rf_limit is not None:
+                try:
+                    limit_val = int(rf_limit)
+                except ValueError:
+                    sys.exit(f"board review-fix: --limit 必须是正整数（收到 {rf_limit!r}）")
+            try:
+                res = review_fix(nid, by=rf_by, commit=rf_commit, original_author=rf_orig, note=rf_note, drift=rf_drift, limit=limit_val)
+            except ValueError as e:
+                sys.exit(str(e))
+            if res is None:
+                sys.exit(f"没有 #{nid}，先跑 board 看编号")
+            if res["outcome"] == "escalated":
+                print(f"#{nid} 已升级待拍板（{res['reason']}）：{res['item'].get('swap_note', '')}")
+            else:
+                print(f"#{nid} 已登记复审修复并互换身份（第 {res['swap_count']} 次）：待 {res['verifier']} 核验增量 {res['item'].get('fix_commit', '')}")
         elif cmd == "reject" and len(argv) in (3, 4) and argv[2].strip() and argv[3:] in ([], ["--user-change"]):
             user_change = bool(argv[3:])
             if any(i["id"] == int(argv[1].lstrip("#")) and i.get("returned_at") for i in _read()):

@@ -794,6 +794,7 @@ const (
 	MsgTaskReviewReturned           MsgKey = "task_review_returned"
 	MsgTaskReviewOverdue            MsgKey = "task_review_overdue"
 	MsgTaskReviewPrompt             MsgKey = "task_review_prompt"
+	MsgTaskReviewSwapPrompt         MsgKey = "task_review_swap_prompt"
 	MsgTaskReviewEscalate           MsgKey = "task_review_escalate"
 	MsgTaskReviewUnavailable        MsgKey = "task_review_unavailable"
 	MsgTaskForumRoundupWaiting      MsgKey = "task_forum_roundup_waiting"
@@ -1524,11 +1525,16 @@ var messages = map[MsgKey]map[Language]string{
 	},
 
 	MsgTaskReviewPrompt: {
-		LangEnglish:            "%s: %s. Handoff: %s. Verify artifacts first. Accept with board done %[4]d <rework-count>, or record feedback with board reject %[4]d <feedback> and continue through th again %[4]d <feedback>. Check workspace occupancy; use a free workspace or queue. The dispatcher owns verification, not the user. A returned report is not acceptance.",
-		LangChinese:            "%s：%s。交接：%s。先核对实际产物，再收口（board done %[4]d <返工次数>），或记录问题（board reject %[4]d <问题>）后用 th again %[4]d <问题> 续办。先核对原工作区占用，占用时排队或选空闲区。不得把待核对交给用户，不得把交回当验收。",
+		LangEnglish:            "%s: %s. Handoff: %s. Sweep all issues in one pass and verify artifacts first. For actionable blockers or in-scope small fixes, you may append new fix commits (never overwrite author commits) with red-to-green tests and swap to the original author via board review-fix %[4]d --by <your-name> --commit <sha> --note <summary>. Accept with board done %[4]d <rework-count>, or record feedback with board reject %[4]d <feedback> and continue through th again %[4]d <feedback>. Check workspace occupancy; use a free workspace or queue. The dispatcher owns verification, not the user. A returned report is not acceptance.",
+		LangChinese:            "%s：%s。交接：%s。请一轮扫全并先核对实际产物；可落地的根因阻塞或范围内小问题可直接在新分支或追加新提交顺手修完并跑红转绿测试，再跑 board review-fix %[4]d --by <你的名字> --commit <sha> --note <摘要> 身份互换由原作者核增量 diff。无阻塞则收口（board done %[4]d <返工次数>），或记录问题（board reject %[4]d <问题>）后用 th again %[4]d <问题> 续办。先核对原工作区占用，占用时排队或选空闲区。不得把待核对交给用户，不得把交回当验收。",
 		LangTraditionalChinese: "%s：%s。交接：%s。先核對產物，再用 board done %[4]d <返工次數> 收口，或 board reject %[4]d <問題> 記錄問題並 th again %[4]d <問題> 續辦。先核對工作區占用，忙碌時排隊或選空閒區。驗收歸派活人，不交給使用者；交回不等於驗收。",
 		LangJapanese:           "%s：%s。引継ぎ：%s。成果物を検証し、board done %[4]d <修正回数> で承認するか、board reject %[4]d <問題> に記録し th again %[4]d <問題> で再開してください。空き作業区がなければ待機してください。依頼担当が検収してください。返却は承認ではありません。",
 		LangSpanish:            "%s: %s. Traspaso: %s. Verifica los artefactos y acepta con board done %[4]d <revisiones>, o registra problemas con board reject %[4]d <problemas> y continúa con th again %[4]d <problemas>. Comprueba la ocupación; usa un espacio libre o la cola. La verificación corresponde al coordinador, no al usuario. Entrega no significa aceptación.",
+	},
+
+	MsgTaskReviewSwapPrompt: {
+		LangEnglish: "%s: %s. Reviewer %s appended fix commit %s (%s); roles are swapped so the original author verifies only the incremental diff for requirement alignment (no drift) and no new regressions. Close with board done %[6]d <rework-count>, or report requirement divergence via board review-fix %[6]d --by <your-name> --drift. Do not start a full rework or second full review.",
+		LangChinese: "%s：%s。复审人 %s 已追加修复提交 %s（%s），现身份互换由原作者仅核对本次增量 diff：确认符合原需求、未发生需求漂移且无新回归，通过后跑 board done %[6]d <返工次数> 收口；若发现需求分歧跑 board review-fix %[6]d --by <你的名字> --drift 交主角色或真人拍板，不要重开全量返工或二轮全量复审。",
 	},
 
 	MsgWatchCantDoEscalate: {
