@@ -740,9 +740,16 @@ def back(argv):
     if re.search(r"定谁(来)?(做|接|收|跟)|谁(来)?(做|接|收|跟)[^。\n]{0,8}(主角色|用户|你)(来)?定", unquoted):
         die("交回里写了「要主角色定谁做」这类话：剩余项请逐条写负责人和检查时间（项｜任务卡号/待开卡｜负责人｜检查时间或放弃原因），开不了卡的写放弃或阻塞原因，再交回。")
     swap_res = None
-    prev_item = None
+    prev_items = []
     if fix_commit is not None or drift:
-        prev_item = on_board(int(nid))
+        cur_row = on_board(int(nid))
+        if cur_row is not None:
+            prev_items.append(cur_row)
+            ref_id = board._parse_board_ref(cur_row.get("review_target"))
+            if ref_id is not None and ref_id != int(nid):
+                target_row = on_board(ref_id)
+                if target_row is not None:
+                    prev_items.append(target_row)
         try:
             swap_res = board.review_fix(int(nid), by=_team.project(), commit=fix_commit, note=fix_note, drift=drift)
         except ValueError as e:
@@ -757,14 +764,15 @@ def back(argv):
         text = first + "\n\n" + rest
     r = _bridge.run("workspace", "exit", "--file", "-", input=text)
     if r.returncode != 0:
-        if prev_item is not None:
-            board.restore(prev_item)
+        for snap in prev_items:
+            board.restore(snap)
         die(f"#{nid} 没交成：{_bridge.why(r)}")
     if swap_res is not None:
+        target_part = f"（目标 #{swap_res['target_id']}）" if swap_res.get("target_id") and swap_res["target_id"] != int(nid) else ""
         if swap_res["outcome"] == "escalated":
-            print(f"th: #{nid} 已交回并升级待拍板（{swap_res['reason']}）：{swap_res['item'].get('swap_note', '')}。本轮到此结束。")
+            print(f"th: #{nid}{target_part} 已交回并升级待拍板（{swap_res['reason']}）：{swap_res['item'].get('swap_note', '')}。本轮到此结束。")
         else:
-            print(f"th: #{nid} 已交回并登记复审修复（第 {swap_res['swap_count']} 次互换），待 {swap_res['verifier']} 核验增量。本轮到此结束。")
+            print(f"th: #{nid}{target_part} 已交回并登记复审修复（第 {swap_res['swap_count']} 次互换），待 {swap_res['verifier']} 核验增量。本轮到此结束。")
     else:
         print(f"th: #{nid} 已交回，等主角色验收。本轮到此结束。")
 
@@ -804,13 +812,15 @@ def ok(argv):
             die("成品不存在：" + "、".join(gone))
         board.refuse_foreign([nid], "th")
     cur_it = on_board(nid) or board.item_by_id(nid) or {}
-    if cur_it.get("swap_state") == "awaiting_author_verify":
-        viewer = _team.project()
-        if board.is_self_review_fix(cur_it, viewer):
-            verifier = cur_it.get("reviewer") or cur_it.get("original_author") or "原作者或非修复提交作者"
-            fix_commit = cur_it.get("fix_commit") or ""
-            commit_part = f"（{fix_commit}）" if fix_commit else ""
-            die(f"#{nid} 不能自审放行：{viewer} 是本次复审修复提交{commit_part}的作者，请由 {verifier} 核对增量 diff 后放行")
+    viewer = _team.project()
+    try:
+        board._check_review_fix_pass_allowed(cur_it, viewer=viewer)
+        ref_id = board._parse_board_ref(cur_it.get("swap_target") or cur_it.get("review_target"))
+        if ref_id is not None and ref_id != nid:
+            target_it = on_board(ref_id) or board.item_by_id(ref_id) or {}
+            board._check_review_fix_pass_allowed(target_it, viewer=viewer)
+    except ValueError as e:
+        die(f"#{nid} {e}")
     if files:
         chat, it = board.owner_or_exit(nid, "th"), board.item_by_id(nid)
         shots, said = against_original(nid, it, chat, files)

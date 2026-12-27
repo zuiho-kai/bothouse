@@ -2,6 +2,9 @@ package core
 
 import (
 	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -554,4 +557,122 @@ func TestReviewFixSwapGoalPromptAndTeamRules(t *testing.T) {
 			t.Fatalf("team-mode-rules.md missing %q:\n%s", want, rules)
 		}
 	}
+}
+
+func TestReviewFixSwapStagePersistsToBoardAndEnforcesPythonGuard(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not available for cross-component board guard check")
+	}
+	gateDir, err := filepath.Abs("../contrib/gate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkBoardGuard := func(t *testing.T, boardDir string, item teamTaskBoardItem, viewer string) (string, error) {
+		t.Helper()
+		raw, err := json.Marshal(item)
+		if err != nil {
+			t.Fatal(err)
+		}
+		script := "import json,sys; sys.path.insert(0, sys.argv[1]); import board; board._check_review_fix_pass_allowed(json.loads(sys.argv[2]), viewer=sys.argv[3])"
+		cmd := exec.Command("python3", "-I", "-c", script, gateDir, string(raw), viewer)
+		tmpHome := t.TempDir()
+		cmd.Env = []string{
+			"PATH=" + os.Getenv("PATH"),
+			"HOME=" + tmpHome,
+			"TMPDIR=" + tmpHome,
+			"BOARD_DIR=" + boardDir,
+			"BOTHOUSE_DATA_DIR=" + tmpHome,
+			"CC_DATA_DIR=" + tmpHome,
+			"GATE_SETUP_DIR=" + tmpHome,
+			"BOTHOUSE_TEST=1",
+		}
+		out, runErr := cmd.CombinedOutput()
+		return string(out), runErr
+	}
+
+	t.Run("stage swap persists authoritative board row and blocks fix author in python guard", func(t *testing.T) {
+		r := newFollowRig(t, t.TempDir(), t.TempDir(), followFlowBase(), "lead", "lead", "worker", "reviewerA")
+		step := teamTaskBoardItem{
+			ID: 741, What: "core state sync", Short: "core state sync", Status: "已交回",
+			Chat: "room:main", SK: "room:main", Who: "工作区1worker", Dispatcher: "lead",
+			Bound: "b741", ClosureOriginal: "core state sync and verify", GoalVersion: 1,
+			ReturnedAt: r.base.Add(-2 * time.Minute),
+		}
+		r.board(step)
+		r.at(0)
+		seedStageFollowReport(t, r, step, "worker", "待非作者复审", "non_author_review")
+
+		r.pass(1)
+		jobs := r.reviews()
+		if len(jobs) != 1 || jobs[0].Project != "reviewerA" {
+			t.Fatalf("want initial stage review for reviewerA, got %+v", jobs)
+		}
+		if followSuperseded(r.roles["reviewerA"], jobs[0], true) {
+			t.Fatal("initial stage review job must be claimable")
+		}
+
+		r.at(3)
+		r.answer(jobs[0], "成果：已修待互换复核（提交：a1b2c3d，摘要：sync board boundary）")
+
+		items := readTeamTaskBoard(r.dir)
+		if len(items) != 1 {
+			t.Fatalf("expected 1 board item, got %d", len(items))
+		}
+		got := items[0]
+		if got.FixAuthor != "reviewerA" || got.FixCommit != "a1b2c3d" || got.SwapState != "awaiting_author_verify" ||
+			got.SwapCount != 1 || got.SwapLimit != stageReviewSwapCap || got.OriginalAuthor != "worker" || got.Reviewer != "worker" {
+			t.Fatalf("stage swap did not persist authoritative fields to board.jsonl: %+v", got)
+		}
+		if len(got.FixCommits) != 1 || got.FixCommits[0] != "a1b2c3d" {
+			t.Fatalf("stage swap fix_commits mismatch: %+v", got.FixCommits)
+		}
+
+		if out, err := checkBoardGuard(t, r.dir, got, "reviewerA"); err == nil {
+			t.Fatalf("python board guard failed to reject stage fix author reviewerA: out=%q", out)
+		}
+		if out, err := checkBoardGuard(t, r.dir, got, "worker"); err != nil {
+			t.Fatalf("python board guard unexpectedly rejected original author worker: %v (%s)", err, out)
+		}
+		if out, err := checkBoardGuard(t, r.dir, got, "lead"); err != nil {
+			t.Fatalf("python board guard unexpectedly rejected non-fix-author lead: %v (%s)", err, out)
+		}
+	})
+
+	t.Run("stage drift escalation persists escalated state and preserves fix author guard on board", func(t *testing.T) {
+		r := newFollowRig(t, t.TempDir(), t.TempDir(), followFlowBase(), "lead", "lead", "worker", "reviewerA")
+		step := teamTaskBoardItem{
+			ID: 742, What: "core drift sync", Short: "core drift sync", Status: "已交回",
+			Chat: "room:main", SK: "room:main", Who: "工作区1worker", Dispatcher: "lead",
+			Bound: "b742", ClosureOriginal: "core drift sync", GoalVersion: 1,
+			ReturnedAt: r.base.Add(-2 * time.Minute),
+		}
+		r.board(step)
+		r.at(0)
+		seedStageFollowReport(t, r, step, "worker", "待非作者复审", "non_author_review")
+
+		r.pass(1)
+		j1 := r.reviews()[0]
+		if followSuperseded(r.roles["reviewerA"], j1, true) {
+			t.Fatal("j1 must be claimable")
+		}
+		r.at(2)
+		r.answer(j1, "成果：已修待互换复核（提交：111aaaa，摘要：round 1 fix）")
+
+		r.pass(3)
+		j2 := r.reviews()[1]
+		if followSuperseded(r.roles["worker"], j2, true) {
+			t.Fatal("j2 must be claimable")
+		}
+		r.at(4)
+		r.answer(j2, "成果：需求分歧（行为边界与原约定冲突，需拍板）")
+
+		items := readTeamTaskBoard(r.dir)
+		got := items[0]
+		if got.SwapState != "escalated" || got.FixAuthor != "reviewerA" || got.OriginalAuthor != "worker" {
+			t.Fatalf("drift escalation must persist escalated state while keeping fix_author: %+v", got)
+		}
+		if out, err := checkBoardGuard(t, r.dir, got, "reviewerA"); err == nil {
+			t.Fatalf("escalated board row must still block fix_author self-approval: out=%q", out)
+		}
+	})
 }
