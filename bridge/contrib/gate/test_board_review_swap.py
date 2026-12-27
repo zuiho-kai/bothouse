@@ -639,6 +639,215 @@ class ReviewSwapUnitTest(unittest.TestCase):
                 r_ok = self._cli(*action, project="reviewer-b")
                 self.assertEqual(r_ok.returncode, 0, r_ok.stderr)
 
+    def test_resolve_review_fix_item_archive_new_local_and_multihop_chains(self):
+        # B1-a: post-archive new local review-fix on active review card must override archived target's older swap_count.
+        for action in (["accepted", "91"], ["done", "91", "0"]):
+            with self.subTest(case="archive_new_local", action=action[0]):
+                (self.board_dir / "board-done.jsonl").write_text("", encoding="utf-8")
+                self._seed(
+                    {
+                        "id": 90,
+                        "what": "implement feature",
+                        "who": "工作区1author-a",
+                        "executor": "author-a",
+                        "dispatcher": "lead-c",
+                        "status": "已交回",
+                        "chat": "room:chat",
+                    },
+                    {
+                        "id": 91,
+                        "what": "independent review post-archive fix",
+                        "who": "工作区2reviewer-b",
+                        "executor": "reviewer-b",
+                        "dispatcher": "lead-c",
+                        "status": "已交回",
+                        "task_kind": "review",
+                        "review_target": 90,
+                        "chat": "room:chat",
+                    },
+                )
+                self.assertEqual(self._cli("review-fix", "90", "--by", "reviewer-b", "--commit", "111aaaa", project="reviewer-b").returncode, 0)
+                self.assertEqual(self._cli("review-fix", "90", "--by", "author-a", "--commit", "222bbbb", project="author-a").returncode, 0)
+                self.assertEqual(self._cli("accepted", "90", project="reviewer-b").returncode, 0)
+                self.assertEqual(self._cli("review-fix", "91", "--by", "reviewer-b", "--commit", "333cccc", project="reviewer-b").returncode, 0)
+
+                row91 = next(r for r in self._rows() if r["id"] == 91)
+                self.assertEqual(self.board.resolve_review_fix_item(row91).get("fix_author"), "reviewer-b")
+                r_self = self._cli(*action, project="reviewer-b")
+                self.assertNotEqual(r_self.returncode, 0)
+                self.assertIn("自审", r_self.stderr)
+                self.assertIn(91, [r["id"] for r in self._rows()])
+
+                r_ok = self._cli(*action, project="author-a")
+                self.assertEqual(r_ok.returncode, 0, r_ok.stderr)
+                self.assertNotIn(91, [r["id"] for r in self._rows()])
+
+        # Legacy persisted archive-new-local rows (without swap_updated_at) still prefer active card's post-archive commit.
+        with self.subTest(case="archive_new_local_legacy_disk"):
+            (self.board_dir / "board-done.jsonl").write_text(
+                json.dumps(
+                    {
+                        "id": 92,
+                        "what": "archived target",
+                        "executor": "author-a",
+                        "fix_author": "author-a",
+                        "fix_commit": "222bbbb",
+                        "fix_commits": ["111aaaa", "222bbbb"],
+                        "swap_count": 2,
+                        "swap_state": "awaiting_author_verify",
+                        "returned_at": "2026-12-27T14:07:13.315508+00:00",
+                        "review_accepted_at": "2026-12-27T14:07:13.442734+00:00",
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            self._seed(
+                {
+                    "id": 93,
+                    "what": "active review",
+                    "executor": "reviewer-b",
+                    "task_kind": "review",
+                    "review_target": 92,
+                    "swap_target": 92,
+                    "fix_author": "reviewer-b",
+                    "fix_commit": "333cccc",
+                    "fix_commits": ["333cccc"],
+                    "swap_count": 1,
+                    "swap_state": "awaiting_author_verify",
+                    "returned_at": "2026-12-27T14:07:13.971693+00:00",
+                    "chat": "room:chat",
+                }
+            )
+            auth = self.board.resolve_review_fix_item(self._rows()[0])
+            self.assertEqual((auth.get("id"), auth.get("fix_author")), (93, "reviewer-b"))
+
+        # B1-b: active intermediate card without swap guard must not stop traversal at stale leaf.
+        with self.subTest(case="multihop_stale_leaf"):
+            (self.board_dir / "board-done.jsonl").write_text("", encoding="utf-8")
+            self._seed(
+                {
+                    "id": 100,
+                    "what": "root impl",
+                    "executor": "author-a",
+                    "fix_author": "reviewer-b",
+                    "fix_commit": "111aaaa",
+                    "fix_commits": ["111aaaa"],
+                    "swap_count": 1,
+                    "swap_state": "awaiting_author_verify",
+                    "reviewer": "author-a",
+                    "chat": "room:chat",
+                },
+                {
+                    "id": 101,
+                    "what": "intermediate active no guard",
+                    "executor": "reviewer-b",
+                    "task_kind": "review",
+                    "review_target": 100,
+                    "status": "已交回",
+                    "chat": "room:chat",
+                },
+                {
+                    "id": 102,
+                    "what": "stale leaf review",
+                    "executor": "reviewer-b",
+                    "task_kind": "review",
+                    "review_target": 101,
+                    "fix_author": "author-a",
+                    "fix_commit": "000dddd",
+                    "swap_count": 1,
+                    "swap_state": "awaiting_author_verify",
+                    "reviewer": "reviewer-b",
+                    "status": "已交回",
+                    "chat": "room:chat",
+                },
+            )
+            leaf = next(r for r in self._rows() if r["id"] == 102)
+            auth = self.board.resolve_review_fix_item(leaf)
+            self.assertEqual((auth.get("id"), auth.get("fix_author")), (100, "reviewer-b"))
+            self.assertNotEqual(self._cli("accepted", "102", project="reviewer-b").returncode, 0)
+            self.assertEqual(self._cli("accepted", "102", project="author-a").returncode, 0)
+
+        # B1-c: archived intermediate card without swap guard must not break traversal before reaching active root.
+        with self.subTest(case="multihop_archive_middle"):
+            (self.board_dir / "board-done.jsonl").write_text(
+                json.dumps(
+                    {
+                        "id": 111,
+                        "what": "archived intermediate no guard",
+                        "executor": "reviewer-b",
+                        "task_kind": "review",
+                        "review_target": 110,
+                        "status": "已完成",
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            self._seed(
+                {
+                    "id": 110,
+                    "what": "root impl",
+                    "executor": "author-a",
+                    "fix_author": "reviewer-b",
+                    "fix_commit": "111aaaa",
+                    "fix_commits": ["111aaaa"],
+                    "swap_count": 1,
+                    "swap_state": "awaiting_author_verify",
+                    "reviewer": "author-a",
+                    "chat": "room:chat",
+                },
+                {
+                    "id": 112,
+                    "what": "leaf review",
+                    "executor": "reviewer-b",
+                    "task_kind": "review",
+                    "review_target": 111,
+                    "status": "已交回",
+                    "chat": "room:chat",
+                },
+            )
+            leaf = next(r for r in self._rows() if r["id"] == 112)
+            auth = self.board.resolve_review_fix_item(leaf)
+            self.assertEqual((auth.get("id"), auth.get("fix_author")), (110, "reviewer-b"))
+            self.assertNotEqual(self._cli("accepted", "112", project="reviewer-b").returncode, 0)
+            self.assertEqual(self._cli("accepted", "112", project="author-a").returncode, 0)
+
+        # B1-d: arbitrary acyclic multi-hop chain (5 links) resolves root without fixed 4-hop cap, and cycles terminate safely.
+        with self.subTest(case="multihop_five_links_and_cycle"):
+            (self.board_dir / "board-done.jsonl").write_text("", encoding="utf-8")
+            self._seed(
+                {
+                    "id": 120,
+                    "what": "root impl",
+                    "executor": "author-a",
+                    "fix_author": "reviewer-b",
+                    "fix_commit": "111aaaa",
+                    "fix_commits": ["111aaaa"],
+                    "swap_count": 1,
+                    "swap_state": "awaiting_author_verify",
+                    "reviewer": "author-a",
+                    "chat": "room:chat",
+                },
+                {"id": 121, "what": "hop1", "task_kind": "review", "review_target": 120, "chat": "room:chat"},
+                {"id": 122, "what": "hop2", "task_kind": "review", "review_target": 121, "chat": "room:chat"},
+                {"id": 123, "what": "hop3", "task_kind": "review", "review_target": 122, "chat": "room:chat"},
+                {"id": 124, "what": "hop4", "task_kind": "review", "review_target": 123, "chat": "room:chat"},
+                {"id": 125, "what": "leaf5", "task_kind": "review", "review_target": 124, "status": "已交回", "chat": "room:chat"},
+                {"id": 130, "what": "cycle a", "task_kind": "review", "review_target": 131, "chat": "room:chat"},
+                {"id": 131, "what": "cycle b", "task_kind": "review", "review_target": 130, "chat": "room:chat"},
+            )
+            leaf5 = next(r for r in self._rows() if r["id"] == 125)
+            auth = self.board.resolve_review_fix_item(leaf5)
+            self.assertEqual((auth.get("id"), auth.get("fix_author")), (120, "reviewer-b"))
+            self.assertNotEqual(self._cli("accepted", "125", project="reviewer-b").returncode, 0)
+            self.assertEqual(self._cli("accepted", "125", project="author-a").returncode, 0)
+
+            cycle_a = next(r for r in self._rows() if r["id"] == 130)
+            self.assertEqual(self.board.resolve_review_fix_item(cycle_a).get("id"), 130)
+
 
 if __name__ == "__main__":
     unittest.main()
