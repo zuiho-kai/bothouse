@@ -1694,7 +1694,7 @@ def pause(nid, why=None, ordered=False, fill=None):
     return _pause(nid, why, ordered, fill)
 
 
-def _pause(nid, why, ordered=False, fill=None, expected=None):
+def _pause(nid, why, ordered=False, fill=None, expected=None, defer_guard=False):
     with _locked():
         cur = _read_locked()
         hit = next((i for i in cur if i["id"] == nid), None)
@@ -1702,6 +1702,8 @@ def _pause(nid, why, ordered=False, fill=None, expected=None):
             return False
         if expected is not None and (hit.get('halted') or hit.get('paused') or
                                      any(hit.get(key) != expected.get(key) for key in ('bound', 'ws', 'chat'))):
+            return False
+        if defer_guard and hit.get('guard') != (expected or {}).get('guard'):
             return False
         if not ordered and (hit.get("user_paused") or (fill and (hit.get('halted') or asking(hit)))):
             return False
@@ -1738,7 +1740,8 @@ def _pause(nid, why, ordered=False, fill=None, expected=None):
             fill(hit, cur)
         _write(cur)
         event(nid, "paused", hit, hit.get('pause_why') or why)
-    _del_timer(tid)
+    if not defer_guard:  # th ask cancels the guard only once the lead wake is accepted.
+        _del_timer(tid)
     return {**hit, "ws": ws} if ws else hit
 
 
@@ -3060,7 +3063,7 @@ def rebind(nid, ws, chat=None, step=None):
             _write(cur)
 
 
-def restore(snap):
+def restore(snap, expected_ask=None):
     """整条换回改前的样子（snap 是改前从 items() 取的那条）。th give 交接/续做时叫醒工作区失败用：
     update + rebind 已把它记成「已交接」、绑上那个工作区，叫醒没成就得退回原样，不能停在「已交接」（#1492 L3）。
     返回 True 换回了 / False 板上已没有这条。"""
@@ -3068,6 +3071,8 @@ def restore(snap):
         cur = _read_locked()
         k = next((n for n, i in enumerate(cur) if i["id"] == snap.get("id")), None)
         if k is None:
+            return False
+        if expected_ask and not _same_lead_question(cur[k], expected_ask):
             return False
         if cur[k].get('goal_version') != snap.get('goal_version') or cur[k].get('halted'):
             return False
@@ -3133,7 +3138,12 @@ def unhold(nids, at=None, landed=None):
     return cleared
 
 
-def resume(nid, checked=False, automatic=False, step_answer=None):
+def _same_lead_question(item, stamp):
+    question = item.get('ask') or {}
+    return item.get('paused') and asking(item) and question.get('to') == 'lead' and question.get('at') == stamp
+
+
+def resume(nid, checked=False, automatic=False, step_answer=None, expected_ask=None):
     """None：没有这条；False：它没在暂停也没在待办；True：已恢复。"""
     if not checked:
         check_task(nid, "resume")
@@ -3142,6 +3152,8 @@ def resume(nid, checked=False, automatic=False, step_answer=None):
         hit = next((i for i in cur if i["id"] == nid), None)
         if hit is None or not (hit.get("paused") or hit.get("backlog")):
             return None if hit is None else False
+        if expected_ask and not _same_lead_question(hit, expected_ask):
+            return False
         if automatic and (hit.get('user_paused') or hit.get('halted')):
             sys.exit(f'目标 #{nid} 已叫停，先 board resume {nid}')
         if step_answer:

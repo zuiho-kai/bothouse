@@ -1203,6 +1203,65 @@ class ThTest(unittest.TestCase):
         self.assertEqual(len(self.timers()), woken)
         self.assertEqual(self.board(), rows)
 
+    def test_secretary_conflict_never_appends_rejected_words(self):
+        path, _ = self.give_one()
+        it = self.board()[0]
+        self.break_cmd("timer-add", "handoff changed")
+        before = path.read_bytes()
+        sent = self.th("say", "--secretary", it["ws"], it["bound"], "12345", str(it["id"]), "拒绝的补充")
+        self.assertIn("handoff changed", sent.stderr)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_failed_ask_preserves_live_guard_until_acceptance(self):
+        self.give_one()
+        row = self.board()[0]
+        row["guard"] = "pending-guard"
+        (self.root / "board" / "board.jsonl").write_text(json.dumps(row) + "\n")
+        self.break_cmd("timer-add", "unavailable")
+        args = ("ask", "--id", str(row["id"]), "--file", "-")
+        self.assertIn("unavailable", self.th(*args, stdin="请确认").stderr)
+        self.assertEqual(self.board(), [row])
+        deleted = ["timer", "del", "pending-guard"]
+        self.assertNotIn(deleted, [c["argv"] for c in self.bridge_calls()])
+        self.break_cmd("timer-add", "unused", "another")
+        retry = self.th(*args, stdin="请确认")
+        self.assertEqual(retry.returncode, 0, retry.stderr)
+        self.assertNotIn("guard", self.board()[0])
+        self.assertEqual([c["argv"] for c in self.bridge_calls()].count(deleted), 1)
+
+    def check_replaced_question(self, split):
+        path, nid = self.asked()
+        row = self.board()[0]
+        stamp = row["ask"]["at"]
+        if split:
+            row["step_goal"] = 2
+            parent = {"id": 2, "goal": True, "goal_steps": [1], "chat": "test:100"}
+            (self.root / "board" / "board.jsonl").write_text(json.dumps(row) + "\n" + json.dumps(parent) + "\n")
+        # Interleave Q2 after the initial --at check. The ordinary path has already claimed a slot.
+        self.env["REPLACE_AT"] = "check" if split else "claim"
+        fake = Path(self.env["CC_BIN"])
+        fake.write_text(fake.read_text() + """
+if a[:2] == ['workspace', os.environ['REPLACE_AT']]:
+    p = pathlib.Path(os.environ['BOARD_DIR']) / 'board.jsonl'
+    rows = [json.loads(s) for s in p.read_text().splitlines()]
+    rows[0]['ask'].update(at='second', title='Q2')
+    p.write_text(''.join(json.dumps(row) + '\\n' for row in rows))
+""")
+        original = path.read_bytes()
+        timers = self.timers()
+        again = self.th("again", nid, "--at", stamp, "Q1 answer")
+        self.assertNotEqual(again.returncode, 0, again.stdout)
+        self.assertEqual(self.goal_row(1)["ask"]["at"], "second")
+        self.assertTrue(self.goal_row(1)["paused"])
+        self.assertEqual(self.timers(), timers)
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_again_retains_newer_question_after_claim(self):
+        self.check_replaced_question(False)
+
+    def test_again_retains_newer_question_on_split_step(self):
+        self.check_replaced_question(True)
+
     def test_ask_visible_at_timer_creation_and_retryable_on_failure(self):
         self.give_one()
         row = self.board()[0]

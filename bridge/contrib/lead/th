@@ -924,12 +924,14 @@ def stop_if_requested(nid, words):
     return True
 
 
-def redo(nid, head, why, user=False, model=None):
+def redo(nid, head, why, user=False, model=None, stamp=None):
     """#nid 带着 why 重新交给工作区：先认领，认领成了才动任务文件和任务板；后面哪步没成，工作区放回、板上这条换回原样。
     聊天频道新说的原话和这句话写进任务文件（没有任务文件的旧活只放进开工提示）。已收口的活先拿回板上，编号不变
     （合并闸门、任务帖都按编号认这件活）。user：why 是用户原话。返回工作区名。"""
     board.check_task(nid, "resume")
     it = on_board(nid)
+    if stamp and (not it or not board._same_lead_question(it, stamp)):
+        die(f"#{nid} 原提问已失效，未接续。")
     if it and it.get('step_pending'):
         die('等待自动接手的步骤不能绕过前置验收续派')
     refuse_stopped(nid, it)
@@ -965,12 +967,18 @@ def redo(nid, head, why, user=False, model=None):
     asked = board.wait_kind_of(it) in ("user", "lead")
     line = ("主频道带来的话（不是用户说的）：" if not user else _source.USER_ANSWER if asked else "用户原话：") + why
     if asked and it.get('step_goal') and it.get('ask'):
-        if not board.resume(nid, checked=True, automatic=True, step_answer=(it['ask']['at'], line, model)):
+        if not board.resume(nid, checked=True, automatic=True, expected_ask=stamp,
+                            step_answer=(stamp or it['ask']['at'], line, model)):
             die('提问已处理，未重复接续')
         return '原目标排队（答复已保存，有空位自动接手）'
     to = take(it, chat, model, "hard" if up else None)
     key, name = to[:2]
     up = up if to[6] == "hard" else ""  # 接活角色没配难活档、或这件活手带了模型：不升
+    # A new question may have replaced this one during claim. Take the answer
+    # under the board lock before writing it to the handoff or starting the worker.
+    if stamp and not board.resume(nid, checked=True, automatic=True, expected_ask=stamp):
+        board._park_once(_bridge.cc(), key, chat)
+        die(f"#{nid} 原提问已失效，未接续。")
     try:
         text = ""
         if has_file and handoff_or_skip(path, "续派记录"):
@@ -981,7 +989,8 @@ def redo(nid, head, why, user=False, model=None):
             with open(path, "a", encoding="utf-8") as fh:
                 fh.write(f"\n\n## {head} {time.strftime('%m-%d %H:%M')}\n{line if user else why}\n")
             text = Path(path).read_text(encoding="utf-8")
-        board.resume(nid, checked=True, automatic=True)
+        if not stamp:
+            board.resume(nid, checked=True, automatic=True)
         scope = it.get('dispatch_scope', '')
         hand_over(it, chat, to, model, path or "（没有任务文件）", (scope + '\n\n' if scope else '') + (text or str(it.get("what") or "")), again=line)
     except BaseException:
@@ -1041,7 +1050,7 @@ def again(argv):
         return
     if user:
         verify_forward(board.item_by_id(int(argv[0])), argv[1].strip())
-    name = redo(int(argv[0]), "接着做", argv[1].strip(), user, model)
+    name = redo(int(argv[0]), "接着做", argv[1].strip(), user, model, stamp=stamp)
     print(f"th: #{argv[0]} 已重新交给{name}。本轮到此结束。")
     fuse(int(argv[0]), "again", argv[1].strip(), user)
 
@@ -1092,23 +1101,28 @@ def say(argv):
         fuse(nid, "say", words, user)
         return
     said = "用户补充：" + words if secretary else words
-    recorded = False
-    if handoff_or_skip(path, "转的这句话"):
-        if not secretary:
-            fresh = _source.append_new(path, chat, project, cite=said)
-            said = _source.relay_text(fresh, said) or said
-        wrote = board.append_forward(path, f"{time.strftime('%Y-%m-%d %H:%M:%S')} {said}")
-        recorded = wrote is not False
     if secretary:
-        # 编号补充只属于这一件。不要导出频道里的其他话，也不要插入正在执行的轮次。
+        # 仅在桥确认这一件的交接仍有效、接受补充后，才把原话记入任务文件。
         prompt, flags = said, ("--supplement-to", f"{nid}:{handoff}")
     else:
+        recorded = False
+        if handoff_or_skip(path, "转的这句话"):
+            fresh = _source.append_new(path, chat, project, cite=said)
+            said = _source.relay_text(fresh, said) or said
+            wrote = board.append_forward(path, f"{time.strftime('%Y-%m-%d %H:%M:%S')} {said}")
+            recorded = wrote is not False
         note = f"已记进 {path}「转交结果」节" if recorded else "未写入任务文件"
         head = f"主频道转来一条话（{note}），用户原话是准绳，主角色的话只作参考："
         prompt, flags = f"{head}\n{said}", ("--inject-if-busy",)
     r = _bridge.timer_add(project, str(it["ws"]), "工作区转交", prompt, "--forward", *flags)
     if r.returncode != 0:
         die(f"#{nid} 没送到工作区：{_bridge.why(r)}")
+    if secretary and handoff_or_skip(path, "转的这句话"):
+        try:
+            board.append_forward(path, f"{time.strftime('%Y-%m-%d %H:%M:%S')} {said}")
+        except OSError as error:
+            # A failed note must not requeue the accepted supplement on the lead.
+            print(f"th: #{nid} 补充已排队，任务文件未写入：{error}", file=sys.stderr)
     print(f"th: 给 #{nid} 的补充已排队。" if secretary else f"th: 已把这句话补给 #{nid} 的工作区。")
     fuse(nid, "say", words, user)
 
@@ -1291,7 +1305,7 @@ def ask(argv):
     def save_question(hit, _):
         board._save_ask_locked(hit, text, text.splitlines()[0].strip()[:60])
 
-    hit = board._pause(nid, board.ASK_LEAD_WHY, fill=save_question, expected=it)
+    hit = board._pause(nid, board.ASK_LEAD_WHY, fill=save_question, expected=it, defer_guard=True)
     if not hit:
         die('任务已停止或交接已变化，未发提问')
     stamp = hit['ask']['at']
@@ -1311,10 +1325,10 @@ def ask(argv):
     except OSError as exc:
         error = str(exc)
     if error is not None:
-        pending = board.pending_ask(nid)
-        if pending and pending["to"] == "lead" and pending["at"] == stamp:
-            board.restore(it)
+        if not board.restore(it, expected_ask=stamp):
+            board._del_timer(it.get("guard"))
         die(f"提问没发出去：{error}")
+    board._del_timer(it.get("guard"))
     board.park_workspace(hit)
     print(f"th: #{nid} 的提问已交给主角色，工作区已让出；先停手，答复到了会重新叫你。")
 
