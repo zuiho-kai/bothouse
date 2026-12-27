@@ -477,6 +477,168 @@ class ReviewSwapUnitTest(unittest.TestCase):
             self.board.review_fix(62, by="reviewer-b", commit="fff9999")
         self.assertIn("999", str(ctx.exception))
 
+    def test_linked_review_card_enforces_target_authority_when_mirror_missing(self):
+        # Scenario (a): review-fix recorded directly on target card; linked review card has empty swap fields.
+        for action in (["accepted", "71"], ["done", "71", "0"]):
+            with self.subTest(action=action[0]):
+                self._seed(
+                    {
+                        "id": 70,
+                        "what": "implement feature",
+                        "who": "工作区1author-a",
+                        "executor": "author-a",
+                        "dispatcher": "lead-c",
+                        "status": "已交回",
+                        "chat": "room:chat",
+                    },
+                    {
+                        "id": 71,
+                        "what": "independent review",
+                        "who": "工作区2reviewer-b",
+                        "executor": "reviewer-b",
+                        "dispatcher": "lead-c",
+                        "status": "已交回",
+                        "task_kind": "review",
+                        "review_target": 70,
+                        "chat": "room:chat",
+                    },
+                )
+                r_reg = self._cli("review-fix", "70", "--by", "reviewer-b", "--commit", "111aaaa", project="reviewer-b")
+                self.assertEqual(r_reg.returncode, 0, r_reg.stderr)
+
+                # Fix author must be rejected when attempting to close the linked review card.
+                r_self = self._cli(*action, project="reviewer-b")
+                self.assertNotEqual(r_self.returncode, 0, f"{action} should reject fix_author")
+                self.assertIn("自审", r_self.stderr)
+                self.assertIn(71, [r["id"] for r in self._rows()])
+
+                # Legitimate non-fix-author (original author) is allowed to close the linked review card.
+                r_ok = self._cli(*action, project="author-a")
+                self.assertEqual(r_ok.returncode, 0, r_ok.stderr)
+                self.assertNotIn(71, [r["id"] for r in self._rows()])
+
+        # Archived target in board-done.jsonl still guards an unmirrored linked review card.
+        self._seed(
+            {
+                "id": 72,
+                "what": "implement archived feature",
+                "who": "工作区1author-a",
+                "executor": "author-a",
+                "dispatcher": "lead-c",
+                "status": "已交回",
+                "chat": "room:chat",
+            },
+            {
+                "id": 73,
+                "what": "independent review archived target",
+                "who": "工作区2reviewer-b",
+                "executor": "reviewer-b",
+                "dispatcher": "lead-c",
+                "status": "已交回",
+                "task_kind": "review",
+                "review_target": 72,
+                "chat": "room:chat",
+            },
+        )
+        self.assertEqual(self._cli("review-fix", "72", "--by", "reviewer-b", "--commit", "111aaaa", project="reviewer-b").returncode, 0)
+        self.assertEqual(self._cli("accepted", "72", project="author-a").returncode, 0)
+        r_arch_self = self._cli("accepted", "73", project="reviewer-b")
+        self.assertNotEqual(r_arch_self.returncode, 0)
+        self.assertIn("自审", r_arch_self.stderr)
+        r_arch_ok = self._cli("accepted", "73", project="author-a")
+        self.assertEqual(r_arch_ok.returncode, 0, r_arch_ok.stderr)
+
+    def test_linked_review_card_enforces_latest_target_authority_over_stale_mirror(self):
+        # Scenario (b): round 1 on review card (fix_author=reviewer-b), round 2 on target card (fix_author=author-a).
+        for action in (["accepted", "81"], ["done", "81", "0"]):
+            with self.subTest(mode="cli_multi_round", action=action[0]):
+                self._seed(
+                    {
+                        "id": 80,
+                        "what": "implement feature",
+                        "who": "工作区1author-a",
+                        "executor": "author-a",
+                        "dispatcher": "lead-c",
+                        "status": "已交回",
+                        "chat": "room:chat",
+                    },
+                    {
+                        "id": 81,
+                        "what": "independent review",
+                        "who": "工作区2reviewer-b",
+                        "executor": "reviewer-b",
+                        "dispatcher": "lead-c",
+                        "status": "已交回",
+                        "task_kind": "review",
+                        "review_target": 80,
+                        "chat": "room:chat",
+                    },
+                )
+                self.assertEqual(self._cli("review-fix", "81", "--by", "reviewer-b", "--commit", "111aaaa", project="reviewer-b").returncode, 0)
+                self.assertEqual(self._cli("review-fix", "80", "--by", "author-a", "--commit", "222bbbb", project="author-a").returncode, 0)
+
+                # Latest fix author (author-a) MUST be blocked from closing review card 81.
+                r_self = self._cli(*action, project="author-a")
+                self.assertNotEqual(r_self.returncode, 0, f"{action} must block author-a")
+                self.assertIn("自审", r_self.stderr)
+                self.assertIn(81, [r["id"] for r in self._rows()])
+
+                # Non-fix-author (reviewer-b) MUST be allowed to close review card 81.
+                r_ok = self._cli(*action, project="reviewer-b")
+                self.assertEqual(r_ok.returncode, 0, r_ok.stderr)
+                self.assertNotIn(81, [r["id"] for r in self._rows()])
+
+        # Explicit stale mirror persisted on disk (e.g. target updated out-of-band by stage handoff).
+        for action in (["accepted", "83"], ["done", "83", "0"]):
+            with self.subTest(mode="disk_stale_mirror", action=action[0]):
+                self._seed(
+                    {
+                        "id": 82,
+                        "what": "implement feature",
+                        "who": "工作区1author-a",
+                        "executor": "author-a",
+                        "dispatcher": "lead-c",
+                        "status": "待核增量(222bbbb)",
+                        "original_author": "author-a",
+                        "fix_author": "author-a",
+                        "fix_commit": "222bbbb",
+                        "fix_commits": ["111aaaa", "222bbbb"],
+                        "swap_count": 2,
+                        "swap_limit": 2,
+                        "swap_state": "awaiting_author_verify",
+                        "reviewer": "reviewer-b",
+                        "chat": "room:chat",
+                    },
+                    {
+                        "id": 83,
+                        "what": "independent review stale mirror",
+                        "who": "工作区2reviewer-b",
+                        "executor": "reviewer-b",
+                        "dispatcher": "lead-c",
+                        "status": "已交回",
+                        "task_kind": "review",
+                        "review_target": 82,
+                        "swap_target": 82,
+                        "original_author": "author-a",
+                        "fix_author": "reviewer-b",
+                        "fix_commit": "111aaaa",
+                        "swap_count": 1,
+                        "swap_limit": 2,
+                        "swap_state": "awaiting_author_verify",
+                        "reviewer": "author-a",
+                        "chat": "room:chat",
+                    },
+                )
+                self.assertTrue(self.board.is_self_review_fix(self._rows()[1], "author-a"))
+                self.assertFalse(self.board.is_self_review_fix(self._rows()[1], "reviewer-b"))
+
+                r_self = self._cli(*action, project="author-a")
+                self.assertNotEqual(r_self.returncode, 0)
+                self.assertIn("自审", r_self.stderr)
+
+                r_ok = self._cli(*action, project="reviewer-b")
+                self.assertEqual(r_ok.returncode, 0, r_ok.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
