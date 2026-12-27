@@ -34,6 +34,10 @@ export function rowLink(row: BoardRow): string {
   return row.post || row.card || row.chat_url || '';
 }
 
+function taskLabel(row: BoardRow) {
+  return `#${row.id} ${row.name}`;
+}
+
 function channelLabel(row: BoardRow): string {
   if (row.chat_name) return row.chat_name;
   if (!row.chat) return '';
@@ -126,20 +130,20 @@ function StepFlow({ tree, selected, onSelect, byID }: {
               <GitFork size={14} aria-hidden="true" />{t('globalTasks.parallel')}
             </div>
           )}
-          {branch.map(({ row, children }) => {
-            const Icon = row.state === 'done' ? CircleCheck : row.state === 'stuck' ? CircleAlert : row.goal ? GitBranch : Circle;
+          {branch.map(({ row, children, reference }) => {
+            const Icon = reference ? CornerDownRight : row.state === 'done' ? CircleCheck : row.state === 'stuck' ? CircleAlert : row.goal ? GitBranch : Circle;
             return (
-              <div key={row.id} data-testid={`${row.goal ? 'goal' : 'board-row'}-${row.id}`} className="relative py-0.5">
+              <div key={row.id} data-testid={`${reference ? 'step-ref' : row.goal ? 'goal' : 'board-row'}-${row.id}`} className="relative py-0.5">
                 <span aria-hidden="true" className="absolute -left-3 top-5 w-3 border-t border-hairline-strong" />
                 <button type="button" aria-pressed={row.id === selected} onClick={() => onSelect(row.id)}
                   className={cn('flex w-full items-start gap-2 rounded-control p-2 text-left text-[13px] text-ink hover:bg-hairline/60', pressable, selected === row.id && 'bg-hairline')}>
                   <Icon size={15} className={cn('mt-0.5 shrink-0', row.state === 'stuck' ? 'text-red-600' : 'text-ink-soft')} aria-hidden="true" />
                   <span className="min-w-0 space-y-1">
-                    <span className="block font-medium">{row.name}</span>
+                    <span className="block font-medium">{taskLabel(row)}</span>
                     <span className="flex flex-wrap items-center gap-1.5 text-xs text-ink-mute">
                       <StateBadge row={row} />{row.chat !== tree.row.chat && channelLabel(row)}
                     </span>
-                    <Dependencies row={row} byID={byID} />
+                    {!reference && <Dependencies row={row} byID={byID} />}
                   </span>
                 </button>
                 {children.length > 0 && <StepFlow tree={{ row, children }} selected={selected} onSelect={onSelect} byID={byID} />}
@@ -193,11 +197,11 @@ function Item({ item, byID }: { item: BoardItem; byID: Map<number, BoardRow> }) 
         <div className="min-w-0 flex-1 basis-72 space-y-1.5">
           <div className="flex flex-wrap items-start gap-2">
             <StateBadge row={summary} />
-            <h3 className="min-w-0 flex-1 text-[15px] font-semibold leading-5 text-ink">{row.name}</h3>
+            <h3 className="min-w-0 flex-1 text-[15px] font-semibold leading-5 text-ink">{taskLabel(row)}</h3>
           </div>
           {(summary !== row || (text && text !== row.name)) && (
             <p className={cn('line-clamp-2 text-sm leading-5', attention ? 'text-ink' : 'text-ink-soft')}>
-              {summary !== row && <span className="font-medium">{summary.name} </span>}{text !== summary.name && text}
+              {summary !== row && <span className="font-medium">{taskLabel(summary)} </span>}{text !== summary.name && text}
             </p>
           )}
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-ink-soft">
@@ -238,7 +242,7 @@ function Item({ item, byID }: { item: BoardItem; byID: Map<number, BoardRow> }) 
             </div>
           )}
           <div className="min-w-0 space-y-3 p-4 text-sm leading-6 text-ink-soft md:p-5" data-testid={`detail-${row.id}`}>
-            <h4 className="font-semibold text-ink">{detail.name}</h4>
+            <h4 className="font-semibold text-ink">{taskLabel(detail)}</h4>
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <StateBadge row={detail === row ? summary : detail} /><Owner row={detail} />
               {detail !== row && <BoardLink row={detail} />}
@@ -357,7 +361,7 @@ export default function GlobalTasks() {
               className={cn('flex h-8 shrink-0 items-center gap-1.5 rounded-pill px-3 text-[12px] font-medium', pressable,
                 state === key ? 'bg-ink text-canvas shadow-ui-1' : 'bg-surface-sunken text-ink-soft hover:bg-hairline hover:text-ink')}>
               {key === 'all' ? t('globalTasks.allStates') : t(`globalTasks.states.${key}`, key)}
-              <span className={cn('tabular-nums', state === key ? 'opacity-70' : 'text-ink-mute')}>{key === 'all' ? byChannel.length : counts[key]}</span>
+              <span className={cn('tabular-nums', state === key ? 'opacity-70' : 'text-ink-mute')}>{key === 'all' ? byChannel.length : counts[key] ?? 0}</span>
             </button>
           ))}
         </div>

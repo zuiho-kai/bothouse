@@ -7,7 +7,7 @@ const rank = (state: string) => {
   return i < 0 ? BOARD_STATES.length : i;
 };
 
-export type Step = { row: BoardRow; children: Step[] };
+export type Step = { row: BoardRow; children: Step[]; reference?: boolean };
 
 export function boardItems(rows: BoardRow[]) {
   const byID = new Map(rows.map((row) => [row.id, row]));
@@ -15,21 +15,40 @@ export function boardItems(rows: BoardRow[]) {
   const childIDs = new Set(goals.flatMap((goal) => goal.goal_steps ?? []));
   const placed = new Set<number>();
 
+  // A direct parent takes precedence only inside the same goal tree.
+  // An independent goal can reference the step without listing its parent.
+  function groupsIn(root: BoardRow) {
+    const groups = new Set<number>();
+    function add(group: BoardRow) {
+      if (groups.has(group.id)) return;
+      groups.add(group.id);
+      for (const id of group.goal_steps ?? []) {
+        const child = byID.get(id);
+        if (child?.goal) add(child);
+      }
+    }
+    add(root);
+    return groups;
+  }
+
   // A milestone can list both a group and its leaves. Visit groups first for older
   // boards, and respect the direct step_goal when its group is present.
-  function visit(row: BoardRow): Step {
+  function visit(row: BoardRow, seen: Set<number>, groups: Set<number>): Step {
+    // Deduplicate within an item, but keep a selectable reference across items.
+    const reference = placed.has(row.id);
+    seen.add(row.id);
     placed.add(row.id);
     const children: Step[] = [];
     const refs = row.goal_steps ?? [];
     const ordered = refs.map((id) => byID.get(id)).filter((child): child is BoardRow => !!child)
       .sort((a, b) => Number(!!b.goal) - Number(!!a.goal));
     for (const child of ordered) {
-      if (placed.has(child.id)) continue;
+      if (seen.has(child.id)) continue;
       const direct = child.step_goal && byID.get(child.step_goal);
-      if (direct && direct.id !== row.id && direct.goal_steps?.includes(child.id)) continue;
-      children.push(visit(child));
+      if (direct && direct.id !== row.id && groups.has(direct.id) && direct.goal_steps?.includes(child.id)) continue;
+      children.push(visit(child, seen, groups));
     }
-    return { row, children };
+    return { row, children, reference };
   }
 
   // The second pass includes rootless cycles once. Build the forest before filtering
@@ -38,7 +57,7 @@ export function boardItems(rows: BoardRow[]) {
   const items = [];
   for (const row of [...roots, ...goals]) {
     if (placed.has(row.id)) continue;
-    const tree = visit(row);
+    const tree = visit(row, new Set(), groupsIn(row));
     const members: BoardRow[] = [];
     const missing = new Set<number>();
     function collect(step: Step) {

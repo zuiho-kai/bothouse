@@ -99,6 +99,52 @@ describe('global tasks page', () => {
     expect(rows()[0].textContent).toContain('task 2');
   });
 
+  it('shows zero for a selected state after switching to a channel with no matches', async () => {
+    const stuck = container.querySelector<HTMLButtonElement>('[data-testid=board-state-stuck]')!;
+    await act(async () => stuck.click());
+    const select = container.querySelector<HTMLSelectElement>('[data-testid=board-channel-filter]')!;
+    await act(async () => {
+      select.value = 'discord:a';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(rows()).toHaveLength(0);
+    expect(stuck.getAttribute('aria-selected')).toBe('true');
+    expect(stuck.querySelector('span')?.textContent).toBe('0');
+  });
+
+  it('shows task numbers on cards, nested steps and the selected detail', async () => {
+    expect(container.querySelector('[data-testid=board-row-2] h3')?.textContent).toBe('#2 task 2');
+    expect(container.querySelector('[data-testid=goal-10] h3')?.textContent).toBe('#10 task 10');
+    await toggle(10);
+    const step = container.querySelector<HTMLButtonElement>('[data-testid=board-row-14] button')!;
+    expect(step.textContent).toContain('#14 task 14');
+    await act(async () => step.click());
+    expect(container.querySelector('[data-testid=detail-10] h4')?.textContent).toBe('#14 task 14');
+  });
+
+  it.each([undefined, 30])('keeps shared waiting evidence selectable in both goals (direct parent %s)', async (step_goal) => {
+    vi.mocked(listAllBoards).mockResolvedValue({ team: true, items: [
+      row(30, 'running', 'dsh:x', { goal: true, goal_steps: [31] }),
+      row(40, 'running', 'dsh:x', { goal: true, goal_steps: [31] }),
+      row(31, 'waiting', 'dsh:y', { step_goal, note: 'Choose region', evidence: [{ name: 'R1', proof: 'Both regions available' }] }),
+    ] });
+    await act(async () => window.dispatchEvent(new Event('cc:refresh')));
+    expect(rows()).toHaveLength(2);
+    for (const id of [30, 40]) {
+      const goal = container.querySelector(`[data-testid=goal-${id}]`)!;
+      expect(goal.textContent).toContain('globalTasks.states.waiting');
+      expect(goal.textContent).toContain('Choose region');
+      expect(goal.textContent).toContain('0/1');
+      await toggle(id);
+      await act(async () => goal.querySelector<HTMLButtonElement>('button[aria-pressed=false]')!.click());
+      expect(goal.textContent).not.toContain('Both regions available');
+      await act(async () => goal.querySelector<HTMLButtonElement>('[data-testid=board-row-31] button, [data-testid=step-ref-31] button')!.click());
+      expect(goal.textContent).toContain('Both regions available');
+    }
+    expect(container.querySelectorAll('[data-testid=board-row-31]')).toHaveLength(1);
+    expect(container.querySelectorAll('[data-testid=step-ref-31]')).toHaveLength(1);
+  });
+
   it('links a row to its post, else its channel', () => {
     expect(container.querySelector<HTMLAnchorElement>('[data-testid=board-link-1]')?.href).toContain('/channels/g/p/p');
     expect(container.querySelector<HTMLAnchorElement>('[data-testid=board-link-2]')?.href).toContain('/channels/g/b');
