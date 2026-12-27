@@ -353,7 +353,7 @@ func taskReviewAuthor(it teamTaskBoardItem, x *Engine) bool {
 	if x == nil {
 		return false
 	}
-	if it.SwapState == "awaiting_author_verify" && strings.TrimSpace(it.FixAuthor) != "" {
+	if (it.SwapState == "awaiting_author_verify" || it.SwapState == "escalated" || it.SwapState == "resolved") && strings.TrimSpace(it.FixAuthor) != "" {
 		return authorMatchesEngine(it.FixAuthor, x)
 	}
 	if it.Who == "" {

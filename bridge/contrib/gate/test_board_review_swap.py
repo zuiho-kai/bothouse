@@ -121,7 +121,8 @@ class ReviewSwapUnitTest(unittest.TestCase):
         self.assertTrue(self.board.is_self_review_fix(item, "工作区3REVIEWER-B"))
         self.assertFalse(self.board.is_self_review_fix(item, "author-a"))
         self.assertFalse(self.board.is_self_review_fix(item, ""))
-        self.assertFalse(self.board.is_self_review_fix({**item, "swap_state": "escalated"}, "reviewer-b"))
+        self.assertTrue(self.board.is_self_review_fix({**item, "swap_state": "escalated"}, "reviewer-b"))
+        self.assertTrue(self.board.is_self_review_fix({**item, "swap_state": "resolved"}, "reviewer-b"))
         self.assertFalse(self.board.is_self_review_fix({**item, "swap_state": ""}, "reviewer-b"))
 
         with self.assertRaises(ValueError) as ctx:
@@ -317,6 +318,164 @@ class ReviewSwapUnitTest(unittest.TestCase):
         row = self._rows()[0]
         for key in ("original_author", "fix_author", "fix_commit", "fix_commits", "swap_count", "swap_state", "swap_note"):
             self.assertNotIn(key, row)
+
+    def test_display_name_and_project_key_canonical_identity(self):
+        setup_dir = self.root / "setup"
+        setup_dir.mkdir(exist_ok=True)
+        team = {
+            "lead": {"name": "Lead C", "aliases": ["lead-c"], "id": "lead-id"},
+            "subs": {
+                "reviewer-b": {"name": "Reviewer B", "aliases": ["rev-b", "reviewer-b"], "id": "rev-id"},
+                "author-a": {"name": "Author A", "aliases": ["auth-a", "author-a"], "id": "auth-id"},
+            },
+        }
+        (setup_dir / "gate-team.json").write_text(json.dumps(team), encoding="utf-8")
+
+        self.assertTrue(self.board.actor_matches("Reviewer B", "reviewer-b"))
+        self.assertTrue(self.board.actor_matches("工作区2Reviewer B", "reviewer-b"))
+        self.assertTrue(self.board.actor_matches("rev-b", "Reviewer B"))
+        self.assertTrue(self.board.actor_matches("<@rev-id>", "reviewer-b"))
+        self.assertTrue(self.board.actor_matches("Lead C", "lead-c"))
+        self.assertFalse(self.board.actor_matches("Author A", "reviewer-b"))
+
+        self._seed({
+            "id": 40,
+            "what": "alias check",
+            "who": "工作区1Author A",
+            "executor": "Author A",
+            "dispatcher": "Lead C",
+            "chat": "room:chat",
+        })
+        # Author cannot register first-round fix even when passing display name vs project key.
+        with self.assertRaises(ValueError):
+            self.board.review_fix(40, by="author-a", commit="aaa1111")
+
+        # Registering via display name canonicalizes to project key and blocks project key approval.
+        rf = self._cli("review-fix", "40", "--by", "Reviewer B", "--commit", "abc1234", project="reviewer-b")
+        self.assertEqual(rf.returncode, 0, rf.stderr)
+        row = self._rows()[0]
+        self.assertEqual(row["fix_author"], "reviewer-b")
+        self.assertEqual(row["original_author"], "author-a")
+
+        for cmd_args in (["accepted", "40"], ["done", "40", "0"]):
+            r_self = self._cli(*cmd_args, project="reviewer-b")
+            self.assertNotEqual(r_self.returncode, 0, cmd_args)
+            self.assertIn("自审", r_self.stderr)
+
+        # Even if a pre-existing row stores a raw display name, self-approval via project key is blocked.
+        self._seed({
+            "id": 41,
+            "what": "legacy display fix author",
+            "who": "工作区1author-a",
+            "original_author": "Author A",
+            "fix_author": "Reviewer B",
+            "fix_commit": "def5678",
+            "swap_state": "awaiting_author_verify",
+            "reviewer": "Author A",
+            "chat": "room:chat",
+        })
+        r_legacy = self._cli("accepted", "41", project="reviewer-b")
+        self.assertNotEqual(r_legacy.returncode, 0)
+        self.assertIn("自审", r_legacy.stderr)
+
+    def test_escalated_state_blocks_self_approval_and_unapproved_resume(self):
+        self._seed({
+            "id": 50,
+            "what": "escalated guard",
+            "who": "工作区1author-a",
+            "executor": "author-a",
+            "dispatcher": "lead-c",
+            "chat": "room:chat",
+        })
+        self.board.review_fix(50, by="reviewer-b", commit="111aaaa", note="round 1")
+        esc = self.board.review_fix(50, by="author-a", drift=True, note="scope mismatch")
+        self.assertEqual((esc["outcome"], esc["reason"]), ("escalated", "drift"))
+
+        # Escalated state MUST NOT lift anti-self-review on done/accepted.
+        for cmd_args in (["accepted", "50"], ["done", "50", "0"]):
+            r_self = self._cli(*cmd_args, project="reviewer-b")
+            self.assertNotEqual(r_self.returncode, 0, cmd_args)
+            self.assertIn("自审", r_self.stderr)
+
+        # Unapproved review-fix in escalated state MUST be rejected.
+        with self.assertRaises(ValueError) as ctx:
+            self.board.review_fix(50, by="author-a", commit="222bbbb", note="try resume")
+        self.assertIn("escalated", str(ctx.exception))
+
+        # Fix author cannot self-resolve escalation.
+        r_bad_res = self._cli("review-resolve", "50", "--note", "self clear", project="reviewer-b")
+        self.assertNotEqual(r_bad_res.returncode, 0)
+        self.assertIn("自审", r_bad_res.stderr)
+
+        # Lead explicitly resolves escalation; fix_author still cannot self-approve, but swap can resume.
+        r_res = self._cli("review-resolve", "50", "--note", "keep original spec and adjust edge case", project="lead-c")
+        self.assertEqual(r_res.returncode, 0, r_res.stderr)
+        row = self._rows()[0]
+        self.assertEqual(row["swap_state"], "resolved")
+        self.assertEqual(row["swap_resolved_by"], "lead-c")
+        self.assertEqual(row["fix_author"], "reviewer-b")
+
+        r_still_self = self._cli("accepted", "50", project="reviewer-b")
+        self.assertNotEqual(r_still_self.returncode, 0)
+        self.assertIn("自审", r_still_self.stderr)
+
+        r2 = self.board.review_fix(50, by="author-a", commit="222bbbb", note="applied agreed decision")
+        self.assertEqual((r2["outcome"], r2["verifier"], r2["swap_count"]), ("swapped", "reviewer-b", 2))
+
+    def test_independent_review_card_routes_swap_to_review_target(self):
+        self._seed(
+            {
+                "id": 60,
+                "what": "implement feature",
+                "who": "工作区1author-a",
+                "executor": "author-a",
+                "dispatcher": "lead-c",
+                "status": "已交回",
+                "chat": "room:chat",
+            },
+            {
+                "id": 61,
+                "what": "independent review",
+                "who": "工作区2reviewer-b",
+                "executor": "reviewer-b",
+                "dispatcher": "lead-c",
+                "status": "在做",
+                "task_kind": "review",
+                "review_target": 60,
+                "chat": "room:chat",
+            },
+        )
+        res = self.board.review_fix(61, by="reviewer-b", commit="def5678", note="fixed edge bug")
+        self.assertEqual(res["outcome"], "swapped")
+        self.assertEqual(res["target_id"], 60)
+        self.assertEqual(res["review_id"], 61)
+        self.assertEqual(res["verifier"], "author-a")
+
+        rows = {r["id"]: r for r in self._rows()}
+        self.assertEqual(rows[60]["original_author"], "author-a")
+        self.assertEqual(rows[60]["fix_author"], "reviewer-b")
+        self.assertEqual(rows[60]["fix_commit"], "def5678")
+        self.assertEqual(rows[60]["swap_state"], "awaiting_author_verify")
+        self.assertEqual(rows[60]["reviewer"], "author-a")
+        self.assertEqual(rows[61]["original_author"], "author-a")
+        self.assertEqual(rows[61]["fix_author"], "reviewer-b")
+        self.assertEqual(rows[61]["swap_target"], 60)
+        self.assertEqual(rows[61]["swap_state"], "awaiting_author_verify")
+
+        # Missing target without --original-author must fail explicitly, never treat reviewer as author.
+        self._seed({
+            "id": 62,
+            "what": "orphan review card",
+            "who": "工作区2reviewer-b",
+            "executor": "reviewer-b",
+            "dispatcher": "lead-c",
+            "task_kind": "review",
+            "review_target": 999,
+            "chat": "room:chat",
+        })
+        with self.assertRaises(ValueError) as ctx:
+            self.board.review_fix(62, by="reviewer-b", commit="fff9999")
+        self.assertIn("999", str(ctx.exception))
 
 
 if __name__ == "__main__":
