@@ -221,7 +221,7 @@ def _iso_epoch(val):
 
 
 def norm_chat_key(key, default_platform=""):
-    """Normalize session key: unwrap relay:<bot>:... and strip user/thread suffixes to <platform>:<chat>."""
+    """Match the Go secretary board: unwrap relays and preserve the adapter's chat ID."""
     s = str(key or "").strip()
     if not s:
         return ""
@@ -232,9 +232,18 @@ def norm_chat_key(key, default_platform=""):
     if ":" not in s and default_platform:
         s = f"{default_platform}:{s}"
     if ":" in s:
-        parts = s.split(":", 2)
-        if len(parts) >= 2 and parts[0] and parts[1]:
-            return f"{parts[0]}:{parts[1]}"
+        parts = s.split(":", 3)
+        platform, chat = parts[:2]
+        if (platform == "qq" and chat == "g") or (platform == "dingtalk" and chat in ("g", "d")):
+            # Older rows stored just the kind. Never infer the missing ID from sk or ch.
+            if len(parts) < 3 or not parts[2]:
+                return ""
+            return f"qq:g:{parts[2]}" if platform == "qq" else f"dingtalk:{parts[2]}"
+        # Non-shared QQ group sessions include a user ID. qq:<id> alone is a DM.
+        if platform == "qq" and len(parts) == 3 and all(p.isascii() and p.isdecimal() for p in parts[1:]):
+            return f"qq:g:{chat}"
+        if platform and chat:
+            return f"{platform}:{chat}"
         return ""
     return s
 

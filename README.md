@@ -164,6 +164,8 @@ The built-in web page is enough for everyday use. To hand out work straight from
 | DSH (DeepSeek Harness) | Plugin | Open the Channels page and the pixel team desk inside DSH desktop or web, and download files the AIs produce ([DSH guide](docs/platforms/dsh.en.md)) |
 | QQ (official bot / OneBot) | Supported | [Official bot](bridge/docs/qqbot.md) in groups and private chat; with OneBot / NapCat (open-source QQ bot frameworks) you can [watch groups silently](docs/platforms/qq.md#%E9%9D%99%E9%BB%98%E7%9B%91%E5%90%AC%E7%BE%A4%E6%B6%88%E6%81%AF) — chatter is filtered locally and only useful updates are sent to you privately |
 
+With at least three independent items active in a team channel, mention the lead and ask `#2 status` for an immediate board update. The number is the task ID. You can also expand a goal on the global task board to see its steps, dependencies and review evidence. These status checks use no extra model calls by default.
+
 <a id="extras"></a><a id="desk"></a><a id="screenshots"></a><a id="characters"></a><a id="iot"></a>
 
 ## Desktop pet, pixel office and cross-computer teams

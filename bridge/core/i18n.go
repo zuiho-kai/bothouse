@@ -751,6 +751,15 @@ const (
 )
 
 const (
+	MsgSecretaryMissing             MsgKey = "secretary_missing"
+	MsgSecretaryQueued              MsgKey = "secretary_queued"
+	MsgSecretarySummary             MsgKey = "secretary_summary"
+	MsgSecretaryUnassigned          MsgKey = "secretary_unassigned"
+	MsgSecretaryStuck               MsgKey = "secretary_stuck"
+	MsgSecretaryReview              MsgKey = "secretary_review"
+	MsgSecretaryPaused              MsgKey = "secretary_paused"
+	MsgSecretaryRelease             MsgKey = "secretary_release"
+	MsgSecretaryHold                MsgKey = "secretary_hold"
 	MsgBoardTasksRunning            MsgKey = "board_tasks_running"
 	MsgBoardTasksWaiting            MsgKey = "board_tasks_waiting"
 	MsgBoardTasksMore               MsgKey = "board_tasks_more"
@@ -1015,6 +1024,69 @@ var messages = map[MsgKey]map[Language]string{
 		LangEnglish: "Relay to %s failed or incomplete — inspect task thread before retrying", LangChinese: "派给 %s 的任务失败或结果未确认，重试前请检查任务线程", LangTraditionalChinese: "派給 %s 的任務失敗或結果未確認，重試前請檢查任務討論串", LangJapanese: "%s への依頼が失敗または未完了：再試行前にスレッドを確認", LangSpanish: "Envío a %s fallido o incompleto: revise el hilo antes de reintentar",
 	},
 
+	MsgSecretaryMissing: {
+		LangEnglish:            "Item #%d is not visible in this channel. Your message was not forwarded.",
+		LangChinese:            "本频道未找到可见事项 #%d，原消息未转交。",
+		LangTraditionalChinese: "本頻道未找到可見事項 #%d，原訊息未轉交。",
+		LangJapanese:           "このチャンネルでは項目 #%d を確認できないため、メッセージを転送しませんでした。",
+		LangSpanish:            "El elemento #%d no es visible en este canal. No se reenvió el mensaje.",
+	},
+	MsgSecretaryQueued: {
+		LangEnglish:            "Your update for #%d is queued.",
+		LangChinese:            "给 #%d 的补充已排队。",
+		LangTraditionalChinese: "給 #%d 的補充已排隊。",
+		LangJapanese:           "項目 #%d への追記をキューに入れました。",
+		LangSpanish:            "La actualización para #%d está en cola.",
+	},
+	MsgSecretarySummary: {
+		LangEnglish:            "Tasks in progress in this channel: %d",
+		LangChinese:            "本频道有 %d 件事在做。",
+		LangTraditionalChinese: "本頻道有 %d 件事在做。",
+		LangJapanese:           "このチャンネルの進行中の作業は %d 件です。",
+		LangSpanish:            "Tareas en curso en este canal: %d",
+	},
+	MsgSecretaryUnassigned: {
+		LangEnglish:            "Unassigned",
+		LangChinese:            "待接手",
+		LangTraditionalChinese: "待接手",
+		LangJapanese:           "未割り当て",
+		LangSpanish:            "Sin asignar",
+	},
+	MsgSecretaryStuck: {
+		LangEnglish:            "Blocked",
+		LangChinese:            "卡住",
+		LangTraditionalChinese: "卡住",
+		LangJapanese:           "ブロック中",
+		LangSpanish:            "Bloqueada",
+	},
+	MsgSecretaryReview: {
+		LangEnglish:            "Awaiting review",
+		LangChinese:            "待验收",
+		LangTraditionalChinese: "待驗收",
+		LangJapanese:           "確認待ち",
+		LangSpanish:            "Pendiente de revisión",
+	},
+	MsgSecretaryPaused: {
+		LangEnglish:            "Paused",
+		LangChinese:            "暂停",
+		LangTraditionalChinese: "暫停",
+		LangJapanese:           "一時停止",
+		LangSpanish:            "En pausa",
+	},
+	MsgSecretaryRelease: {
+		LangEnglish:            "Awaiting release",
+		LangChinese:            "等发布",
+		LangTraditionalChinese: "等發布",
+		LangJapanese:           "リリース待ち",
+		LangSpanish:            "Pendiente de publicación",
+	},
+	MsgSecretaryHold: {
+		LangEnglish:            "On hold",
+		LangChinese:            "在等",
+		LangTraditionalChinese: "等待中",
+		LangJapanese:           "保留中",
+		LangSpanish:            "En espera",
+	},
 	MsgBoardTasksRunning: {
 		LangEnglish: "In progress", LangChinese: "进行中", LangTraditionalChinese: "進行中", LangJapanese: "進行中", LangSpanish: "En curso",
 	},

@@ -844,7 +844,30 @@ func (e *Engine) redeliverMessage(p Platform, msg *Message, agent Agent, session
 		return
 	}
 	e.ensureInteractiveStateForQueueing(interactiveKey, p, msg.ReplyCtx)
-	if !session.TryLock() {
+	if s := msg.supplement; s != nil {
+		// The ordinary queue cannot carry a binding. Wait for idle and acquire
+		// the active session again (it may have changed while we waited).
+		if idle := session.lockOrWait(); idle != nil {
+			if !e.startMessageWorker(func() {
+				select {
+				case <-idle:
+					e.redeliverMessage(p, msg, agent, sessions, interactiveKey, workspaceDir)
+				case <-e.ctx.Done():
+					cancelNextReservation(e, cmp.Or(msg.nextTicket, msg.nextRunning))
+				}
+			}) {
+				cancelNextReservation(e, cmp.Or(msg.nextTicket, msg.nextRunning))
+			}
+			return
+		}
+		if !s.current(e, msg.SessionKey) {
+			session.UnlockWithoutUpdate()
+			cancelNextReservation(e, cmp.Or(msg.nextTicket, msg.nextRunning))
+			e.boardEndHeld(interactiveKey, BoardDoneStopped)
+			retireStaleSupplement(e, msg.resumedFrom)
+			return
+		}
+	} else if !session.TryLock() {
 		outcome := e.queueForBusySession(p, msg, session, sessions, interactiveKey, agent, workspaceDir, nil)
 		if outcome != queueAccepted {
 			cancelNextReservation(e, cmp.Or(msg.nextTicket, msg.nextRunning))

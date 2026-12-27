@@ -480,6 +480,31 @@ func (e *Engine) turnResumeNotify(en TurnJournalEntry, text string) error {
 	return e.SendToSessionWithOptions(en.SessionKey, text, nil, nil, SendOptions{Notice: turnResumeNoticeLine(text)})
 }
 
+// A queued message belongs to the chat, not to the supplement it waited behind.
+// Replace the interrupted entry in one journal write before replaying that queue.
+func retireStaleSupplement(e *Engine, id string) {
+	if id == "" {
+		return
+	}
+	j := e.turnJournalStore()
+	en, ok := j.Get(id)
+	if !ok || len(en.QueuedMessages) == 0 {
+		e.journalTurnEnd(id, outcomeStopped(outcomeReasonWorkspaceRefused))
+		return
+	}
+	held, err := j.begin(TurnJournalEntry{
+		Supersedes: id, Project: en.Project, SessionKey: en.SessionKey, InteractiveKey: en.InteractiveKey,
+		Platform: en.Platform, WorkspaceDir: en.WorkspaceDir, Trigger: TurnTriggerUser,
+		Held: true, HeldMessages: en.QueuedMessages, QueuedMessageIDs: en.QueuedMessageIDs,
+		LastUserMessage: en.QueuedMessages[len(en.QueuedMessages)-1],
+	}, false)
+	if err != nil {
+		slog.Warn("turn resume: could not preserve queued messages", "turn", id, "error", err)
+		return
+	}
+	resumeEntries(e, []TurnJournalEntry{held})
+}
+
 // deliverTurnResume resumes one entry: its platform ready, the old agent
 // process gone, then the resumed turn sent through ExecuteTimerJob.
 func (e *Engine) deliverTurnResume(en TurnJournalEntry) {
@@ -567,6 +592,13 @@ func (e *Engine) deliverTurnResume(en TurnJournalEntry) {
 			}
 		}
 	}
+	// Reject a stale claim before attaching its session to a reused workspace.
+	// ExecuteTimerJob checks again under the session lock, including on retries.
+	if s := en.Supplement; s != nil && !s.current(e, en.SessionKey) {
+		slog.Info("turn resume: dropping stale supplement", "turn", en.TurnID, "board", s.Board)
+		retireStaleSupplement(e, en.TurnID)
+		return
+	}
 	resumable := turnResumesSession(en) && e.restoreResumeSession(en)
 	prompt := buildTurnResumePrompt(en, !resumable)
 	fallback := ""
@@ -615,6 +647,9 @@ func (e *Engine) deliverTurnResume(en TurnJournalEntry) {
 			noProgress:    noProgress,
 			fallback:      fallback,
 		},
+	}
+	if s := en.Supplement; s != nil {
+		job.SupplementBoard, job.TaskHandoff = s.Board, s.Handoff
 	}
 	if !e.multiWorkspace && en.WorkspaceDir != "" {
 		job.WorkDir = en.WorkspaceDir

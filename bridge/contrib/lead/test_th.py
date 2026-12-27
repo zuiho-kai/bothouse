@@ -689,6 +689,99 @@ class ThTest(unittest.TestCase):
         self.assertEqual(self.board(), [])
         self.assertEqual(self.bridge_calls(), [])
 
+    def test_give_after_joins_parallel_deliverables_once_without_an_ask(self):
+        words = '把列表接口改成分页，开发分页接口，准备测试样本，联调验证结果'
+        self.human(words)
+        goal = self.new_goal(words)
+        for wid, title in [('900', '开发分页接口'), ('901', '准备测试样本'), ('902', '联调验证结果')]:
+            (self.root / 'pool.json').write_text(json.dumps({'pool': [{'id': wid, 'open': 0}]}))
+            path = self.root / f'{wid}.md'
+            path.write_text(TASK.replace('把列表接口改成分页', words).replace('1. curl 返回 page 字段', title))
+            after = ('--after', '2,3', '--model', 'opus-x') if wid == '902' else ()
+            result = self.th('give', '--notes', str(path), '--goal', str(goal), *after, title)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        claims = [c for c in self.bridge_calls() if c['argv'][:2] == ['workspace', 'claim']]
+        self.assertEqual(len(claims), 2)
+        self.assertEqual([self.goal_row(i)['ws'] for i in (2, 3)], ['test:900', 'test:901'])
+        self.assertEqual(self.goal_row(goal)['goal_steps'], [2, 3, 4])
+        self.assertTrue(self.goal_row(goal)['whole_task'])
+        self.assertEqual(self.goal_row(4)['step_goal'], goal)
+        self.assertEqual(self.goal_row(4)['depends_on'], [2, 3])
+        for action, number in [('returned', '2'), ('accepted', '2'), ('returned', '3'), ('accepted', '3')]:
+            ready = self.th('ready')
+            self.assertEqual(ready.returncode, 0, ready.stderr)
+            self.assertTrue(self.goal_row(4)['step_pending'])
+            self.assertEqual(len(self.timers()), 2)
+            result = self.board_cmd(action, number, *(['lead-proj'] if action == 'returned' else []))
+            self.assertEqual(result.returncode, 0, result.stderr)
+        for _ in range(2):
+            ready = self.th('ready')
+            self.assertEqual(ready.returncode, 0, ready.stderr)
+        self.assertEqual(len(self.timers()), 3)
+        self.assertEqual(self.goal_row(4)['ws'], 'test:902')
+        self.assertEqual(self.goal_row(4)['model'], 'opus-x')
+        self.assertIn('#2、#3', self.prompt())
+
+    def test_give_after_rejects_invalid_dependencies_without_adding_or_claiming(self):
+        goal = self.new_goal('交付列表接口及联调结果')
+        for parent in (str(goal), 'none'):
+            _, result = self.give_one('--goal', parent)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        before = self.board()
+        for after in ('', 'abc', '4', '1', '3', '2,99'):
+            _, result = self.give_one('--goal', str(goal), '--after', after)
+            self.assertNotEqual(result.returncode, 0, after)
+            self.assertEqual(self.board(), before)
+        self.assertEqual(len(self.timers()), 2)
+
+    def test_give_after_binds_the_authorized_notes_worker_and_owner(self):
+        _, first = self.give_one()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.hooks("def pick_project(path, task):\n    return 'second'\n")
+        path, result = self.give_one('--after', '1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for command in [('backlog', '2', '--why', '先做其他事项'), ('resume', '2'),
+                        ('returned', '1', 'lead-proj'), ('accepted', '1')]:
+            result = self.board_cmd(*command)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        original = path.read_text()
+        path.write_text(original + '新增其他任务')
+        self.env['CC_PROJECT'] = 'other'
+        self.assertNotEqual(self.th('ready').returncode, 0)
+        self.assertEqual(len(self.timers()), 1)
+        path.write_text(original)
+        self.hooks("def pick_project(path, task):\n    return 'third'\n")
+        ready = self.th('ready')
+        self.assertEqual(ready.returncode, 0, ready.stderr)
+        step = self.goal_row(2)
+        self.assertEqual((step['executor'], step['dispatcher']), ('second', 'lead-proj'))
+        self.assertEqual(self.goal_row(3)['goal_owner'], 'lead-proj')
+        self.assertEqual(self.timers()[-1][self.timers()[-1].index('-p') + 1], 'second')
+
+    def test_give_after_rejected_prerequisite_stays_pending(self):
+        for args in ((), ('--after', '1')):
+            _, result = self.give_one(*args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        for command in [('returned', '1', 'lead-proj'), ('reject', '1', '缺少结果')]:
+            result = self.board_cmd(*command)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.th('ready').returncode, 0)
+        self.assertTrue(self.goal_row(2)['step_pending'])
+        self.assertEqual(len(self.timers()), 1)
+
+    def test_give_after_auto_groups_and_archive_never_counts_as_acceptance(self):
+        for args in ((), (), ('--after', '1,2')):
+            _, result = self.give_one(*args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.goal_row(4)['step_goal'], 3)
+        for command in [('returned', '1', 'lead-proj'), ('accepted', '1'), ('returned', '2', 'lead-proj'),
+                        ('archive', '2', '取消第二项')]:
+            result = self.board_cmd(*command)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.th('ready').returncode, 0)
+        self.assertTrue(self.goal_row(4)['step_pending'])
+        self.assertEqual(len(self.timers()), 2)
+
     def test_new_explicit_goal_promotes_on_second_step_only(self):
         gid = self.new_goal('一直压缩全链耗时')
         for count in (1, 2, 3):
@@ -771,7 +864,7 @@ class ThTest(unittest.TestCase):
             self.assertIn("升档", text)
             self.assertIn("验收打回 1 次", text)
 
-    def test_repeated_rejection_preserves_wait_without_redispatch(self):
+    def repeated_rejection(self):
         _, result = self.give_one()
         self.assertEqual(result.returncode, 0, result.stderr)
         item, = self.board()
@@ -781,8 +874,71 @@ class ThTest(unittest.TestCase):
         before = self.timers()
         result = self.th("no", str(item["id"]), reason)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(self.board()[0]["rework_cap"])
+        item, = self.board()
+        nid = str(item["id"])
+        self.assertTrue(item["rework_cap"])
+        self.assertEqual((item["ask"]["to"], item["wait_kind"]), ("lead", "lead"))
+        self.assertIn(f"th again {nid}", result.stdout)
+        self.assertNotIn("--user", result.stdout)
         self.assertEqual(self.timers(), before)
+        self.assertFalse(any(c["argv"][0] == "send" for c in self.bridge_calls()))
+        return nid, reason
+
+    def test_repeated_rejection_preserves_wait_without_redispatch(self):
+        nid, reason = self.repeated_rejection()
+        before = self.bridge_calls()
+        self.assertNotEqual(self.th("no", nid, reason).returncode, 0)
+        self.assertEqual(self.bridge_calls(), before)
+        result = self.th("again", nid, "改从接口返回值核对分页")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        item, = self.board()
+        self.assertEqual(str(item["id"]), nid)
+        self.assertNotIn("rework_cap", item)
+        self.assertNotIn("ask", item)
+        self.assertIn(reason, item["ask_history"][-1]["text"])
+        self.assertIn("（不是用户说的）：改从接口返回值核对分页", self.prompt())
+        self.assertNotEqual(self.th("no", nid, reason).returncode, 0)
+        self.assertEqual(len(self.timers()), 2)
+
+    def test_repeated_rejection_only_an_explicit_question_reaches_the_user(self):
+        nid, reason = self.repeated_rejection()
+        command = ("ask", "--id", nid, "--file", "-")
+        self.break_cmd("send--p", "离线")
+        self.assertNotEqual(self.th(*command, stdin="需要增加预算吗？").returncode, 0)
+        self.assertEqual(self.board()[0]["wait_kind"], "lead")
+        (self.root / "fail-send--p").unlink()
+        before = len(self.bridge_calls())
+        self.assertEqual(self.th(*command, stdin="需要增加预算吗？").returncode, 0)
+        self.assertNotEqual(self.th(*command, stdin="再问").returncode, 0)
+        self.assertNotEqual(self.th("no", nid, reason).returncode, 0)
+        sent = [c["argv"] for c in self.bridge_calls()[before:] if c["argv"][0] == "send"]
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0][-1], "需要增加预算吗？")
+        self.assertEqual(self.board()[0]["wait_kind"], "user")
+        self.assertEqual(len(self.timers()), 1)
+
+    def test_no_of_external_progress_needs_a_held_report(self):
+        nid = str(self.board_row("-", pause_why="等外部：CI 排队"))
+        reason = "能定：已查。还缺：CI 证据。下一棒：原工作区。"
+        self.break_cmd("report-reject", "没有待验汇报")
+        self.assertNotEqual(self.th("no", nid, reason).returncode, 0)
+        self.assertFalse(self.timers())
+        (self.root / "fail-report-reject").unlink()
+        result = self.th("no", nid, reason)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.timers()), 1)
+
+    def test_no_preserves_legacy_user_wait_and_explicit_stop(self):
+        reason = "能定：已查。还缺：截图。下一棒：原工作区。"
+        old = self.board_row("-", rework_cap=True, pause_why="等待用户答复：两次打回同一个理由",
+                             ask={"to": "user", "kind": "成品", "at": "old"}, wait_kind="user")
+        stopped = self.board_row("-", user_paused=True, halted=True)
+        rows = self.board()
+        for nid in (old, stopped):
+            self.assertNotEqual(self.th("no", str(nid), reason).returncode, 0)
+            self.assertNotEqual(self.th("ask", "--id", str(nid), "--file", "-", stdin="再问").returncode, 0)
+        self.assertEqual(self.board(), rows)
+        self.assertEqual(self.bridge_calls(), [])
 
     def test_a_task_the_watch_parked_is_redispatched_on_the_hard_tier(self):
         p, r = self.redo_after(self.watch_parked, "--tier", "普通")
@@ -814,10 +970,45 @@ class ThTest(unittest.TestCase):
         timers = [c["argv"] for c in self.bridge_calls() if c["argv"][:2] == ["timer", "add"]]
         self.assertEqual(timers[-1][timers[-1].index("-s") + 1], "test:900")
         self.assertIn("--forward", timers[-1])
+        self.assertIn("--inject-if-busy", timers[-1])
         self.assertIn("分页大小默认 20", timers[-1][timers[-1].index("--prompt") + 1])
         self.assertIn("分页大小默认 20", p.read_text(encoding="utf-8"))
         self.assertNotEqual(self.th("say", "999", "x").returncode, 0)
         self.assertNotEqual(self.th("say", str(nid)).returncode, 0)
+
+    def test_say_secretary_queues_only_the_numbered_supplement(self):
+        self.chat_history()
+        p, r = self.give_one()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        nid = str(self.board()[0]["id"])
+        words, other = f"补充给 #{nid} 保留原件", "补充给 #8 删掉原件"
+        history = self.root / "data" / "sessions" / "lead-proj_a.history"
+        history.mkdir()
+        (history / "s1.jsonl").write_text("".join(json.dumps({
+            "timestamp": datetime.datetime.now().astimezone().isoformat(), "role": "user",
+            "content": '[bothouse sender_id=1 sender_name="Alice" platform=test chat_id=100]\n（最新，回这条）\n' + text,
+        }) + "\n" for text in (other, words)), encoding="utf-8")
+
+        bound = self.board()[0]["bound"]
+        self.assertNotEqual(self.th("say", "--secretary", "test:900", "old", "12345", nid, words).returncode, 0)
+        self.assertNotIn(words, p.read_text())
+        r = self.th("say", "--secretary", "test:900", bound, "12345", nid, words)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        timer = self.timers()[-1]
+        self.assertEqual(timer[timer.index("-s") + 1], "test:900")
+        self.assertIn("--forward", timer)
+        self.assertNotIn("--inject-if-busy", timer)
+        self.assertEqual(timer[timer.index("--supplement-to") + 1], nid + ":12345")
+        self.assertEqual(self.prompt(), "用户补充：" + words)
+        self.assertIn(self.prompt(), p.read_text(encoding="utf-8"))
+        self.assertNotIn(other, p.read_text(encoding="utf-8"))
+        self.assertNotIn(other, p.with_suffix(".原话.md").read_text(encoding="utf-8"))
+
+        # 普通转话仍会补导同一批新增原话，且能插进当前轮。
+        r = self.th("say", nid, "请核对分页")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(other, self.prompt())
+        self.assertIn("--inject-if-busy", self.timers()[-1])
 
     def timers(self):
         return [c["argv"] for c in self.bridge_calls() if c["argv"][:2] == ["timer", "add"]]
@@ -1012,6 +1203,170 @@ class ThTest(unittest.TestCase):
         self.assertEqual(len(self.timers()), woken)
         self.assertEqual(self.board(), rows)
 
+    def test_secretary_conflict_never_appends_rejected_words(self):
+        path, _ = self.give_one()
+        it = self.board()[0]
+        self.break_cmd("timer-add", "handoff changed")
+        before = path.read_bytes()
+        sent = self.th("say", "--secretary", it["ws"], it["bound"], "12345", str(it["id"]), "拒绝的补充")
+        self.assertIn("handoff changed", sent.stderr)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_failed_ask_preserves_live_guard_until_acceptance(self):
+        self.give_one()
+        row = self.board()[0]
+        row["guard"] = "pending-guard"
+        (self.root / "board" / "board.jsonl").write_text(json.dumps(row) + "\n")
+        self.break_cmd("timer-add", "unavailable")
+        args = ("ask", "--id", str(row["id"]), "--file", "-")
+        self.assertIn("unavailable", self.th(*args, stdin="请确认").stderr)
+        self.assertEqual(self.board(), [row])
+        deleted = ["timer", "del", "pending-guard"]
+        self.assertNotIn(deleted, [c["argv"] for c in self.bridge_calls()])
+        self.break_cmd("timer-add", "unused", "another")
+        retry = self.th(*args, stdin="请确认")
+        self.assertEqual(retry.returncode, 0, retry.stderr)
+        self.assertNotIn("guard", self.board()[0])
+        self.assertEqual([c["argv"] for c in self.bridge_calls()].count(deleted), 1)
+
+    def check_replaced_question(self, split):
+        path, nid = self.asked()
+        row = self.board()[0]
+        stamp = row["ask"]["at"]
+        if split:
+            row["step_goal"] = 2
+            parent = {"id": 2, "goal": True, "goal_steps": [1], "chat": "test:100"}
+            (self.root / "board" / "board.jsonl").write_text(json.dumps(row) + "\n" + json.dumps(parent) + "\n")
+        # Interleave Q2 after the initial --at check. The ordinary path has already claimed a slot.
+        self.env["REPLACE_AT"] = "check" if split else "claim"
+        fake = Path(self.env["CC_BIN"])
+        fake.write_text(fake.read_text() + """
+if a[:2] == ['workspace', os.environ['REPLACE_AT']]:
+    p = pathlib.Path(os.environ['BOARD_DIR']) / 'board.jsonl'
+    rows = [json.loads(s) for s in p.read_text().splitlines()]
+    rows[0].update(ask=dict(at='second', title='Q2', to='lead'), paused='now', pause_why='等主角色定')
+    p.write_text(''.join(json.dumps(row) + '\\n' for row in rows))
+""")
+        original = path.read_bytes()
+        timers = self.timers()
+        again = self.th("again", nid, "--at", stamp, "Q1 answer")
+        self.assertNotEqual(again.returncode, 0, again.stdout)
+        self.assertEqual(self.goal_row(1)["ask"]["at"], "second")
+        self.assertTrue(self.goal_row(1)["paused"])
+        self.assertEqual(self.timers(), timers)
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_ask_forward_does_not_replace_new_question_during_send(self):
+        _, nid = self.asked()
+        stamp = self.board()[0]["ask"]["at"]
+        fake = Path(self.env["CC_BIN"])
+        fake.write_text(fake.read_text() + """
+if a[0] == 'send':
+    p = pathlib.Path(os.environ['BOARD_DIR']) / 'board.jsonl'
+    row = json.loads(p.read_text())
+    row['ask'].update(at='second', title='Q2')
+    p.write_text(json.dumps(row))
+""")
+        result = self.th("ask", "--id", nid, "--at", stamp, "--file", "-", stdin="Q1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.board()[0]["ask"], {"title": "Q2", "at": "second", "to": "lead"})
+
+    def test_again_stamped_claim_failure_keeps_the_original_question(self):
+        _, nid = self.asked()
+        original = self.board()[0]
+        self.break_cmd("workspace-claim", "temporarily unavailable")
+        result = self.th("again", nid, "--at", original["ask"]["at"], "请继续")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.board()[0], original)
+
+    def test_again_stamped_validation_failure_preserves_successful_handoff(self):
+        _, nid = self.asked()
+        original = self.board()[0]
+        timers = len(self.timers())
+        fake = Path(self.env["CC_BIN"])
+        fake.write_text(fake.read_text() + f"""
+if a[:2] == ['model', 'list'] and not os.environ.get('SECOND_AGAIN'):
+    import subprocess
+    subprocess.run([sys.executable, '-I', {str(HERE / "th")!r}, 'again', {nid!r}, '继续新交接'],
+                   env=dict(os.environ, SECOND_AGAIN='1'), stdout=subprocess.DEVNULL, check=True)
+    p = pathlib.Path(os.environ['BOARD_DIR']) / 'board.jsonl'
+    p.with_suffix('.accepted').write_bytes(p.read_bytes())
+""")
+        result = self.th("again", "--model", "missing", nid, "--at", original["ask"]["at"], "旧答复")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(self.timers()), timers + 1)
+        accepted = json.loads((self.root / "board" / "board.accepted").read_text())
+        self.assertNotEqual(accepted["bound"], original.get("bound"))
+        self.assertEqual(self.board(), [accepted])
+
+    def test_again_stamped_failed_wake_preserves_new_binding(self):
+        _, nid = self.asked()
+        stamp = self.board()[0]["ask"]["at"]
+        fake = Path(self.env["CC_BIN"])
+        fake.write_text(fake.read_text() + """
+if a[:2] == ['timer', 'add']:
+    p = pathlib.Path(os.environ['BOARD_DIR']) / 'board.jsonl'
+    row = json.loads(p.read_text())
+    row.update(bound='new', ws='test:901')
+    p.write_text(json.dumps(row))
+    sys.exit("handoff changed")
+""")
+        result = self.th("again", nid, "--at", stamp, "旧答复")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.board()[0]["bound"], "new")
+        self.assertNotIn("ask", self.board()[0])
+
+    def check_stop_during_claim(self, flag):
+        path, nid = self.asked()
+        stamp = self.board()[0]["ask"]["at"]
+        before = path.read_bytes()
+        timers, calls = self.timers(), len(self.bridge_calls())
+        fake = Path(self.env["CC_BIN"])
+        fake.write_text(fake.read_text() + f"""
+if a[:2] == ['workspace', 'claim']:
+    p = pathlib.Path(os.environ['BOARD_DIR']) / 'board.jsonl'
+    row = json.loads(p.read_text())
+    row.update({flag}=True, paused='now', pause_why='用户叫停')
+    p.write_text(json.dumps(row))
+""")
+        result = self.th("again", nid, "--at", stamp, "旧答复")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertTrue(self.board()[0][flag])
+        self.assertTrue(any(c["argv"][:2] == ["workspace", "park"] for c in self.bridge_calls()[calls:]))
+        self.assertEqual(self.timers(), timers)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_again_stamped_halted_during_claim(self):
+        self.check_stop_during_claim("halted")
+
+    def test_again_stamped_user_paused_during_claim(self):
+        self.check_stop_during_claim("user_paused")
+
+    def test_again_retains_newer_question_after_claim(self):
+        self.check_replaced_question(False)
+
+    def test_again_retains_newer_question_on_split_step(self):
+        self.check_replaced_question(True)
+
+    def test_ask_visible_at_timer_creation_and_retryable_on_failure(self):
+        self.give_one()
+        row = self.board()[0]
+        fake = Path(self.env["CC_BIN"])
+        fake.write_text(fake.read_text() + """
+if a[:2] == ['timer', 'add']:
+    row = json.loads((pathlib.Path(os.environ['BOARD_DIR']) / 'board.jsonl').read_text())
+    assert row.get('paused') and row['ask']['at'] in a[a.index('--prompt')+1], row
+""")
+        self.break_cmd("timer-add", "timer unavailable")
+        ask = ("ask", "--id", str(row["id"]), "--file", "-")
+        self.assertIn("timer unavailable", self.th(*ask, stdin="请确认").stderr)
+        self.assertFalse(self.board()[0].get("paused"))
+        self.assertEqual(self.board()[0]["ws"], row["ws"])
+        (self.root / "fail-timer-add").write_text("another|inactive")
+        again = self.th(*ask, stdin="请确认")
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertTrue(self.board()[0]["paused"])
+
     def test_ask_sends_the_question_to_the_lead_and_frees_the_workspace(self):
         p, r = self.give_one()
         nid = self.board()[0]["id"]
@@ -1020,8 +1375,13 @@ class ThTest(unittest.TestCase):
         timers = [c["argv"] for c in self.bridge_calls() if c["argv"][:2] == ["timer", "add"]]
         ask = timers[-1]
         self.assertEqual(ask[ask.index("-s") + 1], "test:100")
-        self.assertIn("分页大小用多少", ask[ask.index("--prompt") + 1])
-        self.assertIn(f"th again {nid}", ask[ask.index("--prompt") + 1])
+        self.assertNotIn("--inject-if-busy", ask)
+        self.assertIn("--silent", ask)
+        self.assertIn("--forward", ask)
+        self.assertEqual(ask[ask.index("--reply-board") + 1], str(nid))
+        self.assertEqual(ask[ask.index("--session-mode") + 1], "reuse")
+        self.assertNotIn("分页大小用多少", ask[ask.index("--prompt") + 1])
+        self.assertIn(f"th again {nid} --at {self.board()[0]['ask']['at']}", self.prompt())
         it = self.board()[0]
         self.assertTrue(it.get("paused"))
         self.assertTrue(any(c["argv"][:2] == ["workspace", "park"] for c in self.bridge_calls()))
@@ -1029,6 +1389,48 @@ class ThTest(unittest.TestCase):
         again = self.th("ask", "--id", str(nid), "--file", "-", stdin="再问一次\n")
         self.assertNotEqual(again.returncode, 0)
         self.assertEqual(self.th("again", str(nid), "用 20").returncode, 0)
+
+    def test_queued_question_checks_owner_stamp_and_pending_state(self):
+        _, nid = self.asked()
+        stamp = self.board()[0]["ask"]["at"]
+        read = ("ask", "--id", nid, "--at", stamp)
+        self.assertIn("th " + " ".join(read), self.prompt())
+        first = self.th(*read)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertIn("分页大小用多少", first.stdout)
+        self.env["CC_SESSION_KEY"] = "test:other"
+        self.assertNotEqual(self.th(*read).returncode, 0)
+        self.env["CC_SESSION_KEY"] = "test:100"
+        self.assertEqual(self.th("again", nid, "分页大小 20").returncode, 0)
+        self.assertNotEqual(self.th(*read).returncode, 0)
+        self.assertEqual(self.th("ask", "--id", nid, "--file", "-", stdin="新问题").returncode, 0)
+        before = self.bridge_calls()
+        self.assertNotEqual(self.th(*read).returncode, 0)
+        self.assertEqual(self.bridge_calls(), before)
+        stamp = self.board()[0]["ask"]["at"]
+        self.assertEqual(self.th("ask", "--id", nid, "--at", stamp, "--file", "-", stdin="请决定").returncode, 0)
+        self.assertNotEqual(self.th("ask", "--id", nid, "--at", stamp).returncode, 0)
+
+    def test_late_decision_cannot_answer_or_forward_the_next_question(self):
+        path, nid = self.asked()
+        first = self.board()[0]["ask"]["at"]
+        self.assertEqual(self.th("ask", "--id", nid, "--at", first).returncode, 0)
+        self.assertEqual(self.th("again", nid, "默认 20 条").returncode, 0)
+        self.env["CC_SESSION_KEY"] = "test:900"
+        self.assertEqual(self.th("ask", "--id", nid, "--file", "-", stdin="排序顺序？").returncode, 0)
+        self.env["CC_SESSION_KEY"] = "test:100"
+        before = self.board(), self.bridge_calls(), path.read_text()
+        for command in (("ask", "--id", nid, "--at", first, "--file", "-"),
+                        ("again", nid, "--at", first, "默认 50 条")):
+            late = self.th(*command, stdin="一页几条？")
+            self.assertNotEqual(late.returncode, 0)
+            self.assertIn("已失效", late.stderr)
+            self.assertEqual((self.board(), self.bridge_calls(), path.read_text()), before)
+        current = self.board()[0]["ask"]["at"]
+        self.assertIn("排序顺序", self.th("ask", "--id", nid, "--at", current).stdout)
+        result = self.th("again", nid, "--at", current, "按时间倒序")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("按时间倒序", self.prompt())
 
     def test_local_steps_wait_for_answer_accepted_dependencies_and_idle_capacity(self):
         path, nid = self.asked()
@@ -1217,7 +1619,7 @@ class ThTest(unittest.TestCase):
     def test_ask_from_the_chat_passes_the_pending_question_to_the_user(self):
         p, nid = self.asked()
         self.assertEqual(self.board()[0]["ask"]["to"], "lead")
-        self.assertIn(f"th ask --id {nid} --file - 问用户", self.prompt())
+        self.assertIn(f"th ask --id {nid} --at {self.board()[0]['ask']['at']} --file - 问用户", self.prompt())
         self.break_cmd("send--p", "没连上")
         self.assertEqual(self.th("ask", "--id", nid, "--file", "-", stdin="一页几条？\n推荐 20\n").returncode, 1)
         self.assertEqual(self.board()[0]["ask"]["to"], "lead")  # 没发出去就不标

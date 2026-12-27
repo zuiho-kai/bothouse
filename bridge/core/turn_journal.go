@@ -37,6 +37,16 @@ const (
 	TurnKindBG   = "bg"
 )
 
+// The timer can be gone by the time a held turn is replayed.
+type supplementBinding struct {
+	Board   int    `json:"board"`
+	Handoff string `json:"handoff"`
+}
+
+func (s *supplementBinding) current(e *Engine, sessionKey string) bool {
+	return currentSupplement(e, &TimerJob{SessionKey: sessionKey, SupplementBoard: s.Board, TaskHandoff: s.Handoff})
+}
+
 const turnJournalMaxUserMessage = 2000 // runes
 
 // turnJournalMaxQueuedMessage caps one queued message. The journal copy is the
@@ -103,7 +113,8 @@ type TurnJournalEntry struct {
 	AgentSeenAt time.Time `json:"agent_seen_at,omitempty"`
 	// TimerJobID names the timer job a timer/workspace turn came from, so a
 	// resume can leave it to the timer when the timer will re-run it.
-	TimerJobID string `json:"timer_job_id,omitempty"`
+	TimerJobID string             `json:"timer_job_id,omitempty"`
+	Supplement *supplementBinding `json:"supplement,omitempty"`
 	// LastStep/LastText: the turn's latest tool step and text, for the resume
 	// prompt; ProgressAt is when either last changed.
 	LastStep   string    `json:"last_step,omitempty"`
@@ -335,7 +346,8 @@ func (j *TurnJournal) begin(en TurnJournalEntry, active bool) (TurnJournalEntry,
 func (j *TurnJournal) Hold(base TurnJournalEntry, msgs, ids []string) error {
 	j.mu.Lock()
 	for id, en := range j.entries {
-		if en.Held && !en.Abandoned && !j.inherited[id] && en.ResumedAt.IsZero() && en.InteractiveKey == base.InteractiveKey { // one being delivered takes no more
+		if en.Held && !en.Abandoned && !j.inherited[id] && en.ResumedAt.IsZero() &&
+			turnAuthorizationGroup(*en) == turnAuthorizationGroup(base) { // one being delivered takes no more
 			en.HeldMessages = append(en.HeldMessages, msgs...)
 			en.QueuedMessageIDs = append(en.QueuedMessageIDs, pairIDs(msgs, ids)...)
 			err := j.saveLocked()
@@ -669,6 +681,7 @@ func (e *Engine) journalTurnBegin(msg *Message, interactiveKey, workspaceDir str
 		Supersedes:      msg.journalSupersedes,
 		AgentType:       e.agentTypeName(),
 		TimerJobID:      msg.timerJobID,
+		Supplement:      msg.supplement,
 		CronPin:         msg.cronPin,
 		NoProgressCount: msg.resumeNoProgress,
 	}
@@ -761,6 +774,7 @@ func (e *Engine) journalQueuedTurn(q *queuedMessage, interactiveKey, workspaceDi
 			en.ResumedFrom = q.resumedFrom
 			en.MessageID, en.CarriedIDs = q.messageID, carried
 			en.TimerJobID = q.timerJobID
+			en.Supplement = nil // supplements never enter the interactive queue
 			en.NoProgressCount = q.resumeNoProgress
 			en.BreakCount = breaks
 			en.Outcome, en.HandedOffAt = nil, time.Time{}

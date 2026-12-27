@@ -741,6 +741,9 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 		timerJobID:      job.ID,
 		handoffSeenMark: handoffSeenMark,
 	}
+	if job.SupplementBoard != 0 {
+		msg.supplement = &supplementBinding{Board: job.SupplementBoard, Handoff: job.TaskHandoff}
+	}
 	// A handoff wake-up (th give, again, no) starts or resumes a whole task in a workspace
 	// session. A reminder tied to a board only needs the board reference.
 	if job.Handoff {
@@ -823,7 +826,9 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 	if !session.TryLock() {
 		// #2371: an acceptance wake waits for the turn to end instead of queuing behind it: queued, it
 		// would run in the light model's process; idle, the session is switched first.
-		if acceptNeedsSwitch(e, job, sessionKey, agent) || goalReviewJob(e, job) {
+		// A bound supplement must retry through the scheduler. The interactive
+		// queue only stores messages and would lose its handoff check.
+		if job.SupplementBoard != 0 || acceptNeedsSwitch(e, job, sessionKey, agent) || goalReviewJob(e, job) {
 			return errTimerSessionBusy
 		}
 		// inject_if_busy: fold the prompt into the running turn, the same way a gate mid-turn
@@ -899,6 +904,15 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 	if scheduledWaitStopped(job.waitStop) {
 		session.UnlockWithoutUpdate()
 		return cancelScheduledWait(e, msg, job.handover)
+	}
+	if job.SupplementBoard != 0 && !currentSupplement(e, job) {
+		session.UnlockWithoutUpdate()
+		if job.resume != nil {
+			// Reassignment while replay waited is final, not a retryable delivery error.
+			retireStaleSupplement(e, job.resume.resumedFrom)
+			return nil
+		}
+		return fmt.Errorf("task #%d handoff changed before delivery", job.SupplementBoard)
 	}
 	if restore := applyAcceptModel(e, job, sessionKey, iKey, agent, sessions); restore != nil {
 		msg.postTurnRestore = sync.OnceFunc(restore)

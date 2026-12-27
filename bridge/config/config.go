@@ -906,6 +906,11 @@ type ProjectConfig struct {
 	// AgentSessionIdleTimeoutMins 在指定分钟数后关闭空闲的 live agent 进程，
 	// 同时保留已保存的 session ID，便于下一条消息继续恢复。0 或 nil 表示禁用。
 	AgentSessionIdleTimeoutMins *int `toml:"agent_session_idle_timeout_mins,omitempty"`
+	// Secretary: with at least three independent items in progress in one channel,
+	// nil answers direct status questions from the board and queues new assignments
+	// without extra model calls. True also allows casual chat via the configured
+	// gate model. False disables the secretary entirely.
+	Secretary *bool `toml:"secretary,omitempty"`
 	// GateURL (maomao fork): fast-brain gate consulted for every user message.
 	// It answers reply / insert / silent; empty disables the gate.
 	GateURL string `toml:"gate_url,omitempty"`
