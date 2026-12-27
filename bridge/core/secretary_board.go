@@ -153,6 +153,10 @@ func secretaryBoardFor(e *Engine, chat string, requested int) (active int, summa
 		}
 	}
 
+	lang := e.i18n
+	if lang == nil {
+		lang = NewI18n(LangChinese)
+	}
 	slices.Sort(ids)
 	var lines []string
 	for _, id := range ids {
@@ -162,7 +166,7 @@ func secretaryBoardFor(e *Engine, chat string, requested int) (active int, summa
 		if requested != 0 || len(lines) == 8 {
 			continue
 		}
-		lines = append(lines, secretaryBoardLine(*byID[id], states[id]))
+		lines = append(lines, secretaryBoardLine(lang, *byID[id], states[id]))
 	}
 	if requested != 0 {
 		it := byID[requested]
@@ -176,19 +180,25 @@ func secretaryBoardFor(e *Engine, chat string, requested int) (active int, summa
 				return active, "", nil
 			}
 		}
-		line := secretaryBoardLine(*it, state)
+		line := secretaryBoardLine(lang, *it, state)
 		if note := teamTaskBoardHumanStatus(it.Status); note != "" {
 			line += " · " + shortLabel(note, teamTaskBoardReasonRunes)
 		}
 		return active, line, target
 	}
 	if len(ids) > len(lines) {
-		lines = append(lines, fmt.Sprintf("另有 %d 件", len(ids)-len(lines)))
+		lines = append(lines, lang.Tf(MsgBoardTasksMore, len(ids)-len(lines)))
 	}
 	return active, strings.Join(lines, "\n"), nil
 }
 
-func secretaryBoardLine(it teamTaskBoardItem, state teamTaskBoardState) string {
-	who := firstNonEmpty(teamTaskBoardOwner(it.GoalOwner), teamTaskBoardOwner(it.Who), teamTaskBoardOwner(it.Dispatcher), "待接手")
-	return fmt.Sprintf("#%d %s · %s · %s", it.ID, shortLabel(teamTaskBoardShort(it), teamTaskBoardNameRunes), who, teamTaskBoardNames[state])
+var secretaryStateLabels = map[teamTaskBoardState]MsgKey{
+	teamTaskRunning: MsgBoardTasksRunning, teamTaskWaiting: MsgBoardTasksWaiting,
+	teamTaskReview: MsgSecretaryReview, teamTaskStuck: MsgSecretaryStuck,
+	teamTaskPaused: MsgSecretaryPaused, teamTaskRelease: MsgSecretaryRelease, teamTaskOnHold: MsgSecretaryHold,
+}
+
+func secretaryBoardLine(lang *I18n, it teamTaskBoardItem, state teamTaskBoardState) string {
+	who := firstNonEmpty(teamTaskBoardOwner(it.GoalOwner), teamTaskBoardOwner(it.Who), teamTaskBoardOwner(it.Dispatcher), lang.T(MsgSecretaryUnassigned))
+	return fmt.Sprintf("#%d %s · %s · %s", it.ID, shortLabel(teamTaskBoardShort(it), teamTaskBoardNameRunes), who, lang.T(secretaryStateLabels[state]))
 }

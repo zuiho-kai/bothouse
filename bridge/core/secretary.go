@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"regexp"
 	"strconv"
@@ -103,7 +102,7 @@ func secretaryRoute(e *Engine, msg *Message, session *Session, g *gateState) (se
 	}
 	if requested > 0 {
 		if summary == "" {
-			return secretaryReply, fmt.Sprintf("本频道未找到可见事项 #%d，原消息未转交。", requested)
+			return secretaryReply, e.i18n.Tf(MsgSecretaryMissing, requested)
 		}
 		if status {
 			return secretaryReply, summary
@@ -114,10 +113,10 @@ func secretaryRoute(e *Engine, msg *Message, session *Session, g *gateState) (se
 		if !hasMedia && item != nil && item.wsActive && speaksForWork(e, item) {
 			chat := normSecretaryChatKey(msg.SessionKey)
 			h, ok := e.TeamHandoffOf(item.WS, "", time.Time{})
-			if ok && h.Board == requested && teamHandoffOpen(h) && normSecretaryChatKey(h.Chat) == chat {
-				_, err := e.runLeadScript(chat, "th", "say", "--secretary", strconv.Itoa(requested), userTextOf(msg))
+			if ok && h.Board == requested && !h.At.IsZero() && !h.At.After(boundTime(item)) && teamHandoffOpen(h) && normSecretaryChatKey(h.Chat) == chat {
+				_, err := e.runLeadScript(chat, "th", "say", "--secretary", item.WS, item.Bound, teamHandoffID(h), strconv.Itoa(requested), userTextOf(msg))
 				if err == nil {
-					return secretaryReply, fmt.Sprintf("给 #%d 的补充已排队。", requested)
+					return secretaryReply, e.i18n.Tf(MsgSecretaryQueued, requested)
 				}
 				slog.Warn("secretary: could not relay supplement, keeping original message", "board_item", requested, "error", err)
 			}
@@ -125,7 +124,7 @@ func secretaryRoute(e *Engine, msg *Message, session *Session, g *gateState) (se
 		return secretaryQueue, ""
 	}
 	if status {
-		return secretaryReply, fmt.Sprintf("本频道有 %d 件事在做。\n%s", active, summary)
+		return secretaryReply, e.i18n.Tf(MsgSecretarySummary, active) + "\n" + summary
 	}
 	if chat {
 		ctx, cancel := context.WithTimeout(e.ctx, 3*time.Second)
@@ -141,4 +140,23 @@ func secretaryRoute(e *Engine, msg *Message, session *Session, g *gateState) (se
 	// No second consumer on a timeout. The normal queue will deliver the original
 	// message when the lead is free, without steering the task it is working on.
 	return secretaryQueue, ""
+}
+
+// Read the task and latest claim together. A slot can be reused even by the same task.
+func (e *Engine) currentSupplement(job *TimerJob) bool {
+	teamWorkspaceStore.mu.Lock()
+	defer teamWorkspaceStore.mu.Unlock()
+	st, err := loadTeamWorkspacesLocked(teamWorkspacePath(e.dataDir))
+	if err != nil {
+		slog.Warn("secretary: cannot verify handoff", "error", err)
+		return false
+	}
+	ws := teamChatKey(job.SessionKey)
+	claims := st.Handoffs[ws]
+	task, ok := st.Tasks[job.SupplementBoard]
+	if !ok || !teamTaskInWork(task.State) || task.WS != ws || len(claims) == 0 {
+		return false
+	}
+	h := claims[len(claims)-1]
+	return h.Board == job.SupplementBoard && teamHandoffOpen(h) && job.TaskHandoff != "" && teamHandoffID(h) == job.TaskHandoff
 }

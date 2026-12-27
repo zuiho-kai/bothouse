@@ -977,6 +977,8 @@ type TimerAddRequest struct {
 	// TaskHandoff: the workspace task the caller was started for (CC_HANDOFF), sent with a timer
 	// for the caller's own session; the job follows that task (TimerJob.TaskHandoff).
 	TaskHandoff string `json:"task_handoff,omitempty"`
+	// A numbered supplement belongs to this exact handoff; it cannot follow a task to a new one.
+	SupplementBoard int `json:"supplement_board,omitempty"`
 	// ReplyBoard: the turn's posts report on this task-board item (reply_task.go), so a user's
 	// reply to them reaches the work (th ask: the lead relays a workspace's question).
 	ReplyBoard int `json:"reply_board,omitempty"`
@@ -1074,6 +1076,17 @@ func (s *APIServer) handleTimerAdd(w http.ResponseWriter, r *http.Request) {
 		TaskHandoff:  req.TaskHandoff,
 		ReplyBoard:   req.ReplyBoard,
 		CreatedAt:    time.Now(),
+	}
+	if req.SupplementBoard != 0 {
+		job.SupplementBoard = req.SupplementBoard
+		s.mu.RLock()
+		engine := s.engines[project]
+		s.mu.RUnlock()
+		if !job.Forward || job.Handoff || job.InjectIfBusy || job.IsShellJob() || engine == nil || !engine.currentSupplement(job) {
+			http.Error(w, "supplement target is invalid or no longer active", http.StatusConflict)
+			return
+		}
+		job.OwnerOnly, job.SessionMode = true, "reuse"
 	}
 	if job.Handoff && job.TaskHandoff == "" {
 		// A workspace wake belongs to the task just handed there, not to the workspace (#2098:

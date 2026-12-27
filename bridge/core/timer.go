@@ -45,6 +45,8 @@ type TimerJob struct {
 	// CC_HANDOFF), when the job wakes that process's own session. The job is delivered where
 	// that task is when it comes due, not to whoever has the workspace then (team_task_timer.go).
 	TaskHandoff string `json:"task_handoff,omitempty"`
+	// A numbered supplement belongs to this exact handoff; it cannot follow a task to a new one.
+	SupplementBoard int `json:"supplement_board,omitempty"`
 	// WaitsTask: the job came due while its task was in no workspace; it stays pending until
 	// the next turn of this task-board item starts (releaseTaskTimers).
 	WaitsTask int `json:"waits_task,omitempty"`

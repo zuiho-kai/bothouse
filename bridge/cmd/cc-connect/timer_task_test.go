@@ -16,3 +16,12 @@ func TestRunTimerAdd_OwnSessionNamesItsTask(t *testing.T) {
 		t.Errorf("timer for another session: task_handoff = %v, want none", got)
 	}
 }
+
+func TestRunTimerAdd_SecretaryNamesTargetTask(t *testing.T) {
+	t.Setenv("CC_HANDOFF", "222")
+	t.Setenv("CC_SESSION_KEY", "discord:2")
+	body := runTimerAddCapture(t, "--forward", "--supplement-to", "7:12345")
+	if body["task_handoff"] != "12345" || body["supplement_board"] != float64(7) {
+		t.Fatalf("missing supplement target: %v", body)
+	}
+}

@@ -1,7 +1,11 @@
 package core
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,8 +35,11 @@ func TestSecretaryItemIngress(t *testing.T) {
 		attachment, queue, forward, steer, fail bool
 		wantReply                               string
 	}{
-		{name: "status", text: "#2 做到哪了？", wantReply: "#2 验证结果 · 乙 · 在做 · 已核对第一份"},
+		{name: "status", text: "#2 做到哪了？", wantReply: "#2 验证结果 · 乙 · 进行中 · 已核对第一份"},
 		{name: "status past summary limit", text: "#10 进度如何", wantReply: "#10 归档"},
+		{name: "English summary", text: "status", wantReply: "Tasks in progress in this channel: 3"},
+		{name: "English unavailable", text: "#11 status", wantReply: "Item #11 is not visible"},
+		{name: "English supplement", text: supplement, handoff: 2, forward: true, wantReply: "Your update for #2 is queued."},
 		{name: "other channel", text: "#11 做到哪了", wantReply: "本频道"},
 		{name: "supplement", text: supplement, handoff: 2, forward: true, wantReply: "给 #2 的补充已排队"},
 		{name: "other channel supplement", text: "补充一下 #11 的要求", handoff: 11, wantReply: "原消息未转交"},
@@ -50,6 +57,9 @@ func TestSecretaryItemIngress(t *testing.T) {
 			p := &replyCtxRecordingPlatform{stubPlatformEngine: stubPlatformEngine{n: "test"}}
 			e := NewEngine("lead", &queueTurnAgent{s: main, mid: true}, []Platform{p}, "", LangChinese)
 			defer e.Stop()
+			if strings.HasPrefix(tc.name, "English") {
+				e.i18n.SetLang(LangEnglish)
+			}
 			e.dataDir = t.TempDir()
 			e.SetTeam(t.TempDir(), "lead", true)
 			e.SetGateLocal(true)
@@ -66,8 +76,10 @@ func TestSecretaryItemIngress(t *testing.T) {
 				items = append(items, teamTaskBoardItem{ID: i, Chat: "test:main", What: "归档"})
 			}
 			args := filepath.Join(e.dataDir, "args")
+			var handoff string
 			if tc.handoff != 0 {
 				now := time.Now()
+				handoff = teamHandoffID(TeamHandoff{At: now.Add(-time.Second)})
 				items[1].WS = "test:ws"
 				items[1].Where = "work.md"
 				items[1].Bound = now.Format(time.RFC3339Nano)
@@ -86,9 +98,13 @@ func TestSecretaryItemIngress(t *testing.T) {
 				if err := os.MkdirAll(lead, 0700); err != nil {
 					t.Fatal(err)
 				}
-				script := "#!/bin/sh\nprintf '%s\\n' \"$@\" >>args\n"
+				script := `#!/usr/bin/env python3
+import sys
+with open("args", "a", encoding="utf-8", newline="") as f:
+    print(*sys.argv[1:], sep="\n", file=f)
+`
 				if tc.fail {
-					script += "exit 1\n"
+					script += "sys.exit(1)\n"
 				}
 				if err := os.WriteFile(filepath.Join(lead, "th"), []byte(script), 0700); err != nil {
 					t.Fatal(err)
@@ -120,7 +136,7 @@ func TestSecretaryItemIngress(t *testing.T) {
 			}
 			got, _ := os.ReadFile(args)
 			if tc.forward || tc.fail {
-				if string(got) != "say\n--secretary\n2\n"+supplement+"\n" {
+				if string(got) != "say\n--secretary\ntest:ws\n"+items[1].Bound+"\n"+handoff+"\n2\n"+supplement+"\n" {
 					t.Errorf("wrong th args: %q", got)
 				}
 			} else if len(got) != 0 {
@@ -133,7 +149,7 @@ func TestSecretaryItemIngress(t *testing.T) {
 						replies = append(replies, ev.content)
 					}
 				}
-				if len(replies) != 1 || !strings.Contains(replies[0], tc.wantReply) || strings.Contains(replies[0], "他组私密") || strings.Contains(replies[0], "修复通知") {
+				if len(replies) != 1 || !strings.Contains(replies[0], tc.wantReply) || strings.Contains(replies[0], "他组私密") || tc.text != "status" && strings.Contains(replies[0], "修复通知") {
 					t.Errorf("got replies %q", replies)
 				}
 			}
@@ -155,5 +171,64 @@ func TestSecretaryItemIngress(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSecretaryTimerStaysOnOriginalHandoff(t *testing.T) {
+	for _, next := range []int{0, 7, 8} {
+		e, agent, ts := taskTimerFixture(t)
+		bg := ts.store.Get("bg")
+		api := &APIServer{timer: ts, engines: map[string]*Engine{e.name: e}}
+		add := func() *httptest.ResponseRecorder {
+			raw, err := json.Marshal(TimerAddRequest{Project: e.name, SessionKey: bg.SessionKey, Delay: "1h", Prompt: "update", Forward: true, SupplementBoard: 7, TaskHandoff: bg.TaskHandoff})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := httptest.NewRecorder()
+			api.handleTimerAdd(rec, httptest.NewRequest(http.MethodPost, "/timer/add", bytes.NewReader(raw)))
+			return rec
+		}
+		rec := add()
+		var added TimerJob
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &added) != nil || added.SupplementBoard != 7 || added.TaskHandoff != bg.TaskHandoff || !added.OwnerOnly || added.SessionMode != "reuse" {
+			t.Fatalf("add: %s", rec.Body)
+		}
+		job := ts.store.Get(added.ID)
+		session := e.sessions.GetOrCreateActive(job.SessionKey)
+		if !session.TryLock() {
+			t.Fatal("expected idle session")
+		}
+		err := e.ExecuteTimerJob(job)
+		session.UnlockWithoutUpdate()
+		if !errors.Is(err, errTimerSessionBusy) {
+			t.Fatalf("busy supplement must stay on scheduler: %v", err)
+		}
+		if !ts.deliverToTask(e, job) {
+			t.Fatal("original handoff rejected")
+		}
+		if next == 0 {
+			teamWorkspaceStore.mu.Lock()
+			_, err := transitionTeamTaskLocked(e.dataDir, teamTaskEvent{ID: 7, To: TeamTaskClosed, By: "test"}, time.Now())
+			teamWorkspaceStore.mu.Unlock()
+			if err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			if _, err := e.ParkTeamWorkspaceWhy(job.SessionKey, "", time.Time{}, "workspace park", false); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.ClaimTeamWorkspaceTask("discord:chatA", "ws1", "工作区1", "", "new", next); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if rec := add(); rec.Code != http.StatusConflict {
+			t.Fatalf("stale target accepted: %s", rec.Body)
+		}
+		if err := e.ExecuteTimerJob(job); err == nil || !strings.Contains(err.Error(), "handoff changed") {
+			t.Fatalf("turn admitted after reassignment: %v", err)
+		}
+		if ts.deliverToTask(e, job) || !ts.store.Get(job.ID).Fired || agent.session.normal.Load()+agent.session.strict.Load() != 0 {
+			t.Fatalf("supplement survived a new handoff to #%d: %+v", next, job)
+		}
 	}
 }

@@ -989,12 +989,16 @@ class ThTest(unittest.TestCase):
             "content": '[bothouse sender_id=1 sender_name="Alice" platform=test chat_id=100]\n（最新，回这条）\n' + text,
         }) + "\n" for text in (other, words)), encoding="utf-8")
 
-        r = self.th("say", "--secretary", nid, words)
+        bound = self.board()[0]["bound"]
+        self.assertNotEqual(self.th("say", "--secretary", "test:900", "old", "12345", nid, words).returncode, 0)
+        self.assertNotIn(words, p.read_text())
+        r = self.th("say", "--secretary", "test:900", bound, "12345", nid, words)
         self.assertEqual(r.returncode, 0, r.stderr)
         timer = self.timers()[-1]
         self.assertEqual(timer[timer.index("-s") + 1], "test:900")
         self.assertIn("--forward", timer)
         self.assertNotIn("--inject-if-busy", timer)
+        self.assertEqual(timer[timer.index("--supplement-to") + 1], nid + ":12345")
         self.assertEqual(self.prompt(), "用户补充：" + words)
         self.assertIn(self.prompt(), p.read_text(encoding="utf-8"))
         self.assertNotIn(other, p.read_text(encoding="utf-8"))
@@ -1198,6 +1202,25 @@ class ThTest(unittest.TestCase):
         self.assertEqual(self.th("again", nid, "x").returncode, 3)
         self.assertEqual(len(self.timers()), woken)
         self.assertEqual(self.board(), rows)
+
+    def test_ask_visible_at_timer_creation_and_retryable_on_failure(self):
+        self.give_one()
+        row = self.board()[0]
+        fake = Path(self.env["CC_BIN"])
+        fake.write_text(fake.read_text() + """
+if a[:2] == ['timer', 'add']:
+    row = json.loads((pathlib.Path(os.environ['BOARD_DIR']) / 'board.jsonl').read_text())
+    assert row.get('paused') and row['ask']['at'] in a[a.index('--prompt')+1], row
+""")
+        self.break_cmd("timer-add", "timer unavailable")
+        ask = ("ask", "--id", str(row["id"]), "--file", "-")
+        self.assertIn("timer unavailable", self.th(*ask, stdin="请确认").stderr)
+        self.assertFalse(self.board()[0].get("paused"))
+        self.assertEqual(self.board()[0]["ws"], row["ws"])
+        (self.root / "fail-timer-add").write_text("another|inactive")
+        again = self.th(*ask, stdin="请确认")
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertTrue(self.board()[0]["paused"])
 
     def test_ask_sends_the_question_to_the_lead_and_frees_the_workspace(self):
         p, r = self.give_one()

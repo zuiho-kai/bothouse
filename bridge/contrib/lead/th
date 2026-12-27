@@ -1049,7 +1049,12 @@ def again(argv):
 def say(argv):
     secretary = argv[:1] == ["--secretary"]
     user = argv[:1] == ["--user"]
-    if secretary or user:
+    if secretary:
+        if len(argv) != 6 or not argv[3].isdigit():
+            bad_args("say")
+        ws, bound, handoff = argv[1:4]
+        argv = argv[4:]
+    elif user:
         argv = argv[1:]
     if len(argv) != 2 or not argv[0].isdigit() or not argv[1].strip():
         bad_args("say")
@@ -1065,6 +1070,8 @@ def say(argv):
     if not working(it):
         die(f"#{nid} 现在不在工作区里做（暂停、等答复、已交回或被打回）；要让它接着做用 th again {nid} \"<话>\"")
     path, chat = str(it.get("where") or ""), board.owner_chat(it)
+    if secretary and (it["ws"] != ws or not bound or it.get("bound") != bound or board._norm_chat(here_chat()) != chat):
+        die(f"#{nid} 的交接已变化，未转交")
     owner = re.sub(r"^工作区\d*\s*", "", str(it.get("who") or "")).strip()
     project = (_team.project_of(owner) if owner else None) or it.get("executor") or _team.project()
     if isolated(project, chat):
@@ -1094,7 +1101,7 @@ def say(argv):
         recorded = wrote is not False
     if secretary:
         # 编号补充只属于这一件。不要导出频道里的其他话，也不要插入正在执行的轮次。
-        prompt, flags = said, ()
+        prompt, flags = said, ("--supplement-to", f"{nid}:{handoff}")
     else:
         note = f"已记进 {path}「转交结果」节" if recorded else "未写入任务文件"
         head = f"主频道转来一条话（{note}），用户原话是准绳，主角色的话只作参考："
@@ -1280,24 +1287,35 @@ def ask(argv):
         die(f"#{nid} 上次的提问还没答（{old['at']}），不重发；答复到了会叫你，先停手等着")
     if not chat:
         die(f"#{nid} 没记归属频道，没发")
-    if not board.ask_save(nid, text, text.splitlines()[0].strip()[:60]):
-        die('任务已停止，未发提问')
-    stamp = on_board(nid)['ask']['at']
+    # Publish the pause and question together. The lead can wake before timer_add returns.
+    def save_question(hit, _):
+        board._save_ask_locked(hit, text, text.splitlines()[0].strip()[:60])
+
+    hit = board._pause(nid, board.ASK_LEAD_WHY, fill=save_question, expected=it)
+    if not hit:
+        die('任务已停止或交接已变化，未发提问')
+    stamp = hit['ask']['at']
     project = it["dispatcher"] if it.get("executor") and it.get("dispatcher") else _team.project()  # 固定执行者在跑的活，问派活人
-    r = _bridge.timer_add(project, chat, "工作区提问",
-             f"【工作区提问，先由你定】先执行 th ask --id {nid} --at {stamp} 读取当前问题。"
-             "命令失败或问题已失效就静默结束，不再转问或派工。\n"
-             f"先按原验收盘点尚未拆卡的工作。若有其他步骤，等答复前立即执行 th steps --id {nid} --at {stamp} --file -，输入 JSON："
-             '{"blocked":"原号只做的受阻项","steps":[{"key":"prep","what":"不依赖答复的工作","after":[]},{"key":"verify","what":"后续验收","after":["blocked","prep"]}]}。'
-             '只列原授权内未做的实项，依赖不明先核实，不猜空数组。程序有空位自动派，勿再手派。\n'
-             f"——这是工作区交上来的问题，不是用户说的。你能定的直接定；要用户定的写成大白话（卡在哪、有哪几个做法、推荐哪个）用 th ask --id {nid} --at {stamp} --file - 问用户。"
-             f"你定了用 th again {nid} --at {stamp} \"<定案>\" 带回（用户答的就 th again --user {nid} \"<用户原话>\"）：工作区已让出，这句话会连同任务文件重新交给工作区。",
-             "--silent", "--forward", "--session-mode", "reuse", "--reply-board", str(nid))
-    if r.returncode != 0:
-        die(f"提问没发出去：{_bridge.why(r)}")
-    hit = board.pause(nid, board.ASK_LEAD_WHY)
-    if hit:
-        board.park_workspace(hit)
+    prompt = (
+        f"【工作区提问，先由你定】先执行 th ask --id {nid} --at {stamp} 读取当前问题。"
+        "命令失败或问题已失效就静默结束，不再转问或派工。\n"
+        f"先按原验收盘点尚未拆卡的工作。若有其他步骤，等答复前立即执行 th steps --id {nid} --at {stamp} --file -，输入 JSON："
+        '{"blocked":"原号只做的受阻项","steps":[{"key":"prep","what":"不依赖答复的工作","after":[]},{"key":"verify","what":"后续验收","after":["blocked","prep"]}]}。'
+        '只列原授权内未做的实项，依赖不明先核实，不猜空数组。程序有空位自动派，勿再手派。\n'
+        f"——这是工作区交上来的问题，不是用户说的。你能定的直接定；要用户定的写成大白话（卡在哪、有哪几个做法、推荐哪个）用 th ask --id {nid} --at {stamp} --file - 问用户。"
+        f"你定了用 th again {nid} --at {stamp} \"<定案>\" 带回（用户答的就 th again --user {nid} \"<用户原话>\"）：工作区已让出，这句话会连同任务文件重新交给工作区。")
+    try:
+        r = _bridge.timer_add(project, chat, "工作区提问", prompt,
+                              "--silent", "--forward", "--session-mode", "reuse", "--reply-board", str(nid))
+        error = _bridge.why(r) if r.returncode else None
+    except OSError as exc:
+        error = str(exc)
+    if error is not None:
+        pending = board.pending_ask(nid)
+        if pending and pending["to"] == "lead" and pending["at"] == stamp:
+            board.restore(it)
+        die(f"提问没发出去：{error}")
+    board.park_workspace(hit)
     print(f"th: #{nid} 的提问已交给主角色，工作区已让出；先停手，答复到了会重新叫你。")
 
 

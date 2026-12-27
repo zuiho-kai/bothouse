@@ -46,7 +46,8 @@ func runTimerAdd(args []string) {
 	var project, sessionKey, delay, atTime, prompt, execCmd, desc, dataDir, sessionMode, model string
 	var timeoutMins *int
 	var mute, silent, injectIfBusy, handoff, forward, guard bool
-	var replyBoard int
+	var replyBoard, supplementBoard int
+	var supplementHandoff string
 
 	var positional []string
 	for i := 0; i < len(args); i++ {
@@ -123,6 +124,20 @@ func runTimerAdd(args []string) {
 			forward = true
 		case "--guard":
 			guard = true
+		case "--supplement-to":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "Error: --supplement-to requires board:handoff")
+				os.Exit(1)
+			}
+			i++
+			id, h, _ := strings.Cut(args[i], ":")
+			board, err := strconv.Atoi(id)
+			stamp, stampErr := strconv.ParseInt(h, 10, 64)
+			if err != nil || board <= 0 || stampErr != nil || stamp <= 0 {
+				fmt.Fprintln(os.Stderr, "Error: invalid --supplement-to target")
+				os.Exit(1)
+			}
+			supplementBoard, supplementHandoff = board, h
 		case "--reply-board":
 			if i+1 < len(args) {
 				i++
@@ -215,7 +230,10 @@ func runTimerAdd(args []string) {
 	}
 	// A timer for the caller's own session belongs to the workspace task the caller was started
 	// for (as in send.go): the bridge delivers it where that task is when it comes due.
-	if h := strings.TrimSpace(os.Getenv("CC_HANDOFF")); h != "" && sessionKey == envSessionKey() {
+	if supplementBoard > 0 {
+		body["supplement_board"] = supplementBoard
+		body["task_handoff"] = supplementHandoff
+	} else if h := strings.TrimSpace(os.Getenv("CC_HANDOFF")); h != "" && sessionKey == envSessionKey() {
 		body["task_handoff"] = h
 	}
 	if timeoutMins != nil {

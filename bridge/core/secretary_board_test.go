@@ -20,7 +20,7 @@ func TestSecretaryBoardFoldsGoalStepsAndSeparatesReview(t *testing.T) {
 		teamTaskBoardItem{ID: 6, Chat: "c", What: "修复", Who: "丙", WS: "discord:w"},
 	)
 	active, got := secretaryBoard(e, c+":user")
-	if active != 2 || strings.Count(got, "#") != 3 || !strings.Contains(got, "#1 总目标 · 负责人甲 · 在做") || !strings.Contains(got, "#5 文档 · 乙 · 待验收") || !strings.Contains(got, "#6 修复 · 丙 · 在做") {
+	if active != 2 || strings.Count(got, "#") != 3 || !strings.Contains(got, "#1 总目标 · 负责人甲 · 进行中") || !strings.Contains(got, "#5 文档 · 乙 · 待验收") || !strings.Contains(got, "#6 修复 · 丙 · 进行中") {
 		t.Fatalf("active=%d summary=%q", active, got)
 	}
 	writeReviewBoard(t, e,
@@ -50,7 +50,7 @@ func TestSecretaryBoardFiltersInactiveAndForeign(t *testing.T) {
 		teamTaskBoardItem{ID: 11, SK: c, What: "无来源"},
 		teamTaskBoardItem{ID: 12, Chat: c, DoneAt: "now"},
 	)
-	if active, got := secretaryBoard(e, c); active != 1 || got != "#1 在做 · 甲 · 在做" {
+	if active, got := secretaryBoard(e, c); active != 1 || got != "#1 在做 · 甲 · 进行中" {
 		t.Fatalf("active=%d summary=%q", active, got)
 	}
 }
@@ -74,7 +74,7 @@ func TestSecretaryBoardOnlyLatestWorkspaceAndStepGoalOnly(t *testing.T) {
 		teamTaskBoardItem{ID: 4, Chat: c, WS: "discord:w", Bound: now.Format(time.RFC3339Nano), Who: "小白", What: "复核"},
 	)
 	active, got := secretaryBoard(e, c)
-	if active != 1 || got != "#1 写作 · 小鱼 · 待验收\n#4 复核 · 小白 · 在做" {
+	if active != 1 || got != "#1 写作 · 小鱼 · 待验收\n#4 复核 · 小白 · 进行中" {
 		t.Fatalf("active=%d summary=%q", active, got)
 	}
 }
@@ -111,10 +111,10 @@ func TestSecretaryBoardKeepsQQGroupsSeparate(t *testing.T) {
 	if got := taskOwnerOf(teamTaskBoardItem{Chat: "qq:111:456"}); got != "qq:g:111" {
 		t.Fatalf("taskOwnerOf(non-shared QQ group) = %q, want qq:g:111", got)
 	}
-	if active, got := secretaryBoard(e, "qq:111:456"); active != 1 || got != "#1 一号群任务 · 甲 · 在做" {
+	if active, got := secretaryBoard(e, "qq:111:456"); active != 1 || got != "#1 一号群任务 · 甲 · 进行中" {
 		t.Fatalf("non-shared QQ group 111: active=%d summary=%q", active, got)
 	}
-	if active, got := secretaryBoard(e, "qq:111"); active != 1 || got != "#4 私聊任务 · 丁 · 在做" {
+	if active, got := secretaryBoard(e, "qq:111"); active != 1 || got != "#4 私聊任务 · 丁 · 进行中" {
 		t.Fatalf("private QQ chat 111: active=%d summary=%q", active, got)
 	}
 	if got := taskOwnerOf(teamTaskBoardItem{Chat: "qq:g:111:user"}); got != "qq:g:111" {
@@ -123,13 +123,13 @@ func TestSecretaryBoardKeepsQQGroupsSeparate(t *testing.T) {
 	if got := taskOwnerOf(teamTaskBoardItem{Chat: "room-111"}); got != "discord:room-111" {
 		t.Fatalf("taskOwnerOf(Discord) = %q, want discord:room-111", got)
 	}
-	if active, got := secretaryBoard(e, "qq:g:111:user"); active != 1 || got != "#1 一号群任务 · 甲 · 在做" {
+	if active, got := secretaryBoard(e, "qq:g:111:user"); active != 1 || got != "#1 一号群任务 · 甲 · 进行中" {
 		t.Fatalf("QQ group 111 leaked another group's task: active=%d summary=%q", active, got)
 	}
-	if active, got := secretaryBoard(e, "qq:g:222"); active != 1 || got != "#2 二号群任务 · 乙 · 在做" {
+	if active, got := secretaryBoard(e, "qq:g:222"); active != 1 || got != "#2 二号群任务 · 乙 · 进行中" {
 		t.Fatalf("QQ group 222 leaked another group's task: active=%d summary=%q", active, got)
 	}
-	if active, got := secretaryBoard(e, "discord:room-111:user"); active != 1 || got != "#3 Discord 任务 · 丙 · 在做" {
+	if active, got := secretaryBoard(e, "discord:room-111:user"); active != 1 || got != "#3 Discord 任务 · 丙 · 进行中" {
 		t.Fatalf("Discord channel match changed: active=%d summary=%q", active, got)
 	}
 }
@@ -140,7 +140,7 @@ func TestSecretaryBoardKeepsDingTalkGroupsSeparate(t *testing.T) {
 		teamTaskBoardItem{ID: 1, Chat: "dingtalk:g:cid-111", What: "一号群任务", Who: "甲"},
 		teamTaskBoardItem{ID: 2, Chat: "dingtalk:g:cid-222", What: "二号群任务", Who: "乙"},
 	)
-	if active, got := secretaryBoard(e, "dingtalk:g:cid-111:staff"); active != 1 || got != "#1 一号群任务 · 甲 · 在做" {
+	if active, got := secretaryBoard(e, "dingtalk:g:cid-111:staff"); active != 1 || got != "#1 一号群任务 · 甲 · 进行中" {
 		t.Fatalf("DingTalk group 111 leaked another group's task: active=%d summary=%q", active, got)
 	}
 }
