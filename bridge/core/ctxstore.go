@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 )
 
 // The context store (user 2026-11-04 「做」 on 「所有塞进去的材料只给标题加一句话加编号，正文 AI 需要时用一条命令按编号取」):
@@ -20,15 +21,22 @@ import (
 // CtxStoreDir is <dataDir>/ctx (ctxsvc.store_dir).
 func CtxStoreDir(dataDir string) string { return filepath.Join(dataDir, "ctx") }
 
-var ctxIDRe = regexp.MustCompile(`^[0-9a-f]{6,16}$`)
+var (
+	ctxIDRe    = regexp.MustCompile(`^[0-9a-f]{6,16}$`)
+	ctxScopeMu sync.Mutex
+)
+
+func ctxID(body string) string {
+	sum := sha1.Sum([]byte(body))
+	return hex.EncodeToString(sum[:])[:8]
+}
 
 // StashCtx writes body to the store and returns its id (first 8 hex of its sha1), "" when it cannot.
 func StashCtx(dataDir, body string) string {
 	if dataDir == "" {
 		return ""
 	}
-	sum := sha1.Sum([]byte(body))
-	id := hex.EncodeToString(sum[:])[:8]
+	id := ctxID(body)
 	dir := CtxStoreDir(dataDir)
 	f := filepath.Join(dir, id+".md")
 	if _, err := os.Stat(f); err == nil {
@@ -37,12 +45,7 @@ func StashCtx(dataDir, body string) string {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return ""
 	}
-	tmp := fmt.Sprintf("%s.%d.tmp", f, os.Getpid())
-	if err := os.WriteFile(tmp, []byte(body), 0o644); err != nil {
-		return ""
-	}
-	if err := os.Rename(tmp, f); err != nil {
-		_ = os.Remove(tmp)
+	if err := AtomicWriteFile(f, []byte(body), 0o644); err != nil {
 		return ""
 	}
 	return id
@@ -64,16 +67,41 @@ func ReadCtx(dataDir, id string) (string, error) {
 	return string(b), nil
 }
 
+// StashCtxWithScopes writes body to the store and records all restricted owner scopes
+// before publishing the body file. When scopes are non-empty and writing the sidecar
+// fails, it returns "" without writing an unprotected body file.
+func StashCtxWithScopes(dataDir, body string, scopes []string) string {
+	if dataDir == "" {
+		return ""
+	}
+	id := ctxID(body)
+	var clean []string
+	for _, s := range scopes {
+		if s = strings.TrimSpace(s); s != "" {
+			clean = append(clean, s)
+		}
+	}
+	if len(clean) > 0 {
+		if err := writeCtxScopes(dataDir, id, clean); err != nil {
+			return ""
+		}
+	}
+	return StashCtx(dataDir, body)
+}
+
 // StashCtxForChat writes body to the store and records its isolated owner channel when chat
 // belongs to an isolated channel or active isolated workspace.
 func StashCtxForChat(dataDir, body, chat string) string {
-	id := StashCtx(dataDir, body)
-	if id != "" && chat != "" {
+	if dataDir == "" {
+		return ""
+	}
+	var scopes []string
+	if chat != "" {
 		if owner := IsolatedOwnerChat(dataDir, chat, nil); owner != "" {
-			WriteCtxScope(dataDir, id, owner)
+			scopes = []string{owner}
 		}
 	}
-	return id
+	return StashCtxWithScopes(dataDir, body, scopes)
 }
 
 // ReadCtxForCaller checks channel isolation before returning stored context text.
@@ -104,7 +132,10 @@ func ReadCtxScopes(dataDir, id string) ([]string, bool) {
 	}
 	b, err := os.ReadFile(filepath.Join(CtxStoreDir(dataDir), id+".scope"))
 	if err != nil {
-		return nil, false
+		if os.IsNotExist(err) {
+			return nil, false
+		}
+		return nil, true
 	}
 	var doc struct {
 		Chat  string   `json:"chat"`
@@ -146,38 +177,75 @@ func ReadCtxScopes(dataDir, id string) ([]string, bool) {
 	return []string{raw}, false
 }
 
-// WriteCtxScopes records one or more owner channels in <dataDir>/ctx/<id>.scope.
-func WriteCtxScopes(dataDir, id string, chats []string) {
+func writeCtxScopes(dataDir, id string, chats []string) error {
 	id = strings.ToLower(strings.Trim(strings.TrimSpace(id), "[]#"))
 	if dataDir == "" || !ctxIDRe.MatchString(id) {
-		return
+		return fmt.Errorf("invalid ctx scope target")
 	}
 	seen := make(map[string]bool)
 	var clean []string
-	for _, c := range chats {
-		c = strings.TrimSpace(c)
-		if c != "" && c != "isolated" && !seen[c] {
+	wildcard := false
+	add := func(raw string) {
+		c := strings.TrimSpace(raw)
+		if c == "" {
+			return
+		}
+		if c == "isolated" {
+			wildcard = true
+			return
+		}
+		if !seen[c] {
 			seen[c] = true
 			clean = append(clean, c)
 		}
 	}
-	if len(clean) == 0 {
-		return
+	for _, c := range chats {
+		add(c)
 	}
+	if len(clean) == 0 && !wildcard {
+		return nil
+	}
+
+	ctxScopeMu.Lock()
+	defer ctxScopeMu.Unlock()
+
+	// Merge with any previously recorded scopes so repeated stashes of the same
+	// content-addressed body never weaken existing isolation restrictions.
+	existingChats, existingWildcard := ReadCtxScopes(dataDir, id)
+	for _, c := range existingChats {
+		add(c)
+	}
+	if existingWildcard {
+		wildcard = true
+	}
+
 	sort.Strings(clean)
 	var payload any
-	if len(clean) == 1 {
+	switch {
+	case wildcard && len(clean) == 0:
+		payload = map[string]string{"chat": "isolated"}
+	case wildcard:
+		all := append(append([]string(nil), clean...), "isolated")
+		payload = map[string][]string{"chats": all}
+	case len(clean) == 1:
 		payload = map[string]string{"chat": clean[0]}
-	} else {
+	default:
 		payload = map[string][]string{"chats": clean}
 	}
 	b, err := json.Marshal(payload)
 	if err != nil {
-		return
+		return err
 	}
 	dir := CtxStoreDir(dataDir)
-	_ = os.MkdirAll(dir, 0o755)
-	_ = AtomicWriteFile(filepath.Join(dir, id+".scope"), b, 0o644)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	return AtomicWriteFile(filepath.Join(dir, id+".scope"), b, 0o644)
+}
+
+// WriteCtxScopes records one or more owner channels in <dataDir>/ctx/<id>.scope.
+func WriteCtxScopes(dataDir, id string, chats []string) {
+	_ = writeCtxScopes(dataDir, id, chats)
 }
 
 // WriteCtxScope records the owner channel sidecar for an isolated ctx/<id>.md entry.

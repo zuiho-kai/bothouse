@@ -29,9 +29,10 @@ type channelIsolationFile struct {
 
 // ChannelIsolator holds pre-parsed isolation rules and workspace bindings for batch checks.
 type ChannelIsolator struct {
-	rules map[string]map[string]bool
-	hasWS bool
-	st    teamWorkspaceState
+	rules     map[string]map[string]bool
+	hasWS     bool
+	wsLoadErr bool
+	st        teamWorkspaceState
 }
 
 func normIsoChat(key string) string {
@@ -331,7 +332,9 @@ func loadChannelIsolatorWithRules(dataDir string, rules map[string]map[string]bo
 		path := teamWorkspacePath(dataDir)
 		teamWorkspaceStore.mu.Lock()
 		st, err := loadTeamWorkspacesLocked(path)
-		if err == nil && st != nil {
+		if err != nil {
+			iso.wsLoadErr = true
+		} else if st != nil {
 			iso.hasWS = true
 			if len(st.Handoffs) > 0 {
 				iso.st.Handoffs = make(map[string][]TeamHandoff, len(st.Handoffs))
@@ -408,8 +411,22 @@ func (c *ChannelIsolator) OwnerChat(key string, at *time.Time) string {
 			if h.At.IsZero() {
 				continue
 			}
+			if !t.Before(h.At) && (h.Closed.IsZero() || !t.After(h.Closed)) {
+				return bareRuleMatch(normIsoChat(h.Chat), c.rules)
+			}
+		}
+		for i := len(rows) - 1; i >= 0; i-- {
+			h := rows[i]
+			if h.At.IsZero() {
+				continue
+			}
 			if !t.Add(time.Second).Before(h.At) && (h.Closed.IsZero() || !t.After(h.Closed.Add(5*time.Second))) {
 				return bareRuleMatch(normIsoChat(h.Chat), c.rules)
+			}
+		}
+		if len(rows) == 0 {
+			if parent, ok := workspaceParentLocked(&c.st, k); ok {
+				return bareRuleMatch(normIsoChat(parent), c.rules)
 			}
 		}
 		return ""
@@ -428,6 +445,81 @@ func (c *ChannelIsolator) OwnerChat(key string, at *time.Time) string {
 		}
 	}
 	return ""
+}
+
+func (c *ChannelIsolator) hasAnyIsolatedHistory(k string) bool {
+	if c == nil || len(c.rules) == 0 || k == "" {
+		return false
+	}
+	if !c.hasWS {
+		return c.wsLoadErr
+	}
+	checkRows := func(rows []TeamHandoff) bool {
+		for _, h := range rows {
+			if bareRuleMatch(normIsoChat(h.Chat), c.rules) != "" {
+				return true
+			}
+		}
+		return false
+	}
+	if strings.Contains(k, ":") {
+		if checkRows(c.st.Handoffs[k]) {
+			return true
+		}
+	} else {
+		for hk, rows := range c.st.Handoffs {
+			if teamChannelID(hk) == k && checkRows(rows) {
+				return true
+			}
+		}
+	}
+	plat, id, hasPlat := strings.Cut(k, ":")
+	if !hasPlat {
+		id = k
+	}
+	workspaces := workspaceChannelKeysLocked(&c.st)
+	for parent, list := range c.st.Parents {
+		if hasPlat {
+			if p, _, _ := strings.Cut(parent, ":"); p != plat {
+				continue
+			}
+		}
+		if workspaces[teamChatKey(parent)] {
+			continue
+		}
+		for _, w := range list {
+			if w.ID == id && bareRuleMatch(normIsoChat(parent), c.rules) != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ResolveHistoryOwner resolves the isolated owner channel for a historical channel
+// message at timestamp `at`. It distinguishes confirmed public origin ("", true),
+// confirmed isolated origin (owner, true), and indeterminate historical origin
+// ("", false) when `at` is zero on a channel whose workspace state records (or
+// failed to load) isolated ownership history. Callers must fail closed when ok is false.
+func (c *ChannelIsolator) ResolveHistoryOwner(key string, at time.Time) (owner string, ok bool) {
+	if c == nil || len(c.rules) == 0 {
+		return "", true
+	}
+	k := normIsoChat(key)
+	if k == "" {
+		return "", true
+	}
+	if m := bareRuleMatch(k, c.rules); m != "" {
+		return m, true
+	}
+	if !at.IsZero() {
+		t := at
+		return c.OwnerChat(key, &t), true
+	}
+	if c.hasAnyIsolatedHistory(k) {
+		return "", false
+	}
+	return "", true
 }
 
 // IsItemDenied reports whether a task-board item belongs to an isolated channel
