@@ -1062,6 +1062,65 @@ func TestStageManualReviewRoundTracking(t *testing.T) {
 		}
 	})
 
+	t.Run("legacy ordinary cards with review nouns are not misclassified", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			what  string
+			short string
+		}{
+			{"role_title_with_target", "评审员排班表 #101", "评审排班"},
+			{"role_title_without_target", "审查员账号申请", "审查员"},
+			{"automation_setup", "前端代码审查自动化接入", "审查自动化"},
+			{"revision_by_review", "按 #101 非作者评审修订示例设计第 4 稿", "设计修订"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				it := teamTaskBoardItem{ID: 640, What: tc.what, Short: tc.short}
+				if isReviewCard(it) {
+					t.Errorf("ordinary legacy card (%q, %q) misclassified as review; target=%d", tc.what, tc.short, reviewTargetOf(it))
+				}
+			})
+		}
+	})
+
+	t.Run("structured task_kind remains authoritative for synonym titles alongside narrowed legacy fallback", func(t *testing.T) {
+		for _, tc := range []struct {
+			what         string
+			short        string
+			taskKind     string
+			reviewTarget int
+			want         bool
+			target       int
+		}{
+			{"非作者只读复核 #101 模块改动", "复核101", "review", 101, true, 101},
+			{"只读审查 #101 缓存逻辑", "审查101", "review", 101, true, 101},
+			{"独立评审 #101 接口方案", "评审101", "review", 101, true, 101},
+			{"reviewerA 评审 #101 改动并给结论", "评审", "review", 101, true, 101},
+			{"独立复核 #101 模块改动", "复核任务", "task", 0, false, 0},
+			{"#101 独立复核：核对边界用例", "复核", "", 0, true, 101},
+			{"独立审查 #101 缓存逻辑", "审查101", "", 0, true, 101},
+			{"代码审查 #101 模块改动", "代码审查", "", 0, true, 101},
+			{"按评审意见修复 #101 边界问题", "修评审意见", "", 0, false, 0},
+			{"给看板加复核按钮", "复核按钮", "", 0, false, 0},
+			{"示例模块审查通过后上线检查", "上线检查", "", 0, false, 0},
+		} {
+			it := teamTaskBoardItem{
+				ID:           640,
+				What:         tc.what,
+				Short:        tc.short,
+				TaskKind:     tc.taskKind,
+				ReviewTarget: tc.reviewTarget,
+			}
+			if got := isReviewCard(it); got != tc.want {
+				t.Fatalf("isReviewCard(%q, %q, kind=%q) = %v, want %v", tc.what, tc.short, tc.taskKind, got, tc.want)
+			}
+			if tc.want {
+				if gotTarget := reviewTargetOf(it); gotTarget != tc.target {
+					t.Fatalf("reviewTargetOf(%q) = %d, want %d", tc.what, gotTarget, tc.target)
+				}
+			}
+		}
+	})
+
 	t.Run("e1 dev cards mentioning review dispatch reviewer and do not block referenced card", func(t *testing.T) {
 		for _, pair := range [][2]string{
 			{"示例模块复审加固两项", "示例模块复审加固两项（来源 #201/#202）：①整理日志 ②补注释"},

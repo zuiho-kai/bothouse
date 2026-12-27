@@ -440,9 +440,13 @@ func TestClosedBoardIDsSnapshotCacheWithAllThreeRules(t *testing.T) {
 	// 1. normal completed (101)
 	// 2. auto-pruned with review_accepted_at (102)
 	// 3. auto-pruned with closure_final (103)
-	// 4. superseded chain pointing to closure_final (104 -> 105 -> 103)
+	// 4. superseded chains pointing to closure_final in both ascending and descending ID/file orders:
+	//    - short chain: 104 -> 105 -> 103
+	//    - ascending 5-hop chain: 110 -> 111 -> 112 -> 113 -> 114 -> 103
+	//    - descending 5-hop chain: 124 -> 123 -> 122 -> 121 -> 120 -> 103
+	//    Having both orders guarantees a single-pass propagation bug fails deterministically.
 	// 5. earlier completed row overwritten by later idle auto-prune (106 -> NOT closed)
-	// 6. idle auto-prune referencing overwritten row (107 -> 106 -> NOT closed)
+	// 6. idle auto-prune and multi-hop chain referencing overwritten row (107 -> 106, 130 -> 131 -> 106 -> NOT closed)
 	// 7. superseded string "#102" format referencing accepted auto-prune (108 -> "#102")
 	writeDone(
 		`{"id":101,"what":"completed","done_at":"12-27 10:00"}`,
@@ -454,15 +458,27 @@ func TestClosedBoardIDsSnapshotCacheWithAllThreeRules(t *testing.T) {
 		`{"id":106,"what":"reopened-then-idle","done_at":"12-27 10:00","auto_pruned":"idle"}`,
 		`{"id":107,"what":"superseded-by-idle","done_at":"12-27 10:00","auto_pruned":"superseded","superseded_by":106}`,
 		`{"id":108,"what":"superseded-str-ref","done_at":"12-27 10:00","auto_pruned":"superseded","superseded_by":"#102"}`,
+		`{"id":110,"what":"asc-chain-1","done_at":"12-27 10:00","auto_pruned":"superseded","superseded_by":111}`,
+		`{"id":111,"what":"asc-chain-2","done_at":"12-27 10:00","auto_pruned":"superseded","superseded_by":112}`,
+		`{"id":112,"what":"asc-chain-3","done_at":"12-27 10:00","auto_pruned":"superseded","superseded_by":113}`,
+		`{"id":113,"what":"asc-chain-4","done_at":"12-27 10:00","auto_pruned":"superseded","superseded_by":114}`,
+		`{"id":114,"what":"asc-chain-5","done_at":"12-27 10:00","auto_pruned":"superseded","superseded_by":103}`,
+		`{"id":120,"what":"desc-chain-5","done_at":"12-27 10:00","auto_pruned":"superseded","superseded_by":103}`,
+		`{"id":121,"what":"desc-chain-4","done_at":"12-27 10:00","auto_pruned":"superseded","superseded_by":120}`,
+		`{"id":122,"what":"desc-chain-3","done_at":"12-27 10:00","auto_pruned":"superseded","superseded_by":121}`,
+		`{"id":123,"what":"desc-chain-2","done_at":"12-27 10:00","auto_pruned":"superseded","superseded_by":122}`,
+		`{"id":124,"what":"desc-chain-1","done_at":"12-27 10:00","auto_pruned":"superseded","superseded_by":123}`,
+		`{"id":130,"what":"open-chain-1","done_at":"12-27 10:00","auto_pruned":"superseded","superseded_by":131}`,
+		`{"id":131,"what":"open-chain-2","done_at":"12-27 10:00","auto_pruned":"superseded","superseded_by":106}`,
 	)
 
 	closed := closedBoardIDs(dir)
-	for _, want := range []int{101, 102, 103, 104, 105, 108} {
+	for _, want := range []int{101, 102, 103, 104, 105, 108, 110, 111, 112, 113, 114, 120, 121, 122, 123, 124} {
 		if !closed[want] {
 			t.Fatalf("expected id %d to be closed via cached snapshot, got %+v", want, closed)
 		}
 	}
-	for _, unwant := range []int{106, 107} {
+	for _, unwant := range []int{106, 107, 130, 131} {
 		if closed[unwant] {
 			t.Fatalf("expected id %d to remain not closed via cached snapshot, got %+v", unwant, closed)
 		}
@@ -491,7 +507,9 @@ func TestClosedBoardIDsSnapshotCacheWithAllThreeRules(t *testing.T) {
 	}
 
 	closedAfter := closedBoardIDs(dir)
-	if !closedAfter[106] || !closedAfter[107] {
-		t.Fatalf("expected appended closure_final row to refresh snapshot and close 106 & 107, got %+v", closedAfter)
+	for _, want := range []int{106, 107, 130, 131} {
+		if !closedAfter[want] {
+			t.Fatalf("expected appended closure_final row to refresh snapshot and close %d, got %+v", want, closedAfter)
+		}
 	}
 }

@@ -300,6 +300,11 @@ class ThTest(unittest.TestCase):
             ("独立复核", "性能独立复核"),
             ("交叉审查", "策略交叉审查"),
             ("审稿改造", "审稿流程改造"),
+            ("只读复核", "非作者只读复核模块改动"),
+            ("模块审查", "配置变更只读审查"),
+            ("独立评审", "接口设计独立评审"),
+            ("方案评审", "示例模块列表改造"),
+            ("数据复核", "示例模块列表改造"),
         ]:
             r_miss = self.th("give", "--notes", str(p), "--short", short, title)
             self.assertNotEqual(r_miss.returncode, 0, f"expected rejection for ({short!r}, {title!r})")
@@ -1134,6 +1139,80 @@ class ThTest(unittest.TestCase):
         (self.root / 'board' / 'board.jsonl').write_text(''.join(json.dumps(row) + '\n' for row in rows))
         self.th('ready')
         self.assertEqual(len(self.timers()), initial)
+
+    def test_steps_validates_and_records_task_kind_and_review_target(self):
+        _, nid = self.asked()
+        stamp = self.board()[0]['ask']['at']
+        command = ('steps', '--id', nid, '--at', stamp, '--file', '-')
+
+        # Steps with review/audit/verification synonyms and no explicit kind/review_target must be rejected cleanly.
+        for title in (
+            '非作者只读复审列表接口分页',
+            '非作者只读复核列表接口分页',
+            '列表接口分页只读审查',
+            '列表接口分页独立评审',
+        ):
+            plan = {'blocked': '确定列表接口分页大小', 'steps': [
+                {'key': 'prep', 'what': '准备列表接口分页样本', 'after': []},
+                {'key': 'rev', 'what': title, 'after': ['prep']}]}
+            res = self.th(*command, stdin=json.dumps(plan, ensure_ascii=False))
+            self.assertNotEqual(res.returncode, 0, f'expected rejection for step title {title!r}')
+            self.assertIn('--review-target', res.stderr)
+            self.assertIn('--kind', res.stderr)
+            self.assertEqual(len(self.board()), 1)
+
+        # Invalid kind, conflicting kind/review_target, unknown/forward/self review_target, or unknown keys must fail cleanly.
+        bad_plans = [
+            {'blocked': '确定列表接口分页大小', 'steps': [
+                {'key': 'prep', 'what': '列表接口分页复审按钮', 'after': [], 'kind': 'invalid'}]},
+            {'blocked': '确定列表接口分页大小', 'steps': [
+                {'key': 'prep', 'what': '列表接口分页复审', 'after': [], 'kind': 'task', 'review_target': '#101'}]},
+            {'blocked': '确定列表接口分页大小', 'steps': [
+                {'key': 'prep', 'what': '列表接口分页复审', 'after': [], 'kind': 'task', 'task_kind': 'review'}]},
+            {'blocked': '确定列表接口分页大小', 'steps': [
+                {'key': 'prep', 'what': '列表接口分页复审', 'after': [], 'review_target': '0'}]},
+            {'blocked': '确定列表接口分页大小', 'steps': [
+                {'key': 'prep', 'what': '列表接口分页复审', 'after': [], 'review_target': 'later'},
+                {'key': 'later', 'what': '准备列表接口分页样本', 'after': []}]},
+            {'blocked': '确定列表接口分页大小', 'steps': [
+                {'key': 'prep', 'what': '列表接口分页复审', 'after': [], 'review_target': 'prep'}]},
+            {'blocked': '确定列表接口分页大小', 'steps': [
+                {'key': 'prep', 'what': '准备列表接口分页样本', 'after': [], 'extra': 1}]},
+            {'blocked': '列表接口分页复核确认', 'steps': [
+                {'key': 'prep', 'what': '准备列表接口分页样本', 'after': []}]},
+            {'blocked': '列表接口分页复核确认', 'blocked_review_target': 'blocked', 'steps': [
+                {'key': 'prep', 'what': '准备列表接口分页样本', 'after': []}]},
+        ]
+        for bad in bad_plans:
+            res = self.th(*command, stdin=json.dumps(bad, ensure_ascii=False))
+            self.assertNotEqual(res.returncode, 0, f'expected failure for {bad!r}')
+            self.assertEqual(len(self.board()), 1)
+
+        # Valid explicit declarations: blocked_kind=task, step kind=task, step review_target=prior key, and step review_target=#N.
+        good_plan = {
+            'blocked': '列表接口分页复核方案定稿',
+            'blocked_kind': 'task',
+            'steps': [
+                {'key': 'prep', 'what': '实现列表接口分页审查开关', 'after': [], 'kind': 'task'},
+                {'key': 'rev_prep', 'what': '非作者只读复核列表接口分页实现', 'after': ['prep'], 'review_target': 'prep'},
+                {'key': 'rev_ext', 'what': '列表接口分页独立评审', 'after': ['blocked', 'prep'], 'review_target': '#101'},
+            ],
+        }
+        ok = self.th(*command, stdin=json.dumps(good_plan, ensure_ascii=False))
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertEqual(len(self.board()), 5)
+        blocked_row = self.goal_row(1)
+        prep_row = self.goal_row(3)
+        rev_prep_row = self.goal_row(4)
+        rev_ext_row = self.goal_row(5)
+        self.assertEqual(blocked_row.get('task_kind'), 'task')
+        self.assertNotIn('review_target', blocked_row)
+        self.assertEqual(prep_row.get('task_kind'), 'task')
+        self.assertNotIn('review_target', prep_row)
+        self.assertEqual(rev_prep_row.get('task_kind'), 'review')
+        self.assertEqual(rev_prep_row.get('review_target'), prep_row['id'])
+        self.assertEqual(rev_ext_row.get('task_kind'), 'review')
+        self.assertEqual(rev_ext_row.get('review_target'), 101)
 
     def test_ask_from_the_chat_passes_the_pending_question_to_the_user(self):
         p, nid = self.asked()

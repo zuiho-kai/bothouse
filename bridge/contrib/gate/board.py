@@ -16,7 +16,7 @@
   board                                  # 列出进行中的事：在聊天频道里跑只列本频道的（别的频道只计数），工作区列它绑的
   board list --all                       # 全表，每行标来源频道；别的频道的活只看，改要到派活的频道（#836）
   board add <事情> <分支/PR/路径> <状态> <谁> --short 短名 [--next 几点看] [--depends-on 编号,编号] [--review-target <#编号>] [--kind review|task]   # 新加一条，打印编号
-                                         #   活名（≤20 字）上团队板；标题或短名含复审/审稿/终审/代码审查/独立审查/独立复核/交叉审查时须显式指定 --review-target 或 --kind
+                                         #   活名（≤20 字）上团队板；标题或短名含复审/复核/审查/评审/审稿/终审时须显式指定 --review-target 或 --kind
   board kind <编号> review|task [--review-target <#编号>|none]  # 纠正既有条目的任务类型（review/task）与复审目标编号；改 task 时自动清 review_target
   board goal "<用户原话>" --short 目标名 [--depends-on 当前一步]   # 挂长程目标：当前一步收口桥当场叫主角色派下一步，
                                          #   交活 th give --goal <编号> 换成新一步；目标做完或用户叫停 board done <编号>（#2475）
@@ -822,7 +822,7 @@ def _back_to_chat(it):
         it["ch"] = chat.split(":", 1)[1]
 
 
-REVIEW_TITLE_HINT_RE = re.compile(r"复审|审稿|终审|代码审查|独立审查|独立复核|交叉审查")
+REVIEW_TITLE_HINT_RE = re.compile(r"复审|复核|审查|评审|审稿|终审")
 
 
 def validate_task_kind(what, short_name="", review_target=None, task_kind=None, self_id=None, require_explicit=True, cmd="board add"):
@@ -1022,26 +1022,61 @@ def split_waiting_step(snapshot, asked_at, original, parts):
             rows.append(parent)
             next_id += 1
         ids = {'blocked': current['id']}
+        parsed_parts = []
+        preview_next_id = next_id
+        for part in parts:
+            if len(part) == 4:
+                key, what, after, notes = part
+                meta = {}
+            elif len(part) == 5:
+                key, what, after, notes, meta = part
+                meta = meta if isinstance(meta, dict) else {}
+            else:
+                sys.exit('th steps: 步骤参数格式无效')
+            if key == 'blocked':
+                step_id = current['id']
+            else:
+                step_id = preview_next_id
+                ids[key] = step_id
+                preview_next_id += 1
+            raw_kind = meta.get('task_kind')
+            raw_target = meta.get('review_target')
+            if key == 'blocked' and raw_kind is None and raw_target is None:
+                raw_kind = current.get('task_kind')
+                raw_target = current.get('review_target')
+            resolved_target = ids[raw_target] if isinstance(raw_target, str) and raw_target in ids else raw_target
+            try:
+                ref, kind = validate_task_kind(
+                    what, short_of(what), review_target=resolved_target, task_kind=raw_kind,
+                    self_id=step_id, require_explicit=True, cmd='th steps',
+                )
+            except ValueError as e:
+                sys.exit(str(e))
+            parsed_parts.append((key, what, after, notes, step_id, ref, kind))
         created = []
         folder = DIR / 'steps'
         folder.mkdir(exist_ok=True)
-        for key, what, after, notes in parts:
+        for key, what, after, notes, step_id, ref, kind in parsed_parts:
             if key == 'blocked':
                 item = current
                 item.update(split_at=asked_at, goal_version=item.get('goal_version', 0) + 1)
                 item.setdefault('depends_on', [])
             else:
                 deps = [ids[name] for name in after]
-                ids[key] = next_id
                 item = {field: current[field] for field in ('dispatcher', 'executor', 'work_tier', 'model', 'effort', 'assigner', 'dispatch_scope') if field in current}
-                item.update(id=next_id, at=_now(), chat=chat, sk=chat, who='待接手', step_pending=True,
+                item.update(id=step_id, at=_now(), chat=chat, sk=chat, who='待接手', step_pending=True,
                             depends_on=deps, status='待空位' if not deps else '等待验收 ' + '、'.join(f'#{dep}' for dep in deps))
-                next_id += 1
                 rows.append(item)
                 created.append(item)
             with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=folder, prefix=f"{item['id']}-", suffix='.md', delete=False) as task:
                 task.write(notes)
             item.update(what=what, short=short_of(what), where=task.name, step_goal=parent['id'])
+            if ref is not None:
+                item['review_target'] = ref
+            elif kind == 'task':
+                item.pop('review_target', None)
+            if kind is not None:
+                item['task_kind'] = kind
             if has_closure_original(item) or item.get('work_tier') == 'hard':
                 item.update(closure_original=notes, goal_version=item.get('goal_version', 1))
                 item.pop('closure_original_file', None)

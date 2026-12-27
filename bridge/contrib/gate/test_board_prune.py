@@ -694,6 +694,11 @@ class SafeStaleCloseout(unittest.TestCase):
                 ("安全独立审查", "安全"),
                 ("算法独立复核", "算法"),
                 ("配置交叉审查", "配置"),
+                ("非作者只读复核模块改动", "只读复核"),
+                ("模块只读审查", "接口审查"),
+                ("架构独立评审", "方案评审"),
+                ("普通改造", "数据复核"),
+                ("普通改造", "架构评审"),
             ]:
                 with self.assertRaises(SystemExit) as cm:
                     board.add(title, "-", "排队", "待接手", short_name=short)
@@ -875,19 +880,134 @@ class SafeStaleCloseout(unittest.TestCase):
                 self.assertTrue(ext_file.is_file())
                 self.assertEqual(ext_file.read_text(encoding="utf-8"), long_orig)
 
-            # board unslim skips auto_prune and losslessly restores externalized payloads.
+            # Add an externalized final card (923) and an unprotected idle paused card (924)
+            # alongside protected card (921) before running unslim, then assert that `board unslim`
+            # skips auto_prune (keeps 921, 923, and 924 active) while losslessly restoring all
+            # externalized payloads inline.
+            item_unslim_final = {
+                "id": 923,
+                "what": "待 unslim 验证不顺带收口的超长终验卡",
+                "short": "unslim保留",
+                "where": "-",
+                "status": "已交回",
+                "at": "12-20 10:00",
+                "returned_at": "2026-12-20T10:00:00+08:00",
+                "goal_version": 1,
+                "bound": "b-923",
+                "closure_original": long_orig,
+                "closure_changes": [],
+                "depends_on": [],
+            }
+            item_unslim_idle = {
+                "id": 924,
+                "what": "待 unslim 验证不顺带收口的超时暂停卡",
+                "short": "unslim暂停保留",
+                "where": "-",
+                "status": "暂停",
+                "paused": True,
+                "at": "12-10 10:00",
+                "paused_at": "2026-12-10T10:00:00+08:00",
+                "depends_on": [],
+            }
+            (closures / "923.json").write_text(json.dumps({
+                "board": 923,
+                "version": 1,
+                "bound": "b-923",
+                "original": long_orig,
+                "changes": [],
+                "deps": [],
+                "result": "final",
+                "posted": True,
+                "remaining": "",
+                "worker": "workerA",
+                "reviewer": "reviewerB",
+                "report": "ok",
+                "stages": {"main": "pass"},
+                "required": ["main"],
+            }, ensure_ascii=False), encoding="utf-8")
+            with open(d / "board.jsonl", "a", encoding="utf-8") as f:
+                f.write(json.dumps(item_unslim_final, ensure_ascii=False) + "\n")
+                f.write(json.dumps(item_unslim_idle, ensure_ascii=False) + "\n")
+            board.main(["slim"])
+            active_before_unslim = {r["id"]: r for r in board._read()}
+            self.assertIn(921, active_before_unslim)
+            self.assertIn(923, active_before_unslim)
+            self.assertIn(924, active_before_unslim)
+            self.assertIn("closure_original_file", active_before_unslim[923])
+
+            # board unslim must NOT trigger auto_prune (921, final 923, and idle 924 stay on board.jsonl)
+            # and must losslessly restore externalized payloads across both open and done boards.
             board.main(["unslim"])
+            active_after_unslim = {r["id"]: r for r in board._read()}
+            self.assertIn(921, active_after_unslim)
+            self.assertIn(923, active_after_unslim)
+            self.assertIn(924, active_after_unslim)
+            self.assertEqual(active_after_unslim[921].get("closure_original"), long_orig)
+            self.assertNotIn("closure_original_file", active_after_unslim[921])
+            self.assertEqual(active_after_unslim[923].get("closure_original"), long_orig)
+            self.assertNotIn("closure_original_file", active_after_unslim[923])
             done_after_unslim = {r["id"]: r for r in board._read("board-done.jsonl")}
+            self.assertNotIn(921, done_after_unslim)
+            self.assertNotIn(923, done_after_unslim)
+            self.assertNotIn(924, done_after_unslim)
             for nid in (920, 922):
                 self.assertTrue(done_after_unslim[nid].get("closure_final"))
                 self.assertEqual(done_after_unslim[nid].get("closure_original"), long_orig)
                 self.assertNotIn("closure_original_file", done_after_unslim[nid])
+
+            # Subsequent explicit prune closes final 923 and unprotected idle 924, while protected 921 stays.
+            pruned_after_unslim = {i["id"] for i, _ in board.auto_prune(check_pr=False)}
+            self.assertEqual(pruned_after_unslim, {923, 924})
+            self.assertIn(921, {r["id"] for r in board._read()})
         finally:
             board.DIR = orig_dir
             if orig_env is None:
                 os.environ.pop("BOARD_DIR", None)
             else:
                 os.environ["BOARD_DIR"] = orig_env
+
+    def test_long_superseded_chain_auto_prune_both_directions(self):
+        now = datetime(2026, 12, 27, 14, 0).timestamp()
+        old_ret = "2026-12-24T10:00:00+08:00"
+        # Seed board-done.jsonl with both ascending (941->942->943->944) and descending
+        # (954->953->952->951) multi-hop superseded chains terminating in completed/closure_final cards,
+        # plus an uncompleted chain terminating in an idle auto-pruned card (961->962->963).
+        board._write([
+            {"id": 941, "what": "升序链头", "done_at": "12-26 10:00", "auto_pruned": "superseded", "superseded_by": 942},
+            {"id": 942, "what": "升序链中1", "done_at": "12-26 10:00", "auto_pruned": "superseded", "superseded_by": 943},
+            {"id": 943, "what": "升序链中2", "done_at": "12-26 10:00", "auto_pruned": "superseded", "superseded_by": 944},
+            {"id": 944, "what": "升序链终", "done_at": "12-26 10:00"},
+            {"id": 951, "what": "降序链终", "done_at": "12-26 10:00", "auto_pruned": "final", "closure_final": True},
+            {"id": 952, "what": "降序链中2", "done_at": "12-26 10:00", "auto_pruned": "superseded", "superseded_by": 951},
+            {"id": 953, "what": "降序链中1", "done_at": "12-26 10:00", "auto_pruned": "superseded", "superseded_by": 952},
+            {"id": 954, "what": "降序链头", "done_at": "12-26 10:00", "auto_pruned": "superseded", "superseded_by": 953},
+            {"id": 961, "what": "未闭环链头", "done_at": "12-26 10:00", "auto_pruned": "superseded", "superseded_by": 962},
+            {"id": 962, "what": "未闭环链中", "done_at": "12-26 10:00", "auto_pruned": "superseded", "superseded_by": 963},
+            {"id": 963, "what": "未闭环链尾", "done_at": "12-26 10:00", "auto_pruned": "idle"},
+        ], "board-done.jsonl")
+
+        closed = board._done_completed_ids()
+        for cid in (941, 942, 943, 944, 951, 952, 953, 954):
+            self.assertIn(cid, closed)
+        for uid in (961, 962, 963):
+            self.assertNotIn(uid, closed)
+
+        # Active board cards referencing each chain head, plus a 2-hop active chain 971 -> 972 -> 941.
+        board._write([
+            {"id": 970, "what": "指向升序链头", "status": "已交回", "returned_at": old_ret, "superseded_by": 941, "at": "12-24 10:00"},
+            {"id": 971, "what": "活跃链头", "status": "已交回", "returned_at": old_ret, "superseded_by": 972, "at": "12-24 10:00"},
+            {"id": 972, "what": "活跃链中", "status": "已交回", "returned_at": old_ret, "superseded_by": 954, "at": "12-24 10:00"},
+            {"id": 973, "what": "指向未闭环链头", "status": "已交回", "returned_at": old_ret, "superseded_by": 961, "at": "12-24 10:00"},
+        ])
+        first = {i["id"] for i, _ in board.auto_prune(now=now, check_pr=False)}
+        self.assertEqual(first, {970, 972})
+        second = {i["id"] for i, _ in board.auto_prune(now=now, check_pr=False)}
+        self.assertEqual(second, {971})
+        self.assertEqual([i["id"] for i in board._read()], [973])
+        closed_after = board._done_completed_ids()
+        for cid in (970, 971, 972):
+            self.assertIn(cid, closed_after)
+        self.assertNotIn(973, closed_after)
 
 
 if __name__ == "__main__":
