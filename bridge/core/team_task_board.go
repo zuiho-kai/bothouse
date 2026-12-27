@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
@@ -107,7 +108,11 @@ type teamTaskBoardItem struct {
 	BacklogBy  string `json:"backlog_by"`
 	// AutoPruned: board.py auto_prune moved this paused item to board-done.jsonl (the reason); not
 	// work done, so it stays out of "done today" (board resume brings it back).
-	AutoPruned string `json:"auto_pruned"`
+	AutoPruned   string          `json:"auto_pruned"`
+	SupersededBy json.RawMessage `json:"superseded_by,omitempty"`
+	ClosureFinal bool            `json:"closure_final,omitempty"`
+	ReviewTarget int             `json:"review_target,omitempty"`
+	TaskKind     string          `json:"task_kind,omitempty"`
 	// Archived: board.py archive retired this obsolete or superseded item with an explicit reason;
 	// like AutoPruned, it does not count as completed work.
 	Archived   bool   `json:"archived,omitempty"`
@@ -186,6 +191,25 @@ type teamTaskBoardItem struct {
 // rather than normally completed work.
 func (it teamTaskBoardItem) notCompleted() bool {
 	return it.AutoPruned != "" || it.Archived
+}
+
+// boardItemSupersededByID parses a structured superseded_by field (integer or "#N" string).
+func boardItemSupersededByID(it teamTaskBoardItem) int {
+	if len(it.SupersededBy) == 0 {
+		return 0
+	}
+	var n int
+	if err := json.Unmarshal(it.SupersededBy, &n); err == nil && n > 0 {
+		return n
+	}
+	var s string
+	if err := json.Unmarshal(it.SupersededBy, &s); err == nil {
+		s = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(s), "#"))
+		if v, err := strconv.Atoi(s); err == nil && v > 0 {
+			return v
+		}
+	}
+	return 0
 }
 
 // teamTaskAsk is a board row's reference to its stored question. To: "lead" while the chat
@@ -917,17 +941,23 @@ func teamTaskBoardStateOf(it teamTaskBoardItem, now time.Time) (teamTaskBoardSta
 // Source: board.py PRUNE_IDLE_DEFAULT_H, the same day after which a paused item counts as idle.
 const teamTaskUnownedAfter = 24 * time.Hour
 
+// idleWithoutWorkspace reports whether an open non-workspace item (not paused, backlog, returned,
+// goal, or waiting on user/release) has had no activity for at least teamTaskUnownedAfter.
+func (it teamTaskBoardItem) idleWithoutWorkspace(now time.Time) bool {
+	if it.WS != "" || it.Paused != "" || it.Backlog != "" || !it.ReturnedAt.IsZero() || it.ReleaseHold != nil ||
+		it.AwaitDeploy != nil || it.Goal || it.waitsOn(teamWaitUser) || it.waitsOn(teamWaitRelease) {
+		return false
+	}
+	last := teamTaskBoardLastActive(it, now)
+	return !last.IsZero() && now.Sub(last) >= teamTaskUnownedAfter
+}
+
 // unowned: open on the board, but in no workspace and not touched for a day (#2486). The watch and
 // the one-hour 卡住 rule only look at items in a workspace, so such a row read 「在做」 for a month
 // (#1187, 11-07) and, counted as live, kept its chat's keep-running wake from ever firing. A goal
 // and an item waiting on its prerequisites have their own wake (wakeDepsReady).
 func (it teamTaskBoardItem) unowned(now time.Time) bool {
-	if it.WS != "" || it.Paused != "" || it.Backlog != "" || !it.ReturnedAt.IsZero() || it.ReleaseHold != nil ||
-		it.AwaitDeploy != nil || it.Goal || len(it.DependsOn) > 0 || it.waitsOn(teamWaitUser) || it.waitsOn(teamWaitRelease) {
-		return false
-	}
-	last := teamTaskBoardLastActive(it, now)
-	return !last.IsZero() && now.Sub(last) >= teamTaskUnownedAfter
+	return len(it.DependsOn) == 0 && it.idleWithoutWorkspace(now)
 }
 
 // teamTaskBoardHold: a paused item that waits on something with a set time or event, and what it

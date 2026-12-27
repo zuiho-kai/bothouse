@@ -343,6 +343,553 @@ class Goal(unittest.TestCase):
             f.unlink() if old is None else f.write_text(old)
 
 
+class SafeStaleCloseout(unittest.TestCase):
+    """Structured closeout for superseded/verified cards with strict protection guards."""
+
+    def setUp(self):
+        for f in Path(TMP).glob("board*"):
+            f.unlink()
+        shutil.rmtree(Path(TMP) / "closures", ignore_errors=True)
+        os.environ.pop("FAKE_GH_OUT", None)
+
+    def _write_closure(self, nid, **fields):
+        cdir = Path(TMP) / "closures"
+        cdir.mkdir(exist_ok=True)
+        data = {"board": nid, "bound": f"b{nid}", "result": "stage", "remaining": "待后续核验", "posted": True, **fields}
+        (cdir / f"{nid}.json").write_text(json.dumps(data, ensure_ascii=False))
+
+    def test_a1_protects_remaining_items_unaccepted_returned_and_waits(self):
+        now = datetime(2026, 12, 27, 14, 0).timestamp()
+        old_ret = "2026-12-24T10:00:00+08:00"
+        fresh_at = "12-27 13:59"
+        # Stage receipts with remaining work must never be auto-pruned even when returned >48h ago.
+        for nid, rem in (
+            (711, "等真人确认目标范围与后续策略"),
+            (712, "待生产环境安装后做真实路径实测"),
+            (713, "还缺远端环境回归验证"),
+            (714, "仅完成局部改动，仍需补齐完整测试"),
+            (715, "等待外部授权与账号确认"),
+        ):
+            self._write_closure(nid, result="stage", remaining=rem)
+        rows = [
+            {"id": 711, "what": "阶段交付等待确认", "where": "-", "status": "已交回", "who": "角色A", "bound": "b711", "at": "12-24 10:00", "returned_at": old_ret},
+            {"id": 712, "what": "阶段交付待真机验", "where": "-", "status": "已交回", "who": "角色A", "bound": "b712", "at": "12-24 10:00", "returned_at": old_ret},
+            {"id": 713, "what": "阶段交付待远端验", "where": "-", "status": "已交回", "who": "角色A", "bound": "b713", "at": "12-24 10:00", "returned_at": old_ret},
+            {"id": 714, "what": "阶段交付缺测试", "where": "-", "status": "已交回", "who": "角色A", "bound": "b714", "at": "12-24 10:00", "returned_at": old_ret},
+            {"id": 715, "what": "阶段交付待授权", "where": "-", "status": "已交回", "who": "角色A", "bound": "b715", "at": "12-24 10:00", "returned_at": old_ret},
+            {"id": 716, "what": "未验收的陈旧交回卡", "where": "-", "status": "已交回", "who": "角色A", "at": "12-24 10:00", "returned_at": old_ret},
+            {"id": 717, "what": "等授权确认卡", "where": "-", "status": "等待授权后继续", "who": "角色A", "at": "12-24 10:00"},
+            {"id": 718, "what": "被打回返工卡", "where": "-", "status": "已交回", "who": "角色A", "at": "12-24 10:00", "returned_at": old_ret, "review_rejected": "12-25 10:00"},
+            {"id": 719, "what": "刚更新一分钟的卡", "where": "-", "status": "已完成初稿", "who": "角色A", "at": fresh_at},
+            {"id": 720, "what": "等主角色决策卡", "where": "-", "status": "待确认", "who": "角色A", "at": "12-24 10:00", "wait_kind": "lead"},
+            {"id": 721, "what": "等外部事件卡", "where": "-", "status": "等外部接口返回", "who": "角色A", "at": "12-24 10:00", "wait_kind": "external"},
+        ]
+        board._write(rows)
+        out = board.auto_prune(now=now, check_pr=False)
+        self.assertEqual(out, [])
+        self.assertEqual(len(board._read()), len(rows))
+
+    def test_a2_no_false_superseded_negation_open_successor_or_cycle(self):
+        now = datetime(2026, 12, 27, 14, 0).timestamp()
+        board._write([{"id": 700, "what": "已完成单", "done_at": "12-26 18:00"}], "board-done.jsonl")
+        rows = [
+            # Active goal + step mentioning #700 mid-sentence (must not be misclassified as superseded).
+            {"id": 730, "what": "长程目标", "goal": True, "depends_on": [731], "status": "推进中", "at": "12-25 10:00"},
+            {"id": 731, "what": "合入后回归任务", "status": "合入 #700 后再做这件回归", "at": "12-25 10:00"},
+            # Successor #739 is still open/unreviewed (not in board-done.jsonl).
+            {"id": 732, "what": "旧过程卡", "status": "已并入 #739 收口", "superseded_by": 739, "at": "12-25 10:00"},
+            {"id": 739, "what": "未收口的后续单", "status": "待复审", "at": "12-27 12:00"},
+            # Negations on non-paused and paused cards.
+            {"id": 733, "what": "否定句非暂停1", "status": "没有并入 #700，仍需独立跟进", "at": "12-25 10:00"},
+            {"id": 734, "what": "否定句非暂停2", "status": "不要并入 #700，保留原单", "at": "12-25 10:00"},
+            {"id": 735, "what": "否定句暂停", "paused": "12-27 13:50", "pause_why": "没有并入 #739，先暂停", "status": "未并入 #739", "at": "12-27 13:50"},
+            # Mutual paused merge A <-> B must prune neither.
+            {"id": 736, "what": "互相并入A", "paused": "12-27 13:50", "pause_why": "已并入 #737", "status": "暂停", "at": "12-27 13:50"},
+            {"id": 737, "what": "互相并入B", "paused": "12-27 13:50", "pause_why": "已并入 #736", "status": "暂停", "at": "12-27 13:50"},
+            # Mutual structured superseded_by cycle A <-> B must prune neither.
+            {"id": 738, "what": "循环替代A", "status": "暂停", "superseded_by": 740, "at": "12-25 10:00"},
+            {"id": 740, "what": "循环替代B", "status": "暂停", "superseded_by": 738, "at": "12-25 10:00"},
+            # Paused merge into rejected successor must not prune.
+            {"id": 741, "what": "指向打回单", "paused": "12-27 13:50", "pause_why": "已并入 #742", "status": "暂停", "at": "12-27 13:50"},
+            {"id": 742, "what": "被打回的后续单", "status": "返工中", "review_rejected": "12-27 13:00", "at": "12-27 13:00"},
+        ]
+        board._write(rows)
+        out = board.auto_prune(now=now, check_pr=False)
+        self.assertEqual(out, [])
+        self.assertEqual(len(board._read()), len(rows))
+        # update --superseded-by must reject self-reference and cycles.
+        with self.assertRaises(SystemExit):
+            board.update(739, "自我替代", superseded_by=739)
+        with self.assertRaises(SystemExit):
+            board.update(738, "闭环替代", superseded_by=740)
+
+    def test_a3_no_false_completed_on_partial_negation_rollback_or_fresh_update(self):
+        now = datetime(2026, 12, 27, 14, 0).timestamp()
+        fresh_at = "12-27 13:59"
+        statuses = [
+            "已完成一期，二期未开工",
+            "不能算已完成",
+            "已完成 80%",
+            "已完成，被打回",
+            "已合入 main 后被回滚",
+            "已完成，请用户确认",
+            "已完成并已推分支，请验收",
+            "已完成并合入 origin/main，终验通过",
+        ]
+        rows = [
+            {"id": 750 + idx, "what": f"文案样例{idx}", "status": st, "at": fresh_at}
+            for idx, st in enumerate(statuses)
+        ]
+        board._write(rows)
+        out = board.auto_prune(now=now, check_pr=False)
+        self.assertEqual(out, [])
+        self.assertEqual(len(board._read()), len(rows))
+
+    def test_a4_open_dependents_protect_prerequisite(self):
+        now = datetime(2026, 12, 27, 14, 0).timestamp()
+        board._write([{"id": 700, "what": "已完成合入单", "done_at": "12-26 18:00"}], "board-done.jsonl")
+        rows = [
+            {"id": 760, "what": "被普通单依赖的前置", "status": "已替代", "superseded_by": 700, "at": "12-25 10:00"},
+            {"id": 761, "what": "普通后续单", "status": "等前置", "depends_on": [760], "at": "12-26 10:00"},
+            {"id": 762, "what": "仅在 goal_steps 里的步骤", "status": "已替代", "superseded_by": 700, "at": "12-25 10:00"},
+            {"id": 763, "what": "长程目标", "goal": True, "goal_steps": [762], "status": "长程推进", "at": "12-26 10:00"},
+            {"id": 764, "what": "被 wait_task 依赖的暂停卡", "paused": "12-24 10:00", "pause_why": "主线外暂停", "status": "暂停", "at": "12-24 10:00"},
+            {"id": 765, "what": "等前置事件的卡", "paused": "12-27 13:50", "pause_why": "等外部：#764", "wait_task": [764], "wait_event": True, "status": "在等", "at": "12-27 13:50"},
+        ]
+        board._write(rows)
+        out = board.auto_prune(now=now, check_pr=False)
+        self.assertEqual(out, [])
+        self.assertEqual(len(board._read()), len(rows))
+
+    def test_structured_closeout_and_readonly_suggestions(self):
+        now = datetime(2026, 12, 27, 14, 0).timestamp()
+        old_ret = "2026-12-24T10:00:00+08:00"
+        board._write([{"id": 700, "what": "已完成合入单", "done_at": "12-26 18:00"}], "board-done.jsonl")
+        self._write_full_final_closure(772, version=0, bound="b772", original="终验回执漏结单卡")
+        rows = [
+            {"id": 770, "what": "结构化已替代卡", "where": "-", "status": "待收口", "superseded_by": 700, "at": "12-26 12:00"},
+            {"id": 771, "what": "已验收漏结单卡", "where": "-", "status": "已验收", "review_accepted_at": "2026-12-26T18:00:00+08:00", "at": "12-26 18:00"},
+            {"id": 772, "what": "终验回执漏结单卡", "where": "-", "status": "已交回", "bound": "b772", "returned_at": old_ret, "at": "12-26 18:00"},
+            {"id": 773, "what": "仅文字写完成的旧卡", "where": "-", "status": "已完成并合入 origin/main", "returned_at": old_ret, "at": "12-24 10:00"},
+        ]
+        board._write(rows)
+        # Read-only suggestions must flag legacy candidate #773 without mutating board.jsonl.
+        sugg = {i["id"]: w for i, w in board.prune_suggestions(now=now)}
+        self.assertIn(773, sugg)
+        self.assertEqual(len(board._read()), 4)
+
+        out = board.auto_prune(now=now, check_pr=False)
+        pruned_ids = {i["id"] for i, _ in out}
+        self.assertEqual(pruned_ids, {770, 771, 772})
+        remaining_ids = {i["id"] for i in board._read()}
+        self.assertEqual(remaining_ids, {773})
+        done_rows = {r["id"]: r for r in board._read("board-done.jsonl")}
+        self.assertTrue(done_rows[772].get("closure_final"))
+        for pid in (770, 771, 772):
+            self.assertIn(pid, done_rows)
+            self.assertTrue(done_rows[pid].get("auto_pruned"))
+        # Recoverable via unprune and not re-pruned immediately.
+        restored = board.unprune(770)
+        self.assertIsNotNone(restored)
+        self.assertIn(770, {i["id"] for i in board._read()})
+        self.assertNotIn(770, {i["id"] for i, _ in board.auto_prune(now=now, check_pr=False)})
+
+    def test_strictly_protects_user_goal_release_backlog_active_and_open_deps(self):
+        now = datetime(2026, 12, 27, 14, 0).timestamp()
+        old_ret = "2026-12-24T10:00:00+08:00"
+        board._write([{"id": 700, "what": "已完成合入单", "done_at": "12-26 18:00"}], "board-done.jsonl")
+        rows = [
+            {"id": 801, "what": "长程目标", "goal": True, "depends_on": [802], "status": "长程推进",
+             "superseded_by": 700, "at": "12-24 10:00", "returned_at": old_ret},
+            {"id": 802, "what": "活跃目标当前步骤", "status": "阶段通过", "superseded_by": 700, "at": "12-24 10:00", "returned_at": old_ret},
+            {"id": 803, "what": "等真人拍板", "status": "等待真人确认上线方案", "superseded_by": 700, "at": "12-24 10:00", "returned_at": old_ret},
+            {"id": 804, "what": "用户暂停卡", "user_paused": True, "paused": "12-24 10:00", "status": "已并入 #801", "at": "12-24 10:00"},
+            {"id": 805, "what": "等用户标记卡", "paused": "12-24 10:00", "pause_why": "等用户确认",
+             "wait_kind": "user", "status": "已交回", "at": "12-24 10:00", "returned_at": old_ret},
+            {"id": 806, "what": "等发版部署卡", "await_deploy": {"pr": 88}, "superseded_by": 700, "status": "已交回", "at": "12-24 10:00", "returned_at": old_ret},
+            {"id": 807, "what": "发布冻结卡", "release_hold": {"why": "release"}, "superseded_by": 700, "status": "已交回", "at": "12-24 10:00", "returned_at": old_ret},
+            {"id": 808, "what": "等上线窗口卡", "wait_kind": "release", "superseded_by": 700, "status": "等发版窗口重启", "at": "12-24 10:00", "returned_at": old_ret},
+            {"id": 809, "what": "待办事项", "backlog": "12-24 10:00", "superseded_by": 700, "status": "待排", "at": "12-24 10:00"},
+            {"id": 810, "what": "活跃工作区", "ws": "discord:ws9", "superseded_by": 700, "status": "在做", "at": "12-24 10:00", "returned_at": old_ret},
+            {"id": 811, "what": "等未完前置卡", "depends_on": [810], "superseded_by": 700, "status": "等前置", "at": "12-24 10:00", "returned_at": old_ret},
+            {"id": 812, "what": "等发版文案卡", "status": "已完成，待发版窗口上线", "superseded_by": 700, "at": "12-24 10:00", "returned_at": old_ret},
+            {"id": 813, "what": "待上线验收卡", "deployed": {"rev": "abc1234"}, "superseded_by": 700, "status": "待上线验收", "at": "12-24 10:00"},
+        ]
+        board._write(rows)
+        out = board.auto_prune(now=now, check_pr=False)
+        self.assertEqual(out, [])
+        self.assertEqual(len(board._read()), len(rows))
+
+    def _write_full_final_closure(self, nid, version=1, bound=None, original="原目标", changes=None):
+        self._write_closure(
+            nid,
+            version=version,
+            bound=bound if bound is not None else f"b{nid}",
+            original=original,
+            changes=changes or [],
+            deps=[],
+            result="final",
+            remaining="",
+            posted=True,
+            worker="model-a",
+            reviewer="model-b",
+            report=f"rep-{nid}",
+            coverage="全部核实",
+            required=["R1"],
+            stages={"R1": "证据"},
+        )
+
+    def test_c5_p2_post_final_requirement_change_not_pruned(self):
+        now = datetime(2026, 12, 27, 14, 0).timestamp()
+        old_ret = "2026-12-24T10:00:00+08:00"
+        self._write_full_final_closure(911, version=1, bound="b911", original="原目标A")
+        board._write([{
+            "id": 911, "what": "原目标A", "closure_original": "原目标A", "goal_version": 1,
+            "bound": "b911", "status": "已交回", "returned_at": old_ret, "at": "12-25 10:00",
+        }])
+        board.record_closure(911, change="追加校验项")
+        self.assertEqual(board.auto_prune(now=now, check_pr=False), [])
+        self.assertEqual([i["id"] for i in board._read()], [911])
+
+    def test_c5_p1_reopened_paused_resumed_card_not_pruned(self):
+        now = datetime(2026, 12, 27, 14, 0).timestamp()
+        self._write_full_final_closure(912, version=1, bound="b912", original="原目标B")
+        board._write([{
+            "id": 912, "what": "原目标B", "closure_original": "原目标B", "goal_version": 1,
+            "bound": "b912", "status": "已完成", "done_at": "12-26 12:00",
+        }], "board-done.jsonl")
+        board._write([])
+        self.assertIsNotNone(board.unprune(912))
+        self.assertTrue(board.resume(912, checked=True))
+        board.pause(912, "能定：先停；还缺：待补测；下一棒：主角色")
+        self.assertTrue(board.resume(912, checked=True))
+        board.update(912, "返工修改中")
+        self.assertEqual(board.auto_prune(now=now, check_pr=False), [])
+        self.assertEqual([i["id"] for i in board._read()], [912])
+
+    def test_c5_p3_reopened_idle_pruned_card_drops_stale_closure_final(self):
+        now = datetime(2026, 12, 27, 14, 0).timestamp()
+        old_ret = "2026-12-24T10:00:00+08:00"
+        self._write_full_final_closure(913, version=1, bound="b913", original="原目标C")
+        board._write([{
+            "id": 913, "what": "原目标C", "goal_version": 1,
+            "bound": "b913", "status": "已交回", "returned_at": old_ret, "at": "12-25 10:00",
+        }])
+        board._write([], "board-done.jsonl")
+        pruned_first = board.auto_prune(now=now, check_pr=False)
+        self.assertEqual([i["id"] for i, _ in pruned_first], [913])
+        self.assertIn(913, board._done_completed_ids())
+        restored = board.unprune(913)
+        self.assertIsNotNone(restored)
+        self.assertNotIn("closure_final", restored)
+        self.assertEqual(restored.get("goal_version"), 2)
+        self.assertTrue(board.resume(913, checked=True))
+        board.pause(913, "能定：暂缓；还缺：补验证；下一棒：主角色")
+        later = now + 48 * 3600
+        pruned_idle = board.auto_prune(now=later, check_pr=False)
+        self.assertEqual([i["id"] for i, _ in pruned_idle], [913])
+        done_913 = [r for r in board._read("board-done.jsonl") if r.get("id") == 913][-1]
+        self.assertFalse(done_913.get("closure_final"))
+        self.assertNotIn(913, board._done_completed_ids())
+
+    def test_c5_p4_rebind_and_update_clear_stale_superseded_by(self):
+        now = datetime(2026, 12, 27, 14, 0).timestamp()
+        old_ret = "2026-12-24T10:00:00+08:00"
+        board._write([{"id": 900, "what": "已完成单", "done_at": "12-26 18:00"}], "board-done.jsonl")
+        board._write([{
+            "id": 914, "what": "重派任务", "status": "暂停", "superseded_by": 900, "at": "12-25 10:00",
+        }, {
+            "id": 915, "what": "手动清替代标记任务", "status": "暂停", "superseded_by": 900, "at": "12-25 10:00",
+        }])
+        board.rebind(914, "discord:ws1", chat="discord:main")
+        row914 = board.item_by_id(914)
+        self.assertNotIn("superseded_by", row914)
+        board.update(915, "继续原单", superseded_by="clear")
+        row915 = board.item_by_id(915)
+        self.assertNotIn("superseded_by", row915)
+        rows = board._read()
+        for r in rows:
+            if r["id"] == 914:
+                r.pop("ws", None)
+                r["returned_at"] = old_ret
+        board._write(rows)
+        self.assertEqual(board.auto_prune(now=now, check_pr=False), [])
+        self.assertEqual({i["id"] for i in board._read()}, {914, 915})
+
+    def test_d4_remaining_guard_survives_user_change_and_externalized_original(self):
+        now = datetime(2026, 12, 27, 14, 0).timestamp()
+        old_ret = "2026-12-24T10:00:00+08:00"
+        board._write([{"id": 900, "what": "已完成单", "done_at": "12-26 18:00"}], "board-done.jsonl")
+
+        # Case 1: stage receipt with remaining + superseded_by completed card + user adds requirement.
+        self._write_closure(921, version=1, bound="b921", original="原需求A", changes=[], result="stage", remaining="还差真机验收")
+        # Case 2: stage receipt with remaining + stale review_accepted_at + user adds requirement.
+        self._write_closure(922, version=1, bound="b922", original="原需求B", changes=[], result="stage", remaining="还差真机验收")
+        # Case 3: stage receipt with remaining + original moved out of inline field (mismatched what).
+        self._write_closure(923, version=1, bound="b923", original="超长原始要求正文" * 20, changes=[], result="stage", remaining="还差回归验证")
+        # Case 4: final receipt + stale review_accepted_at + user later adds requirement.
+        self._write_full_final_closure(924, version=1, bound="b924", original="原需求D", changes=[])
+        # Case 5: final receipt with externalized closure_original_file matching receipt original.
+        ext_dir = Path(TMP) / "closure-originals"
+        ext_dir.mkdir(exist_ok=True)
+        ext_text = "外部化原始要求正文" * 30
+        (ext_dir / "925.txt").write_text(ext_text, encoding="utf-8")
+        self._write_full_final_closure(925, version=1, bound="b925", original=ext_text, changes=[])
+
+        board._write([
+            {"id": 921, "what": "甲", "closure_original": "原需求A", "goal_version": 1, "bound": "b921",
+             "status": "已交回", "returned_at": old_ret, "superseded_by": 900, "at": "12-24 10:00"},
+            {"id": 922, "what": "乙", "closure_original": "原需求B", "goal_version": 1, "bound": "b922",
+             "status": "已交回", "returned_at": old_ret, "review_accepted_at": old_ret, "at": "12-24 10:00"},
+            {"id": 923, "what": "丙", "closure_original_file": "closure-originals/missing.txt", "goal_version": 1, "bound": "b923",
+             "status": "已交回", "returned_at": old_ret, "superseded_by": 900, "at": "12-24 10:00"},
+            {"id": 924, "what": "丁", "closure_original": "原需求D", "goal_version": 1, "bound": "b924",
+             "status": "已交回", "returned_at": old_ret, "review_accepted_at": old_ret, "at": "12-24 10:00"},
+        ])
+        board.record_closure(921, change="这项还要做")
+        board.record_closure(922, change="再加一项")
+        board.record_closure(924, change="追加验收要求")
+
+        for nid in (921, 922, 923, 924):
+            row = board.item_by_id(nid)
+            self.assertTrue(board._closure_has_remaining(row), f"#{nid} lost remaining guard")
+        self.assertEqual(board.auto_prune(now=now, check_pr=False), [])
+        self.assertEqual({i["id"] for i in board._read()}, {921, 922, 923, 924})
+        self.assertEqual(board.prune_suggestions(now=now), [])
+
+        row925 = {"id": 925, "what": "戊", "closure_original_file": "closure-originals/925.txt", "goal_version": 1,
+                  "bound": "b925", "status": "已交回", "returned_at": old_ret, "at": "12-24 10:00"}
+        self.assertTrue(board._closure_is_final(row925))
+
+    def test_d3_board_add_structured_review_target_and_kind(self):
+        os.environ["CC_SESSION_KEY"] = "discord:100:u1"
+        try:
+            nid = board.add("非作者只读复审模块改动", "-", "排队", "待接手", short_name="复审101", review_target="#101")
+            row = board.item_by_id(nid)
+            self.assertEqual(row.get("review_target"), 101)
+            self.assertEqual(row.get("task_kind"), "review")
+            nid2 = board.add("按复审意见修阻塞", "-", "排队", "待接手", short_name="修阻塞", task_kind="task")
+            row2 = board.item_by_id(nid2)
+            self.assertNotIn("review_target", row2)
+            self.assertEqual(row2.get("task_kind"), "task")
+            nid3 = board.add("独立审查架构方案", "-", "排队", "待接手", short_name="方案审查", task_kind="review")
+            row3 = board.item_by_id(nid3)
+            self.assertNotIn("review_target", row3)
+            self.assertEqual(row3.get("task_kind"), "review")
+            with self.assertRaises(SystemExit):
+                board.add("非法目标", "-", "排队", "待接手", short_name="坏", review_target="0")
+            with self.assertRaises(SystemExit):
+                board.add("非法类型", "-", "排队", "待接手", short_name="坏", task_kind="invalid")
+            with self.assertRaises(SystemExit):
+                board.add("冲突参数", "-", "排队", "待接手", short_name="坏", review_target="#101", task_kind="task")
+
+            # Review-like title or short_name without explicit --review-target / --kind must be rejected.
+            before_count = len(board._read())
+            for title, short in [
+                ("示例模块复审加固两项", "示例加固"),
+                ("给看板加按钮", "复审按钮"),
+                ("模块审稿意见整改", "整改"),
+                ("发布前终审检查", "检查"),
+                ("接口代码审查", "审查"),
+                ("安全独立审查", "安全"),
+                ("算法独立复核", "算法"),
+                ("配置交叉审查", "配置"),
+            ]:
+                with self.assertRaises(SystemExit) as cm:
+                    board.add(title, "-", "排队", "待接手", short_name=short)
+                msg = str(cm.exception)
+                self.assertTrue("--review-target" in msg and "--kind" in msg, f"missing hint for ({title!r}, {short!r}): {msg}")
+            self.assertEqual(len(board._read()), before_count)
+
+            # Goal cards are exempt from review-title prompt so user quotes mentioning 复审 still work.
+            os.environ["CC_PROJECT"] = "lead"
+            try:
+                gid = board.add_goal("把复审机制修好", "修复审机制")
+                self.assertTrue(board.item_by_id(gid).get("goal"))
+            finally:
+                os.environ.pop("CC_PROJECT", None)
+        finally:
+            os.environ.pop("CC_SESSION_KEY", None)
+
+    def test_d3_board_kind_command_updates_and_validates_legacy_cards(self):
+        os.environ["CC_SESSION_KEY"] = "discord:100:u1"
+        try:
+            # Seed a legacy card (no task_kind / review_target) whose title mentions 复审 and #101.
+            legacy = {"id": 880, "what": "示例模块复审加固两项（来源 #101）", "short": "示例模块复审加固两项",
+                      "where": "-", "status": "在做", "who": "工作区1worker", "at": "12-27 10:00",
+                      "chat": "discord:100", "sk": "discord:100"}
+            board._write([legacy])
+
+            # CLI: mark legacy card as normal task.
+            board.main(["kind", "880", "task"])
+            row = board.item_by_id(880)
+            self.assertEqual(row.get("task_kind"), "task")
+            self.assertNotIn("review_target", row)
+
+            # CLI: switch to review with explicit --review-target.
+            board.main(["kind", "#880", "review", "--review-target", "#101"])
+            row = board.item_by_id(880)
+            self.assertEqual(row.get("task_kind"), "review")
+            self.assertEqual(row.get("review_target"), 101)
+
+            # CLI: review without --review-target preserves existing target.
+            board.main(["kind", "880", "review"])
+            row = board.item_by_id(880)
+            self.assertEqual(row.get("task_kind"), "review")
+            self.assertEqual(row.get("review_target"), 101)
+
+            # CLI: review --review-target none clears target while keeping review kind.
+            board.main(["kind", "880", "review", "--review-target", "none"])
+            row = board.item_by_id(880)
+            self.assertEqual(row.get("task_kind"), "review")
+            self.assertNotIn("review_target", row)
+
+            # CLI: set target again then flip back to task -> clears review_target automatically.
+            board.main(["kind", "880", "review", "--review-target", "101"])
+            board.main(["kind", "880", "task"])
+            row = board.item_by_id(880)
+            self.assertEqual(row.get("task_kind"), "task")
+            self.assertNotIn("review_target", row)
+
+            # Reject invalid invocations without mutating card.
+            for bad_argv in [
+                ["kind", "880", "task", "--review-target", "#101"],
+                ["kind", "880", "review", "--review-target", "#880"],
+                ["kind", "880", "review", "--review-target", "bad"],
+                ["kind", "880", "review", "--review-target", "0"],
+                ["kind", "880", "bogus"],
+                ["kind", "9999", "task"],
+            ]:
+                with self.assertRaises(SystemExit, msg=f"expected failure for {bad_argv}"):
+                    board.main(bad_argv)
+            row = board.item_by_id(880)
+            self.assertEqual(row.get("task_kind"), "task")
+            self.assertNotIn("review_target", row)
+
+            # Cross-channel board kind must be refused.
+            os.environ["CC_SESSION_KEY"] = "discord:999:u1"
+            with self.assertRaises(SystemExit):
+                board.main(["kind", "880", "review", "--review-target", "#101"])
+        finally:
+            os.environ.pop("CC_SESSION_KEY", None)
+
+    def test_merge_closure_final_externalizes_original_and_kind_coexists_with_slim(self):
+        orig_dir = board.DIR
+        orig_env = os.environ.get("BOARD_DIR")
+        d = Path(tempfile.mkdtemp(dir=TMP))
+        board.DIR = d
+        os.environ["BOARD_DIR"] = str(d)
+        try:
+            (d / "board-prune.json").write_text('{"on": true, "idle_hours": 24}')
+            long_orig = "长目标原文-" + ("甲乙丙丁" * 1500)
+            self.assertGreater(len(long_orig.encode("utf-8")), board.CLOSURE_ORIGINAL_INLINE_MAX)
+            item_final = {
+                "id": 920,
+                "what": "终验漏结单且原文超长",
+                "short": "终验超长",
+                "where": "-",
+                "status": "已交回",
+                "at": "12-20 10:00",
+                "returned_at": "2026-12-20T10:00:00+08:00",
+                "goal_version": 1,
+                "bound": "b-920",
+                "closure_original": long_orig,
+                "closure_changes": [],
+                "depends_on": [],
+            }
+            item_inline_final = {
+                "id": 922,
+                "what": "未先 slim 直接被 auto_prune 收口的超长终验卡",
+                "short": "直收超长",
+                "where": "-",
+                "status": "已交回",
+                "at": "12-20 10:00",
+                "returned_at": "2026-12-20T10:00:00+08:00",
+                "goal_version": 1,
+                "bound": "b-922",
+                "closure_original": long_orig,
+                "closure_changes": [],
+                "depends_on": [],
+            }
+            item_idle = {
+                "id": 921,
+                "what": "复审超时自动重派",
+                "short": "超时重派",
+                "where": "-",
+                "status": "暂停",
+                "paused": "12-20 10:00",
+                "pause_why": "等一下",
+                "at": "12-20 10:00",
+                "progress_at": time.time() - 72 * 3600,
+                "closure_original": long_orig,
+            }
+            closures = d / "closures"
+            closures.mkdir(parents=True, exist_ok=True)
+            for nid in (920, 922):
+                (closures / f"{nid}.json").write_text(json.dumps({
+                    "board": nid,
+                    "version": 1,
+                    "bound": f"b-{nid}",
+                    "original": long_orig,
+                    "changes": [],
+                    "deps": [],
+                    "result": "final",
+                    "posted": True,
+                    "remaining": "",
+                    "worker": "workerA",
+                    "reviewer": "reviewerB",
+                    "report": "ok",
+                    "stages": {"main": "pass"},
+                    "required": ["main"],
+                }, ensure_ascii=False), encoding="utf-8")
+            (d / "board.jsonl").write_text(
+                json.dumps(item_final, ensure_ascii=False) + "\n"
+                + json.dumps(item_idle, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+
+            # board slim must skip auto_prune (idle card 921 and final card 920 both stay active).
+            board.main(["slim"])
+            active_after_slim = {r["id"]: r for r in board._read()}
+            self.assertIn(920, active_after_slim)
+            self.assertIn(921, active_after_slim)
+            self.assertIn("closure_original_file", active_after_slim[920])
+            self.assertNotIn("closure_original", active_after_slim[920])
+
+            # Also append an un-slimmed oversized final card (922) to confirm auto_prune itself
+            # sets closure_final AND calls _externalize_closure_original when appending to board-done.
+            with open(d / "board.jsonl", "a", encoding="utf-8") as f:
+                f.write(json.dumps(item_inline_final, ensure_ascii=False) + "\n")
+
+            # board kind works alongside externalized cards and triggers auto_prune(check_pr=False).
+            board.main(["kind", "921", "task"])
+            reloaded_921 = board.item_by_id(921)
+            self.assertEqual(reloaded_921.get("task_kind"), "task")
+            done_rows = {r["id"]: r for r in board._read("board-done.jsonl")}
+            for nid in (920, 922):
+                self.assertIn(nid, done_rows)
+                self.assertTrue(done_rows[nid].get("closure_final"))
+                self.assertIn("closure_original_file", done_rows[nid])
+                self.assertNotIn("closure_original", done_rows[nid])
+                ext_file = d / done_rows[nid]["closure_original_file"]
+                self.assertTrue(ext_file.is_file())
+                self.assertEqual(ext_file.read_text(encoding="utf-8"), long_orig)
+
+            # board unslim skips auto_prune and losslessly restores externalized payloads.
+            board.main(["unslim"])
+            done_after_unslim = {r["id"]: r for r in board._read("board-done.jsonl")}
+            for nid in (920, 922):
+                self.assertTrue(done_after_unslim[nid].get("closure_final"))
+                self.assertEqual(done_after_unslim[nid].get("closure_original"), long_orig)
+                self.assertNotIn("closure_original_file", done_after_unslim[nid])
+        finally:
+            board.DIR = orig_dir
+            if orig_env is None:
+                os.environ.pop("BOARD_DIR", None)
+            else:
+                os.environ["BOARD_DIR"] = orig_env
+
+
 if __name__ == "__main__":
     try:
         unittest.main(verbosity=1)

@@ -287,6 +287,57 @@ class ThTest(unittest.TestCase):
         for old in ("骨架", "旧定案", "我加的"):
             self.assertNotIn(old, prompt)
 
+    def test_give_records_structured_review_target_and_kind(self):
+        p = self.root / "t.md"
+        p.write_text(TASK, encoding="utf-8")
+        # Review-like title or short without explicit --review-target / --kind must be rejected cleanly before board add.
+        for short, title in [
+            ("示例模块复审加固", "示例模块复审加固两项"),
+            ("复审按钮", "给看板加复审按钮"),
+            ("终审检查", "发版前终审清单"),
+            ("代码审查", "接口代码审查"),
+            ("独立审查", "安全独立审查"),
+            ("独立复核", "性能独立复核"),
+            ("交叉审查", "策略交叉审查"),
+            ("审稿改造", "审稿流程改造"),
+        ]:
+            r_miss = self.th("give", "--notes", str(p), "--short", short, title)
+            self.assertNotEqual(r_miss.returncode, 0, f"expected rejection for ({short!r}, {title!r})")
+            self.assertIn("--review-target", r_miss.stderr)
+            self.assertIn("--kind", r_miss.stderr)
+        self.assertEqual(len(self.board()), 0)
+
+        r = self.th("give", "--notes", str(p), "--short", "复审101", "--review-target", "#101", "非作者只读复审列表接口改分页")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        it = self.board()[-1]
+        self.assertEqual(it.get("review_target"), 101)
+        self.assertEqual(it.get("task_kind"), "review")
+
+        p2 = self.root / "t2.md"
+        p2.write_text(TASK, encoding="utf-8")
+        self.request(p2, "给看板加复审按钮")
+        r_task = self.th("give", "--notes", str(p2), "--goal", "none", "--short", "复审按钮", "--kind", "task", "给看板加复审按钮")
+        self.assertEqual(r_task.returncode, 0, r_task.stderr)
+        it_task = self.board()[-1]
+        self.assertNotIn("review_target", it_task)
+        self.assertEqual(it_task.get("task_kind"), "task")
+
+        p3 = self.root / "t3.md"
+        p3.write_text(TASK, encoding="utf-8")
+        self.request(p3, "独立审查权限方案文档")
+        r_rev = self.th("give", "--notes", str(p3), "--goal", "none", "--short", "方案审查", "--kind", "review", "独立审查权限方案文档")
+        self.assertEqual(r_rev.returncode, 0, r_rev.stderr)
+        it_rev = self.board()[-1]
+        self.assertNotIn("review_target", it_rev)
+        self.assertEqual(it_rev.get("task_kind"), "review")
+
+        r_bad = self.th("give", "--notes", str(p), "--short", "坏复审", "--review-target", "bad", "列表接口改分页")
+        self.assertNotEqual(r_bad.returncode, 0)
+        r_zero = self.th("give", "--notes", str(p), "--short", "坏复审", "--review-target", "0", "列表接口改分页")
+        self.assertNotEqual(r_zero.returncode, 0)
+        r_conflict = self.th("give", "--notes", str(p), "--short", "冲突", "--review-target", "#101", "--kind", "task", "列表接口改分页")
+        self.assertNotEqual(r_conflict.returncode, 0)
+
     def test_give_stops_a_task_close_to_one_still_running_in_this_channel(self):
         # 12-09 #2628/#2629：同频道隔 2 分钟派了改同两处的活
         p = self.root / "t.md"

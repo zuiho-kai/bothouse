@@ -236,7 +236,7 @@ func TestGoalIndependentAcceptance(t *testing.T) {
 	if err := check(); err == nil {
 		t.Fatal("missing evidence accepted")
 	}
-	decision.Result, decision.Remaining = "stage", "上线可用"
+	decision.Result, decision.NextAction, decision.Remaining = "stage", "deploy", "上线可用"
 	if err := check(); err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +246,7 @@ func TestGoalIndependentAcceptance(t *testing.T) {
 	if finalGoalReady(engine.team.dir, &item) {
 		t.Fatal("phase closed the goal")
 	}
-	decision.Result, decision.Remaining, decision.Stages["R2"] = "final", "", "已从日历入口创建日程"
+	decision.Result, decision.NextAction, decision.Remaining, decision.Stages["R2"] = "final", "", "", "已从日历入口创建日程"
 	if err := check(); err != nil {
 		t.Fatal(err)
 	}

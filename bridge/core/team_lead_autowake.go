@@ -178,6 +178,78 @@ type keepArm struct {
 	Idle time.Time `json:"idle,omitzero"`
 }
 
+// keepRunningWorkActive reports whether chat currently has active execution or live
+// in-flight verification. Unlike teamTaskBoardLive (which keeps returned cards visible on
+// the pinned summary card), stale returned items, stage-released steps, and idle container
+// or waiting cards (goals without an active workspace, deploy/release holds, dependency-only
+// rows, queued steps, user/release waits, or closed-status rows) must not indefinitely block
+// keep-running from waking the lead once after keepRunningAfter.
+func keepRunningWorkActive(e *Engine, items []teamTaskBoardItem, chat string, now time.Time) bool {
+	plat, _, _ := strings.Cut(chat, ":")
+	dir := ""
+	if e != nil && e.team != nil {
+		dir = e.team.dir
+	}
+	openIDs := make(map[int]bool, len(items))
+	for _, it := range items {
+		if it.ID > 0 {
+			openIDs[it.ID] = true
+		}
+	}
+	var closed map[int]bool
+	hasUnclosedDep := func(deps []int) bool {
+		if len(deps) == 0 {
+			return false
+		}
+		for _, d := range deps {
+			if openIDs[d] {
+				return true
+			}
+		}
+		if dir == "" {
+			return true
+		}
+		if closed == nil {
+			closed = closedBoardIDs(dir)
+		}
+		return !boardDepsClosed(deps, closed, 0)
+	}
+	for _, it := range items {
+		if !it.shownIn(chat) || it.Backlog != "" || it.Paused != "" {
+			continue
+		}
+		if !it.ReturnedAt.IsZero() {
+			if e != nil && e.reportHeldForLead(plat, it.ID) {
+				return true
+			}
+			if !teamReviewDisabled.Load() && !taskReviewOverdue(it, now) {
+				if dir != "" {
+					if receipt, err := readGoalReceipt(dir, it.ID); err == nil && receipt != nil && receipt.matches(&it) && receipt.Result == "stage" {
+						continue
+					}
+				}
+				return true
+			}
+			continue
+		}
+		if it.WS != "" {
+			if !it.wsEnded {
+				return true
+			}
+			continue
+		}
+		if it.Goal || hasUnclosedDep(it.DependsOn) || it.StepPending ||
+			it.AwaitDeploy != nil || it.ReleaseHold != nil ||
+			it.waitsOn(teamWaitUser) || it.waitsOn(teamWaitLead) ||
+			it.waitsOn(teamWaitRelease) || it.waitsOn(teamWaitExternal) ||
+			it.statusClosed() || it.idleWithoutWorkspace(now) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
 // wakeKeepRunning: for every keep-running chat, arm while it has work in progress; once it has had
 // none for keepRunningAfter, wake its lead once and disarm. Reports whether st changed.
 func (e *Engine) wakeKeepRunning(st *teamChatState, items []teamTaskBoardItem, now time.Time) bool {
@@ -225,7 +297,7 @@ func (e *Engine) wakeKeepRunning(st *teamChatState, items []teamTaskBoardItem, n
 			changed = true
 		}
 		a := st.KeepArm[chat]
-		if teamTaskBoardLive(items, chat, now) {
+		if keepRunningWorkActive(e, items, chat, now) {
 			if a == nil || !a.Idle.IsZero() {
 				st.KeepArm[chat] = &keepArm{}
 				changed = true
@@ -589,11 +661,27 @@ func closedBoardIDs(dir string) map[int]bool {
 	if snap == nil {
 		return closed
 	}
-	for _, it := range snap.items {
-		if !it.notCompleted() {
-			closed[it.ID] = true
-		} else {
-			delete(closed, it.ID)
+	latest := make(map[int]teamTaskBoardItem, len(snap.byID))
+	for id, idx := range snap.byID {
+		if id > 0 && idx >= 0 && idx < len(snap.items) {
+			latest[id] = snap.items[idx]
+		}
+	}
+	for id, it := range latest {
+		if !it.notCompleted() || (it.AutoPruned != "" && (it.ReviewAccepted != "" || it.ClosureFinal)) {
+			closed[id] = true
+		}
+	}
+	for changed := true; changed; {
+		changed = false
+		for id, it := range latest {
+			if closed[id] || !it.notCompleted() {
+				continue
+			}
+			if ref := boardItemSupersededByID(it); ref > 0 && ref != id && closed[ref] {
+				closed[id] = true
+				changed = true
+			}
 		}
 	}
 	return closed

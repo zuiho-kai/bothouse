@@ -15,8 +15,9 @@
 用法：
   board                                  # 列出进行中的事：在聊天频道里跑只列本频道的（别的频道只计数），工作区列它绑的
   board list --all                       # 全表，每行标来源频道；别的频道的活只看，改要到派活的频道（#836）
-  board add <事情> <分支/PR/路径> <状态> <谁> --short 短名 [--next 几点看] [--depends-on 编号,编号]   # 新加一条，打印编号
-                                         #   活名（≤20 字）上团队板；不写就从事情去掉「用户点名：」「#N 续：」这类前缀再截
+  board add <事情> <分支/PR/路径> <状态> <谁> --short 短名 [--next 几点看] [--depends-on 编号,编号] [--review-target <#编号>] [--kind review|task]   # 新加一条，打印编号
+                                         #   活名（≤20 字）上团队板；标题或短名含复审/审稿/终审/代码审查/独立审查/独立复核/交叉审查时须显式指定 --review-target 或 --kind
+  board kind <编号> review|task [--review-target <#编号>|none]  # 纠正既有条目的任务类型（review/task）与复审目标编号；改 task 时自动清 review_target
   board goal "<用户原话>" --short 目标名 [--depends-on 当前一步]   # 挂长程目标：当前一步收口桥当场叫主角色派下一步，
                                          #   交活 th give --goal <编号> 换成新一步；目标做完或用户叫停 board done <编号>（#2475）
   board goal-handoff <目标编号> <项目名> <理由>  # 明确交棒，保留历次负责人和理由
@@ -821,7 +822,69 @@ def _back_to_chat(it):
         it["ch"] = chat.split(":", 1)[1]
 
 
-def add(what, where, status, who, nxt=None, ws=None, chat=None, short_name=None, probe=False, assigner=None, depends_on=None, goal=False, dispatch_scope=None, closure_original=None, whole_key=None, whole_original=None, parent_id=None, milestones=None):
+REVIEW_TITLE_HINT_RE = re.compile(r"复审|审稿|终审|代码审查|独立审查|独立复核|交叉审查")
+
+
+def validate_task_kind(what, short_name="", review_target=None, task_kind=None, self_id=None, require_explicit=True, cmd="board add"):
+    """Validate structured review_target / task_kind and require explicit declaration for review-like titles."""
+    ref = None
+    if review_target is not None:
+        ref = _parse_board_ref(review_target)
+        if not ref or (self_id is not None and ref == self_id):
+            raise ValueError(f"{cmd}: --review-target 必须是有效的其他条目编号（收到 {review_target!r}）")
+    kind = None
+    if task_kind is not None:
+        kind = str(task_kind).strip().lower()
+        if kind not in ("review", "task"):
+            raise ValueError(f"{cmd}: --kind 仅支持 review 或 task（收到 {task_kind!r}）")
+        if ref is not None and kind != "review":
+            raise ValueError(f"{cmd}: 指定 --review-target 时 --kind 不能为 task")
+    elif ref is not None:
+        kind = "review"
+    if require_explicit and ref is None and kind is None:
+        combined = f"{what or ''}\n{short_name or ''}"
+        if REVIEW_TITLE_HINT_RE.search(combined):
+            raise ValueError(
+                f"{cmd}: 标题或短名含复审/审查类字样，请显式指定 --review-target <#编号>（复审单）"
+                "或 --kind review|task（非复审任务填 --kind task）"
+            )
+    return ref, kind
+
+
+def set_kind(nid, task_kind, review_target=None):
+    """Update structured task_kind (review|task) and optional review_target on an existing board item."""
+    kind = str(task_kind or "").strip().lower()
+    if kind not in ("review", "task"):
+        sys.exit(f"board kind: 类型仅支持 review 或 task（收到 {task_kind!r}）")
+    clear_target = False
+    ref = None
+    if review_target is not None:
+        raw_ref = str(review_target).strip()
+        if raw_ref.lower() == "none":
+            clear_target = True
+        else:
+            if kind != "review":
+                sys.exit("board kind: task 类型不能同时指定 --review-target（清除目标用 none 或省略）")
+            ref = _parse_board_ref(raw_ref)
+            if not ref or ref == nid:
+                sys.exit(f"board kind: --review-target 必须是有效的其他条目编号或 none（收到 {review_target!r}）")
+    with _locked():
+        cur = _read_locked()
+        hit = next((i for i in cur if i["id"] == nid), None)
+        if hit is None:
+            return None
+        hit["task_kind"] = kind
+        if kind == "task" or clear_target:
+            hit.pop("review_target", None)
+        elif ref is not None:
+            hit["review_target"] = ref
+        _write(cur)
+        detail = kind + (f" -> #{hit['review_target']}" if hit.get("review_target") else "")
+        event(nid, "kind", hit, detail)
+        return dict(hit)
+
+
+def add(what, where, status, who, nxt=None, ws=None, chat=None, short_name=None, probe=False, assigner=None, depends_on=None, goal=False, dispatch_scope=None, closure_original=None, whole_key=None, whole_original=None, parent_id=None, milestones=None, review_target=None, task_kind=None):
     """ws：th give 交活时建的条目绑到这个工作区（<平台>:<id>，桥里那一件交接）；pause、把「谁」改走时放掉那一件。
     chat：交活的聊天频道（<平台>:<id>），恢复/改回工作区时按它向桥收回占用（reoccupy）。
     assigner：布置这件活的人 {"id", "name", "kind"}（kind 是桥的 human/bot/scheduled/local，th give 取自
@@ -834,6 +897,17 @@ def add(what, where, status, who, nxt=None, ws=None, chat=None, short_name=None,
               "where": where, "status": status, "who": who, "at": _now(), "dispatcher": os.environ.get("CC_PROJECT", "")}
         if probe:
             it["probe"] = True
+        try:
+            ref, kind = validate_task_kind(
+                what, short_name or "", review_target=review_target, task_kind=task_kind,
+                self_id=nid, require_explicit=not goal, cmd="board add",
+            )
+        except ValueError as e:
+            sys.exit(str(e))
+        if ref is not None:
+            it["review_target"] = ref
+        if kind is not None:
+            it["task_kind"] = kind
         if depends_on:
             it["depends_on"] = _check_depends(nid, depends_on, cur + _read_locked("board-done.jsonl"))
         if goal:
@@ -1326,7 +1400,7 @@ def _keeps_handoff(old, new):
     return bool(old) and new != old and os.path.isfile(old) and not os.path.isfile(os.path.expanduser(new))
 
 
-def update(nid, status, where=None, who=None, nxt=None, same_ws=False, dispatcher=None, executor=None):
+def update(nid, status, where=None, who=None, nxt=None, same_ws=False, dispatcher=None, executor=None, superseded_by=None):
     """same_ws：调用方已查明新「谁」指的就是条目眼下绑的工作区（main 里按桥的池子对过 id），不解绑。"""
     with _locked():
         cur = _read_locked()
@@ -1334,6 +1408,20 @@ def update(nid, status, where=None, who=None, nxt=None, same_ws=False, dispatche
         if hit is None:
             return False
         before = dict(hit)
+        if superseded_by is not None:
+            if isinstance(superseded_by, str) and superseded_by.strip().casefold() in ("", "none", "clear"):
+                hit.pop("superseded_by", None)
+            else:
+                ref_id = _parse_board_ref(superseded_by)
+                if ref_id is None or ref_id == nid:
+                    sys.exit(f"board update: --superseded-by 必须是有效的其他条目编号（不能指向 #{nid} 自身）")
+                all_rows = {r["id"]: r for r in _read_locked("board-done.jsonl") if isinstance(r.get("id"), int)}
+                for r in cur:
+                    if isinstance(r.get("id"), int):
+                        all_rows[r["id"]] = r
+                if _superseded_cycle(nid, ref_id, all_rows):
+                    sys.exit(f"board update: --superseded-by #{ref_id} 会与 #{nid} 形成循环替代")
+                hit["superseded_by"] = ref_id
         hit["status"], hit["at"] = status, _now()
         for k in ("backlog", "backlog_why", "backlog_at", "backlog_by"):
             hit.pop(k, None)  # 改了状态就是又动起来了：待办标记撤掉、回到主板（不然改了也看不见）
@@ -2940,6 +3028,7 @@ def rebind(nid, ws, chat=None, step=None):
             # A new generation is not waiting on the old merge's deployment (#985 review 2.1).
             hit.pop("await_deploy", None)
             hit.pop("deployed", None)
+            hit.pop("superseded_by", None)
             hit["bound"] = _bound_now()  # reoccupy 刚 claim 了一件新交接
             _retire_prior_wait(hit)
             hit.pop("ws_was", None)
@@ -3061,6 +3150,7 @@ def resume(nid, checked=False, automatic=False, step_answer=None):
         hit.pop("reviewer", None)
         hit.pop("await_deploy", None)
         hit.pop("deployed", None)
+        hit.pop("superseded_by", None)
         hit["at"] = _now()
         _write(cur)
     return True
@@ -3366,7 +3456,14 @@ PR_FINAL_RECHECK = 30 * 60  # 秒：沿用本机 board.py PR_FINAL_RECHECK；开
 ASK_WHY = "等待用户答复"  # th ask 停下时写的原因
 # 等用户：wait_kind_of 按它记 user
 WAIT_USER_RE = re.compile(r"等待?用户")
+_WAIT_USER_STRICT_RE = re.compile(r"等待?用户|待用户|等待?真人|待真人")
+_WAIT_AUTH_RE = re.compile(r"等待?(?:授权|审批|确认)|待(?:授权|审批|确认)")
+_WAIT_RELEASE_RE = re.compile(r"等待?(?:发布|上线|发版|重启窗口)|待(?:发布|上线|发版)|发版窗口|上线窗口|重启窗口")
 _MERGED_INTO = re.compile(r"并入(?:主线)?\s*#(\d+)")
+_NEG_MERGE_RE = re.compile(r"(?:没有|没|未|尚未|不要|别|暂不|不|非|无需|而非)\s*$")
+_SUGGEST_SUPERSEDED_RE = re.compile(r"(?:已?并入(?:主线|工作区\S*)?|已?(?:合并|合入|收口|移交|归并|替代)到?|已由|改由)\s*#(\d+)")
+_SUGGEST_COMPLETED_RE = re.compile(r"已(?:完成|收口|结单|合入主线|合并主线|合入\s*(?:origin/)?main|验收通过并合入|终验通过)")
+_SUGGEST_PENDING_RE = re.compile(r"待|未完成|未合|剩余|后续|还缺|等待|阻塞|返工|继续|推进|进行中|在做|回滚|不能算|打回|请验收|请确认|一期")
 
 
 # 开关和门槛是板子级设定（PR #457 二审）：多个角色共用一块板，按角色环境变量设会互相冲掉；桥跑定时用桥自己的环境，
@@ -3557,53 +3654,330 @@ def pr_final(numbers, now=None, repo=None):
     return {n: prs.get(str(n), {}) for n in numbers}
 
 
-def prune_why(i, its, now, prs, idle_after=None):
-    """暂停条目该自动收起返回原因；不收返回 None。prs = pr_final 的结果（{} = 不按 PR 判）。"""
-    if _protected(i) or i.get('user_paused') or i.get("returned_at") or i.get("review_rejected") or not i.get("paused") or _asking(i) or queued(i.get("id")):
-        return None  # 提问等答复的一律不收
-    if i.get("unpruned"):
-        prs, its = {}, []  # 手动找回过（resume 被拒仍暂停）：①② 的事实不会变，不再按它们收；③从找回时刻重新计，再暂停时清掉
-    nums = _where_prs(i)
-    if nums and prs:
-        st = [prs.get(n) or {} for n in nums]
-        if all(s.get("state") in ("MERGED", "CLOSED") and s.get("closed_at") and now - s["closed_at"] >= PRUNE_PR_AFTER for s in st):
-            return "PR " + "、".join(f"#{n}{'已合' if prs[n]['state'] == 'MERGED' else '已关'}" for n in sorted(nums)) + "超过 2 小时"
-    live = {x.get("id") for x in its}
-    for field in ("pause_why", "status"):
-        m = _MERGED_INTO.search(i.get(field) or "")
-        if m and int(m.group(1)) in live and int(m.group(1)) != i.get("id"):
-            return f"已并入 #{m.group(1)}"
-    if i.get("wait_event"):
-        return None  # 只等事件（#2052）：没排到点，等的那件交回/收口或合并请求有动静才叫醒；空闲也别自动收起
-    if (i.get("wait_until") or 0) > now:
-        return None  # 等外部、约好的时间还没到：不是闲着（#1993：等到 11-27 的被 24 小时截短重派）
-    if _waiting_user(i) or "主线" in (i.get("what") or ""):
-        return None  # 等用户：只免③（PR 已合/已并入时等的事已过，照①②收）；主线条目闲着也不收
-    idle_after = prune_idle_after() if idle_after is None else idle_after
-    idle = _idle_since(i, now)
-    if idle is not None and now - idle >= idle_after:
-        return f"暂停后 {int((now - idle) // 3600)} 小时没汇报没更新"
+def _iso_epoch(s):
+    if not isinstance(s, str) or not s.strip():
+        return None
+    try:
+        return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def _returned_idle_since(i, now):
+    """交回条目的闲置起点：returned_at、progress_at、最近手改（at）取最晚的。"""
+    ts = [t for t in (_iso_epoch(i.get("returned_at")), i.get("progress_at"), _ts(i.get("at"), now))
+          if isinstance(t, (int, float))]
+    return max(ts) if ts else None
+
+
+def _parse_board_ref(val):
+    if isinstance(val, bool) or val is None:
+        return None
+    if isinstance(val, int):
+        return val if val > 0 else None
+    if isinstance(val, str):
+        m = re.fullmatch(r"\s*#?([1-9]\d*)\s*", val)
+        return int(m.group(1)) if m else None
     return None
+
+
+def _superseded_cycle(start_id, target_id, rows_by_id):
+    seen = {start_id}
+    cur = target_id
+    while cur is not None:
+        if cur in seen:
+            return True
+        seen.add(cur)
+        row = rows_by_id.get(cur)
+        cur = _parse_board_ref(row.get("superseded_by")) if isinstance(row, dict) else None
+    return False
+
+
+def _open_dependent_ids(its):
+    deps = set()
+    for row in its:
+        rid = row.get("id")
+        for field in ("depends_on", "goal_steps", "wait_task"):
+            for d in (row.get(field) or []):
+                if isinstance(d, int) and d != rid:
+                    deps.add(d)
+        sg = row.get("step_goal")
+        if isinstance(sg, int) and sg != rid:
+            deps.add(sg)
+    return deps
+
+
+def _done_completed_ids(rows=None):
+    recs = _read("board-done.jsonl") if rows is None else rows
+    latest = {}
+    for r in recs:
+        if isinstance(r.get("id"), int):
+            latest[r["id"]] = r
+    closed = {nid for nid, r in latest.items()
+              if not _not_completed(r) or (r.get("auto_pruned") and (r.get("review_accepted_at") or r.get("closure_final")))}
+    changed = True
+    while changed:
+        changed = False
+        for nid, r in latest.items():
+            if nid in closed:
+                continue
+            ref = _parse_board_ref(r.get("superseded_by"))
+            if ref and ref != nid and ref in closed:
+                closed.add(nid)
+                changed = True
+    return closed
+
+
+def _closure_receipt(nid):
+    if not isinstance(nid, int):
+        return None
+    try:
+        proof = json.loads(_path(f"closures/{nid}.json").read_text(encoding="utf-8"))
+        return proof if isinstance(proof, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _closure_original_for_prune(i):
+    """Read closure original text, supporting externalized original files if present."""
+    fn = globals().get("closure_original_text")
+    if callable(fn):
+        text = fn(i)
+        if text:
+            return text
+    inline = i.get("closure_original")
+    if isinstance(inline, str) and inline:
+        return inline
+    rel = i.get("closure_original_file")
+    if isinstance(rel, str) and rel:
+        norm = rel.replace("\\", "/").strip("/")
+        name = Path(norm).name
+        if name and norm == f"closure-originals/{name}":
+            root = DIR / "closure-originals"
+            target = root / name
+            try:
+                if not root.is_symlink() and root.is_dir() and not target.is_symlink() and target.is_file():
+                    return target.read_text(encoding="utf-8")
+            except OSError:
+                pass
+    return i.get("what")
+
+
+def _closure_same_round(proof, i):
+    if not isinstance(proof, dict) or type(proof.get("board")) is not int or proof["board"] != i.get("id"):
+        return False
+    p_bound = (proof.get("bound") or "").strip()
+    i_bound = (i.get("bound") or "").strip()
+    if p_bound and i_bound and p_bound != i_bound:
+        return False
+    return True
+
+
+def _closure_has_remaining(i):
+    """Conservative guard: keep any card with remaining receipt work or unaccepted user changes."""
+    changes = i.get("closure_changes") or []
+    proof = _closure_receipt(i.get("id"))
+    if not _closure_same_round(proof, i):
+        return bool(changes) and not _closure_is_final(i)
+    if proof.get("result") != "final" or bool(str(proof.get("remaining") or "").strip()):
+        return True
+    if changes and (proof.get("changes") or []) != changes:
+        return True
+    if "original" in proof and proof.get("original") != _closure_original_for_prune(i):
+        return True
+    return False
+
+
+def _closure_is_final(i):
+    proof = _closure_receipt(i.get("id"))
+    if not isinstance(proof, dict):
+        return False
+    nid = i.get("id")
+    deps = i.get("depends_on") or []
+    stages = proof.get("stages")
+    required = proof.get("required")
+    recorded = proof.get("deps")
+
+    def nonempty(value):
+        return isinstance(value, str) and bool(value.strip())
+
+    return bool(
+        type(proof.get("board")) is int and proof["board"] == nid
+        and type(proof.get("version")) is int and proof["version"] == i.get("goal_version", 0)
+        and (proof.get("bound") or "") == (i.get("bound") or "")
+        and proof.get("original") == _closure_original_for_prune(i)
+        and (proof.get("changes") or []) == (i.get("closure_changes") or [])
+        and (recorded is None or isinstance(recorded, list) and all(type(dep) is int for dep in recorded))
+        and (recorded or []) == deps
+        and proof.get("result") == "final"
+        and proof.get("posted") is True
+        and proof.get("remaining") == ""
+        and all(nonempty(proof.get(key)) for key in ("worker", "reviewer", "report"))
+        and ("coverage" not in proof or nonempty(proof.get("coverage")))
+        and proof["worker"].strip().casefold() != proof["reviewer"].strip().casefold()
+        and isinstance(stages, dict) and stages
+        and all(nonempty(stage) and nonempty(value) for stage, value in stages.items())
+        and isinstance(required, list) and all(nonempty(name) for name in required)
+        and set(required) == set(stages)
+    )
+
+
+def _paused_merge_target(i, live_by_id):
+    nid = i.get("id")
+    for field in ("pause_why", "status"):
+        text = i.get(field) or ""
+        for m in _MERGED_INTO.finditer(text):
+            prefix = text[:m.start()]
+            if _NEG_MERGE_RE.search(prefix):
+                continue
+            ref = int(m.group(1))
+            target = live_by_id.get(ref)
+            if target is not None and ref != nid and not target.get("review_rejected"):
+                return ref
+    return None
+
+
+def _in_paused_merge_cycle(nid, ref_id, live_by_id):
+    seen = {nid}
+    cur = ref_id
+    while cur is not None:
+        if cur in seen:
+            return True
+        seen.add(cur)
+        row = live_by_id.get(cur)
+        if not row or not row.get("paused") or row.get("returned_at"):
+            return False
+        cur = _paused_merge_target(row, live_by_id)
+    return False
+
+
+def prune_why(i, its, now, prs, idle_after=None, done_completed=None):
+    """可安全自动收起的条目返回原因；应保留的返回 None。prs = pr_final 的结果（{} = 不按 PR 判）。"""
+    if (i.get("goal") or i.get("user_paused") or i.get("review_rejected") or i.get("backlog")
+            or i.get("ws") or _asking(i) or queued(i.get("id"))
+            or i.get("await_deploy") or i.get("release_hold") or i.get("deployed")
+            or i.get("step_pending") or i.get("step_goal")
+            or i.get("wait_kind") in ("user", "release")):
+        return None
+    nid = i.get("id")
+    open_deps = _open_dependent_ids(its)
+    if nid in open_deps or _closure_has_remaining(i):
+        return None
+    live_by_id = {x.get("id"): x for x in its if isinstance(x.get("id"), int)}
+    if i.get("paused") and not i.get("returned_at"):
+        if _protected(i):
+            return None
+        merge_by_id = live_by_id
+        if i.get("unpruned"):
+            prs, merge_by_id = {}, {}  # 手动找回过（resume 被拒仍暂停）：①② 的事实不会变，不再按它们收；③从找回时刻重新计，再暂停时清掉
+        nums = _where_prs(i)
+        if nums and prs:
+            st = [prs.get(n) or {} for n in nums]
+            if all(s.get("state") in ("MERGED", "CLOSED") and s.get("closed_at") and now - s["closed_at"] >= PRUNE_PR_AFTER for s in st):
+                return "PR " + "、".join(f"#{n}{'已合' if prs[n]['state'] == 'MERGED' else '已关'}" for n in sorted(nums)) + "超过 2 小时"
+        ref = _paused_merge_target(i, merge_by_id)
+        if ref is not None and not _in_paused_merge_cycle(nid, ref, merge_by_id):
+            return f"已并入 #{ref}"
+        if i.get("wait_event") or i.get("wait_task"):
+            return None  # 只等事件（#2052）：没排到点，等的那件交回/收口或合并请求有动静才叫醒；空闲也别自动收起
+        if (i.get("wait_until") or 0) > now:
+            return None  # 等外部、约好的时间还没到：不是闲着（#1993：等到 11-27 的被 24 小时截短重派）
+        why_text = i.get("pause_why") or ""
+        if (_waiting_user(i) or _WAIT_USER_STRICT_RE.search(why_text) or _WAIT_RELEASE_RE.search(why_text)
+                or _WAIT_AUTH_RE.search(why_text) or "主线" in (i.get("what") or "")):
+            return None  # 等用户/等发版/等授权：免③；主线条目闲着也不收
+        idle_after = prune_idle_after() if idle_after is None else idle_after
+        idle = _idle_since(i, now)
+        if idle is not None and now - idle >= idle_after:
+            return f"暂停后 {int((now - idle) // 3600)} 小时没汇报没更新"
+        return None
+    # 非暂停（或带 returned_at）且无活跃工作区的旧卡：只认结构化事实，绝不靠文案关键词或未验收闲置时间误收。
+    if i.get("unpruned") or i.get("wait_kind") in ("user", "release", "lead", "external"):
+        return None
+    text_blob = f"{i.get('pause_why') or ''} {i.get('status') or ''}"
+    if (_waiting_user(i) or _WAIT_USER_STRICT_RE.search(text_blob) or _WAIT_RELEASE_RE.search(text_blob)
+            or _WAIT_AUTH_RE.search(text_blob) or "主线" in (i.get("what") or "")):
+        return None
+    if i.get("wait_event") or i.get("wait_task") or (i.get("wait_until") or 0) > now:
+        return None
+    if any(d in live_by_id for d in (i.get("depends_on") or [])):
+        return None
+    ref_id = _parse_board_ref(i.get("superseded_by"))
+    if ref_id is not None and ref_id != nid and not _superseded_cycle(nid, ref_id, live_by_id):
+        done_ids = _done_completed_ids() if done_completed is None else done_completed
+        if ref_id in done_ids:
+            return f"已由已完成的 #{ref_id} 替代"
+    if i.get("review_accepted_at"):
+        return "已通过验收（漏结单补收）"
+    if _closure_is_final(i):
+        return "已通过终验（漏结单补收）"
+    return None
+
+
+def prune_suggestions(its=None, now=None, done_completed=None):
+    """只读建议清单：列出未满足结构化自动收起条件、但疑似已过时或已完成的历史旧卡，供人工核对后显式收口。"""
+    now = time.time() if now is None else now
+    its = _read() if its is None else its
+    done_ids = _done_completed_ids() if done_completed is None else done_completed
+    open_deps = _open_dependent_ids(its)
+    live_by_id = {x.get("id"): x for x in its if isinstance(x.get("id"), int)}
+    idle_after = prune_idle_after()
+    out = []
+    for i in its:
+        if i.get("paused") and not i.get("returned_at"):
+            continue
+        if prune_why(i, its, now, {}, idle_after=idle_after, done_completed=done_ids):
+            continue
+        nid = i.get("id")
+        if (i.get("goal") or i.get("user_paused") or i.get("review_rejected") or i.get("backlog")
+                or i.get("ws") or _asking(i) or queued(nid)
+                or i.get("await_deploy") or i.get("release_hold") or i.get("deployed")
+                or i.get("step_pending") or i.get("step_goal")
+                or i.get("wait_kind") in ("user", "release", "lead", "external")
+                or i.get("wait_event") or i.get("wait_task") or (i.get("wait_until") or 0) > now
+                or nid in open_deps or _closure_has_remaining(i)
+                or any(d in live_by_id for d in (i.get("depends_on") or []))
+                or "主线" in (i.get("what") or "")):
+            continue
+        status = i.get("status") or ""
+        text_blob = f"{i.get('pause_why') or ''} {status}"
+        if _waiting_user(i) or _WAIT_USER_STRICT_RE.search(text_blob) or _WAIT_RELEASE_RE.search(text_blob) or _WAIT_AUTH_RE.search(text_blob):
+            continue
+        m = _SUGGEST_SUPERSEDED_RE.search(status)
+        if m and not _NEG_MERGE_RE.search(status[:m.start()]):
+            ref_id = int(m.group(1))
+            if ref_id != nid and ref_id in done_ids:
+                out.append((i, f"文案提及 #{ref_id}（已完成），请核实后用 board update --superseded-by 或 board archive 收口"))
+                continue
+        if _SUGGEST_COMPLETED_RE.search(status) and not _SUGGEST_PENDING_RE.search(status):
+            out.append((i, "状态文案似已完成/合入但缺结构化验收记录，请核实后 board done"))
+            continue
+        if i.get("returned_at"):
+            idle = _returned_idle_since(i, now)
+            if idle is not None and now - idle >= idle_after:
+                out.append((i, f"交回后已逾 {int((now - idle) // 3600)} 小时且无剩余项回执，请人工核实结单或归档"))
+    return out
 
 
 def prune_candidates(its=None, now=None, prs=None, check_pr=True):
     """[(条目, 原因)]。prs 不给时 check_pr=True 就问 gh（pr_final），False 不按 PR 判。"""
     now = time.time() if now is None else now
     its = _read() if its is None else its
-    paused = [i for i in its if i.get("paused")]
+    paused = [i for i in its if i.get("paused") and not i.get("returned_at")]
     if prs is None:
         prs = pr_final({n for i in paused for n in _where_prs(i)}, now) if check_pr else {}
-    return [(i, w) for i in paused for w in [prune_why(i, its, now, prs)] if w]
+    done_ids = _done_completed_ids()
+    return [(i, w) for i in its for w in [prune_why(i, its, now, prs, done_completed=done_ids)] if w]
 
 
 def auto_prune(dry=False, now=None, check_pr=True, skip=()):
-    """把该收的暂停条目移进 board-done.jsonl（带 auto_pruned=原因），返回 [(条目, 原因)]。dry=True 只列不动。
+    """把该收的旧条目移进 board-done.jsonl（带 auto_pruned=原因，绝不物理删除，board resume 可找回），返回 [(条目, 原因)]。dry=True 只列不动。
     skip：这次命令正要操作的编号，先不收。板子设定关掉时什么都不做。"""
     if not prune_on():
         return []
     now = time.time() if now is None else now
     its = _read()
-    paused = [i for i in its if i.get("paused")]
+    paused = [i for i in its if i.get("paused") and not i.get("returned_at")]
     prs = pr_final({n for i in paused for n in _where_prs(i)}, now) if check_pr else {}  # gh 在锁外查
     picks = [(i, w) for i, w in prune_candidates(its, now, prs) if i["id"] not in skip]
     if dry or not picks:
@@ -3611,14 +3985,19 @@ def auto_prune(dry=False, now=None, check_pr=True, skip=()):
     out = []
     with _locked():
         cur = _read_locked()  # 锁外查 gh 时可能有人改过（update、改暂停原因）：重读，用同一份 PR 结果重判，只收仍该收的
+        done_ids = _done_completed_ids(_read_locked("board-done.jsonl"))
         ids = {i["id"] for i, _ in picks}
-        why = {i["id"]: w for i in cur if i["id"] in ids for w in [prune_why(i, cur, now, prs)] if w}
+        why = {i["id"]: w for i in cur if i["id"] in ids for w in [prune_why(i, cur, now, prs, done_completed=done_ids)] if w}
         hits = [i for i in cur if i["id"] in why]
         if not hits:
             return []
         recs = []
         for i in hits:
             rec = {**i, "done_at": _now(), "auto_pruned": why[i["id"]]}
+            if why[i["id"]] == "已通过终验（漏结单补收）" and _closure_is_final(i):
+                rec["closure_final"] = True
+            else:
+                rec.pop("closure_final", None)
             _externalize_closure_original(rec)
             recs.append(rec)
             out.append((i, why[i["id"]]))
@@ -3830,13 +4209,14 @@ def unprune(nid):
         k = next((k for k in range(len(recs) - 1, -1, -1) if recs[k].get("id") == nid), None)
         if k is None:
             return None
-        completed = not recs[k].get("auto_pruned")
-        rec = {x: v for x, v in recs.pop(k).items() if x not in ("done_at", "auto_pruned", *ARCHIVE_KEYS)}
+        prev = recs.pop(k)
+        completed = (not prev.get("auto_pruned")) or bool(prev.get("review_accepted_at") or prev.get("closure_final"))
+        rec = {x: v for x, v in prev.items() if x not in ("done_at", "auto_pruned", "closure_final", *ARCHIVE_KEYS)}
         # 找回算一次更新（PR #457 审查第 4 条）：resume 接着被 reoccupy 拒绝时条目留在板上暂停着，不能下一条命令又按③收走
         rec["at"] = _now()
         rec["unpruned"] = True
         if completed:
-            if _protected(rec):
+            if _protected(rec) or _closure_receipt(nid) is not None:
                 rec['goal_version'] = rec.get('goal_version', 0) + 1
             # #779：完成后的返工仍是原任务；上一轮的完成/交回状态不能带进本轮。
             for key in ("review_accepted_at", "returned_at", "reviewer", "review_rejected"):
@@ -3992,7 +4372,7 @@ def _split_cross_channel(argv, cmd="done"):
     return _split_opt(argv, "--cross-channel", cmd, "授权理由", f'board {cmd} 3 0 --cross-channel "授权跨频道清理"' if cmd == "done" else f'board {cmd} 3 "已替代" --cross-channel "授权跨频道清理"')
 
 
-WRITE_CMDS = ("update", "depends", "done", "archive", "pause", "backlog", "resume", "reject", "hold", "unhold", "next", "stage", "approve", "compare", "occupy")  # 只能在派活频道改的命令
+WRITE_CMDS = ("update", "depends", "kind", "done", "archive", "pause", "backlog", "resume", "reject", "hold", "unhold", "next", "stage", "approve", "compare", "occupy")  # 只能在派活频道改的命令
 
 
 def main(argv):
@@ -4008,10 +4388,16 @@ def main(argv):
         return
     cross_why = None
     superseded_by = None
+    review_target = None
+    task_kind = None
     if cmd in ("done", "archive"):
         argv, cross_why = _split_cross_channel(argv, cmd=cmd)
-    if cmd == "archive":
-        argv, superseded_by = _split_opt(argv, "--superseded-by", "archive", "替代编号或依据", 'board archive 3 "已由新方案替代" --superseded-by "#10"')
+    if cmd in ("archive", "update"):
+        argv, superseded_by = _split_opt(argv, "--superseded-by", cmd, "替代编号或依据", f'board {cmd} 3 "已由新方案替代" --superseded-by "#10"')
+    if cmd in ("add", "kind"):
+        argv, review_target = _split_opt(argv, "--review-target", cmd, "被复审编号", 'board kind 10 review --review-target "#5"' if cmd == "kind" else 'board add "非作者只读复审" "-" "排队" "待接手" --short "复审10" --review-target "#10"')
+    if cmd == "add":
+        argv, task_kind = _split_opt(argv, "--kind", cmd, "任务类型(review|task)", 'board add "修复阻塞" "-" "排队" "待接手" --short "修阻塞" --kind task')
     if cmd not in ("refresh", "prune", "done", "accepted", "archive", "slim", "unslim"):  # 每个命令顺带收一次（不查 gh，不拖慢命令）；这次要操作的编号先不收
         # 这次点到的编号全都不收：board backlog 1 2 3 一次挪几条时，别把后面那几条先收进完成记录
         ids = {int(x.lstrip("#")) for x in argv[1:] if x.lstrip("#").isdigit()}
@@ -4030,7 +4416,7 @@ def main(argv):
             why = _lookback_reason(*argv[1:4])
             if why:
                 sys.exit(f"不加：{why}。用完成通知，或在原条目上 board update / later <编号>")
-            nid = add(*argv[1:5], nxt=nxt, short_name=short_name, depends_on=depends_on)
+            nid = add(*argv[1:5], nxt=nxt, short_name=short_name, depends_on=depends_on, review_target=review_target, task_kind=task_kind)
             print(f"#{nid}")
         elif cmd == 'goal-handoff' and len(argv) == 4:
             goal_handoff(int(argv[1].lstrip('#')), argv[2].strip(), argv[3])
@@ -4041,6 +4427,12 @@ def main(argv):
             if not set_depends(nid, deps):
                 sys.exit(f"没有 #{nid}，先跑 board 看编号")
             print(f"#{nid} 前置：" + ("、".join(f"#{d}" for d in deps) or "无"))
+        elif cmd == "kind" and len(argv) == 3:
+            nid = int(argv[1].lstrip("#"))
+            hit = set_kind(nid, argv[2], review_target=review_target)
+            if hit is None:
+                sys.exit(f"没有 #{nid}，先跑 board 看编号")
+            print(f"#{nid} 类型：{hit['task_kind']}" + (f"（目标 #{hit['review_target']}）" if hit.get("review_target") else ""))
         elif cmd == "goal" and len(argv) == 2 and argv[1].strip():
             # board goal "<用户原话>" --short 名 [--depends-on 当前一步]：给已经在做的长程目标补挂目标条目（#2475）
             if not (short_name or "").strip() or len(short_name.strip()) > SHORT_RUNES:
@@ -4099,7 +4491,7 @@ def main(argv):
                 why = reoccupy(cur, back) if back else None
                 if why:
                     _refuse(nid, why)
-            before = update(nid, argv[2], *argv[3:5], nxt=nxt, same_ws=same)
+            before = update(nid, argv[2], *argv[3:5], nxt=nxt, same_ws=same, superseded_by=superseded_by)
             if before and back:
                 rebind(nid, back)
             if not before:
@@ -4388,13 +4780,20 @@ def main(argv):
                 sys.exit("用法：board prune --off | --on | --idle <小时>")
             c = set_prune_conf(on, h)
             print(f"自动收起：{'开' if c['on'] else '关'}，闲置门槛 {c['idle_hours']:g} 小时（整块板子生效）")
-        elif cmd == "prune" and argv[1:] in ([], ["--dry-run"]):
-            dry = argv[1:] == ["--dry-run"]
-            out = auto_prune(dry=dry)
-            for i, w in out:
-                print(f"{'会收' if dry else '已收起'} #{i['id']} {i.get('what', '')}（{w}）")
-            if not out:
-                print("没有要收起的暂停条目" if prune_on() else "自动收起已关（board prune --on 打开）")
+        elif cmd == "prune" and argv[1:] in ([], ["--dry-run"], ["--suggest"]):
+            if argv[1:] == ["--suggest"]:
+                out = prune_suggestions()
+                for i, w in out:
+                    print(f"建议核实 #{i['id']} {i.get('what', '')}（{w}）")
+                if not out:
+                    print("没有待人工核实的历史旧卡建议")
+            else:
+                dry = argv[1:] == ["--dry-run"]
+                out = auto_prune(dry=dry)
+                for i, w in out:
+                    print(f"{'会收' if dry else '已收起'} #{i['id']} {i.get('what', '')}（{w}）")
+                if not out:
+                    print("没有要收起的条目" if prune_on() else "自动收起已关（board prune --on 打开）")
         elif cmd in ("hold", "unhold"):
             rest, opt, landed = argv[1:], None, None
             if cmd == "unhold" and "--landed" in rest:  # --landed <提交>：已随它上线、没交接可续，转待上线验收（#2095）
