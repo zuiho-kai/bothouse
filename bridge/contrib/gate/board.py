@@ -3409,8 +3409,8 @@ def done(nid, rework=None, why=None, cross_channel_why=None, transition=None):
         _retire_ask(rec_base, '已收口')
         tid = rec_base.pop("guard", None)  # 交回了：撤兜底
         rec = {**rec_base, "status": "已完成", "done_at": _now()}  # #597 N3：结束记录不带着原来的「进行中」
-        session = _session_key()
-        if hit.get("returned_at") or (hit.get("chat") and session == hit["chat"]):
+        chat = _this_chat()
+        if hit.get("returned_at") or (chat and chat == owner_chat(hit)):
             rec["review_accepted_at"] = _bound_now()
         if rework is not None:  # 不填就不写这两项，汇总时算「未填」
             rec["rework"] = rework
@@ -3419,6 +3419,7 @@ def done(nid, rework=None, why=None, cross_channel_why=None, transition=None):
         if cross_channel_why:
             rec["cross_channel_why"] = cross_channel_why
             rec["cross_channel_by"] = _viewer()
+            session = _session_key()
             if session:
                 rec["cross_channel_from"] = session
         # Externalize and verify payload before transitioning state, persisting history, or pruning open board.

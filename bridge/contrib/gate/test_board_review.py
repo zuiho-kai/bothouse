@@ -521,6 +521,22 @@ class GoalClosure(unittest.TestCase):
         self.board.main(['done', '47', '0'])
         self.assertEqual(self.board.items(), [])
 
+    def test_done_from_qq_group_session_records_acceptance(self):
+        os.environ['CC_SESSION_KEY'] = 'qq:111:456'
+        first = self.board.add('起草', '-', '进行中', 'lead', whole_key='event')
+        self.board.done(first)
+        self.assertTrue(self.board.item_by_id(first)['review_accepted_at'])
+        follow = self.board.add('排版', '-', '排队', 'lead', whole_key='event', whole_original='交付报告',
+                                depends_on=[first], queued_step={'step_digest': 'digest'})
+        self.assertTrue(self.board.item_by_id(follow)['step_pending'])
+
+        other = self.board.add('检查', '-', '进行中', 'lead')
+        os.environ['CC_SESSION_KEY'] = 'qq:222:456'
+        self.board.done(other, cross_channel_why='跨群收口')
+        rec = self.board.item_by_id(other)
+        self.assertNotIn('review_accepted_at', rec)
+        self.assertEqual(rec['cross_channel_from'], 'qq:222:456')
+
     def test_whole_parallel_dispatch_and_rollback(self):
         from concurrent.futures import ThreadPoolExecutor
         def dispatch(index):

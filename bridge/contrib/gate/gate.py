@@ -1013,7 +1013,8 @@ def secretary(req):
     if not isinstance(req, dict) or not all(isinstance(req.get(k), str) for k in ("bot", "session_key", "content")):
         return {}
     key, content = req["session_key"].strip(), req["content"].strip()
-    if not key or not content or datadir.isolated_chat_of(key, bot=req["bot"].strip()):
+    bot = req["bot"].strip() or lead.LEAD_PROJECT
+    if not key or not content or datadir.isolated_chat_of(key, bot=bot):
         return {}
     jev = load_jev(os.environ.get("GATE_JEV") or SETUP_DIR / "jev.json", require_logprobs=False)
     if not jev:

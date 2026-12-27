@@ -27,9 +27,12 @@ class SecretaryTests(unittest.TestCase):
         cls.addClassCleanup(worker.join, 3)
         cls.addClassCleanup(server.server_close)
         cls.addClassCleanup(server.shutdown)
-        (gate.SETUP_DIR / "config.toml").write_text("[channel_isolation]\nenabled = true\n")
+        (gate.SETUP_DIR / "config.toml").write_text(
+            f'[channel_isolation]\nenabled = true\n[[projects]]\nname = "primary"\nteam_name = "{gate.LEAD}"\n')
+        gate.lead.configure(gate._team)
         (Path(root) / "channel_isolation.json").write_text(json.dumps({
-            "channels": {"discord:9": {"deny_bots": ["coder"]}}
+            "channels": {"discord:9": {"deny_bots": ["coder"]},
+                         "discord:10": {"deny_bots": ["primary"]}}
         }))
 
     def setUp(self):
@@ -67,6 +70,13 @@ class SecretaryTests(unittest.TestCase):
         self.assertEqual(opts["api_key"], "fake")
         self.assertFalse(opts["no_thinking"])
         self.assertLessEqual(opts["timeout"], 3)
+
+    def test_main_role_isolation_uses_project(self):
+        self.assertEqual(self.post(session_key="discord:10:someone", bot=""), {})
+        self.chat.assert_not_called()
+        self.reply('{"answer":"早上好！"}')
+        self.assertEqual(self.post(session_key="discord:9:someone", bot=""), {"answer": "早上好！"})
+        self.chat.assert_called_once()
 
     def test_no_model_call(self):
         self.assertEqual(self.post(session_key="discord:9:someone"), {})
