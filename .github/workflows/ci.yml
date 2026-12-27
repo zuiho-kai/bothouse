@@ -589,9 +589,12 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24'
-      # what plugin-pkg/README.md tells users: DSH from npm, pnpm on PATH for `dsh plugin add`
-      - name: Install DSH and pnpm (npm i -g, as the README tells users)
-        run: npm i -g @deepseek-ai/dsh pnpm && dsh --version
+      # Match the plugin UI's DSH target. npm latest can fall outside engines.dsh.
+      - name: Install the pinned DSH and pnpm
+        run: |
+          version=$(node -p "require('./dsh/upstream.pin.json').version")
+          npm i -g "@deepseek-ai/dsh@$version" pnpm
+          dsh --version
       # #1798: the plugin updates itself to npm's latest when it is behind; the checkout says 0.1.0, so without
       # this the check would swap in the published release mid-run and test that instead of this commit.
       - name: Pack the plugin (npm run pack, the tarball npm publishes)
