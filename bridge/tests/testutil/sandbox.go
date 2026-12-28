@@ -62,6 +62,7 @@ var SandboxClearedVars = []string{
 	"BOTHOUSE_DATA_DIR", "BOARD_DIR", "GATE_DIR", "GATE_SETUP_DIR", "CC_HANDOFF", "CC_BIN",
 	// agent 目录与二进制位置
 	"DSH_HOME", "BOTHOUSE_DSH_DIR", "CODEX_HOME", "CODEX_THREAD_ID", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "KIMI_BIN",
+	"NODE_OPTIONS",                                  // dsh steer loader hook reads/extends NODE_OPTIONS for desktop sessions
 	"CONEST_MEDIA_BIN_DIR", "CONEST_MEDIA_NAS_ROOT", // 媒体库脚本目录与 NAS（core/media.go）
 	// 模型/agent 凭据与接入点
 	"OPENAI_API_KEY", "OPENAI_BASE_URL",

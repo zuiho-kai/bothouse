@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/chenhg5/cc-connect/agent/acp"
 	"github.com/chenhg5/cc-connect/core"
@@ -29,9 +30,14 @@ func init() {
 // (handoff.go).
 type Agent struct {
 	*acp.Agent
-	home string   // DSH_HOME, where the session logs are
-	cmd  string   // the configured DSH command, for the steer self-heal (steer_heal.go)
-	args []string // its args
+	home    string   // DSH_HOME, where the session logs are
+	cmd     string   // the configured DSH command, for the steer self-heal (steer_heal.go)
+	args    []string // its args
+	dataDir string   // bridge data dir, for cached desktop steer loader hooks
+	// steerHookMu guards steerHookPath and userNodeOptions (sessions may start concurrently).
+	steerHookMu   sync.Mutex
+	steerHookPath string // loader hook .mjs for desktop ASAR DSH; "" when not using an ASAR hook
+	userNodeOpts  string // base NODE_OPTIONS from process env and [projects.agent.options.env]
 	// In a channel folder: the role's directory and the shared agents home its persona copy is
 	// built from (withChannelFolderPersona); both empty otherwise.
 	channelRoleDir, sharedAgentsHome string
@@ -60,7 +66,6 @@ func New(opts map[string]any) (core.Agent, error) {
 	}
 	args := argStrings(opts["args"])
 	home := defaultDSHHome(opts)
-	args = prepareSteer(cmd, args, home)
 	opts["args"] = args
 	a, err := acp.New(opts)
 	if err != nil {
@@ -74,14 +79,51 @@ func New(opts map[string]any) (core.Agent, error) {
 	// DSH's ACP has no availableModes / session/set_mode: the member's mode picks DSH's own
 	// permission preset at boot, so a mode change applies from the next session.
 	base.SetNoSessionSetMode(true)
-	base.SetStartEnv(func(mode string) []string {
-		if userPermissionMode {
-			return nil // the config's env names a preset: the user's choice stands
-		}
-		return []string{permissionModeEnv + "=" + dshPermissionMode(mode)}
-	})
 	_, channelAddDirs := core.ChannelFolderOptions(opts)
-	return &Agent{Agent: base, home: home, cmd: cmd, args: args, channelRoleDir: channelRoleDir, channelAddDirs: channelAddDirs, sharedAgentsHome: sharedAgentsHome, userPermissionMode: userPermissionMode}, nil
+	dataDir, _ := opts["cc_data_dir"].(string)
+	var userNodeOpts string
+	switch m := opts["env"].(type) {
+	case map[string]string:
+		userNodeOpts = m["NODE_OPTIONS"]
+	case map[string]any:
+		userNodeOpts, _ = m["NODE_OPTIONS"].(string)
+	}
+	if userNodeOpts == "" {
+		userNodeOpts = os.Getenv("NODE_OPTIONS")
+	}
+	agent := &Agent{
+		Agent: base, home: home, cmd: cmd, args: args,
+		dataDir: dataDir, userNodeOpts: userNodeOpts,
+		channelRoleDir: channelRoleDir, channelAddDirs: channelAddDirs,
+		sharedAgentsHome: sharedAgentsHome, userPermissionMode: userPermissionMode,
+	}
+	agent.Agent.SetStartEnv(agent.sessionStartEnv)
+	agent.prepareSteerNow()
+	return agent, nil
+}
+
+// prepareSteerNow patches non-ASAR DSH installs in place and, for desktop ASAR installs, refreshes
+// the cached loader hook path used by SetStartEnv for subsequent sessions.
+func (a *Agent) prepareSteerNow() {
+	hookPath := prepareDesktopSteer(a.cmd, a.args, a.dataDir, a.home)
+	a.steerHookMu.Lock()
+	a.steerHookPath = hookPath
+	a.steerHookMu.Unlock()
+}
+
+// sessionStartEnv builds the per-session env appended after opts["env"] (acp/agent.go:334-342).
+func (a *Agent) sessionStartEnv(mode string) []string {
+	var out []string
+	if !a.userPermissionMode {
+		out = append(out, permissionModeEnv+"="+dshPermissionMode(mode))
+	}
+	a.steerHookMu.Lock()
+	hookPath := a.steerHookPath
+	a.steerHookMu.Unlock()
+	if hookPath != "" {
+		out = append(out, "NODE_OPTIONS="+mergeNodeOptionsForSteer(a.userNodeOpts, hookPath))
+	}
+	return out
 }
 
 // DSH picks its permission preset from DSH_PERMISSION_MODE; the preset names are DSH's own
