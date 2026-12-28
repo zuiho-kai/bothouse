@@ -343,6 +343,7 @@ func TestTeamTaskTransitionAPIArchiveRejectsUnownedBoardItem(t *testing.T) {
 	writeBoardRows(t, e.team.dir, team.TaskBoardFile,
 		map[string]any{"id": 16, "what": "unowned row", "dispatcher": e.name},
 		map[string]any{"id": 17, "what": "bare prefix row", "chat": "discord:", "sk": "   ", "dispatcher": e.name},
+		map[string]any{"id": 18, "what": "sk-only row", "sk": "discord:chatB", "dispatcher": e.name},
 	)
 	s := &APIServer{engines: map[string]*Engine{e.name: e}}
 	call := func(body string) (int, string) {
@@ -351,7 +352,7 @@ func TestTeamTaskTransitionAPIArchiveRejectsUnownedBoardItem(t *testing.T) {
 		return rec.Code, strings.TrimSpace(rec.Body.String())
 	}
 
-	for _, id := range []int{16, 17} {
+	for _, id := range []int{16, 17, 18} {
 		req := `{"id":` + strconv.Itoa(id) + `,"to":"closed","why":"obsolete","archive":true,"project":"` + e.name + `","session_key":"discord:chatB","cross_channel_why":"cleanup"}`
 		code, body := call(req)
 		if code != http.StatusConflict || !strings.Contains(body, "task owner chat is required for archive") {

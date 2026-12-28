@@ -188,16 +188,11 @@ func (s *APIServer) handleTeamTaskTransition(w http.ResponseWriter, r *http.Requ
 }
 
 func boardItemOwnerChat(item *teamTaskBoardItem) string {
-	if item == nil {
+	if item == nil || strings.TrimSpace(item.Chat) == "" {
 		return ""
 	}
-	for _, raw := range []string{item.Chat, item.SK} {
-		if strings.TrimSpace(raw) == "" {
-			continue
-		}
-		if key := teamChatKey(raw); strings.TrimSpace(teamChannelID(key)) != "" {
-			return key
-		}
+	if key := teamChatKey(item.Chat); strings.TrimSpace(teamChannelID(key)) != "" {
+		return key
 	}
 	return ""
 }
@@ -212,7 +207,7 @@ func checkArchiveTransitionLocked(bot string, iso *ChannelIsolator, st *teamWork
 		taskChat = firstNonEmpty(cur.Chat, taskChat)
 		taskWS = firstNonEmpty(cur.WS, taskWS)
 	}
-	if (taskChat != "" && iso.IsDenied(bot, taskChat, nil)) || (taskWS != "" && iso.IsDenied(bot, taskWS, nil)) {
+	if (taskChat != "" && iso.IsDenied(bot, taskChat, nil)) || (taskWS != "" && iso.IsDenied(bot, taskWS, nil)) || (item != nil && item.SK != "" && iso.IsDenied(bot, item.SK, nil)) {
 		return http.StatusForbidden, "channel isolation denies archive"
 	}
 	if known && teamTaskInWork(cur.State) && cur.WS != "" && teamChatKey(cur.WS) == key {

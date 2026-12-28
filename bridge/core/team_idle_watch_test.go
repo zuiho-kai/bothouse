@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -346,5 +347,90 @@ func TestWatchTurnEnded_WokenTurnClearsOnlyWithBackground(t *testing.T) {
 		if got := idleWatchRows(t, e, key, true)[0].Idle.Wakes; got != want {
 			t.Fatalf("background started=%v: wakes = %d, want %d", bg, got, want)
 		}
+	}
+}
+
+type blockingSendPlatform struct {
+	exitTestPlatform
+	started chan struct{}
+	errCh   chan error
+}
+
+func (p *blockingSendPlatform) Send(ctx context.Context, _ any, _ string) error {
+	select {
+	case p.started <- struct{}{}:
+	default:
+	}
+	<-ctx.Done()
+	select {
+	case p.errCh <- ctx.Err():
+	default:
+	}
+	return ctx.Err()
+}
+
+func TestStopIdleWatchesCancelsCrossEngineWakeSend(t *testing.T) {
+	worker, _ := idleWatchFixture(t)
+	senderPlatform := &blockingSendPlatform{
+		exitTestPlatform: exitTestPlatform{inputTestPlatform: inputTestPlatform{stubPlatformEngine: stubPlatformEngine{n: "discord"}}},
+		started:          make(chan struct{}, 1),
+		errCh:            make(chan error, 1),
+	}
+	sender := NewEngine("sender", &stubAgent{}, []Platform{senderPlatform}, "", LangEnglish)
+	t.Cleanup(sender.cancel)
+	sender.SetDataDir(worker.dataDir)
+	sender.markPlatformReady(senderPlatform)
+
+	rm := NewRelayManager("")
+	rm.engines[worker.name] = worker
+	rm.engines[sender.name] = sender
+	worker.relayManager = rm
+	sender.relayManager = rm
+
+	key := "discord:ws-cross"
+	ended := time.Now().Add(-time.Minute)
+	h := TeamHandoff{
+		Chat:   "discord:chatA",
+		At:     ended.Add(-time.Minute),
+		Due:    ended.Add(time.Hour),
+		Owner:  worker.name,
+		Sender: sender.name,
+		Title:  "cross-engine wake",
+		Idle:   watchIdleState{Ended: ended},
+	}
+	idleWatchSeed(t, worker, key, true, h)
+
+	scheduleIdleWake(worker, time.Millisecond, idleAssignment{key: key, script: true, h: h})
+
+	select {
+	case <-senderPlatform.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("cross-engine idle wake did not invoke sender platform Send")
+	}
+
+	stopped := make(chan struct{})
+	go func() {
+		worker.cancel()
+		stopIdleWatches(worker)
+		close(stopped)
+	}()
+
+	select {
+	case <-stopped:
+	case <-time.After(2 * time.Second):
+		sender.cancel()
+		t.Fatal("stopIdleWatches blocked waiting for cross-engine Send after worker cancel")
+	}
+
+	select {
+	case err := <-senderPlatform.errCh:
+		if err != context.Canceled {
+			t.Fatalf("cross-engine send ctx err = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("cross-engine send did not observe cancellation")
+	}
+	if sender.ctx.Err() != nil {
+		t.Fatalf("sender context unexpectedly canceled: %v", sender.ctx.Err())
 	}
 }

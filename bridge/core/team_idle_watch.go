@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -898,14 +899,36 @@ func (e *Engine) sendIdleWake(a idleAssignment, h TeamHandoff) bool {
 	if sender == e {
 		e.wakeWatchRole(a.key, body, h.Title)
 	} else {
+		if e.ctx.Err() != nil {
+			return false
+		}
 		text := strings.TrimSpace(watchMention(plat, owner) + " " + body)
-		if err := w.send(p, a.key, text); err != nil {
+		sendCtx, cancelSend := mergeCancelContext(sender.ctx, e.ctx)
+		err := w.sendCtx(sendCtx, p, a.key, text)
+		cancelSend()
+		if err != nil {
 			slog.Warn("idle watch: wake post failed", "error", err)
 		}
 	}
 	a.h = h
 	e.armIdleWake(a) // two wake attempts, then one escalation; not a polling loop
 	return true
+}
+
+func mergeCancelContext(parent, other context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(parent)
+	if other == nil || other == parent {
+		return ctx, cancel
+	}
+	if other.Err() != nil {
+		cancel()
+		return ctx, cancel
+	}
+	stop := context.AfterFunc(other, cancel)
+	return ctx, func() {
+		stop()
+		cancel()
+	}
 }
 
 func (e *Engine) watchSender(h TeamHandoff) *Engine {
