@@ -10,12 +10,17 @@ package dsh
 // install) it logs a warning that says busy messages will queue.
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -176,117 +181,197 @@ func healSteer(cmd string, args []string) {
 	slog.Warn("dsh: cannot locate dsh-acp for steer patch; busy messages will queue unless the loaded ACP already advertises dsh/steer", "command", cmd, "entry", entry, "candidates", files)
 }
 
-func prepareSteer(cmd string, args []string, home string) []string {
+// prepareDesktopSteer patches non-ASAR DSH installs in place via healSteer and returns "". For a
+// desktop ASAR install it returns the path of a loader hook module that serves patched dsh-acp.
+func prepareDesktopSteer(cmd string, args []string, dataDir, home string) string {
 	entry := dshEntryScript(cmd, args)
 	i := strings.Index(strings.ToLower(filepath.ToSlash(entry)), ".asar/")
 	if i < 0 {
 		healSteer(cmd, args)
-		return args
+		return ""
 	}
 	archive := entry[:i+len(".asar")]
-	const bundledACP = "dsh/node_modules/@deepseek-ai/dsh-acp/lib/index.js"
-	profile := dshProfile(args)
-	packageDir := filepath.Join(home, "profiles", profile, "node_modules", "@deepseek-ai", "dsh-acp")
-	copyPath := filepath.Join(packageDir, "lib", "index.js")
-	stampPath := filepath.Join(packageDir, ".bothouse-asar-source")
+	hookPath, err := desktopSteerHookFile(archive, dataDir, home)
+	if err != nil {
+		slog.Warn("dsh: cannot prepare desktop steer; busy messages will queue", "archive", archive, "err", err)
+		return ""
+	}
+	slog.Info("dsh: loading patched desktop ACP via loader hook", "archive", archive, "hook", hookPath)
+	return hookPath
+}
+
+// desktopACPDirs lists where @deepseek-ai/dsh-acp lives inside desktop app.asar: hoisted at the
+// archive root (DSH NEXT 2.0.29) or nested under the classic "dsh/" directory.
+var desktopACPDirs = []string{
+	"node_modules/@deepseek-ai/dsh-acp",
+	"dsh/node_modules/@deepseek-ai/dsh-acp",
+}
+
+// readDesktopACP returns lib/index.js, package.json, and the member directory prefix of the first
+// candidate directory present in the archive.
+func readDesktopACP(archive string) (src, manifest []byte, memberDir string, err error) {
+	for _, dir := range desktopACPDirs {
+		s, sErr := readASARFile(archive, dir+"/lib/index.js")
+		if sErr != nil {
+			continue
+		}
+		m, mErr := readASARFile(archive, dir+"/package.json")
+		if mErr != nil {
+			continue
+		}
+		return s, m, dir, nil
+	}
+	return nil, nil, "", fmt.Errorf("dsh-acp not found in ASAR (tried %s)", strings.Join(desktopACPDirs, ", "))
+}
+
+// desktopSteerHookFile builds (or reuses from cache) one self-contained ESM module that registers
+// a load hook serving the patched dsh-acp source for this desktop archive.
+//
+// Why a loader hook instead of a copy in <profile>/node_modules: DSH Desktop pins its own runtime
+// packages (desktopPackages / bundle plugins in dsh-app-boot), so dsh-acp-app's imports of
+// @deepseek-ai/dsh-acp always resolve back to app.asar and never see profile-local copies (verified
+// on DSH NEXT 2.0.29). Replacing the module source at load time keeps its URL inside app.asar so
+// its peer imports still resolve against the ASAR, and leaves both the archive and the user's
+// profile package.json / node_modules untouched.
+func desktopSteerHookFile(archive, dataDir, home string) (string, error) {
+	if strings.TrimSpace(dataDir) == "" {
+		if cacheDir, err := os.UserCacheDir(); err == nil {
+			dataDir = filepath.Join(cacheDir, "bothouse")
+		} else {
+			dataDir = filepath.Join(home, ".cache", "bothouse")
+		}
+	}
+	dir := filepath.Join(dataDir, "dsh", "steer")
+	absDir, absErr := filepath.Abs(dir)
+	if absErr != nil {
+		return "", fmt.Errorf("resolve steer cache dir %s: %w", dir, absErr)
+	}
+	dir = absDir
 	archiveInfo, archiveErr := os.Stat(archive)
 	sourceStamp := ""
 	if archiveErr == nil {
 		sourceStamp = fmt.Sprintf("%s|%d|%d", archive, archiveInfo.Size(), archiveInfo.ModTime().UnixNano())
 	}
-	stamp, _ := os.ReadFile(stampPath)
-	if sourceStamp != "" && string(stamp) == sourceStamp {
-		copyBytes, copyErr := os.ReadFile(copyPath)
-		cached, manifestErr := os.ReadFile(filepath.Join(packageDir, "package.json"))
-		if copyErr == nil && manifestErr == nil && core.CheckDSHSteerPackage(cached) == nil && strings.Contains(string(copyBytes), steerHealMarker) {
-			slog.Info("dsh: loading patched desktop ACP profile package", "archive", archive, "loaded", copyPath)
-			return args
+	stampPath := filepath.Join(dir, ".bothouse-asar-source")
+	if sourceStamp != "" {
+		if b, err := os.ReadFile(stampPath); err == nil {
+			parts := strings.SplitN(string(b), "\n", 2)
+			if len(parts) == 2 && strings.TrimSpace(parts[0]) == sourceStamp {
+				hookPath := strings.TrimSpace(parts[1])
+				if hb, err := os.ReadFile(hookPath); err == nil && strings.Contains(string(hb), steerHookFileMarker) {
+					return hookPath, nil
+				}
+			}
 		}
 	}
-	original, err := readASARFile(archive, bundledACP)
+
+	original, manifest, memberDir, err := readDesktopACP(archive)
 	if err != nil {
-		slog.Warn("dsh: cannot extract desktop dsh-acp from ASAR; busy messages will queue", "archive", archive, "member", bundledACP, "err", err)
-		return args
-	}
-	manifest, err := readASARFile(archive, "dsh/node_modules/@deepseek-ai/dsh-acp/package.json")
-	if err != nil {
-		slog.Warn("dsh: cannot extract desktop dsh-acp manifest from ASAR; busy messages will queue", "archive", archive, "err", err)
-		return args
+		return "", err
 	}
 	if err := core.CheckDSHSteerPackage(manifest); err != nil {
-		slog.Warn("dsh: skipping desktop steer patch; busy messages will queue", "archive", archive, "err", err)
-		return args
+		return "", err
 	}
 	patched, ok := applySteerEdits(string(original))
 	if !ok {
-		slog.Warn("dsh: desktop dsh-acp version does not match the steer patch; busy messages will queue", "archive", archive, "member", bundledACP)
-		return args
+		return "", fmt.Errorf("steer patch anchors do not match %s in %s", memberDir, archive)
 	}
-	var packageManifest map[string]any
-	if err := json.Unmarshal(manifest, &packageManifest); err != nil {
-		slog.Warn("dsh: cannot parse desktop dsh-acp manifest; busy messages will queue", "archive", archive, "err", err)
-		return args
+	var pkg struct{ Version string }
+	_ = json.Unmarshal(manifest, &pkg)
+
+	hook := steerHookScript(patched, memberDir)
+	sum := sha256.Sum256([]byte(patched + "\x00" + memberDir + "\x00" + hook))
+	hookPath := filepath.Join(dir, "steer-"+hex.EncodeToString(sum[:8])+".mjs")
+	if err := writeFileIfChanged(hookPath, []byte(hook)); err != nil {
+		return "", err
 	}
-	version, _ := packageManifest["version"].(string)
-	if version == "" {
-		slog.Warn("dsh: desktop dsh-acp manifest has no version; busy messages will queue", "archive", archive)
-		return args
+	if sourceStamp != "" {
+		_ = os.WriteFile(stampPath, []byte(sourceStamp+"\n"+hookPath+"\n"), 0o600)
 	}
-	if err := os.MkdirAll(filepath.Dir(copyPath), 0o755); err != nil {
-		slog.Warn("dsh: cannot create desktop steer copy; busy messages will queue", "path", copyPath, "err", err)
-		return args
-	}
-	if err := os.WriteFile(copyPath, []byte(patched), 0o600); err != nil {
-		slog.Warn("dsh: cannot write desktop steer copy; busy messages will queue", "path", copyPath, "err", err)
-		return args
-	}
-	if err := os.WriteFile(filepath.Join(packageDir, "package.json"), manifest, 0o600); err != nil {
-		slog.Warn("dsh: cannot write desktop ACP package manifest", "path", packageDir, "err", err)
-		return args
-	}
-	profileManifestPath := filepath.Join(home, "profiles", profile, "package.json")
-	profileManifestBytes, err := os.ReadFile(profileManifestPath)
-	if err != nil {
-		slog.Warn("dsh: cannot read desktop ACP profile manifest; busy messages will queue", "path", profileManifestPath, "err", err)
-		return args
-	}
-	var profileManifest map[string]any
-	if err := json.Unmarshal(profileManifestBytes, &profileManifest); err != nil {
-		slog.Warn("dsh: cannot parse desktop ACP profile manifest; busy messages will queue", "path", profileManifestPath, "err", err)
-		return args
-	}
-	dependencies, _ := profileManifest["dependencies"].(map[string]any)
-	if dependencies == nil {
-		dependencies = make(map[string]any)
-		profileManifest["dependencies"] = dependencies
-	}
-	dependencies["@deepseek-ai/dsh-acp"] = version
-	updatedManifest, err := json.Marshal(profileManifest)
-	if err != nil {
-		slog.Warn("dsh: cannot encode desktop ACP profile manifest", "path", profileManifestPath, "err", err)
-		return args
-	}
-	if err := os.WriteFile(profileManifestPath, updatedManifest, 0o600); err != nil {
-		slog.Warn("dsh: cannot register desktop ACP profile package", "path", profileManifestPath, "err", err)
-		return args
-	}
-	if err := os.WriteFile(stampPath, []byte(sourceStamp), 0o600); err != nil {
-		slog.Warn("dsh: cannot record desktop ACP archive version; next start will rebuild the copy", "path", stampPath, "err", err)
-	}
-	slog.Info("dsh: extracted and patched desktop ACP; loading profile package", "archive", archive, "member", bundledACP, "loaded", copyPath, "version", version)
-	return args
+	slog.Info("dsh: extracted and patched desktop ACP for loader hook", "archive", archive, "member", memberDir, "loaded", hookPath, "version", pkg.Version)
+	return hookPath, nil
 }
 
-func dshProfile(args []string) string {
-	for i := range args {
-		if args[i] == "--profile" && i+1 < len(args) {
-			return args[i+1]
-		}
-		if strings.HasPrefix(args[i], "--profile=") {
-			return strings.TrimPrefix(args[i], "--profile=")
-		}
+// steerHookFileMarker is a plain-text comment at the top of every generated hook file, so cache
+// validation does not look for a literal marker inside the base64-encoded payload.
+const steerHookFileMarker = "// bothouse-steer-hook-v1"
+
+func writeFileIfChanged(path string, content []byte) error {
+	if b, err := os.ReadFile(path); err == nil && bytes.Equal(b, content) {
+		return nil
 	}
-	return "acp"
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	// Write to a unique temp file and rename atomically so concurrent sessions never read a
+	// half-written hook file.
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	if _, err := tmp.Write(content); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+// steerHookScript embeds the patched source in a base64 data: module registered with
+// module.register, so the hook is a single file and needs no sibling file lookup.
+func steerHookScript(patchedSource, memberDir string) string {
+	quote := func(s string) string {
+		b, _ := json.Marshal(s) // JSON string escaping is valid ESM (unlike Go's \xNN octal escapes)
+		return string(b)
+	}
+	suffix := strings.ToLower("/" + strings.TrimPrefix(memberDir, "/") + "/lib/index.js")
+	hooksCode := "const SOURCE = " + quote(patchedSource) + ";\n" +
+		"const SUFFIX = " + quote(suffix) + ";\n" +
+		`export async function load(url, context, nextLoad) {
+  const lower = url.toLowerCase();
+  if (lower.startsWith("file:") && lower.includes(".asar") && lower.endsWith(SUFFIX)) {
+    return { format: "module", source: SOURCE, shortCircuit: true };
+  }
+  return nextLoad(url, context);
+}
+`
+	dataURL := "data:text/javascript;base64," + base64.StdEncoding.EncodeToString([]byte(hooksCode))
+	return steerHookFileMarker + "\n" +
+		"import { register } from \"node:module\";\n" +
+		"register(" + quote(dataURL) + ", import.meta.url);\n"
+}
+
+// mergeNodeOptionsForSteer appends --import <hook file URL> to NODE_OPTIONS while preserving the
+// caller's original NODE_OPTIONS text verbatim (so quotes and spaces inside values are untouched
+// and user --import entries — even ones named steer-*.mjs — are never removed). Callers pass the
+// base configuration each time, so repeated calls do not accumulate bridge hooks.
+func mergeNodeOptionsForSteer(existing, hookPath string) string {
+	needle := "--import " + fileURLForPath(hookPath)
+	if existing == "" {
+		return needle
+	}
+	if strings.HasSuffix(existing, needle) {
+		return existing
+	}
+	return existing + " " + needle
+}
+
+func fileURLForPath(p string) string {
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
+	slash := filepath.ToSlash(p)
+	if len(slash) >= 2 && slash[1] == ':' {
+		slash = "/" + slash
+	}
+	return (&url.URL{Scheme: "file", Path: slash}).String()
 }
 
 func readASARFile(archive, member string) ([]byte, error) {
@@ -484,7 +569,7 @@ func (a *Agent) StartSession(ctx context.Context, sessionID string) (core.AgentS
 	if err := a.checkResumePermission(sessionID); err != nil {
 		return nil, err
 	}
-	a.args = prepareSteer(a.cmd, a.args, a.home)
+	a.prepareSteerNow()
 	a.refreshChannelFolderPersona()
 	return a.Agent.StartSession(ctx, sessionID)
 }
