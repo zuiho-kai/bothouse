@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/chenhg5/cc-connect/agent/acp"
 	"github.com/chenhg5/cc-connect/core"
 	"github.com/chenhg5/cc-connect/tests/testutil"
 )
@@ -330,7 +331,7 @@ func TestNewRespectsExplicitlyEmptyNodeOptions(t *testing.T) {
 }
 
 func TestSetEnvVarRefreshesSteerNodeOptions(t *testing.T) {
-	a := &Agent{userNodeOpts: "--max-old-space-size=512"}
+	a := &Agent{Agent: &acp.Agent{}, userNodeOpts: "--max-old-space-size=512"}
 	a.steerHookPath = filepath.Join(t.TempDir(), "steer.mjs")
 
 	a.SetEnvVar("NODE_OPTIONS", "--no-warnings")
