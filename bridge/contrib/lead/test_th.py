@@ -47,6 +47,29 @@ class ThTest(unittest.TestCase):
         self.human(words)
         path.write_text(f'## 用户原话\n{words}\n\n## 验收标准\n{acceptance}\n\n## 停止条件\n交回即可\n')
 
+    def test_chat_dispatch_requires_current_queued_message(self):
+        path = self.root / 'request.md'
+        words = '把列表接口改成分页'
+        path.write_text(TASK)
+        digest = hashlib.sha256(words.encode()).hexdigest()
+        args = ('give', '--notes', str(path), '--chat-message', '123', words)
+        for msg, sha in [('122', digest), ('123', 'wrong')]:
+            self.human(words, msg_id=msg, queued=True, request_digest=sha)
+            self.assertEqual(self.th(*args).returncode, 3)
+            self.assertEqual(self.board(), [])
+        self.human(words, msg_id='123', queued=True, request_digest=digest)
+        events = self.root / 'data' / 'events.jsonl'
+        first = events.read_text()
+        self.human('停', msg_id='124')
+        events.write_text(first + events.read_text())
+        self.assertEqual(self.th(*args).returncode, 3)
+        self.assertEqual(self.board(), [])
+        self.human('把列表...', msg_id='123', queued=True, request_digest=digest)
+        result = self.th(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.board()[0]['ws'], 'test:900')
+        self.assertIn(words, self.prompt())
+
     def test_soft_dispatch_failures_are_logged_and_still_dispatched(self):
         cases = [('（附图 1 张）', '修改列表接口'), ('为什么列表接口失败？', '为什么列表接口失败？'),
                  ('同事说「修改列表接口」', '同事说「修改列表接口」'), ('看看列表接口', '看看列表接口\n内部建议：修改列表接口'),

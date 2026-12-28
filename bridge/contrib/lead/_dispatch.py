@@ -17,7 +17,8 @@ def digest(body):
     return hashlib.sha256(body.rsplit('（最新，回这条）', 1)[-1].strip().encode()).hexdigest()
 
 
-def human_turns(chat, start, *, with_identity=False):
+def human_turns(chat, start, *, with_identity=False, queued=None):
+    matched = False
     data = Path(os.environ.get('CC_DATA_DIR') or Path.home() / '.bothouse')
     bodies = {}
     turns = []
@@ -45,6 +46,15 @@ def human_turns(chat, start, *, with_identity=False):
                 if stamp < start:
                     continue
                 body = event.get('text') or ''
+                if queued:
+                    # An automatic handoff runs before session history exists. Its
+                    # queued event has the original digest even for a cut preview.
+                    msg_id, original = queued
+                    matched = (meta.get('queued') is True and meta.get('msg_id') == msg_id
+                               and event.get('project') == os.environ.get('CC_PROJECT')
+                               and meta.get('request_digest') == hashlib.sha256(original.encode()).hexdigest())
+                    if matched:
+                        body = original
                 if event.get('request_digest'):
                     project = event['project']
                     if project not in bodies:
@@ -64,6 +74,8 @@ def human_turns(chat, start, *, with_identity=False):
                 turns.append((words.strip(), reply, event.get('project'), notice_topic(body) if not reply else '', verified_reply))
                 if with_identity:
                     identities.append((chat, event.get('project'), event['time'], meta.get('user'), event.get('request_digest')))
+    if queued and (not matched or turns[-1][0] != queued[1]):
+        raise ValueError('自动派活与本频道最新真人消息不一致')
     if not with_identity:
         return turns
     if not turns:
