@@ -237,24 +237,93 @@ func TestReadDesktopACPPrefersHoistedThenFallback(t *testing.T) {
 }
 
 func TestMergeNodeOptionsForSteer(t *testing.T) {
-	if got := mergeNodeOptionsForSteer("", "/tmp/steer-abc.mjs"); got != "--import file:///tmp/steer-abc.mjs" {
-		t.Fatalf("empty NODE_OPTIONS = %q", got)
+	got0 := mergeNodeOptionsForSteer("", "/tmp/steer-abc.mjs")
+	if !strings.HasPrefix(got0, "--import file:///") || !strings.HasSuffix(got0, "/tmp/steer-abc.mjs") {
+		t.Fatalf("empty NODE_OPTIONS = %q", got0)
 	}
 	got := mergeNodeOptionsForSteer("--max-old-space-size=2048", "/tmp/steer-def.mjs")
-	if got != "--max-old-space-size=2048 --import file:///tmp/steer-def.mjs" {
+	if !strings.HasPrefix(got, "--max-old-space-size=2048 --import file:///") || !strings.HasSuffix(got, "/tmp/steer-def.mjs") {
 		t.Fatalf("existing NODE_OPTIONS = %q", got)
 	}
-	// Re-preparing must replace an older bridge steer hook instead of stacking two.
-	prev := mergeNodeOptionsForSteer("--max-old-space-size=2048", "/tmp/steer-abc.mjs")
-	again := mergeNodeOptionsForSteer(prev, "/tmp/steer-def.mjs")
-	if strings.Count(again, "--import") != 1 || !strings.Contains(again, "steer-def.mjs") || strings.Contains(again, "steer-abc") {
-		t.Fatalf("repeated merge stacked hooks: %q", again)
-	}
-	// A non-bridge --import (user's own module) is preserved.
-	userPrev := "--import file:///opt/user-preload.mjs --no-warnings"
+	// Quoted values with internal double spaces must survive verbatim, and user --import entries
+	// (even named steer-*.mjs) must never be stripped.
+	userPrev := `--import "/tmp/two  spaces.mjs" --import file:///opt/steer-user.mjs --no-warnings`
 	merged := mergeNodeOptionsForSteer(userPrev, "/tmp/steer-def.mjs")
-	if !strings.Contains(merged, "file:///opt/user-preload.mjs") || !strings.Contains(merged, "--no-warnings") {
-		t.Fatalf("user --import was dropped: %q", merged)
+	wantPrefix := userPrev + " "
+	if !strings.HasPrefix(merged, wantPrefix) || !strings.Contains(merged, "steer-def.mjs") {
+		t.Fatalf("original NODE_OPTIONS not preserved verbatim: %q", merged)
+	}
+	// Calling with the same base options does not duplicate the appended hook.
+	if twice := mergeNodeOptionsForSteer(merged, "/tmp/steer-def.mjs"); twice != merged {
+		t.Fatalf("same hook appended twice: %q", twice)
+	}
+}
+
+// CodeRabbit #3705 review regressions: cache stamp must be reusable, relative dataDir must produce
+// an absolute file:// URL (never file://<segment>/host), and relative cwd must not affect URL host.
+func TestDesktopSteerHookCacheReuseAndRelativeDataDir(t *testing.T) {
+	root := t.TempDir()
+	archive := filepath.Join(root, "app.asar")
+	writeTestASAR(t, archive, map[string][]byte{
+		"node_modules/@deepseek-ai/dsh-acp/lib/index.js": []byte(stockSteerFixtureJS()),
+		"node_modules/@deepseek-ai/dsh-acp/package.json": []byte(`{"name":"@deepseek-ai/dsh-acp","version":"0.3.0-rc.3"}`),
+	})
+	dataDir := filepath.Join(root, "rel-state")
+	p1, err := desktopSteerHookFile(archive, dataDir, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !filepath.IsAbs(p1) {
+		t.Fatalf("hook path must be absolute: %q", p1)
+	}
+	if strings.HasPrefix(fileURLForPath(p1), "file://") {
+		rest := strings.TrimPrefix(fileURLForPath(p1), "file://")
+		if len(rest) > 0 && rest[0] != '/' && !(len(rest) > 2 && rest[1] == ':') {
+			t.Fatalf("file URL has non-local host component: %s", fileURLForPath(p1))
+		}
+	}
+
+	// Simulate cache validation running a second time (same archive size/mtime):
+	// it must find the literal steerHookFileMarker inside the cached file and return p1.
+	p2, err := desktopSteerHookFile(archive, dataDir, root)
+	if err != nil || p2 != p1 {
+		t.Fatalf("second call did not reuse cached hook: p2=%q p1=%q err=%v", p2, p1, err)
+	}
+	// Also ensure no leftover temp files from atomic writes remain in the directory.
+	entries, _ := os.ReadDir(filepath.Dir(p1))
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".tmp") {
+			t.Fatalf("leftover temp file after atomic write: %s", e.Name())
+		}
+	}
+}
+
+func TestNewRespectsExplicitlyEmptyNodeOptions(t *testing.T) {
+	shim := filepath.Join(t.TempDir(), "noop.cmd")
+	if err := os.WriteFile(shim, []byte("@exit /b 0\r\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NODE_OPTIONS", "--import file:///nonexistent/preload.mjs")
+	// Non-ASAR shim (no hook) vs explicit empty NODE_OPTIONS in env:
+	// With explicit NODE_OPTIONS="", userNodeOpts must stay "" (not inherit os.Environ).
+	agentIface, err := New(map[string]any{
+		"cmd": shim, "args": []any{"--profile", "acp"},
+		"env": map[string]any{"NODE_OPTIONS": ""},
+	})
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	a := agentIface.(*Agent)
+	a.steerHookMu.Lock()
+	a.steerHookPath = filepath.Join(t.TempDir(), "steer-x.mjs")
+	hookPath := a.steerHookPath
+	a.steerHookMu.Unlock()
+	out := strings.Join(a.sessionStartEnv("workspace-write"), " ")
+	if strings.Contains(out, "nonexistent/preload.mjs") {
+		t.Fatalf("explicitly empty NODE_OPTIONS must not inherit process NODE_OPTIONS: %q", out)
+	}
+	if !strings.Contains(out, fileURLForPath(hookPath)) {
+		t.Fatalf("expected hook to still be injected for empty NODE_OPTIONS: %q", out)
 	}
 }
 

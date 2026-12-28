@@ -242,6 +242,11 @@ func desktopSteerHookFile(archive, dataDir, home string) (string, error) {
 		}
 	}
 	dir := filepath.Join(dataDir, "dsh", "steer")
+	absDir, absErr := filepath.Abs(dir)
+	if absErr != nil {
+		return "", fmt.Errorf("resolve steer cache dir %s: %w", dir, absErr)
+	}
+	dir = absDir
 	archiveInfo, archiveErr := os.Stat(archive)
 	sourceStamp := ""
 	if archiveErr == nil {
@@ -253,7 +258,7 @@ func desktopSteerHookFile(archive, dataDir, home string) (string, error) {
 			parts := strings.SplitN(string(b), "\n", 2)
 			if len(parts) == 2 && strings.TrimSpace(parts[0]) == sourceStamp {
 				hookPath := strings.TrimSpace(parts[1])
-				if hb, err := os.ReadFile(hookPath); err == nil && strings.Contains(string(hb), steerHealMarker) {
+				if hb, err := os.ReadFile(hookPath); err == nil && strings.Contains(string(hb), steerHookFileMarker) {
 					return hookPath, nil
 				}
 			}
@@ -287,6 +292,10 @@ func desktopSteerHookFile(archive, dataDir, home string) (string, error) {
 	return hookPath, nil
 }
 
+// steerHookFileMarker is a plain-text comment at the top of every generated hook file, so cache
+// validation does not look for a literal marker inside the base64-encoded payload.
+const steerHookFileMarker = "// bothouse-steer-hook-v1"
+
 func writeFileIfChanged(path string, content []byte) error {
 	if b, err := os.ReadFile(path); err == nil && bytes.Equal(b, content) {
 		return nil
@@ -294,7 +303,25 @@ func writeFileIfChanged(path string, content []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(path, content, 0o600)
+	// Write to a unique temp file and rename atomically so concurrent sessions never read a
+	// half-written hook file.
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	if _, err := tmp.Write(content); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 // steerHookScript embeds the patched source in a base64 data: module registered with
@@ -316,38 +343,30 @@ func steerHookScript(patchedSource, memberDir string) string {
 }
 `
 	dataURL := "data:text/javascript;base64," + base64.StdEncoding.EncodeToString([]byte(hooksCode))
-	return "import { register } from \"node:module\";\n" +
+	return steerHookFileMarker + "\n" +
+		"import { register } from \"node:module\";\n" +
 		"register(" + quote(dataURL) + ", import.meta.url);\n"
 }
 
-// mergeNodeOptionsForSteer appends --import <hook file URL> to NODE_OPTIONS, preserving existing
-// flags and replacing any --import of an earlier bridge steer hook.
+// mergeNodeOptionsForSteer appends --import <hook file URL> to NODE_OPTIONS while preserving the
+// caller's original NODE_OPTIONS text verbatim (so quotes and spaces inside values are untouched
+// and user --import entries — even ones named steer-*.mjs — are never removed). Callers pass the
+// base configuration each time, so repeated calls do not accumulate bridge hooks.
 func mergeNodeOptionsForSteer(existing, hookPath string) string {
-	fields := strings.Fields(existing)
-	kept := make([]string, 0, len(fields)+2)
-	for i := 0; i < len(fields); i++ {
-		if fields[i] == "--import" && i+1 < len(fields) {
-			if isSteerHookURL(fields[i+1]) {
-				i++
-				continue
-			}
-		}
-		kept = append(kept, fields[i])
+	needle := "--import " + fileURLForPath(hookPath)
+	if existing == "" {
+		return needle
 	}
-	kept = append(kept, "--import", fileURLForPath(hookPath))
-	return strings.Join(kept, " ")
-}
-
-func isSteerHookURL(s string) bool {
-	u, err := url.Parse(s)
-	if err != nil || u.Scheme != "file" {
-		return false
+	if strings.HasSuffix(existing, needle) {
+		return existing
 	}
-	base := strings.ToLower(filepath.Base(u.Path))
-	return strings.HasPrefix(base, "steer-") && strings.HasSuffix(base, ".mjs")
+	return existing + " " + needle
 }
 
 func fileURLForPath(p string) string {
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
 	slash := filepath.ToSlash(p)
 	if len(slash) >= 2 && slash[1] == ':' {
 		slash = "/" + slash

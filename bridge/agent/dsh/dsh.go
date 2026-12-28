@@ -82,13 +82,16 @@ func New(opts map[string]any) (core.Agent, error) {
 	_, channelAddDirs := core.ChannelFolderOptions(opts)
 	dataDir, _ := opts["cc_data_dir"].(string)
 	var userNodeOpts string
+	hasUserNodeOpts := false
 	switch m := opts["env"].(type) {
 	case map[string]string:
 		userNodeOpts = m["NODE_OPTIONS"]
+		_, hasUserNodeOpts = m["NODE_OPTIONS"]
 	case map[string]any:
 		userNodeOpts, _ = m["NODE_OPTIONS"].(string)
+		_, hasUserNodeOpts = m["NODE_OPTIONS"]
 	}
-	if userNodeOpts == "" {
+	if !hasUserNodeOpts {
 		userNodeOpts = os.Getenv("NODE_OPTIONS")
 	}
 	agent := &Agent{
