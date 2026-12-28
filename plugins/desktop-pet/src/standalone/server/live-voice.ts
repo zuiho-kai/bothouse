@@ -1,7 +1,37 @@
 import { execFile } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+
+export interface LiveVoiceStatus {
+  readonly available: boolean;
+  readonly engine?: 'say' | 'espeak' | 'espeak-ng';
+  readonly installUrl?: string;
+}
+
+function commandAvailable(command: string, args: readonly string[]): Promise<boolean> {
+  return new Promise((resolve) => {
+    execFile(command, [...args], { timeout: 3000 }, (error) => resolve(!error));
+  });
+}
+
+/** Check the same local engines used by liveVoice before the user starts rehearsal. */
+export async function liveVoiceStatus(): Promise<LiveVoiceStatus> {
+  if (process.platform === 'darwin') {
+    try {
+      await access('/usr/bin/say');
+      return { available: true, engine: 'say' };
+    } catch {
+      return {
+        available: false,
+        installUrl: 'https://support.apple.com/guide/mac-help/change-the-voice-your-mac-uses-mchlp2290/mac',
+      };
+    }
+  }
+  if (await commandAvailable('espeak', ['--version'])) return { available: true, engine: 'espeak' };
+  if (await commandAvailable('espeak-ng', ['--version'])) return { available: true, engine: 'espeak-ng' };
+  return { available: false, installUrl: 'https://github.com/espeak-ng/espeak-ng/releases' };
+}
 
 function render(command: string, text: string, file: string, signal: AbortSignal, voice?: string): Promise<void> {
   const mac = command === '/usr/bin/say';

@@ -19,6 +19,7 @@ import { balanceHandler, modelsHandler, settingsHandler, testHandler } from './h
 import { fail, matches, sendAsset, sendIcon, sendJson } from './respond.ts';
 import { serveOverlay } from '../../host/overlay.ts';
 import { createReplyPlaybackRoutes } from './live.ts';
+import { liveVoiceStatus } from './live-voice.ts';
 
 /** 组装请求分发器：先处理探针、设置页与停机，再交给插件路由。 */
 function dispatch(
@@ -35,6 +36,16 @@ function dispatch(
   return (req, res, pathname) => {
     if (pathname === '/live') {
       serveOverlay(req, res, '/overlay');
+      return;
+    }
+    if (pathname === '/live/voice-status') {
+      if (req.method !== 'GET') {
+        rejectRequest(res, 405, '仅支持 GET');
+        return;
+      }
+      void liveVoiceStatus()
+        .then((status) => sendJson(res, 200, status))
+        .catch((error: unknown) => fail(res, error, options.logger));
       return;
     }
     if (pathname.startsWith('/live/') || pathname.startsWith('/replies/')) {

@@ -27,8 +27,9 @@ export function renderSettingsPage(language: Language): string {
           'Interrupt',
           'Transition',
           'Stop',
+          'Recheck speech engine',
         ]
-      : ['本地试播', '桌宠 ID', '打开 OBS 画面', '公开台词或转场标题', '开播', '说话', '打断', '转场', '停播'];
+      : ['本地试播', '桌宠 ID', '打开 OBS 画面', '公开台词或转场标题', '开播', '说话', '打断', '转场', '停播', '重新检查语音引擎'];
   const entities: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' };
   const t = (key: keyof typeof copy) => copy[key].replace(/[&<>"]/g, (char) => entities[char]);
   return `<!doctype html>
@@ -49,7 +50,7 @@ export function renderSettingsPage(language: Language): string {
 <div class="options">
 <section class="panel" id="panel-config" role="tabpanel" aria-labelledby="tab-config" hidden>
 <div class="scroll">
-<details class="card" id="live-controls">
+<details class="card" id="live-controls" open>
 <summary class="cardTitle">${live[0]}</summary>
 <div class="field"><label for="live-pet">${live[1]}</label><input id="live-pet" value="main" maxlength="64" autocomplete="off"></div>
 <div class="field"><label for="live-pets">${language === 'en' ? 'Stage pet IDs (comma-separated)' : '同台桌宠 ID（逗号分隔）'}</label><input id="live-pets" placeholder="main, other" autocomplete="off"></div>
@@ -59,6 +60,7 @@ export function renderSettingsPage(language: Language): string {
     .map((type, index) => `<button type="button" class="btn" data-cue="${type}">${live[index + 4]}</button>`)
     .join(' ')}</div>
 <p class="status" role="status" id="live-status"></p>
+<p class="status" role="alert" id="live-voice-status"></p><button type="button" class="btn ghost" id="live-voice-recheck">${live[9]}</button>
 </details>
 <div id="pet-cards"><p class="empty">${t('loadingConfig')}</p></div>
 <div class="footer"><p class="status" id="pet-status" role="status" aria-live="polite"></p><button class="btn primary" id="pet-save" type="button" disabled>${t('savePetSettings')}</button></div>
