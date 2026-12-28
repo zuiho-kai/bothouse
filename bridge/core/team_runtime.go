@@ -18,6 +18,7 @@ type TeamRuntimeScope struct {
 	Project     string `json:"project"`
 	SessionKey  string `json:"session_key"`
 	Channel     string `json:"channel"`
+	TeamChat    bool   `json:"team_chat,omitempty"`
 	TeamDir     string `json:"team_dir,omitempty"`
 	MemoryIndex string `json:"memory_index,omitempty"`
 	Workspace   string `json:"workspace,omitempty"`
@@ -36,6 +37,7 @@ func (engine *Engine) TeamRuntimeScope(sessionKey string) TeamRuntimeScope {
 	if engine.dataDir == "" || sessionKey == "" {
 		return scope
 	}
+	scope.TeamChat = engine.isTeamChat(sessionKey) && !engine.isTeamWorkspaceChat(sessionKey)
 	if claims := engine.workspaceOpenHandoffs(sessionKey); len(claims) > 0 {
 		claim := claims[len(claims)-1]
 		scope.Workspace, scope.Parent, scope.Handoff = teamChatKey(sessionKey), claim.Chat, teamHandoffID(claim)

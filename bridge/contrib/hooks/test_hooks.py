@@ -527,6 +527,52 @@ class Hooks(unittest.TestCase):
         p["toolCall"]["args"]["CommandLine"] = "sleep 120"
         self.assertEqual(self.run_agy("bash-guard", "PreToolUse", p, role), {"decision": "allow"})
 
+    def test_chat_work_requires_workspace_through_both_shell_hooks(self):
+        role = tempfile.mkdtemp(dir=self.tmp)
+        data = tempfile.mkdtemp(dir=self.tmp)
+        journals = os.path.join(data, "turn-journal")
+        os.mkdir(journals)
+        env = self.env
+        self.addCleanup(setattr, self, "env", env)
+        self.env = dict(env, BOTHOUSE_DATA_DIR=data, CC_DATA_DIR=data, CC_SCHEDULED_RUN="")
+        key = "discord:shared"
+        for project, backend in (("caihongmao", "agy"), ("longniang", "codex")):
+            self.env["CC_TEAM_RUNTIME"] = json.dumps({"project": project, "session_key": key, "team_chat": True})
+            entry = {"kind": "turn", "project": project, "session_key": key, "interactive_key": key,
+                     "trigger": "user", "initiator_kind": "person"}
+
+            def save_entries(entries):
+                with open(os.path.join(journals, f"{project}.json"), "w") as f:
+                    json.dump(entries, f)
+
+            def run_shell(command):
+                if backend == "agy":
+                    p = {"conversationId": "agy1", "workspacePaths": [role],
+                         "toolCall": {"name": "run_command", "args": {"CommandLine": command}}}
+                    ans = self.run_agy("bash-guard", "PreToolUse", p, role)
+                    return ans.get("reason", "") if ans["decision"] == "deny" else ""
+                p = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": role,
+                     "tool_input": {"command": command}}
+                r = subprocess.run([sys.executable, "-I", os.path.join(self.hooks, "run.py"), "--conest-hook",
+                                    "--role", role, "--codex", "bash-guard"], input=json.dumps(p),
+                                   capture_output=True, text=True, env=self.env, timeout=30)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                ans = json.loads(r.stdout or "{}").get("hookSpecificOutput", {})
+                return ans.get("permissionDecisionReason", "") if ans.get("permissionDecision") == "deny" else ""
+
+            save_entries([entry, dict(entry, interactive_key=key + "#timer:side", trigger="timer")])
+            for command in ("cd /tmp && go build ./cmd", "go test ./...", "gh pr create --title fix"):
+                self.assertIn("th give --notes", run_shell(command), (backend, command))
+            for command in ("gh pr view 123", "go version", 'th give --notes t.md "run go build"',
+                            "cat > notes/task.md <<'EOF'\ngo build ./...\nEOF\n"):
+                self.assertEqual(run_shell(command), "", (backend, command))
+
+            save_entries([dict(entry, trigger="timer", initiator_kind="timer")])
+            self.assertEqual(run_shell("go test ./..."), "", backend)
+            save_entries([entry])
+            self.env["CC_TEAM_RUNTIME"] = json.dumps({"project": project, "session_key": "discord:workspace"})
+            self.assertEqual(run_shell("go test ./..."), "", backend)
+
     def test_agy_every_pass_prints_allow(self):
         # agy's "decision" is Required: the passing exits (missing hook script, WIKI_INGEST, a crash) print allow too
         role = tempfile.mkdtemp(dir=self.tmp)

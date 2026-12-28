@@ -27,6 +27,7 @@
 14. 合并前真实入口验证：gh pr merge、GitCode 合并类接口先问 merge-gate guard；没装 merge-gate 不查。
 16. 聊天频道收工具（#2386）：本频道已有工作区在做的活时，聊天频道主会话起后台长命令（run_in_background、bgrun）就拦，
    提示 th say 转那件活或 th give 交新活；判定和开子 agent 那半在 dispatch-review-guard.check_ws_gate。
+17. 公用团队聊天的真人轮：编译、跑测试、提单、发布从工作区执行。没有在做的工作区时也在 shell 工具入口拦下。
 15. 不拦只改：测试命令输出接 | tail/head/cut/sed/tee 时自动加 set -o pipefail；接 grep 的只提示。
 6 补：for … sleep … break … done、caffeinate -w 也算前台干等；perl alarm 包着的命令照里面的命令查。
 """
@@ -549,6 +550,58 @@ def check_ws_gate(d, cmd):
         m.check_ws_gate(d, "跑后台长命令")
 
 
+def chat_work_command(cmd):
+    """Detect known work commands at executable positions, excluding quoted task text."""
+    for pipeline in pipelines(HEREDOC.sub("", cmd), allow_write_redirect=True) or []:
+        for argv in pipeline:
+            argv = strip_prefix(argv)
+            if not argv or any(arg in ("--help", "-h") for arg in argv[1:]):
+                continue
+            program, args = os.path.basename(argv[0]), argv[1:]
+            if program in ("go", "cargo") and args[:1] in (["build"], ["test"]):
+                return program + " " + args[0]
+            if program in ("pytest", "bh-deploy", "testrun"):
+                return program
+            if program == "gh":
+                if args[:1] in (["-R"], ["--repo"]):
+                    args = args[2:]
+                if args[:2] in (["pr", "create"], ["pr", "merge"]):
+                    return "gh " + " ".join(args[:2])
+    return ""
+
+
+def check_chat_work_command(d, cmd):
+    """Only a current human turn in a known team chat needs a workspace for these commands."""
+    if d.get("agent_id") or os.environ.get("CC_SCHEDULED_RUN") == "1":
+        return
+    action = chat_work_command(cmd)
+    if not action:
+        return
+    try:
+        scope = json.loads(os.environ.get("CC_TEAM_RUNTIME", "{}"))
+    except ValueError:
+        return
+    if not isinstance(scope, dict) or scope.get("team_chat") is not True:
+        return
+    project, session = scope.get("project"), scope.get("session_key")
+    if not isinstance(project, str) or not project or not session:
+        return
+    name = re.sub(r"[/\\:\x00]", "_", project)
+    entries = datadir.read_json(f"turn-journal/{name}.json", [])
+    if not isinstance(entries, list):
+        return
+    for entry in reversed(entries):  # journal order is oldest first
+        if (not isinstance(entry, dict) or entry.get("project") != project or entry.get("session_key") != session
+                or entry.get("kind") not in (None, "turn") or entry.get("interrupted") or entry.get("outcome")
+                or re.search(r"#(?:cron|timer|webhook|heartbeat):", str(entry.get("interactive_key", "")))):
+            continue
+        if entry.get("trigger") == "user" and entry.get("initiator_kind") == "person":
+            deny(f"公用聊天频道先把这件活交给工作区，再运行 `{action}`。按用户原话写任务文件，用 "
+                 '`th give --notes <任务文件> --short <活名> "<一句话任务>"` 派活。'
+                 "用户在补充已派的活时，用 `th say <编号>` 转给原工作区。")
+        return
+
+
 def check_chat_turn(cmd, turn, done):
     """规则 9：聊天频道里真人派的这一轮，执行满 CHAT_STEPS_MAX 步还没交出、没回话，只读查询拦下。"""
     if turn.get("auto"):
@@ -729,6 +782,7 @@ def main():
         sys.exit(0)
     check_team_channels(cmd)
     check_ws_gate(d, cmd)
+    check_chat_work_command(d, cmd)
     check_merge(cmd, d.get("cwd"))
     serial_note = None
     if (d.get("tool_input") or {}).get("run_in_background"):
