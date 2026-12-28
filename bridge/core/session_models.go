@@ -144,6 +144,10 @@ func (e *Engine) applySessionInstructions(agent Agent, sessionKey string) {
 // touching the shared agent (native compaction passes them as arguments).
 func (e *Engine) sessionSettingsFor(sessionKey string) SessionSettings {
 	selection := e.sessionSelection(sessionKey)
+	if tierModel, tierEffort, ok := tierSelection(e.tiers, selection); ok {
+		selection.Model = tierModel
+		selection.Effort = tierEffort
+	}
 	e.sessionModelsMu.RLock()
 	si := e.sessionInstructions[sessionKey]
 	model := e.sessionModels[sessionKey]

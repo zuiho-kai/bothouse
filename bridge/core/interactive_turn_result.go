@@ -91,6 +91,13 @@ func (e *Engine) settleTurnResult(turn *interactiveTurn, r *interactiveResult) b
 		turn.sp.discard()
 		return false
 	}
+	if isErr, _ := event.Metadata[MetaResultIsError].(bool); isErr && turn.input == nil && turn.toolCount == 0 && !turn.mediaAttempted && turn.session != nil && turn.session.GetAgentSessionID() != "" && e.takeMissingSessionError(turn.state, event.Content, turn.chainedQueued) {
+		slog.Warn("agent session not found in result; re-running on a fresh session", "session", turn.sessionKey, "error", event.Content)
+		turn.state.noteOutcome(outcomeBrokenBy(outcomeReasonResumeFailed, classifyEventError(event), time.Time{}, ""))
+		turn.board.hold()
+		turn.sp.discard()
+		return false
+	}
 	// #1414: the upstream classifier refused the turn; re-run once on a fresh session.
 	if e.takeRefusalResult(turn.state, turn.input, event, turn.chainedQueued) {
 		turn.state.noteOutcome(outcomeBroken(outcomeReasonRefused))

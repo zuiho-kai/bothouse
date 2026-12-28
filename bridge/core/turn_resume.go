@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -812,9 +813,33 @@ func (s *interactiveState) takeResumeFailed() (string, *queuedMessage) {
 	return errMsg, q
 }
 
+// missingSessionRe matches CLI/agent errors reporting that the resumed
+// conversation, session, or thread ID no longer exists on the backend.
+var missingSessionRe = regexp.MustCompile(`(?i)\b(?:no conversation found|(?:no such|unknown)\s+(?:conversation|session|thread)\b|(?:conversation|session|thread)\b[^\n]{0,80}\bnot found\b)`)
+
+func isMissingSessionError(errMsg string) bool {
+	return missingSessionRe.MatchString(errMsg)
+}
+
+// takeMissingSessionError records a missing-session error for a single
+// automatic retry on a fresh session, across all agents.
+func (e *Engine) takeMissingSessionError(state *interactiveState, errMsg string, chained *queuedMessage) bool {
+	if !isMissingSessionError(errMsg) {
+		return false
+	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.turnCancelled || e.resumeErrorExcluded(errMsg) {
+		return false
+	}
+	recordResumeFailedLocked(state, errMsg, chained)
+	return true
+}
+
 // retryFreshOnResumeError re-runs a resumed turn whose resumed session failed
-// at once (S1) on a fresh session, once: the agent session id is cleared, the
-// old one handed over (HandoffFrom) when the agent can read it, and the prompt
+// at once (S1) or whose agent session ID no longer exists on a fresh session,
+// once: the agent session id is cleared, the old one handed over (HandoffFrom)
+// when the agent can read it (unless the old session is gone), and the prompt
 // carries the original message in full. Must be called with the session
 // locked; true when the re-run took over the lock. Otherwise the error is
 // reported.
@@ -824,22 +849,30 @@ func (e *Engine) retryFreshOnResumeError(p Platform, msg Message, errMsg string,
 		slog.Info("resumed turn error during shutdown; not re-running", "session", interactiveKey, "error", errMsg)
 		return false
 	}
-	if msg.resumeFallback == "" || msg.freshRetried {
+	missingSession := isMissingSessionError(errMsg)
+	if (msg.resumeFallback == "" && !missingSession) || msg.freshRetried {
 		e.send(p, msg.ReplyCtx, fmt.Sprintf(e.i18n.T(MsgError), errMsg))
 		return false
 	}
 	id := session.GetAgentSessionID()
 	session.SetAgentSessionID("", agent.Name())
-	if id != "" {
+	if id != "" && !missingSession {
 		if _, ok := agent.(SessionHandoffReader); ok {
 			session.SetHandoffFrom(id, "桥重启后续做旧会话出错")
 		}
 	}
 	sessions.Save()
-	slog.Info("turn resume: resumed session failed, re-running on a fresh session", "old_agent_session", id, "error", errMsg)
-	e.sendSystemNotice(p, msg.ReplyCtx, "♻️ 续做时旧会话报错，开新会话带上原消息重来一次")
-	msg.Content = msg.resumeFallback
-	msg.resumeFallback = ""
+	if missingSession {
+		slog.Warn("agent session not found, re-running on a fresh session", "old_agent_session", id, "session", interactiveKey, "error", errMsg)
+		e.sendSystemNotice(p, msg.ReplyCtx, "♻️ 原会话已失效或找不到，已自动开新会话重来一次")
+	} else {
+		slog.Info("turn resume: resumed session failed, re-running on a fresh session", "old_agent_session", id, "error", errMsg)
+		e.sendSystemNotice(p, msg.ReplyCtx, "♻️ 续做时旧会话报错，开新会话带上原消息重来一次")
+	}
+	if msg.resumeFallback != "" {
+		msg.Content = msg.resumeFallback
+		msg.resumeFallback = ""
+	}
 	return e.rerunOnFreshSession(p, msg, old, session, sessions, agent, interactiveKey, workspaceDir, ccSessionKey)
 }
 
