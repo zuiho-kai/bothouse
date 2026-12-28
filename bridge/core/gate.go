@@ -485,6 +485,9 @@ func (e *Engine) applyGate(p Platform, msg *Message, session *Session, interacti
 				return true
 			}
 			keepUserText(msg)
+			if routeChatWork(e, p, msg, session, interactiveKey) {
+				return true
+			}
 			if g == nil {
 				// No routing model: the turn still gets what this role only listened to (user
 				// 2026-11-26「关掉了就默认就不是全带入吗」). Same step as the gate path below.
@@ -646,6 +649,14 @@ func (e *Engine) applyGate(p Platform, msg *Message, session *Session, interacti
 		if text := backlogTextFor(msg); text != "" {
 			g.bufferVoice(interactiveKey, text, userTextOf(msg), msg.FromVoice && !msg.voiceMarked)
 		}
+		return true
+	}
+	// Only the selected responder can hand off. Do this before a busy
+	// chat can inject the work into an already running agent.
+	if dec.Action != "abort" && routeChatWork(e, p, msg, session, interactiveKey) {
+		g.mu.Lock()
+		g.dropBuffered(interactiveKey, len(buffered))
+		g.mu.Unlock()
 		return true
 	}
 	e.teamNoteTurn(msg, session)
