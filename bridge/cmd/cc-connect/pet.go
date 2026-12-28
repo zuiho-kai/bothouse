@@ -910,7 +910,6 @@ func (r *petRelay) sayToPet(pet, text, replyDetails, replyTo string, chatReply b
 	body := map[string]any{"text": text}
 	if chatReply {
 		body["chatReply"] = true
-		body["anim"] = false
 		if replyDetails != "" {
 			body["replyDetails"] = replyDetails
 		}

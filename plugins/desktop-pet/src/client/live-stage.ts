@@ -1,4 +1,5 @@
 import type { LiveActor, LiveEvent } from '../shared/live.ts';
+import { WORK_STATUS_INDEX } from '../shared/work-status.ts';
 import { pick, pickSlot } from '../shared/pickers.ts';
 import { createOwnAnimation, type OwnAnimation } from './pet/animation/animation.ts';
 import { createSpeechActivity } from './speech-activity.ts';
@@ -70,6 +71,8 @@ function mountLiveActor(
   let clip = '';
   let speech: HTMLAudioElement | undefined;
   let speechAck: string | undefined;
+  let poseSeq = 0;
+  let thinking = false;
   let audioContext: AudioContext | undefined;
   let stopSampling: (() => void) | undefined;
   let transition: number | undefined;
@@ -79,15 +82,31 @@ function mountLiveActor(
     subtitle.classList.toggle('visible', Boolean(text));
   }
 
-  function animate(mode: 'idle' | 'talk' | 'turn'): void {
+  function animate(mode: 'idle' | 'talk' | 'turn' | 'think'): void {
     if (!actor || !player) return;
     const animations = actor.animations;
-    const slot = mode === 'talk' ? pick(animations.events?.whisper ?? []) : undefined;
+    const slot =
+      mode === 'think'
+        ? animations.events?.workStatus?.[WORK_STATUS_INDEX.thinking]
+        : mode === 'talk'
+          ? pick(animations.events?.whisper ?? [])
+          : undefined;
     const pool = mode === 'turn' && animations.turn?.length ? animations.turn : animations.idle;
     const next = (slot && pickSlot(slot, clip)) || pick(pool, clip);
     if (!next || next === clip) return;
     clip = next;
     player.switchTo(clip, false, null);
+  }
+
+  // A pose update never acknowledges or releases the live playback slot.
+  function speechPose(speaking: boolean): void {
+    character.classList.toggle('speaking', speaking);
+    animate(speaking ? 'talk' : 'idle');
+    void fetch('/live/played', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ack: speechAck, speaking, seq: ++poseSeq }),
+    }).catch(() => {});
   }
 
   function monitorSpeech(): void {
@@ -110,15 +129,14 @@ function mountLiveActor(
     source.connect(analyser).connect(context.destination);
     const samples = new Float32Array(analyser.fftSize);
     const isSpeaking = createSpeechActivity();
-    let talking = false;
+    let talking = character.classList.contains('speaking');
 
     const sample = (now: number): void => {
       analyser.getFloatTimeDomainData(samples);
       const next = isSpeaking(samples, now);
       if (next !== talking) {
         talking = next;
-        character.classList.toggle('speaking', talking);
-        animate(talking ? 'talk' : 'idle');
+        speechPose(talking);
       }
       frame = window.requestAnimationFrame(sample);
     };
@@ -159,6 +177,7 @@ function mountLiveActor(
   }
 
   function stop(): void {
+    thinking = false;
     interrupt();
     if (panel) panel.hidden = true;
     character.hidden = true;
@@ -199,7 +218,7 @@ function mountLiveActor(
   }
 
   function say(cue: Extract<LiveEvent, { type: 'say' }>): void {
-    animate('idle');
+    poseSeq = 0;
     const audio = new Audio(cue.audio);
     if (!audioContext && typeof AudioContext !== 'undefined') {
       audioContext = new AudioContext();
@@ -220,12 +239,13 @@ function mountLiveActor(
     const finish = (played: boolean) => {
       if (speech !== audio) return;
       interrupt(played);
-      animate('idle');
+      animate(thinking ? 'think' : 'idle');
     };
     audio.onplaying = () => {
       if (speech !== audio) return;
       unlock.hidden = true;
       monitorSpeech();
+      if (!stopSampling) speechPose(true);
       update();
     };
     audio.ontimeupdate = update;
@@ -253,8 +273,14 @@ function mountLiveActor(
     if (cue.type === 'start') return start(cue.actor);
     if (cue.type === 'reply-status') return;
     if (!actor) return;
+    if (cue.type === 'thinking') {
+      thinking = cue.active;
+      if (!speech) animate(thinking ? 'think' : 'idle');
+      return;
+    }
     interrupt();
     if (cue.type === 'say') return say(cue);
+    thinking = false;
     if (cue.type === 'transition') {
       animate('turn');
       character.animate(
@@ -267,7 +293,7 @@ function mountLiveActor(
       caption(cue.text);
       transition = window.setTimeout(() => {
         caption('');
-        animate('idle');
+        animate(thinking ? 'think' : 'idle');
       }, 2200);
     } else animate('idle');
   };

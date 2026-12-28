@@ -246,8 +246,8 @@ func TestPetRelayDesktopReplyStaysWithItsBoundRole(t *testing.T) {
 		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 			t.Fatal(err)
 		}
-		if !body.ChatReply || body.Anim == nil || *body.Anim {
-			t.Fatalf("desktop text reply should take bubble priority without needing a speech animation: %+v", body)
+		if !body.ChatReply || body.Anim != nil {
+			t.Fatalf("desktop should choose the reply animation according to playback: %+v", body)
 		}
 		got = append(got, req.URL.Query().Get("pet")+"|"+body.Text)
 		replyDetails = append(replyDetails, body.ReplyDetails)

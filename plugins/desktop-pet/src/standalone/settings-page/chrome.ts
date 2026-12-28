@@ -54,6 +54,7 @@ export function renderSettingsPage(language: Language): string {
 <summary class="cardTitle">${live[0]}</summary>
 <div class="field"><label for="live-pet">${live[1]}</label><input id="live-pet" value="main" maxlength="64" autocomplete="off"></div>
 <div class="field"><label for="live-pets">${language === 'en' ? 'Stage pet IDs (comma-separated)' : '同台桌宠 ID（逗号分隔）'}</label><input id="live-pets" placeholder="main, other" autocomplete="off"></div>
+<label><input type="checkbox" id="live-mirror"> ${language === 'en' ? 'Mirror live animations on desktop pets (no extra audio)' : '在桌宠上同步直播动作（不重复播放声音）'}</label>
 <p class="cardHint"><a id="live-preview" href="/live?pet=main" target="_blank" rel="noopener noreferrer">${live[2]}</a></p>
 <div class="field"><label for="live-line">${live[3]}</label><input id="live-line" maxlength="240" autocomplete="off" spellcheck="false"></div>
 <div>${['start', 'say', 'interrupt', 'transition', 'stop']

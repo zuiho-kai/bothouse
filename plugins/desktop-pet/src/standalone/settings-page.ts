@@ -111,6 +111,26 @@ if (liveControls) {
   voiceRecheck.onclick = checkLiveVoice;
   void checkLiveVoice();
   let revision = 0;
+  const mirror = document.getElementById('live-mirror');
+  async function updateMirror(enabled) {
+    mirror.disabled = true;
+    try {
+      const result = await fetch('/live/cue', {
+        method:'POST', credentials:'same-origin',
+        headers:{'X-DSH-Pet-Token':TOKEN,'Content-Type':'application/json'},
+        body:JSON.stringify({type:'mirror', enabled}),
+      });
+      if(!result.ok) throw Error();
+      mirror.checked = (await result.json()).enabled;
+    } catch {
+      if (enabled !== undefined) mirror.checked = !enabled;
+      status.textContent=t('localRequestFailed');
+    } finally { mirror.disabled=false; }
+  }
+  if (mirror) {
+    mirror.onchange=()=>updateMirror(mirror.checked);
+    void updateMirror();
+  }
   const selectedPets = () => stagePets.value.split(',').map((id) => id.trim()).filter(Boolean);
   actor.oninput = stagePets.oninput = () => {
     const pets = selectedPets();

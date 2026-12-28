@@ -3,6 +3,7 @@ import type { ServerResponse } from 'node:http';
 import type { LiveEvent } from '../../shared/live.ts';
 import type {
   DesktopReplyEvent,
+  MirrorPose,
   ReplyDestination,
   ReplyPlaybackCue,
   ReplyPlaybackInput,
@@ -21,7 +22,7 @@ interface Reply extends ReplyPlaybackInput {
 interface ActiveReply extends Reply {
   controller: AbortController;
   wav?: Buffer;
-  awaiting: Map<string, ServerResponse>;
+  awaiting: Map<string, { output: ServerResponse; seq: number; speaking: boolean }>;
   played: boolean;
   delivered: boolean;
   interrupted?: boolean;
@@ -37,7 +38,7 @@ interface Output {
 type OutputEvent = LiveEvent | DesktopReplyEvent;
 type EnqueueReceipt =
   | { ok: true; id: string; receivers: number; status: 'queued' }
-  | { ok: false; error: 'no-output' | 'reply-queue-full' };
+  | { ok: false; error: 'no-output' | 'reply-queue-full' | 'stale-turn' };
 
 function writeEvent(output: ServerResponse, event: OutputEvent): void {
   if (output.writableNeedDrain) {
@@ -52,6 +53,73 @@ export function createReplyPlaybackQueue(synthesizeLive: (text: string, signal: 
   const outputs = new Map<ServerResponse, Output>();
   let pending: Reply[] = [];
   let active: ActiveReply | undefined;
+  // Generating turns have no playback slot. After enqueue the queue owns the turn.
+  const generating = new Map<string, Map<string, NodeJS.Timeout>>();
+  const thinking = new Set<string>();
+  const mirrored = new Map<string, MirrorPose>();
+  let mirror = false;
+
+  function updatePose(pet: string): void {
+    const current = active?.destination === 'live' && active.pet === pet && !active.interrupted ? active : undefined;
+    const outputs = current ? Array.from(current.awaiting.values()) : [];
+    const started = outputs.some((o) => o.seq > 0);
+    const busy = Boolean(
+      generating.get(pet)?.size || (current?.turn && !started) || pending.some((r) => r.pet === pet && r.turn),
+    );
+    if (busy !== thinking.has(pet)) {
+      if (busy) thinking.add(pet);
+      else thinking.delete(pet);
+      broadcast(pet, 'live', { type: 'thinking', active: busy });
+    }
+    const pose = mirror && outputs.some((o) => o.speaking) ? 'talk' : mirror && busy && !started ? 'think' : 'idle';
+    if (pose !== (mirrored.get(pet) ?? 'idle')) {
+      if (pose === 'idle') mirrored.delete(pet);
+      else mirrored.set(pet, pose);
+      broadcast(pet, 'desktop', { type: 'mirror', pose });
+    }
+  }
+
+  function setMirror(enabled: boolean): void {
+    mirror = enabled;
+    for (const pet of new Set([...thinking, ...mirrored.keys()])) updatePose(pet);
+    if (active?.destination === 'live') updatePose(active.pet);
+  }
+
+  function takeTurn(pet: string, turn: string): boolean {
+    const turns = generating.get(pet);
+    if (!turns?.has(turn)) return false;
+    clearTimeout(turns.get(turn));
+    turns.delete(turn);
+    if (!turns.size) generating.delete(pet);
+    return true;
+  }
+
+  function activity(pet: string, turn: string, start: boolean): boolean {
+    if (start) {
+      if (!players(pet, 'live').length) return false;
+      const turns = generating.get(pet) ?? new Map<string, NodeJS.Timeout>();
+      // The model timeout is 25 seconds. Also release a lost bridge connection.
+      const timeout = setTimeout(() => activity(pet, turn, false), 30000);
+      timeout.unref();
+      clearTimeout(turns.get(turn));
+      turns.set(turn, timeout);
+      generating.set(pet, turns);
+    } else takeTurn(pet, turn);
+    updatePose(pet);
+    return true;
+  }
+
+  function speech(ack: string, seq: number, speaking: boolean): boolean {
+    if (active?.destination !== 'live' || active.interrupted) return false;
+    const player = active.awaiting.get(ack);
+    if (!player) return false;
+    if (seq > player.seq) {
+      player.seq = seq;
+      player.speaking = speaking;
+      updatePose(active.pet);
+    }
+    return true;
+  }
 
   function players(pet: string, destination: ReplyDestination): ServerResponse[] {
     return Array.from(outputs)
@@ -77,6 +145,13 @@ export function createReplyPlaybackQueue(synthesizeLive: (text: string, signal: 
 
   function cut(pet: string | undefined, destination: ReplyDestination, reason: string): void {
     const matches = (reply: Reply) => (pet === undefined || reply.pet === pet) && reply.destination === destination;
+    if (destination === 'live') {
+      for (const [id, turns] of generating) {
+        if (pet !== undefined && pet !== id) continue;
+        for (const timer of turns.values()) clearTimeout(timer);
+        generating.delete(id);
+      }
+    }
     const canceled = pending.filter(matches);
     pending = pending.filter((reply) => !matches(reply));
     if (active && matches(active)) {
@@ -92,6 +167,9 @@ export function createReplyPlaybackQueue(synthesizeLive: (text: string, signal: 
       }
     }
     for (const reply of canceled) report(reply, 'interrupted', reason);
+    if (destination === 'live') {
+      for (const id of new Set([...thinking, ...mirrored.keys()])) updatePose(id);
+    }
     void advance();
   }
 
@@ -99,13 +177,16 @@ export function createReplyPlaybackQueue(synthesizeLive: (text: string, signal: 
     if (active !== reply) return;
     clearTimeout(reply.timeout);
     active = undefined;
+    if (reply.destination === 'live') updatePose(reply.pet);
     if (!reply.interrupted) report(reply, reply.played ? 'played' : 'failed', reply.played ? undefined : reason);
     void advance();
   }
 
   function expirePending(): void {
     while (pending.length && Date.now() - pending[0]!.queuedAt >= MAX_REPLY_AGE_MS) {
-      report(pending.shift()!, 'expired', 'queue-timeout');
+      const reply = pending.shift()!;
+      report(reply, 'expired', 'queue-timeout');
+      if (reply.turn) updatePose(reply.pet);
     }
   }
 
@@ -113,7 +194,9 @@ export function createReplyPlaybackQueue(synthesizeLive: (text: string, signal: 
     if (active) return;
     expirePending();
     while (pending.length && !players(pending[0]!.pet, pending[0]!.destination).length) {
-      report(pending.shift()!, 'interrupted', 'no-output');
+      const missing = pending.shift()!;
+      report(missing, 'interrupted', 'no-output');
+      if (missing.turn) updatePose(missing.pet);
     }
     const reply = pending.shift();
     if (!reply) return;
@@ -131,7 +214,7 @@ export function createReplyPlaybackQueue(synthesizeLive: (text: string, signal: 
       current.delivered = true;
       for (const output of players(current.pet, current.destination)) {
         const ack = randomUUID();
-        current.awaiting.set(ack, output);
+        current.awaiting.set(ack, { output, seq: 0, speaking: false });
         const cue: ReplyPlaybackCue = { type: 'say', id: current.id, pet: current.pet, text: current.text, ack };
         if (current.wav) cue.audio = `/live/audio?id=${current.id}`;
         if (current.destination === 'desktop' && current.presentation) cue.presentation = current.presentation;
@@ -139,7 +222,7 @@ export function createReplyPlaybackQueue(synthesizeLive: (text: string, signal: 
       }
       if (!current.awaiting.size) return finish(current, 'no-output');
       current.timeout = setTimeout(() => {
-        for (const output of current.awaiting.values()) output.destroy();
+        for (const { output } of current.awaiting.values()) output.destroy();
         finish(current, 'playback-timeout');
       }, PLAYBACK_TIMEOUT_MS);
       current.timeout.unref();
@@ -149,10 +232,17 @@ export function createReplyPlaybackQueue(synthesizeLive: (text: string, signal: 
   }
 
   function enqueue(input: ReplyPlaybackInput): EnqueueReceipt {
+    if (input.turn && !takeTurn(input.pet, input.turn)) return { ok: false, error: 'stale-turn' };
     const receivers = players(input.pet, input.destination).length;
-    if (!receivers) return { ok: false, error: 'no-output' };
+    if (!receivers) {
+      if (input.turn) updatePose(input.pet);
+      return { ok: false, error: 'no-output' };
+    }
     expirePending();
-    if (pending.length >= MAX_PENDING_REPLIES) return { ok: false, error: 'reply-queue-full' };
+    if (pending.length >= MAX_PENDING_REPLIES) {
+      if (input.turn) updatePose(input.pet);
+      return { ok: false, error: 'reply-queue-full' };
+    }
     const reply = { ...input, id: randomUUID(), queuedAt: Date.now() };
     pending.push(reply);
     void advance();
@@ -184,12 +274,16 @@ export function createReplyPlaybackQueue(synthesizeLive: (text: string, signal: 
       const { pet, destination } = target;
       if (!players(pet, destination).length) return cut(pet, destination, 'no-output');
       if (!active?.delivered || active.pet !== pet || active.destination !== destination) return;
-      for (const [ack, output] of active.awaiting) {
+      for (const [ack, { output }] of active.awaiting) {
         if (output === res) active.awaiting.delete(ack);
       }
       if (!active.awaiting.size) finish(active, 'output-disconnected');
+      else if (destination === 'live') updatePose(pet);
     });
     writeEvent(res, initial);
+    if (target.destination === 'live' && thinking.has(target.pet)) writeEvent(res, { type: 'thinking', active: true });
+    const pose = mirrored.get(target.pet);
+    if (target.destination === 'desktop' && pose) writeEvent(res, { type: 'mirror', pose });
     return true;
   }
 
@@ -197,6 +291,7 @@ export function createReplyPlaybackQueue(synthesizeLive: (text: string, signal: 
     if (active?.destination !== destination || !active.awaiting.delete(ack)) return false;
     active.played ||= played;
     if (!active.awaiting.size) finish(active, 'playback-failed');
+    else if (destination === 'live') updatePose(active.pet);
     return true;
   }
 
@@ -204,7 +299,18 @@ export function createReplyPlaybackQueue(synthesizeLive: (text: string, signal: 
     return active?.destination === 'live' && !active.interrupted && active.id === id ? active.wav : undefined;
   }
 
-  return { enqueue, cut, broadcast, connect, acknowledge, liveAudio };
+  return {
+    enqueue,
+    cut,
+    broadcast,
+    connect,
+    acknowledge,
+    liveAudio,
+    activity,
+    speech,
+    setMirror,
+    mirrorEnabled: () => mirror,
+  };
 }
 
 export type ReplyPlaybackQueue = ReturnType<typeof createReplyPlaybackQueue>;

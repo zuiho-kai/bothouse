@@ -62,7 +62,7 @@ func startLivestreamInputs(inputs []roomInput, create func(string, map[string]an
 		pc := input.platform
 		opts := map[string]any{}
 		maps.Copy(opts, pc.Options)
-		opts["cc_livestream_broadcast"] = configuredLivestreamBroadcast(opts)
+		opts["cc_livestream_broadcast"], opts["cc_livestream_activity"] = configuredLivestreamStage(opts)
 		if pc.Type == "twitch" {
 			opts["cc_save_twitch_refresh_token"] = func(previous, next string) error {
 				if input.legacy {

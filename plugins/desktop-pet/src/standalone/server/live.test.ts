@@ -558,3 +558,114 @@ test(
     await f.acknowledge(next);
   },
 );
+
+test(
+  'thinking survives synthesis and mirrors only the selected pet without another player',
+  { timeout: 5000 },
+  async (t) => {
+    let release!: (audio: Buffer) => void;
+    const voice = new Promise<Buffer>((resolve) => {
+      release = resolve;
+    });
+    const f = await fixture(t, () => voice);
+    const live = await f.connect(),
+      desk = await f.connect(true, 'desktop'),
+      other = await f.connect(true, 'desktop', 'other');
+    await live.next();
+    await desk.next();
+    await other.next();
+    await f.post('/live/cue', { type: 'start', pets: ['main', 'other'], mirror: true });
+    await live.next();
+    const send = (type: string, turn: string) =>
+      f.post('/live/cue', { type, turn, text: type === 'say' ? 'hello' : '' });
+    assert.equal((await send('thinking', 'one')).status, 200);
+    assert.deepEqual(await live.next(), { type: 'thinking', active: true });
+    assert.deepEqual(await desk.next(), { type: 'mirror', pose: 'think' });
+    assert.equal((await send('say', 'one')).body.receivers, 1);
+    release(Buffer.from('audio'));
+    const cue = await live.next();
+    assert.equal(cue.type, 'say');
+    const pose = (speaking: boolean, seq: number) => f.post('/live/played', { ack: cue.ack, speaking, seq });
+    await pose(true, 1);
+    assert.deepEqual(await desk.next(), { type: 'mirror', pose: 'talk' });
+    await pose(false, 2);
+    assert.deepEqual(await desk.next(), { type: 'mirror', pose: 'idle' });
+    await pose(true, 1);
+    await pose(true, 3);
+    assert.deepEqual(await desk.next(), { type: 'mirror', pose: 'talk' });
+    await f.post('/live/cue', { type: 'mirror', enabled: false });
+    assert.deepEqual(await desk.next(), { type: 'mirror', pose: 'idle' });
+    assert.equal((await f.acknowledge(cue)).status, 200);
+    assert.equal((await pose(true, 4)).status, 409);
+    await f.post('/replies/interrupt', { pet: 'other' });
+    assert.deepEqual(await other.next(), { type: 'interrupt' });
+    assert.deepEqual(f.generated, ['hello']);
+  },
+);
+test(
+  'stale generation cannot clear a newer turn, failures and disconnect release thinking',
+  { timeout: 5000 },
+  async (t) => {
+    const f = await fixture(t, async () => {
+      throw Error('no voice');
+    });
+    const live = await f.connect(),
+      desk = await f.connect(true, 'desktop');
+    await live.next();
+    await desk.next();
+    await f.post('/live/cue', { type: 'start', mirror: true });
+    await live.next();
+    const send = (type: string, turn: string) =>
+      f.post('/live/cue', { type, turn, text: type === 'say' ? 'hello' : '' });
+    await send('thinking', 'a');
+    await send('thinking', 'b');
+    assert.deepEqual(await live.next(), { type: 'thinking', active: true });
+    assert.deepEqual(await desk.next(), { type: 'mirror', pose: 'think' });
+    await send('cancel', 'a');
+    assert.equal((await send('say', 'a')).status, 409);
+    await send('say', 'b');
+    assert.deepEqual(await live.next(), { type: 'thinking', active: false });
+    assert.deepEqual(await desk.next(), { type: 'mirror', pose: 'idle' });
+    await send('thinking', 'c');
+    await live.next();
+    await desk.next();
+    await live.close();
+    assert.deepEqual(await desk.next(), { type: 'mirror', pose: 'idle' });
+    assert.equal((await send('say', 'c')).status, 409);
+  },
+);
+
+test('two-pet generation does not interrupt speech or create a playback receiver', { timeout: 5000 }, async (t) => {
+  const f = await fixture(t);
+  const first = await f.connect(),
+    second = await f.connect(true, 'live', 'other'),
+    desktop = await f.connect(true, 'desktop', 'other');
+  await first.next();
+  await second.next();
+  await desktop.next();
+  await f.post('/live/cue', { type: 'start', pets: ['main', 'other'] });
+  await first.next();
+  await second.next();
+  await f.cue('say', 'first');
+  const cue = await first.next();
+  assert.equal(cue.type, 'say');
+  await f.post('/live/played', { ack: cue.ack, speaking: true, seq: 1 });
+  await f.post('/live/cue', { type: 'thinking', turn: 'next', pet: 'other' });
+  assert.deepEqual(await second.next(), { type: 'thinking', active: true });
+  assert.equal((await f.post('/live/cue', { type: 'mirror' })).body.enabled, false);
+  await f.post('/live/cue', { type: 'mirror', enabled: true });
+  assert.deepEqual(await desktop.next(), { type: 'mirror', pose: 'think' });
+  assert.equal(
+    (await f.post('/live/cue', { type: 'say', turn: 'next', pet: 'other', text: 'second' })).body.receivers,
+    1,
+  );
+  assert.deepEqual(f.generated, ['first']);
+  assert.equal((await f.acknowledge(cue)).status, 200);
+  const next = await second.next();
+  assert.equal(next.type, 'say');
+  await f.post('/live/played', { ack: next.ack, speaking: true, seq: 1 });
+  assert.deepEqual(await desktop.next(), { type: 'mirror', pose: 'talk' });
+  await f.cue('stop');
+  assert.deepEqual(await desktop.next(), { type: 'mirror', pose: 'idle' });
+  assert.equal((await f.acknowledge(next)).status, 200);
+});

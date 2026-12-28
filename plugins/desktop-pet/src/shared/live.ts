@@ -9,6 +9,7 @@ export interface LiveActor {
 
 export type LiveEvent =
   | { type: 'start'; actor: LiveActor }
+  | { type: 'thinking'; active: boolean }
   | (ReplyPlaybackCue & { audio: string })
   | ReplyPlaybackStatus
   | { type: 'transition'; text: string }

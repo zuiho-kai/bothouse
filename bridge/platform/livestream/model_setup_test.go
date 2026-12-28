@@ -90,8 +90,20 @@ func TestLivestreamPublicEndpointForBroadcast(t *testing.T) {
 	defer server.Close()
 	model := LocalModel{Name: "chat", URL: server.URL + "/gateway/chat?api-version=2", Headers: map[string]string{"Authorization": "Bearer test", "X-Project": "show"}}
 	var reply string
-	err := broadcastTurn(t.Context(), model, "music", Entry{Message: Message{Text: "hello"}}, []string{""}, func(_ context.Context, r PublicReply) error { reply = r.Text; return nil })
+	err := broadcastTurn(t.Context(), Options{Model: model}, "music", Entry{Message: Message{Text: "hello"}}, []string{""}, func(_ context.Context, r PublicReply) error { reply = r.Text; return nil })
 	if err != nil || reply != "Hi!" {
 		t.Fatal("missing public response", err)
+	}
+}
+
+func TestFailedGenerationClearsOnlyItsOwnThinking(t *testing.T) {
+	var cues []SayCue
+	options := Options{Model: LocalModel{Name: "test", URL: ":invalid"}, Activity: func(ctx context.Context, cue SayCue) error {
+		cues = append(cues, cue)
+		return ctx.Err()
+	}}
+	err := broadcastTurn(t.Context(), options, "", Entry{}, []string{"other", "main"}, func(context.Context, PublicReply) error { t.Fatal("failed model must not speak"); return nil })
+	if err == nil || len(cues) != 2 || cues[0].Type != "thinking" || cues[1].Type != "cancel" || cues[0].Pet != "other" || cues[0].Turn == "" || cues[0].Turn != cues[1].Turn {
+		t.Fatalf("unexpected generation cues %+v, err %v", cues, err)
 	}
 }

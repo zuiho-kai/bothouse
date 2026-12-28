@@ -60,7 +60,8 @@ public_model_port = 8080
 	}
 	options := cfg.Projects[0].Platforms[1].Options
 	room, err := livestream.ParseOptions("youtube", options, func(string) bool { return true })
-	if err != nil || room.Model.Name != "qwen2.5:1.5b" || room.Model.Port != 11434 || configuredLivestreamBroadcast(options) == nil {
+	broadcast, activity := configuredLivestreamStage(options)
+	if err != nil || room.Model.Name != "qwen2.5:1.5b" || room.Model.Port != 11434 || broadcast == nil || activity == nil {
 		t.Fatalf("model not usable after reload: %+v %v", room.Model, err)
 	}
 }

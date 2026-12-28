@@ -114,7 +114,7 @@ async function request(path: string, method = 'GET', body?: unknown) {
     status: response.status,
     body: (await response.json()) as {
       main?: { pets: Array<{ id: string; replyDetailsEnabled?: boolean; questionPreviewEnabled?: boolean }> };
-      pets?: Record<string, { say?: { data: { text: string; replyTo?: string; voiceTo?: string } } }>;
+      pets?: Record<string, { say?: { data: { text: string; replyTo?: string; voiceTo?: string; anim?: boolean } } }>;
       pack?: unknown;
     },
   };
@@ -387,4 +387,18 @@ test('a rejected config operation does not prevent later updates', async () => {
   const valid = await request('pet-display', 'POST', { id: 'alpha', display: 'none' });
   assert.equal(valid.status, 200);
   assert.equal(read().pets[0].display, 'none');
+});
+
+test('silent desktop replies animate by default and respect the chat animation preference', async () => {
+  for (const enabled of [false, true]) {
+    const saved = await request('config', 'PUT', {
+      pets: [{ ...pet('alpha'), display: 'desktop' }],
+      voiceEnabled: false,
+      chatAnimationEnabled: enabled,
+    });
+    assert.equal(saved.status, 200);
+    await request('broadcast?surface=any&pet=alpha', 'POST', { text: 'A silent reply', chatReply: true });
+    const { body } = await request('state');
+    assert.equal(body.pets?.alpha?.say?.data.anim, enabled);
+  }
 });
