@@ -113,8 +113,9 @@ type taskForumPostState struct {
 	Tag      string `json:"tag"`
 	Title    string `json:"title"`
 	// Card: the 现状卡 without its update time, to tell whether anything changed.
-	Card     string `json:"card"`
-	Archived bool   `json:"archived,omitempty"`
+	Card       string `json:"card"`
+	Archived   bool   `json:"archived,omitempty"`
+	ArchiveWhy string `json:"archive_why,omitempty"`
 	// Linked: the post's link is on the board item (board post).
 	Linked bool `json:"linked,omitempty"`
 	// Rejected / Deployed / Merged: the review_rejected, deployed and pr_merge the last pass saw,
@@ -713,7 +714,7 @@ func (e *Engine) syncTaskForum() {
 	var gone []string
 	locked(func(s *taskForumState) bool {
 		for key, ps := range s.Posts {
-			if _, ok := done[atoiOr0(key)]; ok && !seen[key] && (ps.Tag != TaskForumTagDone || !ps.Archived) {
+			if it, ok := done[atoiOr0(key)]; ok && !seen[key] && (ps.Tag != TaskForumTagDone || !ps.Archived || taskForumDoneCardStale(ps, it)) {
 				gone = append(gone, key)
 			}
 		}
@@ -727,12 +728,8 @@ func (e *Engine) syncTaskForum() {
 				return false
 			}
 			changed := false
-			if ps.Tag != TaskForumTagDone {
-				sentence := "已完成"
-				if it.Archived {
-					sentence = "已归档" + taskForumWhy(it.ArchiveWhy)
-				}
-				updated, ok := e.taskForumApplyLocked(s, it, TaskForumTagDone, sentence, now)
+			if ps.Tag != TaskForumTagDone || taskForumDoneCardStale(ps, it) {
+				updated, ok := e.taskForumApplyLocked(s, it, TaskForumTagDone, taskForumDoneSentence(it), now)
 				changed = updated
 				if ps = s.Posts[key]; !ok || ps == nil || ps.Tag != TaskForumTagDone {
 					return changed
@@ -746,6 +743,49 @@ func (e *Engine) syncTaskForum() {
 			return changed
 		})
 	}
+}
+
+func taskForumDoneSentence(it teamTaskBoardItem) string {
+	if it.Archived {
+		return "已归档" + taskForumWhy(it.ArchiveWhy)
+	}
+	return "已完成"
+}
+
+func taskForumArchiveWhy(raw string) string {
+	if strings.TrimSpace(raw) == "" {
+		return ""
+	}
+	return strings.TrimSpace(boardLabel(raw))
+}
+
+func taskForumDoneCardStale(ps *taskForumPostState, it teamTaskBoardItem) bool {
+	if ps == nil || ps.Tag != TaskForumTagDone {
+		return false
+	}
+	cardArchived := strings.HasPrefix(ps.Card, "**📦 已归档**")
+	if it.Archived != cardArchived {
+		return true
+	}
+	if !it.Archived {
+		return false
+	}
+	wantWhy := taskForumArchiveWhy(it.ArchiveWhy)
+	if ps.ArchiveWhy != "" {
+		return ps.ArchiveWhy != wantWhy
+	}
+	if wantWhy == "" {
+		return false
+	}
+	return !strings.Contains(ps.Card, "归档："+wantWhy)
+}
+
+func taskForumSetDoneMeta(ps *taskForumPostState, it teamTaskBoardItem, tag string) {
+	if tag == TaskForumTagDone && it.Archived {
+		ps.ArchiveWhy = taskForumArchiveWhy(it.ArchiveWhy)
+		return
+	}
+	ps.ArchiveWhy = ""
 }
 
 func atoiOr0(s string) int {
@@ -1046,6 +1086,7 @@ func (e *Engine) taskForumApplyLocked(s *taskForumState, it teamTaskBoardItem, t
 			Owner: e.name, Platform: plat, Guild: forum.GuildID, Forum: forum.ID, Chat: chat, Thread: id, Tag: tag, Title: title, Card: card,
 			Rejected: it.ReviewRejected, Deployed: it.Deployed != nil, Merged: taskForumMerged(it),
 		}
+		taskForumSetDoneMeta(s.Posts[key], it, tag)
 		if tag == TaskForumTagDone {
 			s.Posts[key].DoneAt = now
 		}
@@ -1119,6 +1160,7 @@ func (e *Engine) taskForumApplyLocked(s *taskForumState, it teamTaskBoardItem, t
 			if taskForumHandlePostErrLocked(e, ctx, p, chat, it, ps, tag, err, now, active) {
 				ps.Tag, ps.Title, ps.Card, ps.Archived = tag, title, card, false
 				ps.Rejected, ps.Deployed, ps.Merged = it.ReviewRejected, it.Deployed != nil, taskForumMerged(it)
+				taskForumSetDoneMeta(ps, it, tag)
 				return true, false
 			}
 			nodeFailed = true
@@ -1138,6 +1180,7 @@ func (e *Engine) taskForumApplyLocked(s *taskForumState, it teamTaskBoardItem, t
 	}
 	ps.Tag, ps.Title, ps.Card, ps.Archived = tag, title, card, false
 	ps.Rejected, ps.Deployed, ps.Merged = it.ReviewRejected, it.Deployed != nil, taskForumMerged(it)
+	taskForumSetDoneMeta(ps, it, tag)
 	e.taskForumLinkLocked(ps, it)
 	return true, true
 }

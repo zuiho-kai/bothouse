@@ -347,6 +347,35 @@ def _append_done_locked(recs):
         os.fsync(f.fileno())
 
 
+_ARCHIVE_RETRY_VOLATILE_KEYS = frozenset(("done_at", "archived_at"))
+
+
+def _persist_archived_done_locked(rec):
+    """Persist an archived record to board-done.jsonl without duplicating a partial-write retry."""
+    if rec.get("archived") is not True:
+        _append_done_locked([rec])
+        return
+    done_recs = _read_locked("board-done.jsonl")
+    last_idx = next((k for k in range(len(done_recs) - 1, -1, -1) if done_recs[k].get("id") == rec.get("id")), None)
+    if last_idx is not None:
+        prev = done_recs[last_idx]
+        if (
+            prev.get("archived") is True
+            and prev.get("at") == rec.get("at")
+            and prev.get("goal_version") == rec.get("goal_version")
+        ):
+            same_payload = (
+                {k: v for k, v in prev.items() if k not in _ARCHIVE_RETRY_VOLATILE_KEYS}
+                == {k: v for k, v in rec.items() if k not in _ARCHIVE_RETRY_VOLATILE_KEYS}
+            )
+            if same_payload:
+                return
+            done_recs[last_idx] = rec
+            _write(done_recs, "board-done.jsonl", externalize=False)
+            return
+    _append_done_locked([rec])
+
+
 def _write(items, name="board.jsonl", externalize=True):
     """整份原子替换：临时文件每条用一个唯一名（原来所有进程共抢 board.jsonl.tmp，会互相覆盖/删掉对方
     正在 rename 的文件），os.replace 对 Windows 的瞬时占用错误有界重试；失败时删掉临时文件再抛，原文件不变。"""
@@ -1543,15 +1572,51 @@ FORWARD_HEAD = "## 转交结果"
 # where 允许填分支、合并请求、成品路径；只看 os.path.isfile 就往末尾追加，会把代码、配置、成品写坏。
 HANDOFF_SUFFIXES = (".md", ".markdown", ".prompt")
 HANDOFF_HEADS = (FORWARD_HEAD, "## 交给工作区", "## 用户原话", "## 验收标准", "## 停止条件")
-_HANDOFF_HEAD_RE = re.compile(r"#{1,6}[ \t]*(.+?)[ \t]*$")
+_HANDOFF_HEAD_RE = re.compile(r"^(#{1,6})[ \t]*(.+?)[ \t]*$")
+_ATX_HEAD_RE = re.compile(r"^(#{1,6})[ \t]+\S")
+_FENCE_RE = re.compile(r"^ {0,3}(?:(`{3,})[^`]*$|(~{3,}))")
+_FENCE_CLOSE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
 _HANDOFF_HEAD_NAMES = frozenset(h.lstrip("# ") for h in HANDOFF_HEADS)
+_HANDOFF_DIRECT_HEADS = frozenset(("转交结果", "交给工作区"))
+_HANDOFF_SPEC_HEADS = frozenset(("用户原话", "验收标准", "停止条件", "目标"))
+_HANDOFF_CORE_HEADS = frozenset(("用户原话", "验收标准"))
+
+
+def _iter_non_fenced_lines(lines):
+    """Yield (index, line) outside fenced code blocks (``` or ~~~)."""
+    fence_char = ""
+    fence_len = 0
+    for idx, raw in enumerate(lines):
+        line_no_eol = raw.rstrip("\r\n")
+        if fence_char:
+            cm = _FENCE_CLOSE_RE.match(line_no_eol)
+            if cm and cm.group(1)[0] == fence_char and len(cm.group(1)) >= fence_len:
+                fence_char = ""
+                fence_len = 0
+            continue
+        m = _FENCE_RE.match(line_no_eol)
+        if m:
+            fence = m.group(1) or m.group(2)
+            fence_char = fence[0]
+            fence_len = len(fence)
+            continue
+        yield idx, raw
+
+
+def _handoff_heading(line):
+    """Return (level, title) if line is an ATX heading, else None."""
+    m = _HANDOFF_HEAD_RE.match(line.rstrip())
+    if not m:
+        return None
+    return len(m.group(1)), m.group(2)
 
 
 def is_handoff_file(path):
     """path 能不能写「## 转交结果」：是盘上的普通文件，且同时满足——
     - 后缀是 .md/.markdown/.prompt 或无后缀（排除代码、配置、成品等其它格式）；
-    - .md/.markdown 和无后缀文件须已包含交接节标题（1–6 级均可，如「转交结果」「交给工作区」
-      「用户原话」「验收标准」「停止条件」），避免往 README/方案/报告等普通 Markdown 里追加。
+    - .md/.markdown 和无后缀文件须在非代码块中含专属交接节（「转交结果」或「交给工作区」），
+      或至少包含两节交接规范标题（「用户原话」「验收标准」「停止条件」「目标」中的任意两节且含
+      「用户原话」或「验收标准」，避免把仅带单个「验收标准」等标题的普通报告/文档误判为交接文件）。
     .prompt 是上一版专用交接后缀，可直接写。"""
     p = str(path or "")
     if not p.strip() or "://" in p or not os.path.isfile(p):
@@ -1563,16 +1628,25 @@ def is_handoff_file(path):
         return False
     try:
         with open(p, encoding="utf-8", errors="replace") as fh:
-            return any(
-                (m := _HANDOFF_HEAD_RE.match(line.rstrip())) and m.group(1) in _HANDOFF_HEAD_NAMES
-                for line in fh
-            )
+            seen_spec = set()
+            for _, line in _iter_non_fenced_lines(fh):
+                h = _handoff_heading(line)
+                if not h:
+                    continue
+                title = h[1]
+                if title in _HANDOFF_DIRECT_HEADS:
+                    return True
+                if title in _HANDOFF_SPEC_HEADS:
+                    seen_spec.add(title)
+                    if len(seen_spec) >= 2 and (seen_spec & _HANDOFF_CORE_HEADS):
+                        return True
+            return False
     except OSError:
         return False
 
 
 def _forward_bytes(path, line):
-    """读原文、插进「## 转交结果」节，返回要写回去的完整字节；这里一个字都不写。
+    """读原文、插进「转交结果」节（兼容任意 1–6 级标题），返回要写回去的完整字节；这里一个字都不写。
 
     「先算好再换文件」是这次返工的关键：原来先 open(path, "w") 截断再写，写到一半抛异常
     （比如摘要里带半截代理对，utf-8 编不出来）就把整份交接文件的后半截丢了——工作区接着读
@@ -1581,9 +1655,28 @@ def _forward_bytes(path, line):
     with open(path, encoding="utf-8") as fh:
         lines = fh.read().splitlines()
     entry = f"- {line}"
-    if FORWARD_HEAD in lines:
-        end = next((k for k in range(lines.index(FORWARD_HEAD) + 1, len(lines)) if lines[k].startswith("## ")), len(lines))
-        while end > lines.index(FORWARD_HEAD) + 1 and not lines[end - 1].strip():
+    head_idx = None
+    head_level = 2
+    non_fenced = list(_iter_non_fenced_lines(lines))
+    for idx, raw in non_fenced:
+        h = _handoff_heading(raw)
+        if h and h[1] == "转交结果":
+            head_idx, head_level = idx, h[0]
+            break
+    if head_idx is not None:
+        end = len(lines)
+        for idx, raw in non_fenced:
+            if idx <= head_idx:
+                continue
+            m = _ATX_HEAD_RE.match(raw)
+            if m and len(m.group(1)) <= head_level:
+                end = idx
+                break
+            h = _handoff_heading(raw)
+            if h and h[1] in _HANDOFF_HEAD_NAMES and h[0] <= head_level:
+                end = idx
+                break
+        while end > head_idx + 1 and not lines[end - 1].strip():
             end -= 1  # 插在节里最后一条后面，节和下一节之间的空行留着
         lines[end:end] = [entry]
     else:
@@ -3308,6 +3401,7 @@ def _check_closure_locked(hit, cur):
 
 
 ARCHIVE_KEYS = ("archived", "archived_at", "archived_by", "archive_why", "archived_from", "superseded_by")
+CROSS_CHANNEL_KEYS = ("cross_channel_why", "cross_channel_by", "cross_channel_from")
 
 
 def _not_completed(row):
@@ -3402,7 +3496,7 @@ def archive(nid, why, superseded_by=None, cross_channel_why=None, transition=Fal
             _retire_step_questions(rest, hit, [])
         affected_queued = _unlink_archived_refs(rest, nid)
         _wake_dependents(rest, nid, f"已归档（{reason}）")
-        _append_done_locked([rec])
+        _persist_archived_done_locked(rec)
         _write(rest)
         hit = rec_base
         event(nid, "archived", hit, note=note)
@@ -4262,7 +4356,7 @@ def unprune(nid):
             return None
         prev = recs.pop(k)
         completed = (not prev.get("auto_pruned")) or bool(prev.get("review_accepted_at") or prev.get("closure_final"))
-        rec = {x: v for x, v in prev.items() if x not in ("done_at", "auto_pruned", "closure_final", *ARCHIVE_KEYS)}
+        rec = {x: v for x, v in prev.items() if x not in ("done_at", "auto_pruned", "closure_final", *ARCHIVE_KEYS, *CROSS_CHANNEL_KEYS)}
         # 找回算一次更新（PR #457 审查第 4 条）：resume 接着被 reoccupy 拒绝时条目留在板上暂停着，不能下一条命令又按③收走
         rec["at"] = _now()
         rec["unpruned"] = True

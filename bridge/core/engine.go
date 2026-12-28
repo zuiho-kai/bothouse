@@ -1047,7 +1047,11 @@ func (e *Engine) Stop() error {
 	// Cancellation requests shutdown; joining ensures no accepted message or
 	// event reader can persist state after Stop returns.
 	e.messageWorkers.Wait()
-	e.productPyWG.Wait()  // the role-PATH python3 link is not written into the data dir after Stop
+	e.productPyWG.Wait() // the role-PATH python3 link is not written into the data dir after Stop
+	waitTeamBoard(e)
+	stopIdleWatches(e)
+	stopHandoverTakeover(e)
+	stopRelayProbe(e)
 	stopTurnSupervisor(e) // no broken-turn supervisor writes the journal after Stop
 	if len(errs) > 0 {
 		return fmt.Errorf("engine stop errors: %v", errs)

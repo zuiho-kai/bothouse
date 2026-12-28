@@ -92,7 +92,7 @@ class HandbackReview(unittest.TestCase):
         fake.write_text(f"#!/bin/sh\n[ \"$1\" = send ] || exit 0\nfor a; do last=\"$a\"; done\nprintf '%s' \"$last\" > {sent}\n")
         fake.chmod(0o755)
         notes = Path(tmp) / "handoff.md"
-        notes.write_text("# 交接\n\n## 验收标准\n补满 20 秒\n", encoding="utf-8")
+        notes.write_text("# 交接\n\n## 用户原话\n新歌秘封风格补满20秒\n\n## 验收标准\n补满 20 秒\n", encoding="utf-8")
         notes.with_suffix(".report.md").write_text("[report] #35 补满了二十秒，画框换了\n", encoding="utf-8")
         env = {**os.environ, "BOARD_DIR": tmp, "CC_BIN": str(fake), "CC_PROJECT": "lead", "CC_SESSION_KEY": "room:chat"}
         path = Path(tmp) / "board.jsonl"

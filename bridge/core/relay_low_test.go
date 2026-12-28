@@ -103,7 +103,7 @@ func TestRelayBalance_ProbeReleasesHeldMessage(t *testing.T) {
 	sess := &capacityScriptSession{events: make(chan Event, 8), script: []string{"relay", "relay", "relay", "back"}}
 	p := &stubPlatformEngine{n: "test"}
 	e := NewEngine("role", &relayPingAgent{resultAgent: resultAgent{session: sess}, url: srv.URL}, []Platform{p}, "", LangEnglish)
-	t.Cleanup(e.cancel)
+	t.Cleanup(func() { e.cancel(); stopRelayProbe(e) })
 
 	sendRetryTestMessage(e, p, "m1", "original")
 	waitFor(t, "relay notice", func() bool { return strings.Contains(joined(p), "上游渠道余额不足，正在自动重试") })
@@ -146,7 +146,7 @@ func TestRelayBalance_ReportsOnceAfterLongRefusal(t *testing.T) {
 	ip := &inputTestPlatform{stubPlatformEngine: stubPlatformEngine{n: "test"}}
 	p := &ip.stubPlatformEngine
 	e := NewEngine("role", &relayPingAgent{url: srv.URL}, []Platform{ip}, "", LangEnglish)
-	t.Cleanup(e.cancel)
+	t.Cleanup(func() { e.cancel(); stopRelayProbe(e) })
 	noteRelayLow(e, "test:c1", relayRefusalText)
 	waitFor(t, "report", func() bool { return strings.Contains(joined(p), "自动重试了") })
 	time.Sleep(300 * time.Millisecond)
