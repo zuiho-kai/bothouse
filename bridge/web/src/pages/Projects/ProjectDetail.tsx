@@ -455,7 +455,7 @@ function ProjectDetailView({ name, backTo, preferDSHPersona = false }: ProjectDe
         const typeBlockedGlobals = globalProviders.filter(g => !providerRefs.includes(g.name) && !fitsAgentType(g));
         return (
         <div className="space-y-4">
-          <Card><ProjectModelControl controller={projectModels} onSaved={refreshRoleModel} /></Card>
+          <Card><ProjectModelControl controller={projectModels} onSaved={refreshRoleModel} roleName={shownName(project) || name} sessionModel={roleInfo?.conversation_model} /></Card>
           {/* Header */}
           <div className="flex justify-between items-center">
             <h3 className="text-sm font-semibold text-gray-900 dark:text-white">{t('providers.title')}</h3>
@@ -657,7 +657,7 @@ function ProjectDetailView({ name, backTo, preferDSHPersona = false }: ProjectDe
             <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{t('projects.modelHint', '只换这个成员之后新会话使用的模型，不换引擎或服务商。')}</p>
           </div>
           <div className="max-w-lg">
-            <ProjectModelControl controller={projectModels} onSaved={refreshRoleModel} />
+            <ProjectModelControl controller={projectModels} onSaved={refreshRoleModel} roleName={shownName(project) || name} sessionModel={roleInfo?.conversation_model} />
           </div>
         </Card>
 

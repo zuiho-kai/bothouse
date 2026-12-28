@@ -880,3 +880,19 @@ func TestTaskForumReleaseNotBlockedBySlowPass(t *testing.T) {
 		t.Fatalf("item 5 not updated after the stuck edit: %+v", fp)
 	}
 }
+
+func TestTaskForumArchivedRowDistinguishedFromCompleted(t *testing.T) {
+	e, p, dir := forumTestEngine(t)
+	writeTaskBoard(t, dir, team.TaskBoardFile, `{"id":12,"what":"legacy task","status":"在做","who":"dev","at":"11-14 10:00","sk":"discord:111","chat":"discord:111"}`+"\n")
+	e.syncTaskForum()
+	writeTaskBoard(t, dir, team.TaskBoardFile, "")
+	writeTaskBoard(t, dir, team.TaskBoardDoneFile, `{"id":12,"what":"legacy task","status":"已归档","who":"dev","at":"11-14 10:00","sk":"discord:111","chat":"discord:111","archived":true,"archive_why":"superseded"}`+"\n")
+	e.syncTaskForum()
+	fp := p.post("th1")
+	if !fp.archived || fp.tag != TaskForumTagDone {
+		t.Fatalf("archived item post = %+v, want archived with done tag", fp)
+	}
+	if !strings.Contains(fp.card, "**📦 已归档**") || !strings.Contains(fp.card, "归档：superseded") || strings.Contains(fp.card, "**✅ 完成**") {
+		t.Fatalf("archived item card should distinguish archived from completed: %q", fp.card)
+	}
+}

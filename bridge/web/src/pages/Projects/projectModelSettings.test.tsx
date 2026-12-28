@@ -42,11 +42,22 @@ vi.mock('@/api/status', () => ({ restartSystem: vi.fn() }));
 
 let root: Root | undefined;
 let container: HTMLDivElement;
+let server: { models: string[]; current: string };
+let writer: { models: string[]; current: string };
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mocks.listModels.mockResolvedValue({ models: ['gpt-test-mini', 'gpt-test-pro'], current: 'gpt-test-mini' });
-  mocks.setModel.mockImplementation((_name: string, model: string) => Promise.resolve({ model }));
+  localStorage.clear();
+  server = { models: ['gpt-test-mini', 'gpt-test-pro'], current: 'gpt-test-mini' };
+  writer = { models: ['writer-model'], current: 'writer-model' };
+  mocks.listModels.mockImplementation(async (name: string) => {
+    const target = name === 'writer' ? writer : server;
+    return { models: [...target.models], current: target.current };
+  });
+  mocks.setModel.mockImplementation(async (name: string, model: string) => {
+    (name === 'writer' ? writer : server).current = model;
+    return { model };
+  });
 });
 afterEach(() => {
   act(() => root?.unmount());
@@ -67,15 +78,16 @@ const render = async () => {
   await act(async () => {});
 };
 const clickText = async (text: string) => {
-  const el = [...container.querySelectorAll('button')].find((b) => b.textContent === text);
+  const el = [...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === text);
   expect(el, text).toBeTruthy();
   await act(async () => el!.click());
 };
-const setSelect = async (el: HTMLSelectElement, value: string) => {
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(el, value);
-    el.dispatchEvent(new Event('change', { bubbles: true }));
-  });
+const button = (text: string) => [...container.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === text);
+const radio = (model: string) => container.querySelector<HTMLInputElement>(`input[type="radio"][aria-label="设默认 ${model}"]`)!;
+const checkbox = (model: string) => container.querySelector<HTMLInputElement>(`input[type="checkbox"][aria-label="候选模型 ${model}"]`)!;
+const click = async (element: Element | null | undefined) => {
+  expect(element).toBeTruthy();
+  await act(async () => { (element as HTMLElement).click(); });
 };
 
 describe('project detail model display and switching', () => {
@@ -84,17 +96,19 @@ describe('project detail model display and switching', () => {
     mocks.setModel.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
     await render();
     await clickText('换模型');
-    await setSelect(container.querySelector('select[aria-label="模型"]')!, 'gpt-test-pro');
-    await clickText('保存模型');
+    await click(radio('gpt-test-pro'));
+    await clickText('保存并更换默认');
+    expect(mocks.setModel).not.toHaveBeenCalled();
+    await clickText('确认更换');
     expect(mocks.setModel).toHaveBeenCalledWith('coder', 'gpt-test-pro');
 
-    mocks.listModels.mockResolvedValueOnce({ models: ['writer-model'], current: 'writer-model' });
     await act(async () => container.querySelector('a')!.click());
     expect(mocks.listModels).toHaveBeenLastCalledWith('writer');
+    server.current = 'gpt-test-pro';
     await act(async () => finish({ model: 'gpt-test-pro' }));
     await clickText('projects.tabs.settings');
-    expect(container.querySelector<HTMLSelectElement>('select[aria-label="模型"]')?.value).toBe('writer-model');
-    expect(container.textContent).not.toContain('模型已保存');
+    expect(radio('writer-model')?.checked).toBe(true);
+    expect(container.textContent).not.toContain('已从 Bothouse 读回并确认新默认');
   });
 
   it('shows the current model on the overview and opens the model control through 换模型', async () => {
@@ -105,63 +119,67 @@ describe('project detail model display and switching', () => {
 
     await clickText('换模型');
     expect(container.textContent).toContain('只换这个成员之后新会话使用的模型，不换引擎或服务商。');
-    expect(container.querySelector<HTMLSelectElement>('select[aria-label="模型"]')?.value).toBe('gpt-test-mini');
+    expect(radio('gpt-test-mini').checked).toBe(true);
+    expect(checkbox('gpt-test-mini').checked).toBe(true);
+    expect(container.textContent).toContain('当前默认');
   });
 
   it('allows saving the initial first model when the engine has no current model', async () => {
-    mocks.listModels.mockResolvedValue({ models: ['gpt-test-mini', 'gpt-test-pro'], current: '' });
+    server.current = '';
     await render();
     await clickText('projects.tabs.settings');
 
-    const select = container.querySelector<HTMLSelectElement>('select[aria-label="模型"]')!;
-    const save = [...container.querySelectorAll('button')].find((b) => b.textContent === '保存模型')!;
-    expect(select.value).toBe('gpt-test-mini');
-    expect(save.disabled).toBe(false);
-    await act(async () => save.click());
+    expect(radio('gpt-test-mini').checked).toBe(true);
+    expect(button('保存并更换默认')?.disabled).toBe(false);
+    await clickText('保存并更换默认');
+    await clickText('确认更换');
 
     expect(mocks.setModel).toHaveBeenCalledWith('coder', 'gpt-test-mini');
-    expect(save.disabled).toBe(true);
-    expect(container.textContent).toContain('模型已保存');
+    expect(button('保存候选')?.disabled).toBe(true);
+    expect(container.textContent).toContain('已从 Bothouse 读回并确认新默认');
   });
 
   it('allows choosing another model then returning to the first model when current is empty', async () => {
-    mocks.listModels.mockResolvedValue({ models: ['gpt-test-mini', 'gpt-test-pro'], current: '' });
+    server.current = '';
     await render();
     await clickText('projects.tabs.settings');
 
-    const select = container.querySelector<HTMLSelectElement>('select[aria-label="模型"]')!;
-    const save = [...container.querySelectorAll('button')].find((b) => b.textContent === '保存模型')!;
-    await setSelect(select, 'gpt-test-pro');
-    expect(save.disabled).toBe(false);
-    await setSelect(select, 'gpt-test-mini');
-    expect(save.disabled).toBe(false);
-    await act(async () => save.click());
+    expect(button('保存并更换默认')?.disabled).toBe(false);
+    await click(radio('gpt-test-pro'));
+    expect(button('保存并更换默认')?.disabled).toBe(false);
+    await click(radio('gpt-test-mini'));
+    expect(button('保存并更换默认')?.disabled).toBe(false);
+    await clickText('保存并更换默认');
+    await clickText('确认更换');
 
     expect(mocks.setModel).toHaveBeenCalledWith('coder', 'gpt-test-mini');
-    expect(save.disabled).toBe(true);
+    expect(button('保存候选')?.disabled).toBe(true);
   });
 
   it('saves a selected model through the model endpoint', async () => {
     await render();
     await clickText('projects.tabs.settings');
 
-    const select = container.querySelector<HTMLSelectElement>('select[aria-label="模型"]')!;
-    const save = [...container.querySelectorAll('button')].find((b) => b.textContent === '保存模型')!;
-    expect(save.disabled).toBe(true);
-    await setSelect(select, 'gpt-test-pro');
-    expect(save.disabled).toBe(false);
-    await setSelect(select, 'gpt-test-mini');
-    expect(save.disabled).toBe(true);
-    await act(async () => save.click());
+    expect(button('保存候选')?.disabled).toBe(true);
+    await click(radio('gpt-test-mini'));
+    expect(button('保存候选')?.disabled).toBe(true);
+    await click(radio('gpt-test-pro'));
+    expect(button('保存并更换默认')?.disabled).toBe(false);
+    await clickText('保存并更换默认');
     expect(mocks.setModel).not.toHaveBeenCalled();
+    expect(container.querySelector('[role="alertdialog"]')).not.toBeNull();
 
-    await setSelect(select, 'gpt-test-pro');
-    expect(save.disabled).toBe(false);
-    await act(async () => save.click());
+    await clickText('取消');
+    expect(mocks.setModel).not.toHaveBeenCalled();
+    expect(radio('gpt-test-pro').checked).toBe(true);
+    expect(button('保存并更换默认')?.disabled).toBe(false);
+
+    await clickText('保存并更换默认');
+    await clickText('确认更换');
 
     expect(mocks.setModel).toHaveBeenCalledWith('coder', 'gpt-test-pro');
-    expect(save.disabled).toBe(true);
-    expect(container.textContent).toContain('模型已保存');
+    expect(button('保存候选')?.disabled).toBe(true);
+    expect(container.textContent).toContain('已从 Bothouse 读回并确认新默认');
   });
 
   it('uses one provider term in the Chinese provider copy', async () => {

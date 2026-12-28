@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -37,6 +38,9 @@ func (s *APIServer) handleTeamTaskTransition(w http.ResponseWriter, r *http.Requ
 		Handoff    string `json:"handoff"`
 		// Reopen: rework of a completed task (board resume of a done row), closed → paused.
 		Reopen bool `json:"reopen"`
+		// Archive: audited retirement of an obsolete or superseded task (board archive), closed only.
+		Archive         bool   `json:"archive"`
+		CrossChannelWhy string `json:"cross_channel_why"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid JSON: "+err.Error(), http.StatusBadRequest)
@@ -49,6 +53,16 @@ func (s *APIServer) handleTeamTaskTransition(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "to must be closed, paused, returned or failed (dispatched is a workspace claim)", http.StatusBadRequest)
 		return
 	}
+	if req.Archive {
+		if to != TeamTaskClosed || req.Reopen {
+			http.Error(w, "archive only applies to closed", http.StatusBadRequest)
+			return
+		}
+		if strings.TrimSpace(req.Why) == "" {
+			http.Error(w, "archive requires a non-empty reason", http.StatusBadRequest)
+			return
+		}
+	}
 	e := s.teamWorkspaceEngine()
 	if e == nil || e.dataDir == "" {
 		http.Error(w, "team workspaces are off", http.StatusServiceUnavailable)
@@ -59,7 +73,7 @@ func (s *APIServer) handleTeamTaskTransition(w http.ResponseWriter, r *http.Requ
 	caller := s.engines[req.Project]
 	s.mu.RUnlock()
 	guarded := req.Reopen || to == TeamTaskReturned || to == TeamTaskFailed
-	if guarded && caller == nil {
+	if (guarded || req.Archive) && caller == nil {
 		http.Error(w, "current project is required", http.StatusForbidden)
 		return
 	}
@@ -74,8 +88,24 @@ func (s *APIServer) handleTeamTaskTransition(w http.ResponseWriter, r *http.Requ
 			return
 		}
 	}
+	var item *teamTaskBoardItem
+	var iso *ChannelIsolator
+	var archiveKey string
 	if to == TeamTaskClosed {
-		if item := e.boardItemByID(req.ID); protectedGoal(item) && item.DoneAt == "" && (!finalGoalReady(taskBoardDir(e), item) || !boardDepsClosed(item.DependsOn, closedBoardIDs(taskBoardDir(e)), 0)) {
+		item = e.boardItemByID(req.ID)
+	}
+	if req.Archive {
+		rawSession := strings.TrimSpace(req.SessionKey)
+		if rawSession != "" {
+			archiveKey = teamChatKey(rawSession)
+		}
+		if rawSession == "" || strings.TrimSpace(teamChannelID(archiveKey)) == "" {
+			http.Error(w, "session_key is required for archive", http.StatusConflict)
+			return
+		}
+		iso = caller.loadChannelIsolator()
+	} else if to == TeamTaskClosed {
+		if protectedGoal(item) && item.DoneAt == "" && (!finalGoalReady(taskBoardDir(e), item) || !boardDepsClosed(item.DependsOn, closedBoardIDs(taskBoardDir(e)), 0)) {
 			http.Error(w, "目标尚未通过独立终验", http.StatusConflict)
 			return
 		}
@@ -95,6 +125,12 @@ func (s *APIServer) handleTeamTaskTransition(w http.ResponseWriter, r *http.Requ
 		}
 	}
 	cur, ok := st.Tasks[req.ID]
+	if req.Archive {
+		if code, msg := checkArchiveTransitionLocked(caller.name, iso, st, item, cur, ok, archiveKey, req.Handoff, req.CrossChannelWhy); code != 0 {
+			http.Error(w, msg, code)
+			return
+		}
+	}
 	if !ok {
 		apiJSON(w, http.StatusOK, res)
 		return
@@ -123,4 +159,36 @@ func (s *APIServer) handleTeamTaskTransition(w http.ResponseWriter, r *http.Requ
 	}
 	res.State = string(t.State)
 	apiJSON(w, http.StatusOK, res)
+}
+
+func checkArchiveTransitionLocked(bot string, iso *ChannelIsolator, st *teamWorkspaceState, item *teamTaskBoardItem, cur TeamTask, known bool, key, handoff, crossChannelWhy string) (int, string) {
+	var taskChat, taskWS string
+	if item != nil {
+		taskChat = firstNonEmpty(item.Chat, item.SK)
+		taskWS = item.WS
+	}
+	if known {
+		taskChat = firstNonEmpty(cur.Chat, taskChat)
+		taskWS = firstNonEmpty(cur.WS, taskWS)
+	}
+	if (taskChat != "" && iso.IsDenied(bot, taskChat, nil)) || (taskWS != "" && iso.IsDenied(bot, taskWS, nil)) {
+		return http.StatusForbidden, "channel isolation denies archive"
+	}
+	if known && teamTaskInWork(cur.State) && cur.WS != "" && teamChatKey(cur.WS) == key {
+		return http.StatusConflict, "task cannot be archived from its active workspace"
+	}
+	if handoff != "" || isTeamWorkspaceChannelLocked(st, key, "") {
+		return http.StatusConflict, "task cannot be archived from a workspace"
+	}
+	if item != nil && item.ReturnedAt.IsZero() && key != teamChatKey(taskChat) {
+		for _, ws := range []string{item.WS, item.WSWas} {
+			if ws != "" && teamChatKey(ws) == key {
+				return http.StatusConflict, "task cannot be archived from an unreturned workspace"
+			}
+		}
+	}
+	if taskChat != "" && key != teamChatKey(taskChat) && strings.TrimSpace(crossChannelWhy) == "" {
+		return http.StatusConflict, "cross-channel archive requires cross_channel_why"
+	}
+	return 0, ""
 }

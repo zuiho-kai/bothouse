@@ -2,30 +2,51 @@
 
 ## Livestream dashboard
 
-Open **Livestreams** from the management panel's page launcher or **Chat platforms**. YouTube and Twitch each list the associated agent, room and current connection state. The dashboard checks status while the page is visible and refreshes when you return to the tab. If a check fails, the last snapshot stays visible until a check succeeds. **Connect room** opens the platform's setup. **Configure** opens the form with that row's role selected.
+Open **Livestreams**, enter a room name and select **Create room**. Choose [Twitch](twitch.md) or [YouTube Live](youtube.md) in the room to authorize the connection, choose allowed viewers, test and save. Each room can have one of each source. Each input filters and queues its own chat. Both use the same model endpoint, public topic and pet stage. You can set up a room without a project or agent.
 
-**Connected** means the input is ready for chat. **Connecting** includes YouTube waiting for a broadcast and automatic retries. **Disconnected** shows the reason or a setup action. **Status outdated** means the panel lost its connection to Bothouse. Use **Refresh connection** to retry a loaded listener without restarting other profiles. Refresh uses the running settings. Save changes in **Configure** and restart Bothouse to load them. Rate limits must expire before retrying.
+### Monitor chat
+
+The dashboard updates every two seconds while visible. Select the platform in the room to edit its settings.
+
+**Connected** means the input is ready for chat. **Connecting** includes YouTube waiting for a broadcast and automatic retries. **Disconnected** shows the reason or a setup action. **Status outdated** means the panel lost its connection to Bothouse. Use **Refresh connection** to retry a loaded listener without restarting other profiles. Refresh uses the running settings. Save changes in the room and restart Bothouse to load them. Rate limits must expire before retrying.
 
 Open **Message queue** to follow the active reply and upcoming entries in dispatch order. Filter to paid messages and gifts without changing dispatch. The queue count excludes the active reply. The dashboard samples every two seconds. It reads room status and the queue separately, so a turn moving from pending to active can briefly disappear. A fast reply can finish between updates. Only admitted chat appears. The panel keeps no chat archive.
 
 **Received** counts normalized viewer events before admission. **Last event** includes filtered events. **Merged** counts repeats. **Dropped** includes rejected and displaced entries and messages addressed only to unknown characters. **Replied** counts viewer turns whose replies were all accepted by the stage. Playback can finish later. **Failed replies** counts skipped model or stage failures, which leave the listener running. Counts reset for a new broadcast or a restarted listener. Refreshing an active input preserves pending replies and counts. A new YouTube poll skips the initial backlog, so messages sent during reconnection can be missed.
 
+### Move an existing connection
+
+Under **Project connections**, select **Move to room**, check the source and enter a new room name. Confirm with **Move to room**. This transfers one input, including credentials, viewer filters, queue settings, disabled state and any saved public settings. Other project platforms stay in place. Bothouse retains the project when its last input moves. Until moved, older connections still run independently of the project agent.
+
+Each save makes a timestamped `config.toml.bak-*` beside the file. Saving may normalize TOML layout and comments. Keep backups private. Restart after moving, before changing the connection further. To undo a move, stop Bothouse, restore the pre-move backup and restart. This also reverses later config edits. Twitch may require a fresh sign-in if its token rotated.
+
+### Choose a public model
+
+1. In **Livestreams**, expand **Public settings**. Enter the model name and the full HTTP or HTTPS URL for a Chat Completions request. Bothouse uses this URL as entered, including its path and query, and never follows redirects. Existing port-only rooms still use `http://127.0.0.1:<port>/v1/chat/completions`.
+2. Select **Add header** if your server needs authentication or routing information. For example, enter `Authorization` and the complete value `Bearer <token>`. You can add more headers. The default content type is `application/json`. Bothouse manages transport headers such as `Host` and `Content-Length`.
+3. Select **Test model** to ask for a sample greeting. The bridge sends the current URL, model and headers without saving, broadcasting, or sending viewer chat. The API must accept non-streaming Chat Completions requests with `tool_choice=none` and return assistant text.
+4. Enter the pet ID, stage port and optional public topic. Select **Save public settings** and restart Bothouse to apply them. You can save while the server is offline.
+
+Choose a trusted endpoint. Live requests send admitted viewer messages and the public topic to this server. Use HTTPS for remote servers. Keep credentials out of the URL because it is visible in the dashboard and config. Header values go into the Bothouse secret store. The dashboard can replace or clear the full set without displaying saved values. Changing the URL drops existing headers from the room. Old secret references remain usable by configuration backups.
+
 ### Deliver public replies to a pet stage
 
-Connection setup stores the platform authorization and its room. In the same platform options in **config.toml**, set the isolated inference model and the pet stage port. Use the pet server's actual local port and the ID of the pet selected for the stage.
+Find the local stage port with `bothouse pet status` and enter the ID of the pet that should speak. The following example shows the room settings before its platform tables.
 
 ~~~toml
+[[livestream_rooms]]
+name = "studio"
 public_model = "local-chat"
-public_model_port = 8080
+public_model_url = "http://127.0.0.1:8080/v1/chat/completions"
 public_pet_port = 18453
 public_pet = "main"
 ~~~
 
-Start the public stage on the pet, then restart the bridge to apply saved connections. The role identifies which project owns the connection. Viewer messages go to the local model running public chat. The pet stage still requires the operator to select a pet and start the show.
+Select the pet, start its public stage and restart Bothouse to load the saved settings. Check for **Connected** beside the input and test with an allowed viewer. The sample reply in the settings panel never goes on air.
 
 ## Local preview
 
-Use a dedicated, stateless local inference server with no tools, retrieval, private memory, or upstream forwarding. It must support `POST /v1/chat/completions`, `tool_choice=none` and non-streaming assistant text. Choose its model name and port explicitly. The bridge connects only to `127.0.0.1` without proxies, redirects or model credentials. A loopback address alone cannot guarantee how a server processes data.
+Use a dedicated, stateless local inference server with no tools, retrieval, private memory, or upstream forwarding. It must support `POST /v1/chat/completions`, `tool_choice=none` and non-streaming assistant text. Choose its model name and port explicitly. The command-line preview connects only to `127.0.0.1` without proxies, redirects or model credentials. A loopback address alone cannot guarantee how a server processes data.
 
 From `bridge/`, replace `local-chat` and `8080` with the local model name and port. This command reads JSON lines from stdin and prints desktop pet `say` cues to stdout. It does not open a listener, start a show or publish to a streaming platform.
 
@@ -58,7 +79,7 @@ The first page establishes a cursor and skips recent history. Each subsequent re
 
 ## Existing room adapters
 
-Use `NewRoom(source, options)` for a fixed room or `NewFollowingRoom` for successive broadcasts. Set `Options.Model` using `public_model`, `public_model_port` and optional `public_topic` in `ParseOptions`. Supply `Options.Broadcast` as a dedicated public text sink. `Start` requires both and ignores the engine message handler. Adapters remain responsible for verified viewer IDs and paid event kinds. The local preview uses the same queue and model path.
+Use `NewRoom(source, options)` for a fixed room or `NewFollowingRoom` for successive broadcasts. Set `Options.Model` using `public_model`, `public_model_url` (or legacy `public_model_port`), optional `public_model_headers` and `public_topic` in `ParseOptions`. Supply `Options.Broadcast` as a dedicated public text sink. `Start` requires both and ignores the engine message handler. Adapters remain responsible for verified viewer IDs and paid event kinds. The local preview uses the same queue and model path.
 
 A failed local model request or rejected stage cue (including HTTP 429 when the playback queue fills) skips that turn. The room keeps listening for new messages on the same connection. Stop the listener to end it explicitly. Source shutdown, stream end and permanent platform errors still follow the adapter lifecycle. The stdin preview returns reply errors so scripts can detect a failed rehearsal.
 

@@ -12,9 +12,9 @@ it('polls visible rooms without overlap and recovers from a stale snapshot', asy
   vi.useFakeTimers();
   const host = document.createElement('div');
   const root = createRoot(host);
-  const rooms = [{ name: 'twitch', add_path: '/setup', livestream_rooms: [
+  const rooms = { rooms: [], legacy: [
     { project: 'studio', id: '42', login: 'demo', kind: 'twitch_channel', runtime: { state: 'connected', refreshes: 0 } },
-  ] }];
+  ] };
   let resolve!: (value: typeof rooms) => void;
   const get = vi.spyOn(api, 'get').mockResolvedValue(rooms)
     .mockImplementationOnce(() => new Promise<typeof rooms>(done => { resolve = done; }))

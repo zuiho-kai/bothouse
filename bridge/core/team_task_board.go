@@ -109,6 +109,10 @@ type teamTaskBoardItem struct {
 	// AutoPruned: board.py auto_prune moved this paused item to board-done.jsonl (the reason); not
 	// work done, so it stays out of "done today" (board resume brings it back).
 	AutoPruned string `json:"auto_pruned"`
+	// Archived: board.py archive retired this obsolete or superseded item with an explicit reason;
+	// like AutoPruned, it does not count as completed work.
+	Archived   bool   `json:"archived,omitempty"`
+	ArchiveWhy string `json:"archive_why,omitempty"`
 	// SK: the chat the item was added in ("<platform>:<id>"); for a handoff, the workspace.
 	SK string `json:"sk"`
 	// WS: the workspace a handoff item is bound to; dropped when the item leaves it (pause).
@@ -175,6 +179,12 @@ type teamTaskBoardItem struct {
 	wsStuckWhy string
 	// idleByChat: chat key → sorted idle workspace names in that chat's pool.
 	idleByChat map[string][]string
+}
+
+// notCompleted reports whether a board-done.jsonl row is an auto-pruned pause or audited archive
+// rather than normally completed work.
+func (it teamTaskBoardItem) notCompleted() bool {
+	return it.AutoPruned != "" || it.Archived
 }
 
 // teamTaskAsk is a board row's reference to its stored question. To: "lead" while the chat

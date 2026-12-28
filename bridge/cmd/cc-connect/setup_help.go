@@ -43,6 +43,7 @@ const setupApplyFields = `
 Request JSON (only the fields marked REQUIRED must be given; everything else has a default):
   platform           "discord" (default) | "feishu" | "lark" | "cloud_web" | "qq" (NapCat / OneBot 11) | "twitch" | "youtube"
                      "cloud_web" is a self-hosted platform (e.g. the role-household hub).
+  room               livestream room name when configuring Twitch or YouTube via the management API (omit roles[]).
   twitch.client_id   App Client ID (or saved ID or TWITCH_CLIENT_ID).
   twitch.channel     Twitch login or channel URL. Blank keeps the saved channel or uses your own.
   twitch.allow_from  Viewer logins or IDs, "broadcaster", or "all". Blank keeps the current audience for the same room.

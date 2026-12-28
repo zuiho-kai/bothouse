@@ -42,6 +42,7 @@ type moduleFlags struct {
 	url              string
 	name             string
 	project          string
+	room             string
 	clientID         string
 	clientSecretName string
 	accessTokenName  string
@@ -56,7 +57,7 @@ type moduleFlags struct {
 // to configure the platform, not to turn a disabled one back on.
 func (f moduleFlags) given() bool {
 	return f.wsURL != "" || f.token != "" || f.allowFrom != "" || f.guild != "" || f.channel != "" ||
-		f.appID != "" || f.appSecret != "" || f.url != "" || f.name != "" || f.project != "" || f.clientID != "" ||
+		f.appID != "" || f.appSecret != "" || f.url != "" || f.name != "" || f.project != "" || f.room != "" || f.clientID != "" ||
 		f.clientSecretName != "" || f.accessTokenName != "" || f.broadcast != "" || f.channelID != "" || f.apiKeySecret != "" || f.dryRun
 }
 
@@ -78,10 +79,10 @@ Parameters of add (non-interactive: missing ones are printed as JSON, nothing is
   discord   --token <bot token> --guild <server ID> [--channel <channel ID>] [--allow-from <user IDs>]
   feishu    --app-id <app ID> --app-secret <app secret>
   cloud_web --url <address> --token <bot token> [--name <display name>]
-  twitch    --project <existing role> [--client-id <app ID>] [--channel <Twitch login or URL>]
+  twitch    --room <livestream room> [--client-id <app ID>] [--channel <Twitch login or URL>]
             [--allow-from <viewer logins, IDs, broadcaster, or all>] [--client-secret-name <name>]
             [--access-token-name <name>]. Names refer to values stored with bothouse secret ask.
-  youtube   --project <existing role> (--channel-id <broadcaster ID> | --broadcast <YouTube URL or video ID>)
+  youtube   --room <livestream room> (--channel-id <broadcaster ID> | --broadcast <YouTube URL or video ID>)
             [--allow-from <@handles, channel IDs, or all>]
             [--api-key-secret <name from bothouse secret ask>]; otherwise uses the saved key or YOUTUBE_API_KEY.
   dsh       install or enable the DSH plugin in profile web; --lang and --dry-run are supported
@@ -111,6 +112,7 @@ func runModule(args []string) {
 	fs.StringVar(&f.appSecret, "app-secret", "", "feishu: app secret (from `bothouse feishu setup`)")
 	fs.StringVar(&f.url, "url", "", "cloud_web: platform address (default: the hub this wizard started)")
 	fs.StringVar(&f.name, "name", "", "cloud_web: the bot's display name on the platform")
+	fs.StringVar(&f.room, "room", "", "existing livestream room for Twitch or YouTube")
 	fs.StringVar(&f.project, "project", "", "existing role project name")
 	fs.StringVar(&f.clientID, "client-id", "", "twitch: app Client ID (or TWITCH_CLIENT_ID)")
 	fs.StringVar(&f.clientSecretName, "client-secret-name", "", "twitch: client secret name from bothouse secret ask")
@@ -196,8 +198,8 @@ func runModule(args []string) {
 		fmt.Printf("%s is not configured; nothing to disable.\n", moduleLabels[mod])
 		return
 	}
-	if mod == "twitch" {
-		fmt.Println("Twitch is not configured. Open Connected apps → Twitch → Add to sign in and select an existing role.")
+	if config.IsLivestream(mod) {
+		fmt.Println("Open Livestreams to create a room and connect " + moduleLabels[mod] + ".")
 		return
 	}
 	fmt.Printf("%s is not configured yet. Add it with the setup wizard: run `bothouse web` and open\n"+
@@ -291,11 +293,17 @@ func moduleAddRequest(mod string, f moduleFlags, dataDir string) (core.WizardReq
 			missing = append(missing, moduleMissing{Field: field, Flag: flag, Hint: hint})
 		}
 	}
+	if config.IsLivestream(mod) {
+		req.AppendOnly = false
+		if f.project != "" { // Retain old scripts that explicitly request a legacy project.
+			req.Roles = []core.WizardRole{{ReuseProject: f.project}}
+		} else {
+			need(f.room, "room", "--room", "existing livestream room")
+		}
+	}
+	req.Room = f.room
 	switch mod {
 	case "twitch":
-		req.AppendOnly = false // Twitch setup attaches to the selected existing role.
-		need(f.project, "roles[0].reuse_project", "--project", "existing role that will receive Twitch chat")
-		req.Roles = []core.WizardRole{{ReuseProject: f.project}}
 		req.Twitch = &core.WizardTwitch{
 			ClientID: f.clientID, ClientSecretName: f.clientSecretName, AccessTokenName: f.accessTokenName,
 			Channel: f.channel, AllowFrom: f.allowFrom,
@@ -304,10 +312,7 @@ func moduleAddRequest(mod string, f moduleFlags, dataDir string) (core.WizardReq
 		if f.channelID == "" {
 			need(f.broadcast, "youtube.broadcast", "--broadcast", "YouTube livestream link or video ID, or use --channel-id")
 		}
-		need(f.project, "roles[0].reuse_project", "--project", "existing role to connect to this broadcast")
-		req.AppendOnly = false
 		req.YouTube = &core.WizardYouTube{Broadcast: f.broadcast, ChannelID: f.channelID, APIKeySecret: f.apiKeySecret, AllowFrom: f.allowFrom}
-		req.Roles = []core.WizardRole{{ReuseProject: f.project}}
 	case "qq":
 		// ws_url has a default and the NapCat token may be unset; allow_from has none: an empty
 		// one would let anyone in a group command this computer (core/setup_qq.go).

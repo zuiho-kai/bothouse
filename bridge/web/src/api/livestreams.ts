@@ -1,10 +1,48 @@
 import api from './client';
-import type { LivestreamRoom, PlatformModule } from './modules';
+import type { LivestreamRoom, LivestreamStatus } from './modules';
 
-export function refreshLivestream({ project, kind, id }: LivestreamRoom) {
-  return api.post('/livestreams/refresh', { project, kind, id });
+export type MonitorInput = Pick<LivestreamRoom, 'kind' | 'id' | 'login' | 'disabled' | 'runtime'> &
+  ({ room: string } | { project: string });
+
+export function refreshLivestream(input: MonitorInput) {
+  const { kind, id } = input;
+  const owner = 'room' in input ? { room: input.room } : { project: input.project };
+  return api.post('/livestreams/refresh', { ...owner, kind, id });
 }
 
 export function getLivestreams() {
-  return api.get<PlatformModule[]>('/livestreams/status');
+  return api.get<{ rooms: Room[]; legacy: LivestreamRoom[] }>('/livestreams/status');
+}
+
+export type Room = {
+  name: string;
+  public_model: string;
+  public_model_port: number;
+  public_model_url?: string;
+  has_model_headers?: boolean;
+  public_pet: string;
+  public_pet_port: number;
+  public_topic: string;
+  inputs: { type: 'twitch' | 'youtube'; kind: LivestreamRoom['kind']; id: string; disabled: boolean; runtime?: LivestreamStatus }[];
+};
+
+const roomsPath = '/livestreams/rooms';
+
+export function createRoom(name: string, source?: LivestreamRoom) {
+  return api.post(roomsPath, source
+    ? { action: 'move', name, project: source.project, kind: source.kind, id: source.id }
+    : { action: 'create', name });
+}
+
+type ModelSettings = Pick<Room, 'name' | 'public_model'> & {
+  public_model_url: string;
+  public_model_headers?: Record<string, string>;
+};
+
+export function testPublicModel(settings: ModelSettings) {
+  return api.post<{ reply: string }>(roomsPath, { action: 'test', ...settings });
+}
+
+export function savePublicSettings(settings: ModelSettings & Pick<Room, 'public_pet' | 'public_pet_port' | 'public_topic'>) {
+  return api.post<{ restart_required: boolean }>(roomsPath, { action: 'public', ...settings });
 }

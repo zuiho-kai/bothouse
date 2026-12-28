@@ -17,7 +17,7 @@ vi.mock('@/api/modules', () => ({
 vi.mock('@/api/projects', () => ({ listProjects: async () => ({ projects: [] }), shownNames: () => (name: string) => name }));
 vi.mock('./ConnectedPlatforms', () => ({ default: () => null }));
 
-it('offers Twitch configuration and the resume command while disabled', async () => {
+it('routes livestreams to rooms and keeps project platforms separate', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const host = document.createElement('div');
   document.body.append(host);
@@ -25,11 +25,8 @@ it('offers Twitch configuration and the resume command while disabled', async ()
   try {
     await act(async () => root.render(<MemoryRouter><AppList /></MemoryRouter>));
     expect(host.querySelector('a[href="/livestreams"]')?.textContent).toBe('nav.livestreams');
-    const twitch = host.querySelector('[data-testid="app-twitch"]');
-    expect(twitch?.textContent).toContain('bothouse module add twitch');
-    const action = twitch?.querySelector('a');
-    expect(action?.textContent).toBe('Configure');
-    expect(action?.getAttribute('href')).toBe('/setup?add=1&platform=twitch');
+    expect(host.querySelector('[data-testid="app-twitch"]')).toBeNull();
+    expect(host.querySelector('[data-testid="app-discord"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="app-discord"] a')).toBeNull();
   } finally {
     act(() => root.unmount());

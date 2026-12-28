@@ -143,7 +143,7 @@ func announceDeployReports(e *Engine, commit string) {
 		for _, path := range batch {
 			entry := pending[path]
 			item := e.boardItemByID(entry.Board)
-			if item == nil || item.Chat != chat || item.Bound != entry.Bound || item.Probe || item.AutoPruned != "" || reportExecutionBlock(e, entry.Board, item, entry.Bound) != "" {
+			if item == nil || item.Chat != chat || item.Bound != entry.Bound || item.Probe || item.notCompleted() || reportExecutionBlock(e, entry.Board, item, entry.Bound) != "" {
 				continue
 			}
 			if binding := item.PRBinding; binding != nil {

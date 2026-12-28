@@ -30,7 +30,16 @@ func TestLivestreamStatusAndTargetedRefresh(t *testing.T) {
 	m := NewManagementServer(0, "test-token", nil)
 	one := &testListener{stubPlatformEngine: stubPlatformEngine{n: "youtube"}, id: "one"}
 	two := &testListener{stubPlatformEngine: stubPlatformEngine{n: "youtube"}, id: "two"}
-	m.RegisterEngine("host", &Engine{platforms: []Platform{one, two}})
+	named := &testListener{id: "two"}
+	inputs := []RoomInput{{Type: "youtube", Kind: "youtube_video", ID: "two"}}
+	m.SetLivestreamRooms(RoomActions{
+		List: func() ([]RoomView, error) { return []RoomView{{Name: "host", Inputs: inputs}}, nil },
+		Listeners: map[LivestreamTarget]LivestreamListener{
+			{Project: "host", Kind: "youtube_video", ID: "one"}: one,
+			{Project: "host", Kind: "youtube_video", ID: "two"}: two,
+			{Room: "host", Kind: "youtube_video", ID: "two"}:    named,
+		},
+	})
 	rooms := []LivestreamRoomConfig{
 		{Project: "host", Kind: "youtube_video", ID: "one", Disabled: true},
 		{Project: "host", Kind: "youtube_video", ID: "two"},
@@ -43,6 +52,9 @@ func TestLivestreamStatusAndTargetedRefresh(t *testing.T) {
 	request := func(method, path, token, id string, want int) []byte {
 		t.Helper()
 		body := `{"project":"host","kind":"youtube_video","id":"` + id + `"}`
+		if strings.HasPrefix(id, "room/") {
+			body = `{"room":"host","kind":"youtube_video","id":"` + strings.TrimPrefix(id, "room/") + `"}`
+		}
 		req := httptest.NewRequest(method, "/api/v1/livestreams/"+path, strings.NewReader(body))
 		if token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
@@ -55,17 +67,20 @@ func TestLivestreamStatusAndTargetedRefresh(t *testing.T) {
 		return w.Body.Bytes()
 	}
 	const token = "test-token"
-	poll := func(want uint64) {
+	poll := func(want, roomWant uint64) {
 		t.Helper()
 		body := request("GET", "status", token, "", 200)
 		var result struct {
 			OK   bool
-			Data []PlatformModule
+			Data livestreamDashboard
 		}
-		if err := json.Unmarshal(body, &result); err != nil || !result.OK || len(result.Data) != 1 || result.Data[0].Name != "youtube" {
+		if err := json.Unmarshal(body, &result); err != nil || !result.OK || len(result.Data.Rooms) != 1 || len(result.Data.Rooms[0].Inputs) != 1 {
 			t.Fatalf("unexpected response: %s", body)
 		}
-		got := result.Data[0].LivestreamRooms
+		if s := result.Data.Rooms[0].Inputs[0].Runtime; s == nil || s.Refreshes != roomWant || inputs[0].Runtime != nil {
+			t.Fatalf("named room status leaked or missing: %s", body)
+		}
+		got := result.Data.Legacy
 		if len(got) != 3 || !got[0].Disabled || got[0].Runtime != nil || got[2].Runtime != nil || rooms[1].Runtime != nil {
 			t.Fatalf("status leaked across profiles or into config: %s", body)
 		}
@@ -79,9 +94,19 @@ func TestLivestreamStatusAndTargetedRefresh(t *testing.T) {
 	request("GET", "refresh", token, "", 405)
 	request("POST", "refresh", token, "one", 409)
 	request("POST", "refresh", token, "stale", 409)
-	poll(0)
+	poll(0, 0)
 	request("POST", "refresh", token, "two", 200)
-	poll(1)
+	poll(1, 0)
+	request("POST", "refresh", token, "room/two", 200)
+	poll(1, 1)
+	inputs[0].Disabled = true
+	request("POST", "refresh", token, "room/two", 409)
+	inputs[0].Disabled = false
+	inputs[0].ID = "changed"
+	request("POST", "refresh", token, "room/two", 409)
+	if named.refreshes != 1 || two.refreshes != 1 {
+		t.Fatal("wrong refresh target")
+	}
 	if one.refreshes != 0 {
 		t.Fatal("refreshed an unrelated listener")
 	}

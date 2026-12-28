@@ -83,7 +83,9 @@
 | `{"type":"transition","text":"观众提问"}` | 打断并转场，可选公开标题 |
 | `{"type":"stop"}` | 取消合成、停音、清空画面，关闭本地舞台 |
 
-`pet` defaults to `main`. Each cue for another actor must specify its ID. `text` is limited to 240 UTF-16 code units. A successful `say` returns HTTP 200 with the reply ID, `status: "queued"` and the number of playback screens. See the [reply playback queue API](../../docs/platforms/livestream.md#reply-playback-queue-api) for limits and completion events. macOS uses the system `say` command; other platforms need `espeak` on PATH.
+`pet` defaults to `main`. Each cue for another actor must specify its ID. `text` is limited to 240 UTF-16 code units. A successful `say` returns HTTP 200 with the reply ID, `status: "queued"` and the number of playback screens. See the [reply playback queue API](../../docs/platforms/livestream.md#reply-playback-queue-api) for limits and completion events.
+
+macOS uses the system `say` command. On Windows and Linux, install eSpeak NG or classic eSpeak. The pet tries `espeak` first and falls back to `espeak-ng` on PATH only if the command is missing. Restart the pet after installation. Speech stays local.
 
 The public playback screen subscribes to `/live/events?pet=main&playback=1`, uses the existing character animations, and acknowledges completion of each `/live/audio` clip. On disconnection it clears the current playback and reconnects in the idle state. Keep `/overlay`, which displays ordinary desktop broadcasts and work information, for private use.
 

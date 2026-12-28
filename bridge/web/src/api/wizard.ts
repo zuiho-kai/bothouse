@@ -49,6 +49,7 @@ export interface WizardRole {
   persona_preset?: string; avatar?: string;
 }
 export interface WizardRequest {
+  room?: string;
   platform: 'discord' | 'feishu' | 'lark' | 'cloud_web' | 'qq' | 'twitch' | 'youtube'; language?: string;
   discord?: { guild_id: string; channel_id: string };
   feishu?: { app_id: string; app_secret: string; platform_type?: string; owner_open_id?: string; chat_id?: string };
@@ -99,8 +100,8 @@ export interface TwitchSetupStatus {
   code: string; message: string; fix?: string; account?: string; channel?: string;
   oauth_id?: string; authorize_url?: string;
 }
-export const beginTwitchSignIn = (clientID: string, role: string, clientSecret?: string) =>
-  api.post<TwitchSetupStatus>('/setup/twitch/begin', { client_id: clientID, role, client_secret: clientSecret });
+export const beginTwitchSignIn = (clientID: string, room: string, clientSecret?: string) =>
+  api.post<TwitchSetupStatus>('/setup/twitch/begin', { client_id: clientID, room, client_secret: clientSecret });
 export const getTwitchSignIn = (oauthID: string) =>
   api.post<TwitchSetupStatus>('/setup/twitch/status', { oauth_id: oauthID });
 

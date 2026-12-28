@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { ChevronDown, RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { refreshLivestream } from '@/api/livestreams';
-import type { LivestreamEntry, LivestreamRoom, LivestreamStatus } from '@/api/modules';
+import { refreshLivestream, type MonitorInput } from '@/api/livestreams';
+import type { LivestreamEntry, LivestreamStatus } from '@/api/modules';
 import { Badge } from '@/components/ui';
 
 function QueueItem({ entry, position }: { entry: LivestreamEntry; position?: number }) {
@@ -67,9 +67,9 @@ function Activity({ status }: { status: LivestreamStatus }) {
 }
 
 export function RoomMonitor({ room, stale, configure }: {
-  room: LivestreamRoom;
+  room: MonitorInput;
   stale: boolean;
-  configure: React.ReactNode;
+  configure?: React.ReactNode;
 }) {
   const { t } = useTranslation();
   // Wait for a fresh listener snapshot, even if a fast reconnect ends in the same state.
@@ -93,6 +93,9 @@ export function RoomMonitor({ room, stale, configure }: {
   return (
     <>
       <div className="col-span-full flex flex-wrap items-center gap-2 lg:col-span-1 lg:justify-end">
+        {room.kind === 'youtube_channel' && status?.broadcast &&
+          <a className="break-all text-sm text-accent-text underline" target="_blank" rel="noreferrer"
+            href={'https://www.youtube.com/watch?v=' + encodeURIComponent(status.broadcast)}>{status.broadcast}</a>}
         <span role="status" className="max-sm:w-full">
           <Badge variant={state === 'connected' ? 'success' : state === 'connecting' ? 'warning' : state === 'disconnected' && !room.disabled ? 'danger' : 'default'}>
             {t('livestreams.monitor.' + state)}
@@ -101,7 +104,7 @@ export function RoomMonitor({ room, stale, configure }: {
         <button type="button" disabled={busy || stale || !canRefresh} onClick={refresh}
           className="inline-flex min-h-11 items-center gap-2 rounded-control px-3 text-sm font-medium text-ink shadow-ui-1 enabled:hover:bg-surface-sunken focus-visible:outline-none focus-visible:shadow-ui-ring disabled:opacity-50 md:min-h-9">
           <RefreshCw size={15} aria-hidden="true" className={busy ? 'motion-safe:animate-spin' : ''} />
-          {t('livestreams.monitor.refresh')}<span className="sr-only"> {room.login || room.id} {room.project}</span>
+          {t('livestreams.monitor.refresh')}<span className="sr-only"> {room.login || room.id} {'room' in room ? room.room : room.project}</span>
         </button>
         {configure}
       </div>

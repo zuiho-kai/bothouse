@@ -6,26 +6,6 @@ import (
 	"slices"
 )
 
-func (m *ManagementServer) handleLivestreamStatus(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		mgmtError(w, http.StatusMethodNotAllowed, "GET only")
-		return
-	}
-	rows := m.configuredModuleRows([]string{"youtube", "twitch"})
-	for i := range rows {
-		rooms := slices.Clone(rows[i].LivestreamRooms)
-		for j, room := range rooms {
-			if listener := m.listener(rows[i].Name, room); listener != nil {
-				status := listener.LivestreamStatus()
-				rooms[j].Runtime = &status
-			}
-		}
-		rows[i].LivestreamRooms = rooms
-	}
-	w.Header().Set("Cache-Control", "no-store")
-	mgmtJSON(w, http.StatusOK, rows)
-}
-
 // Only expose these snapshots on the authenticated livestream status endpoint.
 // Never serialize raw platform errors, viewer IDs or rejected chat.
 type LivestreamStatus struct {
@@ -51,32 +31,75 @@ type LivestreamEntry struct {
 	Count  int    `json:"count"`
 }
 
-type livestreamListener interface {
+type LivestreamListener interface {
 	LivestreamProfile() (kind, id string)
 	LivestreamStatus() LivestreamStatus
 	RefreshLivestream() error
 }
 
-func (m *ManagementServer) listener(platform string, room LivestreamRoomConfig) livestreamListener {
-	if room.Disabled || room.ID == "" {
+// Room and Project are separate namespaces, even when their names match.
+type LivestreamTarget struct {
+	Room, Project, Kind, ID string
+}
+
+type livestreamDashboard struct {
+	Rooms  []RoomView             `json:"rooms"`
+	Legacy []LivestreamRoomConfig `json:"legacy"`
+}
+
+// Match the currently saved inputs before reading or refreshing a listener.
+// A disabled, moved or replaced input must not control the old subscription.
+func (m *ManagementServer) livestreamDashboard(w http.ResponseWriter, visit func(LivestreamTarget) *LivestreamStatus) *livestreamDashboard {
+	if m.token == "" {
+		mgmtError(w, http.StatusForbidden, "management token required")
 		return nil
 	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	engine := m.engines[room.Project]
-	if engine == nil {
+	if m.rooms.List == nil {
+		mgmtError(w, http.StatusServiceUnavailable, "rooms unavailable")
 		return nil
 	}
-	for _, p := range engine.platforms {
-		listener, ok := p.(livestreamListener)
-		if !ok || p.Name() != platform {
-			continue
+	rooms, err := m.rooms.List()
+	if err != nil {
+		mgmtError(w, http.StatusInternalServerError, "could not read rooms")
+		return nil
+	}
+	dashboard := &livestreamDashboard{Rooms: slices.Clone(rooms), Legacy: []LivestreamRoomConfig{}}
+	for i, room := range rooms {
+		inputs := slices.Clone(room.Inputs)
+		for j, input := range inputs {
+			if !input.Disabled && input.ID != "" {
+				inputs[j].Runtime = visit(LivestreamTarget{Room: room.Name, Kind: input.Kind, ID: input.ID})
+			}
 		}
-		if kind, id := listener.LivestreamProfile(); kind == room.Kind && id == room.ID {
-			return listener
+		dashboard.Rooms[i].Inputs = inputs
+	}
+	for _, row := range m.configuredModuleRows([]string{"youtube", "twitch"}) {
+		for _, room := range row.LivestreamRooms {
+			if !room.Disabled && room.ID != "" {
+				room.Runtime = visit(LivestreamTarget{Project: room.Project, Kind: room.Kind, ID: room.ID})
+			}
+			dashboard.Legacy = append(dashboard.Legacy, room)
 		}
 	}
-	return nil
+	return dashboard
+}
+
+func (m *ManagementServer) handleLivestreamStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		mgmtError(w, http.StatusMethodNotAllowed, "GET only")
+		return
+	}
+	dashboard := m.livestreamDashboard(w, func(target LivestreamTarget) *LivestreamStatus {
+		if listener := m.rooms.Listeners[target]; listener != nil {
+			status := listener.LivestreamStatus()
+			return &status
+		}
+		return nil
+	})
+	if dashboard != nil {
+		w.Header().Set("Cache-Control", "no-store")
+		mgmtJSON(w, http.StatusOK, dashboard)
+	}
 }
 
 func (m *ManagementServer) handleLivestreamRefresh(w http.ResponseWriter, r *http.Request) {
@@ -84,25 +107,27 @@ func (m *ManagementServer) handleLivestreamRefresh(w http.ResponseWriter, r *htt
 		mgmtError(w, http.StatusMethodNotAllowed, "POST only")
 		return
 	}
-	var target struct{ Project, Kind, ID string }
+	var target LivestreamTarget
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&target); err != nil {
 		mgmtError(w, http.StatusBadRequest, "Invalid livestream profile")
 		return
 	}
-	for _, row := range m.configuredModuleRows([]string{"youtube", "twitch"}) {
-		for _, room := range row.LivestreamRooms {
-			if room.Project != target.Project || room.Kind != target.Kind || room.ID != target.ID {
-				continue
-			}
-			if listener := m.listener(row.Name, room); listener != nil {
-				if err := listener.RefreshLivestream(); err != nil {
-					mgmtError(w, http.StatusConflict, err.Error())
-					return
-				}
-				mgmtOK(w, "Connection refresh requested")
-				return
-			}
+	var listener LivestreamListener
+	if m.livestreamDashboard(w, func(saved LivestreamTarget) *LivestreamStatus {
+		if saved == target {
+			listener = m.rooms.Listeners[target]
 		}
+		return nil
+	}) == nil {
+		return
 	}
-	mgmtError(w, http.StatusConflict, "Profile disabled, changed or not loaded. Check setup and restart Bothouse.")
+	if listener == nil {
+		mgmtError(w, http.StatusConflict, "Profile disabled, changed or not loaded. Check setup and restart Bothouse.")
+		return
+	}
+	if err := listener.RefreshLivestream(); err != nil {
+		mgmtError(w, http.StatusConflict, err.Error())
+		return
+	}
+	mgmtOK(w, "Connection refresh requested")
 }

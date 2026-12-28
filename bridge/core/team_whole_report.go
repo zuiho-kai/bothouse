@@ -61,7 +61,7 @@ func wholeSteps(dir string, root *teamTaskBoardItem) ([]teamTaskBoardItem, bool)
 	steps := make([]teamTaskBoardItem, 0, len(root.DependsOn))
 	for _, id := range root.DependsOn {
 		step := byID[id]
-		if step.Chat != root.Chat || step.DoneAt == "" || step.ReviewAccepted == "" || step.AutoPruned != "" {
+		if step.Chat != root.Chat || step.DoneAt == "" || step.ReviewAccepted == "" || step.notCompleted() {
 			return nil, false
 		}
 		step.DoneAt = ""
