@@ -1,8 +1,9 @@
 """暂停条目自动收起（board.auto_prune）回放 + 单测：python3 -I test_board_prune.py
 合成回放样本：8 条暂停待清理条目与 6 条保留条目，覆盖合并 PR、并入主线、刚暂停、等用户回复等判据。"""
 import json, os, shutil, subprocess, sys, tempfile, time, unittest
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -568,7 +569,8 @@ class SafeStaleCloseout(unittest.TestCase):
         self.assertEqual([i["id"] for i in board._read()], [912])
 
     def test_c5_p3_reopened_idle_pruned_card_drops_stale_closure_final(self):
-        now = datetime(2026, 12, 27, 14, 0).timestamp()
+        now_dt = datetime(2026, 12, 27, 14, 0)
+        now = now_dt.timestamp()
         old_ret = "2026-12-24T10:00:00+08:00"
         self._write_full_final_closure(913, version=1, bound="b913", original="原目标C")
         board._write([{
@@ -579,12 +581,14 @@ class SafeStaleCloseout(unittest.TestCase):
         pruned_first = board.auto_prune(now=now, check_pr=False)
         self.assertEqual([i["id"] for i, _ in pruned_first], [913])
         self.assertIn(913, board._done_completed_ids())
-        restored = board.unprune(913)
-        self.assertIsNotNone(restored)
-        self.assertNotIn("closure_final", restored)
-        self.assertEqual(restored.get("goal_version"), 2)
-        self.assertTrue(board.resume(913, checked=True))
-        board.pause(913, "能定：暂缓；还缺：补验证；下一棒：主角色")
+        with patch.object(board, "_now", return_value=now_dt.strftime("%m-%d %H:%M")), \
+             patch.object(board, "_bound_now", return_value=now_dt.astimezone(timezone.utc).isoformat()):
+            restored = board.unprune(913)
+            self.assertIsNotNone(restored)
+            self.assertNotIn("closure_final", restored)
+            self.assertEqual(restored.get("goal_version"), 2)
+            self.assertTrue(board.resume(913, checked=True))
+            board.pause(913, "能定：暂缓；还缺：补验证；下一棒：主角色")
         later = now + 48 * 3600
         pruned_idle = board.auto_prune(now=later, check_pr=False)
         self.assertEqual([i["id"] for i, _ in pruned_idle], [913])
