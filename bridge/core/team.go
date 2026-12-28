@@ -238,12 +238,9 @@ func (e *Engine) SetTeam(dir, name string, inject bool) {
 		} else if !os.IsNotExist(err) {
 			slog.Warn("team: cannot read saved cooldown", "path", path, "error", err)
 		}
-		wg := teamWGOf(e)
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		startTeamGoroutine(e, func() {
 			e.runTeamWriter()
-		}()
+		})
 	}
 	slog.Info("team status enabled", "dir", dir, "name", name, "inject", inject)
 }

@@ -541,6 +541,25 @@ class AppendForward(unittest.TestCase):
         self.assertIn("### 补充\n- 细项\n- 11:22 追加在二级节尾\n\n## 检查点", got_sub)
         self.assertEqual(got_sub.count("转交结果"), 1)
 
+    def test_inline_triple_backticks_do_not_open_code_fence(self):
+        """行首含行内反引号代码（如 ```inline``` text）不是围栏代码块开头，后续合法标题仍应识别。"""
+        p = self.dir / "inline-code-handoff.md"
+        p.write_text(
+            "# 任务说明\n\n```inline``` text\n\n## 用户原话\n内容\n\n## 验收标准\n1. 通过\n",
+            encoding="utf-8",
+        )
+        self.assertTrue(board.is_handoff_file(str(p)))
+        self.assertTrue(board.append_forward(str(p), "11:25 新结果"))
+        self.assertIn("## 转交结果\n- 11:25 新结果", self.read(p))
+
+        # Tilde fences still allow tildes inside the info string and ignore headings inside the block.
+        p_tilde = self.dir / "tilde-fence-doc.md"
+        p_tilde.write_text(
+            "# 文档\n\n~~~md~example\n## 用户原话\n示例\n\n## 验收标准\n示例\n~~~\n",
+            encoding="utf-8",
+        )
+        self.assertFalse(board.is_handoff_file(str(p_tilde)))
+
     def test_missing_path_and_url_are_not_handoff(self):
         self.assertFalse(board.is_handoff_file(""))
         self.assertFalse(board.is_handoff_file("   "))

@@ -2014,13 +2014,14 @@ if a[:2] == ['timer', 'add']:
         (self.root / "plain.md").write_text("# 标题\n正文\n", encoding="utf-8")
         (self.root / "heading.md").write_text("###  用户原话  \n内容\n\n### 验收标准\n1. ok\n", encoding="utf-8")
         (self.root / "single_acceptance.md").write_text("# 报告\n\n## 验收标准\n1. ok\n", encoding="utf-8")
+        (self.root / "inline_code.md").write_text("```inline``` text\n\n## 用户原话\n内容\n\n## 验收标准\n1. ok\n", encoding="utf-8")
         (self.root / " lead.md").write_text("## 用户原话\n内容\n\n## 验收标准\n1. ok\n", encoding="utf-8")
         (self.root / "legacy_noext").write_text("## 转交结果\n- 1\n", encoding="utf-8")
         (self.root / "plain_noext").write_text("普通文本\n", encoding="utf-8")
         (self.root / "old.prompt").write_text("无标题的旧交接\n", encoding="utf-8")
         (self.root / "code.py").write_text("## 用户原话\n# comment\n", encoding="utf-8")
         inputs = [
-            "plain.md", "heading.md", "single_acceptance.md", " lead.md", "legacy_noext",
+            "plain.md", "heading.md", "single_acceptance.md", "inline_code.md", " lead.md", "legacy_noext",
             "plain_noext", "old.prompt", "code.py", "   ", "",
             "https://example.com/a.md", "missing.md",
         ]
@@ -2032,6 +2033,7 @@ if a[:2] == ['timer', 'add']:
             "plain.md": False,
             "heading.md": True,
             "single_acceptance.md": False,
+            "inline_code.md": True,
             " lead.md": True,
             "legacy_noext": True,
             "plain_noext": False,

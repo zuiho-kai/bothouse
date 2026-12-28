@@ -455,6 +455,47 @@ class BoardArchiveTest(unittest.TestCase):
         for key in ("cross_channel_why", "cross_channel_by", "cross_channel_from"):
             self.assertNotIn(key, second_done)
 
+    def test_done_does_not_overwrite_stale_archived_row_with_same_id_and_at(self):
+        # Even if a stale archived row with the same id/at/goal_version remains in board-done.jsonl,
+        # normal board done must append a separate completed record instead of overwriting the archive row.
+        open_row = {
+            "id": 67, "what": "normal task", "where": "-", "status": "推进中",
+            "who": "lead", "at": "12-01 10:00", "chat": MAIN, "sk": MAIN, "goal_version": 1,
+        }
+        stale_archived = {
+            **open_row, "status": "已归档", "done_at": "12-01 10:01",
+            "archived": True, "archived_at": "2026-12-01T00:01:00+00:00",
+            "archived_by": "leadbot", "archive_why": "old archive", "archived_from": MAIN,
+        }
+        self.write_board([open_row])
+        self.write_board([stale_archived], name="board-done.jsonl")
+
+        r = self.cli("done", "67", "0")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.read_jsonl("board.jsonl"), [])
+        done_rows = [row for row in self.read_jsonl("board-done.jsonl") if row["id"] == 67]
+        self.assertEqual(len(done_rows), 2)
+        self.assertTrue(done_rows[0].get("archived"))
+        self.assertEqual(done_rows[0]["archive_why"], "old archive")
+        self.assertEqual(done_rows[1]["status"], "已完成")
+        self.assertNotIn("archived", done_rows[1])
+
+        # Calling _persist_archived_done_locked directly with a non-archived record must also append.
+        code = (
+            "import importlib.util\n"
+            f"spec = importlib.util.spec_from_file_location('board', {str(HERE / 'board.py')!r})\n"
+            "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
+            "with m._locked():\n"
+            "    m._persist_archived_done_locked({'id': 68, 'at': '12-01 10:00', 'goal_version': 1, 'status': '已归档', 'archived': True, 'archive_why': 'keep'})\n"
+            "    m._persist_archived_done_locked({'id': 68, 'at': '12-01 10:00', 'goal_version': 1, 'status': '已完成'})\n"
+        )
+        r_direct = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, env=self.base_env, timeout=30)
+        self.assertEqual(r_direct.returncode, 0, r_direct.stderr)
+        rows_68 = [row for row in self.read_jsonl("board-done.jsonl") if row["id"] == 68]
+        self.assertEqual(len(rows_68), 2)
+        self.assertTrue(rows_68[0].get("archived"))
+        self.assertEqual(rows_68[1]["status"], "已完成")
+
 
 if __name__ == "__main__":
     unittest.main()

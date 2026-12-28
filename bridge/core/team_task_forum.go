@@ -113,10 +113,9 @@ type taskForumPostState struct {
 	Tag      string `json:"tag"`
 	Title    string `json:"title"`
 	// Card: the 现状卡 without its update time, to tell whether anything changed.
-	Card         string `json:"card"`
-	Archived     bool   `json:"archived,omitempty"`
-	ArchivedItem bool   `json:"archived_item,omitempty"`
-	ArchiveWhy   string `json:"archive_why,omitempty"`
+	Card       string `json:"card"`
+	Archived   bool   `json:"archived,omitempty"`
+	ArchiveWhy string `json:"archive_why,omitempty"`
 	// Linked: the post's link is on the board item (board post).
 	Linked bool `json:"linked,omitempty"`
 	// Rejected / Deployed / Merged: the review_rejected, deployed and pr_merge the last pass saw,
@@ -753,6 +752,13 @@ func taskForumDoneSentence(it teamTaskBoardItem) string {
 	return "已完成"
 }
 
+func taskForumArchiveWhy(raw string) string {
+	if strings.TrimSpace(raw) == "" {
+		return ""
+	}
+	return strings.TrimSpace(boardLabel(raw))
+}
+
 func taskForumDoneCardStale(ps *taskForumPostState, it teamTaskBoardItem) bool {
 	if ps == nil || ps.Tag != TaskForumTagDone {
 		return false
@@ -764,7 +770,7 @@ func taskForumDoneCardStale(ps *taskForumPostState, it teamTaskBoardItem) bool {
 	if !it.Archived {
 		return false
 	}
-	wantWhy := strings.TrimSpace(boardLabel(it.ArchiveWhy))
+	wantWhy := taskForumArchiveWhy(it.ArchiveWhy)
 	if ps.ArchiveWhy != "" {
 		return ps.ArchiveWhy != wantWhy
 	}
@@ -776,11 +782,9 @@ func taskForumDoneCardStale(ps *taskForumPostState, it teamTaskBoardItem) bool {
 
 func taskForumSetDoneMeta(ps *taskForumPostState, it teamTaskBoardItem, tag string) {
 	if tag == TaskForumTagDone && it.Archived {
-		ps.ArchivedItem = true
-		ps.ArchiveWhy = strings.TrimSpace(boardLabel(it.ArchiveWhy))
+		ps.ArchiveWhy = taskForumArchiveWhy(it.ArchiveWhy)
 		return
 	}
-	ps.ArchivedItem = false
 	ps.ArchiveWhy = ""
 }
 

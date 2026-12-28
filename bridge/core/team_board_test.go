@@ -674,3 +674,62 @@ func TestRetireTeamBoardsKeepsBoardsWhenStillLead(t *testing.T) {
 		t.Fatalf("state = %s, %v; want the board kept for in-place edits", raw, err)
 	}
 }
+
+type noopUpstreamPinger struct {
+	stubAgent
+}
+
+func (noopUpstreamPinger) PingUpstream(ctx context.Context, _ string, _ int) (int, string, error) {
+	<-ctx.Done()
+	return 0, "", ctx.Err()
+}
+
+func TestStopHelpersGuardConcurrentStartAndStop(t *testing.T) {
+	oldHandoverEvery := handoverTakeoverEvery
+	oldRelayProbeInterval := relayProbeInterval
+	handoverTakeoverEvery = time.Millisecond
+	relayProbeInterval = time.Millisecond
+	t.Cleanup(func() {
+		handoverTakeoverEvery = oldHandoverEvery
+		relayProbeInterval = oldRelayProbeInterval
+	})
+
+	for range 20 {
+		e := NewEngine("stop-guard", &noopUpstreamPinger{}, nil, "", LangEnglish)
+		var starters sync.WaitGroup
+		starters.Add(3)
+		go func() {
+			defer starters.Done()
+			for range 10 {
+				startTeamGoroutine(e, func() { <-e.ctx.Done() })
+			}
+		}()
+		go func() {
+			defer starters.Done()
+			for range 10 {
+				startHandoverTakeover(e)
+			}
+		}()
+		go func() {
+			defer starters.Done()
+			for range 10 {
+				noteRelayLow(e, "discord:111", relayRefusalText)
+			}
+		}()
+
+		e.cancel()
+		waitTeamBoard(e)
+		stopHandoverTakeover(e)
+		stopRelayProbe(e)
+		starters.Wait()
+
+		// Once canceled and stopped, no late starter may launch a goroutine.
+		ran := make(chan struct{}, 1)
+		startTeamGoroutine(e, func() { ran <- struct{}{} })
+		select {
+		case <-ran:
+			t.Fatal("startTeamGoroutine launched after stop")
+		default:
+		}
+	}
+}

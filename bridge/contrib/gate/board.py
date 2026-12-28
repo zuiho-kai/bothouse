@@ -349,6 +349,9 @@ def _append_done_locked(recs):
 
 def _persist_archived_done_locked(rec):
     """Persist an archived record to board-done.jsonl without duplicating a partial-write retry."""
+    if rec.get("archived") is not True:
+        _append_done_locked([rec])
+        return
     done_recs = _read_locked("board-done.jsonl")
     last_idx = next((k for k in range(len(done_recs) - 1, -1, -1) if done_recs[k].get("id") == rec.get("id")), None)
     if last_idx is not None:
@@ -1568,7 +1571,7 @@ HANDOFF_SUFFIXES = (".md", ".markdown", ".prompt")
 HANDOFF_HEADS = (FORWARD_HEAD, "## 交给工作区", "## 用户原话", "## 验收标准", "## 停止条件")
 _HANDOFF_HEAD_RE = re.compile(r"^(#{1,6})[ \t]*(.+?)[ \t]*$")
 _ATX_HEAD_RE = re.compile(r"^(#{1,6})[ \t]+\S")
-_FENCE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
+_FENCE_RE = re.compile(r"^[ \t]*(?:(`{3,})[^`]*$|(~{3,}))")
 _HANDOFF_HEAD_NAMES = frozenset(h.lstrip("# ") for h in HANDOFF_HEADS)
 _HANDOFF_DIRECT_HEADS = frozenset(("转交结果", "交给工作区"))
 _HANDOFF_SPEC_HEADS = frozenset(("用户原话", "验收标准", "停止条件", "目标"))
@@ -1586,10 +1589,11 @@ def _iter_non_fenced_lines(lines):
                 fence_char = ""
                 fence_len = 0
             continue
-        m = _FENCE_RE.match(raw)
+        m = _FENCE_RE.match(raw.rstrip("\r\n"))
         if m:
-            fence_char = m.group(1)[0]
-            fence_len = len(m.group(1))
+            fence = m.group(1) or m.group(2)
+            fence_char = fence[0]
+            fence_len = len(fence)
             continue
         yield idx, raw
 
@@ -3534,7 +3538,7 @@ def done(nid, rework=None, why=None, cross_channel_why=None, transition=None):
         if hit.get('goal'):
             _retire_step_questions(rest, hit, [])
         _wake_dependents(rest, nid, "已收口")
-        _persist_archived_done_locked(rec)
+        _append_done_locked([rec])
         _write(rest)
         hit = rec_base
         event(nid, "done", hit, note=f"跨频道：{cross_channel_why}" if cross_channel_why else None)

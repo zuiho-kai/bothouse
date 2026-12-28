@@ -49,11 +49,35 @@ type boardChat struct {
 	GaveUpAt time.Time `json:"gave_up_at,omitzero"`
 }
 
-var teamWGs sync.Map // *Engine -> *sync.WaitGroup
+type teamWGTracker struct {
+	mu      sync.Mutex
+	stopped bool
+	wg      sync.WaitGroup
+}
 
-func teamWGOf(e *Engine) *sync.WaitGroup {
-	v, _ := teamWGs.LoadOrStore(e, &sync.WaitGroup{})
-	return v.(*sync.WaitGroup)
+var teamWGs sync.Map // *Engine -> *teamWGTracker
+
+func teamWGOf(e *Engine) *teamWGTracker {
+	v, _ := teamWGs.LoadOrStore(e, &teamWGTracker{})
+	return v.(*teamWGTracker)
+}
+
+func startTeamGoroutine(e *Engine, fn func()) {
+	if e.ctx.Err() != nil {
+		return
+	}
+	tr := teamWGOf(e)
+	tr.mu.Lock()
+	if tr.stopped || e.ctx.Err() != nil {
+		tr.mu.Unlock()
+		return
+	}
+	tr.wg.Add(1)
+	tr.mu.Unlock()
+	go func() {
+		defer tr.wg.Done()
+		fn()
+	}()
 }
 
 // SetTeamBoard turns the live board on or off. It only runs on the primary role; a
@@ -72,12 +96,9 @@ func (e *Engine) SetTeamBoard(on bool) {
 		t.mu.Unlock()
 		if _, err := os.Stat(filepath.Join(t.dir, e.name+teamBoardFileExt)); err == nil {
 			every, tries := teamBoardRetireEvery, teamBoardRetireTries
-			wg := teamWGOf(e)
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+			startTeamGoroutine(e, func() {
 				retireTeamBoardsWith(e, every, tries)
-			}()
+			})
 		}
 		return
 	}
@@ -91,21 +112,24 @@ func (e *Engine) SetTeamBoard(on bool) {
 	t.mu.Unlock()
 	if start {
 		interval, fileCheck, retireTries := teamBoardInterval, teamBoardFileCheck, teamBoardRetireTries
-		wg := teamWGOf(e)
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		startTeamGoroutine(e, func() {
 			runTeamBoardWith(e, gen, interval, fileCheck, retireTries)
-		}()
+		})
 	}
 }
 
 // waitTeamBoard waits for active team writer, board publisher, or retirement goroutines to exit. Call after e.cancel().
 func waitTeamBoard(e *Engine) {
-	if v, ok := teamWGs.Load(e); ok {
-		v.(*sync.WaitGroup).Wait()
-		teamWGs.Delete(e)
+	v, ok := teamWGs.Load(e)
+	if !ok {
+		return
 	}
+	tr := v.(*teamWGTracker)
+	tr.mu.Lock()
+	tr.stopped = true
+	tr.mu.Unlock()
+	tr.wg.Wait()
+	teamWGs.Delete(e)
 }
 
 // runTeamBoard refreshes the boards until the board is turned off or a newer loop (gen) started.

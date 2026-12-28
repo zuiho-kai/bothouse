@@ -953,3 +953,51 @@ func TestTaskForumRefreshesArchiveDetailsOnAlreadyDonePost(t *testing.T) {
 		t.Fatalf("archive retry card = %q, want updated reason dropped", fp.card)
 	}
 }
+
+func TestTaskForumLegacyArchivedWithoutReasonSkipsRedundantEdit(t *testing.T) {
+	e, p, dir := forumTestEngine(t)
+	writeTaskBoard(t, dir, team.TaskBoardFile, `{"id":13,"what":"reasonless archive","status":"在做","who":"dev","at":"11-14 10:00","sk":"discord:111","chat":"discord:111"}`+"\n")
+	e.syncTaskForum()
+
+	// Archive without a reason; simulate pre-upgrade persisted post state where ps.ArchiveWhy is empty.
+	writeTaskBoard(t, dir, team.TaskBoardFile, "")
+	writeTaskBoard(t, dir, team.TaskBoardDoneFile, `{"id":13,"what":"reasonless archive","status":"已归档","who":"dev","at":"11-14 10:00","sk":"discord:111","chat":"discord:111","done_at":"11-14 10:05","archived":true}`+"\n")
+	e.syncTaskForum()
+
+	e.taskForumRT().mu.Lock()
+	ps := e.taskForumRT().state.Posts["13"]
+	if ps == nil {
+		e.taskForumRT().mu.Unlock()
+		t.Fatalf("missing forum post state for item 13")
+	}
+	if ps.ArchiveWhy != "" {
+		got := ps.ArchiveWhy
+		e.taskForumRT().mu.Unlock()
+		t.Fatalf("ps.ArchiveWhy = %q, want empty string for reasonless archive", got)
+	}
+	ps.ArchiveWhy = ""
+	e.taskForumRT().mu.Unlock()
+
+	updatesBefore := p.updates
+	e.syncTaskForum()
+	if p.updates != updatesBefore {
+		t.Fatalf("reasonless archived post edited redundantly: updates %d -> %d", updatesBefore, p.updates)
+	}
+
+	// Adding a reason and later clearing it back to empty should update once each and then settle.
+	writeTaskBoard(t, dir, team.TaskBoardDoneFile, `{"id":13,"what":"reasonless archive","status":"已归档","who":"dev","at":"11-14 10:00","sk":"discord:111","chat":"discord:111","done_at":"11-14 10:06","archived":true,"archive_why":"obsolete"}`+"\n")
+	e.syncTaskForum()
+	if fp := p.post("th1"); !strings.Contains(fp.card, "归档：obsolete") {
+		t.Fatalf("card = %q, want archive reason obsolete", fp.card)
+	}
+	writeTaskBoard(t, dir, team.TaskBoardDoneFile, `{"id":13,"what":"reasonless archive","status":"已归档","who":"dev","at":"11-14 10:00","sk":"discord:111","chat":"discord:111","done_at":"11-14 10:07","archived":true,"archive_why":""}`+"\n")
+	e.syncTaskForum()
+	if fp := p.post("th1"); strings.Contains(fp.card, "归档：") {
+		t.Fatalf("card = %q, expected cleared archive reason", fp.card)
+	}
+	updatesSettled := p.updates
+	e.syncTaskForum()
+	if p.updates != updatesSettled {
+		t.Fatalf("settled empty-reason archived post edited again: updates %d -> %d", updatesSettled, p.updates)
+	}
+}

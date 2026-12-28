@@ -544,6 +544,7 @@ func splitPeerEntries(e *Engine, entries []TurnJournalEntry) (mine, deferred []T
 type handoverTakeover struct {
 	mu       sync.Mutex
 	wg       sync.WaitGroup
+	stopped  bool
 	running  bool
 	deferred map[string]TurnJournalEntry // inherited entries left to a retiring process, by TurnID
 	adopted  map[string]bool             // peer side-journal TurnIDs already taken over
@@ -580,10 +581,13 @@ func deferToPeer(e *Engine, entries []TurnJournalEntry) {
 var handoverTakeoverEvery = 2 * time.Second
 
 func startHandoverTakeover(e *Engine) {
+	if e.ctx.Err() != nil {
+		return
+	}
 	every := handoverTakeoverEvery
 	t := takeover(e)
 	t.mu.Lock()
-	if t.running || e.ctx.Err() != nil {
+	if t.stopped || t.running || e.ctx.Err() != nil {
 		t.mu.Unlock()
 		return
 	}
@@ -618,7 +622,11 @@ func stopHandoverTakeover(e *Engine) {
 	if !ok {
 		return
 	}
-	v.(*handoverTakeover).wg.Wait()
+	t := v.(*handoverTakeover)
+	t.mu.Lock()
+	t.stopped = true
+	t.mu.Unlock()
+	t.wg.Wait()
 	takeovers.Delete(e)
 }
 

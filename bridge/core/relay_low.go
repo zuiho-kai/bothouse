@@ -60,6 +60,7 @@ const relayHoldSlack = 30 * time.Second
 type relayLowState struct {
 	mu        sync.Mutex
 	wg        sync.WaitGroup
+	stopped   bool
 	since     time.Time // first refusal of the streak; zero = not low
 	lastSince time.Time // since of the streak that ended at clearedAt
 	clearedAt time.Time
@@ -124,7 +125,7 @@ func noteRelayLow(e *Engine, sessionKey, errText string) {
 	}
 	st.lastErr = errText
 	_, canPing := e.agent.(UpstreamPinger)
-	start := canPing && !st.running && e.ctx.Err() == nil
+	start := canPing && !st.stopped && !st.running && e.ctx.Err() == nil
 	if start {
 		st.running = true
 		st.wg.Add(1)
@@ -149,7 +150,11 @@ func stopRelayProbe(e *Engine) {
 	if !ok {
 		return
 	}
-	v.(*relayLowState).wg.Wait()
+	st := v.(*relayLowState)
+	st.mu.Lock()
+	st.stopped = true
+	st.mu.Unlock()
+	st.wg.Wait()
 	relayLows.Delete(e)
 }
 
