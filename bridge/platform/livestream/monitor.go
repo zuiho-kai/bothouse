@@ -3,6 +3,7 @@ package livestream
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/chenhg5/cc-connect/core"
@@ -17,6 +18,7 @@ func (r *Room) LivestreamStatus() core.LivestreamStatus {
 	// lock while copying a queue or waiting for a producer.
 	r.mu.Lock()
 	s, q := r.status, r.queue
+	s.Deliveries = slices.Clone(s.Deliveries)
 	r.mu.Unlock()
 	if q != nil {
 		s.Pending = q.snapshot()
@@ -62,6 +64,7 @@ func (r *Room) recordArrival(result EnqueueResult) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.status.Received++
+	r.status.LastAdmission = [...]string{"invalid", "blocked", "merged", "cooldown", "full", "queued", "evicted"}[result]
 	r.status.LastEvent = time.Now().UnixMilli()
 	switch result {
 	case Queued:
@@ -71,6 +74,30 @@ func (r *Room) recordArrival(result EnqueueResult) {
 		// QueuedAfterEviction displaced one ordinary entry.
 		r.status.Dropped++
 	}
+}
+
+// Keep one row per public character turn. Resetting the broadcast drops its
+// rows, so late acknowledgements cannot appear on the next stream.
+func (r *Room) delivery(ctx context.Context, message core.LivestreamEntry, pet, state string, wait func(context.Context) string) {
+	r.mu.Lock()
+	r.deliveryID++
+	row := core.LivestreamDelivery{ID: r.deliveryID, Message: message, Pet: pet, State: state, At: time.Now().UnixMilli()}
+	r.status.Deliveries = append([]core.LivestreamDelivery{row}, r.status.Deliveries[:min(19, len(r.status.Deliveries))]...)
+	r.mu.Unlock()
+	if wait == nil {
+		return
+	}
+	go func() {
+		result := wait(ctx)
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		for i, d := range r.status.Deliveries {
+			if d.ID == row.ID {
+				r.status.Deliveries[i].State = result
+				return
+			}
+		}
+	}()
 }
 
 func (r *Room) finish(err error, interrupted bool) {

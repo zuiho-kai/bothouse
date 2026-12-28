@@ -51,6 +51,15 @@ func TestLivestreamRoomSettingsValidation(t *testing.T) {
 			t.Error("invalid URL or header accepted")
 		}
 	}
+	const filters = `{"action":"filters","name":"studio","kind":"twitch_channel","id":"42","filters":{"allow_from":"7,8","blocked_terms":["spam"],"queue_capacity":15,"viewer_cooldown":"0s","duplicate_window":"500ms"}}`
+	if post(filters) != 200 {
+		t.Fatal("valid filters rejected")
+	}
+	for _, bad := range []string{strings.Replace(filters, "7,8", "7,all", 1), strings.Replace(filters, "500ms", "-1s", 1), strings.Replace(filters, "15", "0", 1), strings.Replace(filters, "spam", "${TOKEN}", 1), strings.Replace(filters, "twitch_channel", "youtube_video", 1)} {
+		if post(bad) != 400 {
+			t.Error("accepted invalid filters", bad)
+		}
+	}
 	m.token = ""
 	if post(good) != 403 {
 		t.Fatal("saved settings without management auth")

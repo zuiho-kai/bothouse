@@ -14,6 +14,18 @@ export function getLivestreams() {
   return api.get<{ rooms: Room[]; legacy: LivestreamRoom[] }>('/livestreams/status');
 }
 
+export type Filters = {
+  allow_from: string;
+  blocked_terms: string[];
+  queue_capacity: number;
+  viewer_cooldown: string;
+  duplicate_window: string;
+};
+
+export function saveFilters(name: string, { kind, id }: Room['inputs'][number], filters: Filters) {
+  return api.post(roomsPath, { action: 'filters', name, kind, id, filters });
+}
+
 export type Room = {
   name: string;
   public_model: string;
@@ -23,7 +35,7 @@ export type Room = {
   public_pet: string;
   public_pet_port: number;
   public_topic: string;
-  inputs: { type: 'twitch' | 'youtube'; kind: LivestreamRoom['kind']; id: string; disabled: boolean; runtime?: LivestreamStatus }[];
+  inputs: { filters?: Filters; type: 'twitch' | 'youtube'; kind: LivestreamRoom['kind']; id: string; disabled: boolean; runtime?: LivestreamStatus }[];
 };
 
 const roomsPath = '/livestreams/rooms';

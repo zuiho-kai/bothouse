@@ -31,6 +31,7 @@ type Room struct {
 	// their own lock and run outside mu.
 	mu          sync.Mutex
 	status      core.LivestreamStatus
+	deliveryID  uint64
 	queue       *Queue
 	ready       bool
 	cancelInput context.CancelCauseFunc
@@ -294,9 +295,25 @@ func (r *Room) dispatch(ctx context.Context, room string, queue *Queue, broadcas
 		r.status.Current = &current
 		r.mu.Unlock()
 		turn, topic, finish := livestage.Turn(ctx, r.options.Model.Topic)
-		err := broadcastTurn(turn, r.options.Model, topic, entry, pets, broadcast)
+		sent := 0
+		var stageErr error
+		err := broadcastTurn(turn, r.options.Model, topic, entry, pets, func(turn context.Context, reply PublicReply) error {
+			receipt := &StageReceipt{Pet: reply.Pet}
+			reply.Receipt = receipt
+			stageErr = broadcast(turn, reply)
+			if stageErr != nil {
+				r.delivery(ctx, current, receipt.Pet, "stageError", nil)
+				return stageErr
+			}
+			sent++
+			r.delivery(ctx, current, receipt.Pet, "accepted", receipt.Wait)
+			return nil
+		})
 		interrupted := turn.Err() != nil
 		finish()
+		if err != nil && !interrupted && stageErr == nil {
+			r.delivery(ctx, current, pets[sent], "modelError", nil)
+		}
 		r.finish(err, interrupted)
 		if err != nil && !interrupted {
 			// A failed model request or stage cue affects only this turn.

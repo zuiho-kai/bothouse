@@ -42,6 +42,29 @@ function Activity({ status }: { status: LivestreamStatus }) {
           <dd className="text-ink">{last ? <time dateTime={last.toISOString()} title={last.toLocaleString(i18n.language)}>{last.toLocaleTimeString(i18n.language)}</time> : '—'}</dd>
         </div>
       </dl>
+      {status.last_admission && <p className="mt-1 text-xs text-ink-soft">
+        {t('livestreams.outcomes.last')} · {t('livestreams.outcomes.' + status.last_admission)}
+      </p>}
+      {!!status.deliveries?.length && <details className="group mt-2">
+        <summary className="flex min-h-10 cursor-pointer list-none flex-wrap items-center gap-2 text-sm font-medium text-ink hover:text-accent-text [&::-webkit-details-marker]:hidden">
+          <ChevronDown size={16} aria-hidden="true" className="group-open:rotate-180" />
+          {t('livestreams.outcomes.title')}
+          <Badge>{t('livestreams.outcomes.' + status.deliveries[0].state)}</Badge>
+        </summary>
+        <ol className="max-h-72 divide-y divide-hairline overflow-auto rounded-control bg-surface-sunken px-3">
+          {status.deliveries.map(({ id, message, pet, at, state }) => (
+            <li key={id} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 py-2 text-sm">
+              <time className="text-xs tabular-nums text-ink-soft">{new Date(at).toLocaleTimeString(i18n.language)}</time>
+              <bdi className="break-all font-medium">{message.viewer}</bdi>
+              <bdi className="min-w-0 flex-1 basis-40 break-words text-ink-soft">{message.text}</bdi>
+              {pet && <bdi className="break-all">{pet}</bdi>}
+              <Badge variant={state === 'played' ? 'success' : state.endsWith('Error') ? 'danger' : 'default'}>
+                {t('livestreams.outcomes.' + state)}
+              </Badge>
+            </li>
+          ))}
+        </ol>
+      </details>}
       <details className="group mt-2">
         <summary className="flex min-h-10 cursor-pointer list-none flex-wrap items-center gap-2 rounded-control text-sm font-medium text-ink hover:text-accent-text focus-visible:outline-none focus-visible:shadow-ui-ring [&::-webkit-details-marker]:hidden">
           <ChevronDown size={16} aria-hidden="true" className="group-open:rotate-180" />

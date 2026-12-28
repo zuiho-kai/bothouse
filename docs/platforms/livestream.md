@@ -4,6 +4,10 @@
 
 Open **Livestreams**, enter a room name and select **Create room**. Choose [Twitch](twitch.md) or [YouTube Live](youtube.md) in the room to authorize the connection, choose allowed viewers, test and save. Each room can have one of each source. Each input filters and queues its own chat. Both use the same model endpoint, public topic and pet stage. You can set up a room without a project or agent.
 
+### Edit chat filters
+
+Open **Chat filters** under a named room's Twitch or YouTube connection. Enter comma-separated numeric Twitch user IDs or YouTube channel IDs. Use `all` only to allow everyone. Enter blocked terms one per line. Matching ignores case and collapses whitespace. Set a positive queue capacity and durations such as `500ms` or `5s`. Zero disables the corresponding timer. Paid chat and gifts keep priority and bypass cooldown and repeat merging. Save and restart Bothouse to load the changes. Move legacy project inputs to a room before editing filters.
+
 ### Monitor chat
 
 The dashboard updates every two seconds while visible. Select the platform in the room to edit its settings.
@@ -11,6 +15,8 @@ The dashboard updates every two seconds while visible. Select the platform in th
 **Connected** means the input is ready for chat. **Connecting** includes YouTube waiting for a broadcast and automatic retries. **Disconnected** shows the reason or a setup action. **Status outdated** means the panel lost its connection to Bothouse. Use **Refresh connection** to retry a loaded listener without restarting other profiles. Refresh uses the running settings. Save changes in the room and restart Bothouse to load them. Rate limits must expire before retrying.
 
 Open **Message queue** to follow the active reply and upcoming entries in dispatch order. Filter to paid messages and gifts without changing dispatch. The queue count excludes the active reply. The dashboard samples every two seconds. It reads room status and the queue separately, so a turn moving from pending to active can briefly disappear. A fast reply can finish between updates. Only admitted chat appears. The panel keeps no chat archive.
+
+**Recent deliveries** shows the last 20 character turns for this broadcast, including the admitted message and target pet. **Stage accepted** means queued. **Played** requires a player acknowledgement. Model, stage, speech and playback errors are separate. If a receipt cannot be retrieved, playback remains unconfirmed. Older stages may only report acceptance. Reloading the dashboard reads the current snapshot without submitting messages. Rejected chat contributes only a filter outcome and counts.
 
 **Received** counts normalized viewer events before admission. **Last event** includes filtered events. **Merged** counts repeats. **Dropped** includes rejected and displaced entries and messages addressed only to unknown characters. **Replied** counts viewer turns whose replies were all accepted by the stage. Playback can finish later. **Failed replies** counts skipped model or stage failures, which leave the listener running. Counts reset for a new broadcast or a restarted listener. Refreshing an active input preserves pending replies and counts. A new YouTube poll skips the initial backlog, so messages sent during reconnection can be missed.
 

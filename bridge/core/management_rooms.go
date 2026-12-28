@@ -4,15 +4,59 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/net/http/httpguts"
 )
 
+type RoomFilters struct {
+	AllowFrom       string   `json:"allow_from"`
+	BlockedTerms    []string `json:"blocked_terms"`
+	ViewerCooldown  string   `json:"viewer_cooldown"`
+	DuplicateWindow string   `json:"duplicate_window"`
+	QueueCapacity   int      `json:"queue_capacity"`
+}
+
+var youtubeViewerID = regexp.MustCompile("^UC[A-Za-z0-9_-]{22}$")
+var twitchViewerID = regexp.MustCompile("^[0-9]+$")
+
+func (f *RoomFilters) valid(kind string) bool {
+	if f.QueueCapacity < 1 || f.BlockedTerms == nil {
+		return false
+	}
+	for _, term := range f.BlockedTerms {
+		if strings.TrimSpace(term) == "" || strings.Contains(term, "${") || strings.ContainsAny(term, "\r\n") {
+			return false
+		}
+	}
+	for _, window := range []string{f.ViewerCooldown, f.DuplicateWindow} {
+		if d, err := time.ParseDuration(window); err != nil || d < 0 {
+			return false
+		}
+	}
+	f.AllowFrom = strings.TrimSpace(f.AllowFrom)
+	if f.AllowFrom == "all" {
+		return true
+	}
+	pattern := youtubeViewerID
+	if kind == "twitch_channel" {
+		pattern = twitchViewerID
+	}
+	for _, id := range strings.Split(f.AllowFrom, ",") {
+		if !pattern.MatchString(strings.TrimSpace(id)) {
+			return false
+		}
+	}
+	return true
+}
+
 type RoomEdit struct {
+	Filters      *RoomFilters      `json:"filters,omitempty"`
 	Action       string            `json:"action"`
 	Name         string            `json:"name"`
 	Project      string            `json:"project"`
@@ -40,6 +84,7 @@ type RoomView struct {
 }
 
 type RoomInput struct {
+	Filters  *RoomFilters      `json:"filters,omitempty"`
 	Runtime  *LivestreamStatus `json:"runtime,omitempty"`
 	Type     string            `json:"type"`
 	ID       string            `json:"id"`
@@ -127,6 +172,11 @@ func (m *ManagementServer) handleRooms(w http.ResponseWriter, r *http.Request) {
 		case "move":
 			if change.Project == "" || change.Kind == "" || change.ID == "" {
 				mgmtError(w, 400, "missing connection")
+				return
+			}
+		case "filters":
+			if change.Filters == nil || change.ID == "" || change.Kind == "" || !change.Filters.valid(change.Kind) {
+				mgmtError(w, 400, "invalid viewer IDs, blocked terms, durations or queue capacity")
 				return
 			}
 		case "public", "test":

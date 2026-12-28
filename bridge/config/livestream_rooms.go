@@ -113,6 +113,26 @@ func UpdateLivestreamRoom(change core.RoomEdit, dataDir string) error {
 				}
 			}
 			doc["livestream_rooms"] = append(rooms, room)
+		case "filters":
+			if err != nil {
+				return err
+			}
+			inputs, err := tableList(room, "platforms")
+			if err != nil {
+				return err
+			}
+			for _, input := range inputs {
+				opts, _ := input["options"].(map[string]any)
+				kind, id := LivestreamRoomID(PlatformConfig{Type: stringOption(input["type"]), Options: opts})
+				if kind != change.Kind || id != change.ID {
+					continue
+				}
+				f := change.Filters
+				opts["allow_from"], opts["blocked_terms"] = f.AllowFrom, f.BlockedTerms
+				opts["viewer_cooldown"], opts["duplicate_window"], opts["queue_capacity"] = f.ViewerCooldown, f.DuplicateWindow, f.QueueCapacity
+				return nil
+			}
+			return errors.New("livestream input changed before saving filters")
 		case "public":
 			if err != nil {
 				return err

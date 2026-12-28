@@ -15,9 +15,16 @@ import (
 	"unicode/utf8"
 )
 
-type PublicReply struct {
-	Text string
+// StageReceipt is populated by the transport after the stage accepts a cue.
+type StageReceipt struct {
 	Pet  string
+	Wait func(context.Context) string
+}
+
+type PublicReply struct {
+	Receipt *StageReceipt `json:"-"`
+	Text    string
+	Pet     string
 }
 
 type LocalModel struct {

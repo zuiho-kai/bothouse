@@ -49,6 +49,8 @@ function writeEvent(output: ServerResponse, event: OutputEvent): void {
 
 /** One FIFO serves every pet and destination; the head selects its playback consumer. */
 export function createReplyPlaybackQueue(synthesizeLive: (text: string, signal: AbortSignal) => Promise<Buffer>) {
+  // Keep only terminal public receipts. Never retain the text, audio or player acknowledgement.
+  const receipts = new Map<string, ReplyPlaybackStatus>();
   const outputs = new Map<ServerResponse, Output>();
   let pending: Reply[] = [];
   let active: ActiveReply | undefined;
@@ -63,6 +65,10 @@ export function createReplyPlaybackQueue(synthesizeLive: (text: string, signal: 
   }
 
   function report(reply: Reply, status: ReplyPlaybackStatus['status'], reason?: string): void {
+    if (reply.destination === 'live') {
+      receipts.set(reply.id, { type: 'reply-status', id: reply.id, status, ...(reason ? { reason } : {}) });
+      if (receipts.size > 32) receipts.delete(receipts.keys().next().value!);
+    }
     for (const [output, target] of outputs) {
       if (
         target.pet === reply.pet &&
@@ -204,7 +210,14 @@ export function createReplyPlaybackQueue(synthesizeLive: (text: string, signal: 
     return active?.destination === 'live' && !active.interrupted && active.id === id ? active.wav : undefined;
   }
 
-  return { enqueue, cut, broadcast, connect, acknowledge, liveAudio };
+  function liveReceipt(id: string) {
+    const matches = (reply: Reply) => reply.destination === 'live' && reply.id === id;
+    return (
+      receipts.get(id) ?? ((active && matches(active)) || pending.some(matches) ? { id, status: 'queued' } : undefined)
+    );
+  }
+
+  return { enqueue, cut, broadcast, connect, acknowledge, liveAudio, liveReceipt };
 }
 
 export type ReplyPlaybackQueue = ReturnType<typeof createReplyPlaybackQueue>;

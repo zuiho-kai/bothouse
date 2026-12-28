@@ -116,7 +116,15 @@ func listRooms(path string) ([]core.RoomView, error) {
 			Pet: room.Pet, PetPort: room.PetPort, Topic: room.Topic, Inputs: []core.RoomInput{}}
 		for _, input := range room.Platforms {
 			kind, id := config.LivestreamRoomID(input)
-			row.Inputs = append(row.Inputs, core.RoomInput{Type: input.Type, ID: id, Kind: kind, Disabled: input.Disabled})
+			view := core.RoomInput{Type: input.Type, ID: id, Kind: kind, Disabled: input.Disabled}
+			// Use the listener's defaults, reading only unexpanded settings from disk.
+			options, err := livestream.ParseOptions(input.Type, input.Options, func(string) bool { return true })
+			if err == nil {
+				allow, _ := input.Options["allow_from"].(string)
+				q := options.Queue
+				view.Filters = &core.RoomFilters{AllowFrom: allow, BlockedTerms: append([]string{}, q.BlockedTerms...), ViewerCooldown: q.ViewerCooldown.String(), DuplicateWindow: q.DuplicateWindow.String(), QueueCapacity: q.Capacity}
+			}
+			row.Inputs = append(row.Inputs, view)
 		}
 		rows = append(rows, row)
 	}

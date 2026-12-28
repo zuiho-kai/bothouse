@@ -33,6 +33,12 @@ export function createReplyPlaybackRoutes(
       if (!queue.connect(res, { pet, destination, playback }, initial)) return fail(503, 'too-many-outputs');
       return;
     }
+    if (path === '/live/receipt') {
+      if (req.method !== 'GET') return fail(405, 'expected-get');
+      const receipt = queue.liveReceipt(url.searchParams.get('id') ?? '');
+      if (!receipt) return fail(404, 'unknown-reply');
+      return sendJson(res, 200, receipt);
+    }
     if (path === '/live/audio') {
       if (req.method !== 'GET' && req.method !== 'HEAD') return fail(405, 'expected-get');
       const wav = queue.liveAudio(url.searchParams.get('id'));

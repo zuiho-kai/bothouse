@@ -49,7 +49,10 @@ function dispatch(
       return;
     }
     if (pathname.startsWith('/live/') || pathname.startsWith('/replies/')) {
-      if ((pathname === '/live/cue' || pathname.startsWith('/replies/')) && !shutdownSecurity) {
+      if (
+        (pathname === '/live/cue' || pathname === '/live/receipt' || pathname.startsWith('/replies/')) &&
+        !shutdownSecurity
+      ) {
         rejectRequest(res, 403, '需要本机桌宠授权');
         return;
       }

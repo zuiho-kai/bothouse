@@ -8,6 +8,28 @@ import (
 	"time"
 )
 
+func TestDeliveryReceiptsAreScopedToBroadcast(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		room := &Room{}
+		entry := displayEntry(Entry{Message: Message{Text: "same"}})
+		result := make(chan string, 1)
+		room.delivery(t.Context(), entry, "main", "accepted", func(context.Context) string { return <-result })
+		snapshot := room.LivestreamStatus()
+		room.delivery(t.Context(), entry, "main", "accepted", func(context.Context) string { return "played" })
+		synctest.Wait()
+		if rows := room.LivestreamStatus().Deliveries; rows[0].State != "played" || rows[1].State != "accepted" || snapshot.Deliveries[0].State != "accepted" {
+			t.Fatalf("crossed receipts %+v", rows)
+		}
+		room.resetStatus(newQueue(Config{Capacity: 3}), "next")
+		room.delivery(t.Context(), entry, "main", "accepted", nil)
+		result <- "voiceError"
+		synctest.Wait()
+		if rows := room.LivestreamStatus().Deliveries; len(rows) != 1 || rows[0].State != "accepted" {
+			t.Fatalf("stale receipt %+v", rows)
+		}
+	})
+}
+
 func TestFailedReplyKeepsChatConnected(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		room := NewRoom(fixtureSource(func(ctx context.Context, ready func(), emit func(Message)) error {
@@ -33,6 +55,10 @@ func TestFailedReplyKeepsChatConnected(t *testing.T) {
 		synctest.Wait()
 		if s := room.LivestreamStatus(); s.State != "connected" || s.Received != 3 || s.Dropped != 1 || s.Failed != 1 || s.Replied != 1 || s.Current != nil {
 			t.Fatalf("bad status %+v", s)
+		}
+		rows := room.LivestreamStatus().Deliveries
+		if len(rows) != 2 || rows[0].Message.Text != "@main second" || rows[0].State != "accepted" || rows[1].State != "stageError" {
+			t.Fatalf("wrong delivery history %+v", rows)
 		}
 		if attempts != 2 {
 			t.Fatalf("got %d reply attempts, want 2", attempts)

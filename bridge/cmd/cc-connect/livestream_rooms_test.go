@@ -15,6 +15,65 @@ import (
 	"github.com/chenhg5/cc-connect/platform/livestream"
 )
 
+func TestLivestreamFilterEdit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	previous := config.ConfigPath
+	config.ConfigPath = path
+	t.Cleanup(func() { config.ConfigPath = previous })
+	const raw = `[[livestream_rooms]]
+name="studio"
+[[livestream_rooms.platforms]]
+type="twitch"
+[livestream_rooms.platforms.options]
+broadcaster_id="42"
+allow_from="7"
+access_token="${secret:fixture}"
+[[livestream_rooms.platforms]]
+type="youtube"
+[livestream_rooms.platforms.options]
+video_id="video"
+allow_from="all"
+`
+	if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := listRooms(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := before[0].Inputs[0].Filters
+	if f.QueueCapacity != 32 || f.ViewerCooldown != "5s" {
+		t.Fatal(f)
+	}
+	f.BlockedTerms = []string{"spam"}
+	f.AllowFrom = "9"
+	f.QueueCapacity = 3
+	change := core.RoomEdit{Action: "filters", Name: "studio", Kind: "twitch_channel", ID: "41", Filters: f}
+	if config.UpdateLivestreamRoom(change, "") == nil {
+		t.Fatal("stale save")
+	}
+	change.ID = "42"
+	if err := config.UpdateLivestreamRoom(change, ""); err != nil {
+		t.Fatal(err)
+	}
+	after, err := listRooms(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := after[0].Inputs
+	if got[0].Filters.QueueCapacity != 3 || got[0].Filters.AllowFrom != "9" || got[0].Filters.BlockedTerms[0] != "spam" || got[1].Filters.AllowFrom != "all" {
+		t.Fatal(got)
+	}
+	saved, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(saved), "${secret:fixture}") {
+		t.Fatal("lost credential reference")
+	}
+	encoded, _ := json.Marshal(after)
+	if strings.Contains(string(encoded), "fixture") {
+		t.Fatal("leaked credentials")
+	}
+}
+
 type fakeRoomInput struct {
 	core.Platform
 	kind             string
