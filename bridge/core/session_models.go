@@ -144,15 +144,17 @@ func (e *Engine) applySessionInstructions(agent Agent, sessionKey string) {
 // touching the shared agent (native compaction passes them as arguments).
 func (e *Engine) sessionSettingsFor(sessionKey string) SessionSettings {
 	selection := e.sessionSelection(sessionKey)
-	if tierModel, tierEffort, ok := tierSelection(e.tiers, selection); ok {
-		selection.Model = tierModel
-		selection.Effort = tierEffort
-	}
 	e.sessionModelsMu.RLock()
 	si := e.sessionInstructions[sessionKey]
 	model := e.sessionModels[sessionKey]
 	ws := e.workspaceExec
 	e.sessionModelsMu.RUnlock()
+	// Respect the same boundary as scheduledTierModel. Re-resolving a chat
+	// tier here used to override the workspace or pinned channel at startup.
+	if tierModel, tierEffort, ok := tierSelection(e.tiers, selection); ok && model == "" && !e.isTeamWorkspaceChat(sessionKey) {
+		selection.Model = tierModel
+		selection.Effort = tierEffort
+	}
 	settings := SessionSettings{ReasoningEffort: selection.Effort, InstructionsPath: si.path, InstructionsText: si.text}
 	switch {
 	case selection.Model != "":
