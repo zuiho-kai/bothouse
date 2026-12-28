@@ -1138,15 +1138,11 @@ func (cs *CronScheduler) notifyFailure(job *CronJob, err error) {
 	if name == "" {
 		name = truncateStr(job.Prompt, 30)
 	}
-	// 600: room for the output tail a failed shell job carries (shellExitError), not just "exit code 1".
-	text := fmt.Sprintf("⚠️ 定时任务「%s」失败：%s", name, truncateStr(err.Error(), 600))
-	if !cs.firstFailureNotice(job.ID, text) {
-		slog.Info("cron: same failure already posted, not posting again until the job succeeds", "job", job.ID)
-		return
-	}
 	cs.mu.RLock()
 	engines := make([]*Engine, 0, len(cs.engines)+1)
+	var role string
 	if e, ok := cs.engines[job.Project]; ok {
+		role = e.DisplayName()
 		engines = append(engines, e)
 	}
 	for p, e := range cs.engines {
@@ -1155,6 +1151,12 @@ func (cs *CronScheduler) notifyFailure(job *CronJob, err error) {
 		}
 	}
 	cs.mu.RUnlock()
+	// 600: room for the output tail a failed shell job carries (shellExitError), not just "exit code 1".
+	text := fmt.Sprintf("⚠️ 定时任务「%s」失败：%s", scheduledJobLabel(job.Project, role, "cron", job.ID, name), truncateStr(err.Error(), 600))
+	if !cs.firstFailureNotice(job.ID, text) {
+		slog.Info("cron: same failure already posted, not posting again until the job succeeds", "job", job.ID)
+		return
+	}
 	for _, e := range engines {
 		if sendErr := e.sendCronFailureNotice(job.ID, job.SessionKey, text); sendErr == nil {
 			return

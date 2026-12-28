@@ -79,7 +79,7 @@ func TestCronFailureNotice_QuietGroupGoesToOwnerDM(t *testing.T) {
 	if len(p.openedFor) != 1 || p.openedFor[0] != "10001" {
 		t.Fatalf("OpenDM called for %v, want the admin_from owner", p.openedFor)
 	}
-	want := "private|⚠️ 定时任务「每日汇总」失败：exit status 1"
+	want := "private|⚠️ 定时任务「[p/cron/j1] 每日汇总」失败：exit status 1"
 	if got := p.getSent(); len(got) != 1 || got[0] != want {
 		t.Fatalf("sent = %q, want only %q", got, want)
 	}
@@ -93,7 +93,7 @@ func TestCronFailureNotice_PrivateChatUnchanged(t *testing.T) {
 	if len(p.openedFor) != 0 {
 		t.Fatalf("OpenDM should not be used outside quiet groups, got %v", p.openedFor)
 	}
-	if got := p.getSent(); len(got) != 1 || got[0] != "private|⚠️ 定时任务「每日汇总」失败：boom" {
+	if got := p.getSent(); len(got) != 1 || got[0] != "private|⚠️ 定时任务「[p/cron/j2] 每日汇总」失败：boom" {
 		t.Fatalf("sent = %q", got)
 	}
 }
@@ -107,7 +107,7 @@ func TestCronFailureNotice_NormalGroupUnchanged(t *testing.T) {
 	if len(p.openedFor) != 0 {
 		t.Fatalf("OpenDM should not be used for a non-quiet group, got %v", p.openedFor)
 	}
-	if got := p.getSent(); len(got) != 1 || got[0] != "qq:g:777|⚠️ 定时任务「每日汇总」失败：boom" {
+	if got := p.getSent(); len(got) != 1 || got[0] != "qq:g:777|⚠️ 定时任务「[p/cron/j4] 每日汇总」失败：boom" {
 		t.Fatalf("sent = %q, want the original group notice only", got)
 	}
 }

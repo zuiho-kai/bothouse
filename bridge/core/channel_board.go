@@ -813,7 +813,7 @@ func boardScheduled(ch string, sources []*Engine, byName map[string]*Engine) []B
 			if !j.Enabled || boardChannelOf(j.SessionKey) != ch {
 				continue
 			}
-			out = append(out, BoardQueued{Bot: bot(j.Project), Kind: "cron", Desc: boardJobDesc(j.Description, j.Prompt, j.Exec), At: cs.NextRun(j.ID)})
+			out = append(out, BoardQueued{Bot: bot(j.Project), Kind: "cron", Desc: scheduledJobLabel(j.Project, "", "cron", j.ID, boardJobDesc(j.Description, j.Prompt, j.Exec)), At: cs.NextRun(j.ID)})
 		}
 	}
 	if ts != nil {
@@ -821,7 +821,7 @@ func boardScheduled(ch string, sources []*Engine, byName map[string]*Engine) []B
 			if boardChannelOf(j.SessionKey) != ch {
 				continue
 			}
-			out = append(out, BoardQueued{Bot: bot(j.Project), Kind: "timer", Desc: boardJobDesc(j.Description, j.Prompt, j.Exec), At: j.ScheduledAt})
+			out = append(out, BoardQueued{Bot: bot(j.Project), Kind: "timer", Desc: scheduledJobLabel(j.Project, "", "timer", j.ID, boardJobDesc(j.Description, j.Prompt, j.Exec)), At: j.ScheduledAt})
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool {
@@ -834,7 +834,7 @@ func boardScheduled(ch string, sources []*Engine, byName map[string]*Engine) []B
 	return out
 }
 
-// boardJobDesc matches the "⏰ <desc>" notice of ExecuteCronJob/ExecuteTimerJob.
+// boardJobDesc is the short description used for scheduled jobs on the channel board.
 func boardJobDesc(desc, prompt, exec string) string {
 	if desc != "" {
 		return boardShort(desc)

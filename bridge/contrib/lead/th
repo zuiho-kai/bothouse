@@ -166,10 +166,13 @@ def soft_dispatch_fail(path, chat, task, error):
         print(f"th: 误杀日志没写上（{type(e).__name__}: {e}）", file=sys.stderr)
 
 
-def approve_or_die(path, text, chat, task, short=None):
+def approve_or_die(path, text, chat, task, short=None, chat_message=None):
     try:
-        turns, identity = _dispatch.human_turns(chat, _source._window_start(text), with_identity=True)
+        queued = (chat_message, section(text, QUOTE)) if chat_message is not None else None
+        turns, identity = _dispatch.human_turns(chat, _source._window_start(text), with_identity=True, queued=queued)
     except (OSError, ValueError, KeyError, TypeError) as error:
+        if chat_message is not None:
+            die('自动派活无法核实原消息，未派活', EXIT_CONFIG)
         turns, identity = [], None
         soft_dispatch_fail(path, chat, task, f"无法核对频道真人消息（{type(error).__name__}）")
     try:
@@ -486,6 +489,7 @@ def closure_original(path, text, boundary):
 
 
 def give(argv):
+    chat_message, argv = opt(argv, "--chat-message")
     path, argv = opt(argv, "--notes")
     model, argv = opt(argv, "--model")
     goal, argv = opt(argv, "--goal")
@@ -519,7 +523,7 @@ def give(argv):
     # 工作区不是谁的归属频道：在这交新活，归属会记成工作区，交回、放行都回不到聊天频道
     if ":".join(chat.split(":", 2)[:2]) in board._workspace_keys():
         die('工作区里不交新活。工作区里续做用 `th again <编号> "<要补的话>"`；要开新活回聊天频道交')
-    boundary, source, key_id = approve_or_die(path, raw_task, chat, task, short)
+    boundary, source, key_id = approve_or_die(path, raw_task, chat, task, short, chat_message)
     gid, auto_goal = pick_goal(goal, chat, key_id)
     parent = board.item_by_id(gid) if gid else None
     grouped = bool(parent and (parent.get('whole_task') or parent.get('whole_capable')))

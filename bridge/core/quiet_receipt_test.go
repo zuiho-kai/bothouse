@@ -135,7 +135,7 @@ func TestCronStartNoticeKeptOutOfQuietGroup(t *testing.T) {
 		t.Fatalf("group sent = %q, want only the digest body", sent)
 	}
 	sent := run("qq:1", "digest body")
-	if len(sent) != 2 || sent[0] != "⏰ newsdigest:6f249ce2" || sent[1] != "digest body" {
+	if len(sent) != 2 || sent[0] != "⏰ [test/cron/digest] newsdigest:6f249ce2" || sent[1] != "digest body" {
 		t.Fatalf("private sent = %q, want the start notice and the digest body", sent)
 	}
 }
@@ -156,7 +156,7 @@ func TestTimerStartNoticeKeptOutOfQuietGroup(t *testing.T) {
 		t.Fatalf("group sent = %q, want only the timer result", sent)
 	}
 	sent := run("qq:1", "timer body")
-	if len(sent) != 2 || sent[0] != "⏰ newsdigest:6f249ce2" || sent[1] != "timer body" {
+	if len(sent) != 2 || sent[0] != "⏰ [test/timer/t] newsdigest:6f249ce2" || sent[1] != "timer body" {
 		t.Fatalf("private sent = %q, want the start notice and the timer result", sent)
 	}
 }

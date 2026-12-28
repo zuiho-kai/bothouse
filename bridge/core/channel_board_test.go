@@ -446,10 +446,10 @@ func TestChannelBoard_ListsCronAndTimer(t *testing.T) {
 	for _, q := range b.Queued {
 		kinds[q.Kind] = q
 	}
-	if c := kinds["cron"]; c.Desc != "每天早报" || c.At.IsZero() {
+	if c := kinds["cron"]; c.Desc != "[maomao/cron/j1] 每天早报" || c.At.IsZero() {
 		t.Fatalf("cron row = %+v", c)
 	}
-	if tm := kinds["timer"]; tm.Desc != "一小时后提醒" || !tm.At.Equal(at) {
+	if tm := kinds["timer"]; tm.Desc != "[maomao/timer/t1] 一小时后提醒" || !tm.At.Equal(at) {
 		t.Fatalf("timer row = %+v", tm)
 	}
 }

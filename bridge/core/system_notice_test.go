@@ -83,8 +83,8 @@ func TestCronStartNoticeIsMarkedAsSystemNotice_ResultIsNot(t *testing.T) {
 	if err := e.ExecuteCronJob(job); err != nil {
 		t.Fatalf("ExecuteCronJob() error = %v", err)
 	}
-	if _, ok := p.ctxOf(t, "⏰ Daily summary").(noticeMarked); !ok {
-		t.Fatalf("⏰ start notice sent with %#v, want a marked system notice", p.ctxOf(t, "⏰ Daily summary"))
+	if _, ok := p.ctxOf(t, "⏰ [test/cron/job-1] Daily summary").(noticeMarked); !ok {
+		t.Fatalf("⏰ start notice sent with %#v, want a marked system notice", p.ctxOf(t, "⏰ [test/cron/job-1] Daily summary"))
 	}
 	if _, ok := p.ctxOf(t, "cron complete").(noticeMarked); ok {
 		t.Fatal("the cron result is the agent's text and must not be marked as a notice")

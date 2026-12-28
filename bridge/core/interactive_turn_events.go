@@ -1421,6 +1421,7 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 			}
 			// Same rule as the unsolicited-error path above: the group
 			// must not receive the backend's raw error text.
+			userMsg = turn.withScheduledJobLabel(userMsg)
 			if !e.errorKeptOutOfChat(p, turn.replyCtx, userMsg) {
 				sendChunksWithStatusFooter(turn.outputCtx, p, turn.replyCtx, userMsg, statusFooter, func(p Platform, replyCtx any, content string) error {
 					return e.sendWithErrorContext(turn.outputCtx, p, replyCtx, content)

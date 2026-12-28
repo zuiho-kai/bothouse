@@ -60,7 +60,7 @@ func TestCronFailureWakesOwnSessionOncePerStreak(t *testing.T) {
 			t.Fatalf("wake prompt missing %q:\n%s", want, w.Prompt)
 		}
 	}
-	if sent := p.getSent(); len(sent) != 1 || !strings.Contains(sent[0], "⚠️ 定时任务「盯盘 watch.py」失败") {
+	if sent := p.getSent(); len(sent) != 1 || !strings.Contains(sent[0], "⚠️ 定时任务「[p/cron/watch1] 盯盘 watch.py」失败") {
 		t.Fatalf("the ⚠️ notice should still be sent, sent = %q", sent)
 	}
 

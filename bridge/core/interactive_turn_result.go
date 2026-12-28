@@ -452,6 +452,11 @@ func (e *Engine) composeTurnResult(turn *interactiveTurn, r *interactiveResult) 
 	turnSentTexts := append([]string(nil), turn.state.turnSentTexts...)
 	turn.state.turnSentTexts = nil
 	turn.state.mu.Unlock()
+	// Claude and other adapters can return an API error as terminal result text.
+	// Add provenance only to what the platform shows, outside history and reply policy.
+	if failed, _ := event.Metadata[MetaResultIsError].(bool); !isSilent && (failed || event.Error != nil) {
+		fullResponse = turn.withScheduledJobLabel(fullResponse)
+	}
 	r.fullResponse, r.baseResponse, r.isSilent = fullResponse, baseResponse, isSilent
 	r.statusFooter, r.legacyStatusFooter = statusFooter, legacyStatusFooter
 	r.suppressDuplicate, r.turnSentTexts = suppressDuplicate, turnSentTexts

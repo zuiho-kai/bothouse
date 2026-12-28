@@ -429,7 +429,7 @@ func TestCronScheduler_RunJobNow_DisabledJobStillRuns(t *testing.T) {
 	for time.Now().Before(deadline) {
 		sent := platform.getSent()
 		if len(sent) >= 2 {
-			if sent[0] != "⏰ Disabled daily summary" {
+			if sent[0] != "⏰ [test/cron/manual1] Disabled daily summary" {
 				t.Fatalf("sent[0] = %q, want cron start notice", sent[0])
 			}
 			if sent[1] != "manual run complete" {
@@ -541,7 +541,7 @@ func TestCronScheduler_RunJobNow_UsesSnapshot(t *testing.T) {
 	for time.Now().Before(deadline) {
 		sent := platform.getSent()
 		if len(sent) >= 2 {
-			if sent[0] != "⏰ Original description" {
+			if sent[0] != "⏰ [test/cron/snapshot1] Original description" {
 				t.Fatalf("sent[0] = %q, want original description", sent[0])
 			}
 			if len(agentSession.sentPrompts) != 1 || !strings.Contains(agentSession.sentPrompts[0], "original prompt") {

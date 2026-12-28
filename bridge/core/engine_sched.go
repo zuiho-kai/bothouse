@@ -104,6 +104,22 @@ func validateCronTarget(e *Engine, job *CronJob) error {
 	return nil
 }
 
+// scheduledJobLabel identifies the job separately from the chat it posts to.
+func scheduledJobLabel(project, role, kind, id, desc string) string {
+	owner := project + "/" + kind + "/" + id
+	if role != "" && role != project {
+		owner = role + " · " + owner
+	}
+	return "[" + owner + "] " + desc
+}
+
+func scheduledNoticeDescription(desc, prompt, command string) string {
+	if desc != "" {
+		return desc
+	}
+	return truncateStr(firstNonEmpty(command, prompt), 40)
+}
+
 // ExecuteCronJob runs a cron job by injecting a synthetic message into the engine.
 // It finds the platform that owns the session key, reconstructs a reply context,
 // and processes the message as if the user sent it.
@@ -204,6 +220,8 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 		effectivePlatform = &mutePlatform{targetPlatform}
 	}
 
+	jobLabel := "⏰ " + scheduledJobLabel(e.name, e.DisplayName(), "cron", job.ID, scheduledNoticeDescription(job.Description, job.Prompt, job.Exec))
+
 	// Notify user that a cron job is executing (unless silent/muted)
 	// Note: this notification uses targetPlatform directly, not the tracking wrapper,
 	// so it won't count as a "meaningful delivery" for empty response detection.
@@ -214,15 +232,7 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 			silent = e.cronScheduler.IsSilent(job)
 		}
 		if !silent {
-			desc := job.Description
-			if desc == "" {
-				if job.IsShellJob() {
-					desc = truncateStr(job.Exec, 40)
-				} else {
-					desc = truncateStr(job.Prompt, 40)
-				}
-			}
-			e.sendSystemNotice(targetPlatform, replyCtx, fmt.Sprintf("⏰ %s", desc)) // maomao fork: a notice, not the result
+			e.sendSystemNotice(targetPlatform, replyCtx, jobLabel)
 		}
 	}
 
@@ -262,7 +272,7 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 		// maomao fork: a routine turn also gets the summary/wiki/team blocks.
 		TurnCtx:      true,
 		TurnCtxQuery: content,
-		boardLabel:   "⏰ " + boardJobDesc(job.Description, job.Prompt, job.Exec), // maomao fork: channel task board
+		boardLabel:   boardShort(jobLabel),
 	}
 
 	// Priority: job.WorkDir (explicit) > channel folder > workspace binding > the role's own.
@@ -594,6 +604,12 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 		handoffSeenMark = newestChannelMsgID(targetPlatform, extractChannelID(sessionKey))
 	}
 
+	jobLabel := scheduledNoticeDescription(job.Description, job.Prompt, job.Exec)
+	if !job.Handoff && job.resume == nil {
+		jobLabel = scheduledJobLabel(e.name, e.DisplayName(), "timer", job.ID, jobLabel)
+	}
+	jobLabel = "⏰ " + jobLabel
+
 	// Notify user unless muted or silent; a check job posts no start notice (core/test_noise.go)
 	if !job.Mute && job.resume == nil && !check && job.followUpBoard() == "" { // #624 K4: a resume posts its own notice
 		silent := false
@@ -601,15 +617,7 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 			silent = e.timerScheduler.IsSilent(job)
 		}
 		if !silent {
-			desc := job.Description
-			if desc == "" {
-				if job.IsShellJob() {
-					desc = truncateStr(job.Exec, 40)
-				} else {
-					desc = truncateStr(job.Prompt, 40)
-				}
-			}
-			e.sendSystemNotice(targetPlatform, replyCtx, fmt.Sprintf("⏰ %s", desc)) // maomao fork: a notice, not the result
+			e.sendSystemNotice(targetPlatform, replyCtx, jobLabel)
 		}
 	}
 
@@ -650,7 +658,7 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 		Content:         content,
 		ReplyCtx:        replyCtx,
 		ModeOverride:    job.Mode,
-		boardLabel:      "⏰ " + boardJobDesc(job.Description, job.Prompt, job.Exec), // maomao fork: channel task board
+		boardLabel:      boardShort(jobLabel),
 		timerJobID:      job.ID,
 		handoffSeenMark: handoffSeenMark,
 	}

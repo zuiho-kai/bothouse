@@ -13524,7 +13524,7 @@ func TestExecuteCronJob_ResolvesCronReplyTarget(t *testing.T) {
 	if len(sent) != 2 {
 		t.Fatalf("sent messages = %d, want 2", len(sent))
 	}
-	if sent[0] != "⏰ Daily summary" {
+	if sent[0] != "⏰ [test/cron/job-1] Daily summary" {
 		t.Fatalf("sent[0] = %q, want cron start notice", sent[0])
 	}
 	if sent[1] != "cron complete" {
