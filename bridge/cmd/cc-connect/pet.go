@@ -35,7 +35,8 @@ the bound role, shows bothouse usage, the team task board and opens the web admi
 
 Commands:
   start    Start the desktop pet in the background (installs it with npm on first use)
-  start --live
+  start --live [--room <name>]
+           Check the public model for this room. Required when multiple rooms exist.
            Run the saved local rehearsal in the foreground without the desktop pet. Ctrl+C stops it.
   stop     Close the desktop pet
   status   Show whether it is running, its port and log file
@@ -94,23 +95,16 @@ func runPet(args []string) {
 		return
 	}
 	configPath := resolveConfigPath("")
-	// A foreground rehearsal needs only the plugin, even before a project is set up.
 	if args[0] == "start" && len(args) > 1 {
-		if len(args) != 2 || args[1] != "--live" {
+		var room string
+		if len(args) == 4 && args[2] == "--room" {
+			room = strings.TrimSpace(args[3])
+		}
+		if args[1] != "--live" || (len(args) != 2 && room == "") {
 			fmt.Fprint(os.Stderr, petUsage)
 			os.Exit(2)
 		}
-		dataDir, err := moduleWizardDataDir(configPath)
-		if err != nil {
-			petFail(err)
-		}
-		argv, err := findPet(petPathsFor(dataDir))
-		if err != nil {
-			petFail(err)
-		}
-		cmd := exec.Command(argv[0], append(argv[1:], "start", "--live")...)
-		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-		if err := cmd.Run(); err != nil {
+		if err := startLivePet(configPath, room); err != nil {
 			petFail(fmt.Errorf("start live pet: %w", err))
 		}
 		return
@@ -362,6 +356,18 @@ func petRun(cfg *config.Config, paths petPaths) error {
 	}
 	go api.followDesktopChat(ctx)
 	child := exec.Command(argv[0], append(argv[1:], "--port", strconv.Itoa(port))...)
+	// Desktop rehearsal can infer a room only when there is exactly one.
+	if len(cfg.LivestreamRooms) == 1 {
+		model, err := selectPetRoom(cfg.LivestreamRooms, "")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+		} else if model.Name != "" {
+			child.Args = append(child.Args, "--public-model-stdin")
+			if err := model.pipeTo(child); err != nil {
+				return err
+			}
+		}
+	}
 	child.Env = append(os.Environ(), "BOTHOUSE_PET_API="+apiURL, "BOTHOUSE_PET_TOKEN="+api.secret,
 		"BOTHOUSE_ADMIN_URL="+managementURL(cfg))
 	child.Stdout, child.Stderr = os.Stdout, os.Stderr

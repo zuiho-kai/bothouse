@@ -24,7 +24,7 @@ Each save makes a timestamped `config.toml.bak-*` beside the file. Saving may no
 
 1. In **Livestreams**, expand **Public settings**. Enter the model name and the full HTTP or HTTPS URL for a Chat Completions request. Bothouse uses this URL as entered, including its path and query, and never follows redirects. Existing port-only rooms still use `http://127.0.0.1:<port>/v1/chat/completions`.
 2. Select **Add header** if your server needs authentication or routing information. For example, enter `Authorization` and the complete value `Bearer <token>`. You can add more headers. The default content type is `application/json`. Bothouse manages transport headers such as `Host` and `Content-Length`.
-3. Select **Test model** to ask for a sample greeting. The bridge sends the current URL, model and headers without saving, broadcasting, or sending viewer chat. The API must accept non-streaming Chat Completions requests with `tool_choice=none` and return assistant text.
+3. Select **Test model** to check the draft settings. Bothouse runs the pet plugin once with the current URL, model and headers. The plugin requests a synthetic greeting and returns only connection status. It starts no player and sends no viewer chat. The first check can install the pet package using npm. The API must accept non-streaming Chat Completions requests with `tool_choice=none` and return assistant text.
 4. Enter the pet ID, stage port and optional public topic. Select **Save public settings** and restart Bothouse to apply them. You can save while the server is offline.
 
 Choose a trusted endpoint. Live requests send admitted viewer messages and the public topic to this server. Use HTTPS for remote servers. Keep credentials out of the URL because it is visible in the dashboard and config. Header values go into the Bothouse secret store. The dashboard can replace or clear the full set without displaying saved values. Changing the URL drops existing headers from the room. Old secret references remain usable by configuration backups.
@@ -42,7 +42,7 @@ public_pet_port = 18453
 public_pet = "main"
 ~~~
 
-Select the pet, start its public stage and restart Bothouse to load the saved settings. Check for **Connected** beside the input and test with an allowed viewer. The sample reply in the settings panel never goes on air.
+Select the pet, start its public stage and restart Bothouse to load the saved settings. Check for **Connected** beside the input and test with an allowed viewer.
 
 ## Local preview
 
@@ -101,12 +101,14 @@ The room processes one public turn at a time. Paid chat and gifts have priority.
 In pet settings, open **Local rehearsal**. The **Pet ID** and **Stage pet IDs** fields save when you leave each field. The profile remembers the IDs across restarts and port changes. Only the IDs are saved in `$DSH_HOME/dsh-pet/live-selection.json`. A blank list uses the single pet, initially `main`. Select **Start** to rehearse in the current window, or run the following command separately.
 
 ```sh
-bothouse pet start --live
+bothouse pet start --live --room Studio
 ```
 
 The foreground process prints JSON with its bound port, `playerUrl` and `model` status. Open that URL in a browser or OBS. Stop with Ctrl+C. This command starts no desktop window, chat listener or real broadcast. It uses `live-runtime.json` beside the ordinary desktop registration. Keep the runtime token private.
 
-Both entry points test the saved model in pet AI settings with a short synthetic request to a loopback endpoint. The plugin skips remote endpoints. A missing or unavailable model leaves manual playback usable. `ok` describes stage startup. Check `model` separately for `ready`, `unconfigured`, `not-local` or `unavailable`. After changing settings, start again. The authenticated `GET /live/model-status` returns the latest result without a new request and can also report `unchecked` or `checking`. The room’s public model configuration remains separate.
+Replace `Studio` with the room name from **Bothouse → Livestreams**. With one room, you can omit `--room`. With several rooms, specify one explicitly. With no rooms, manual rehearsal still works. The regular Bothouse desktop pet also uses the sole room for rehearsal. A standalone pet launched without Bothouse has no room model.
+
+On Start, the plugin checks the room’s saved **Public model** with a short synthetic request to its configured endpoint, including custom headers. Personal AI settings are never used for this check. Restart the pet after changing room settings. `ok` describes stage startup. Check `model` separately for `ready`, `unconfigured` or `unavailable`. Manual playback still works if the model is offline. Authenticated `GET /live/model-status` returns the last result without a new request and can also report `unchecked` or `checking`.
 
 ## Multiple characters on a stage
 

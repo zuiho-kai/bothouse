@@ -7,11 +7,11 @@
  * 必须始终成立：服务先监听再 apply，所有退出入口共用同一套收尾流程。
  * @module dsh-pet/src/standalone/cli
  */
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { animationAsset } from '../host/routes/assets.ts';
 import { sendFile, sendText } from '../host/http.ts';
-import { rehearsal } from './rehearsal.ts';
+import { checkPublicModel, publicModel, rehearsal, type PublicModel } from './rehearsal.ts';
 
 import { flattenPetList, readAllConfig, readUserConfig } from '../host/config.ts';
 import { dshHomeDir, packageRoot } from '../host/helper-process.ts';
@@ -31,7 +31,11 @@ import { createReplyPlaybackQueue } from './server/reply-playback.ts';
 import { liveVoice } from './server/live-voice.ts';
 
 /** 启动独立模式：先起服务拿到端口，再 apply。 */
-async function run(logger: StandaloneLogger, options: { port: number; live?: boolean }): Promise<void> {
+async function run(
+  logger: StandaloneLogger,
+  options: { port: number; live?: boolean },
+  room?: PublicModel,
+): Promise<void> {
   const home = dshHomeDir();
   const paths = configPathsFor(packageRoot, home);
 
@@ -50,8 +54,8 @@ async function run(logger: StandaloneLogger, options: { port: number; live?: boo
   // 用可替换的转发器解耦，让服务构造时只拿到「将来会是谁」。
   let forwardShutdown: (reason: string) => void = () => {};
   const portRef = { value: options.port };
-  const ai = createStandaloneAi(home, logger);
-  const live = rehearsal(home, ai);
+  const ai = options.live ? undefined : createStandaloneAi(home, logger);
+  const live = rehearsal(home, room);
   const selection = options.live ? live.read() : undefined;
   const security = createRequestSecurity();
   const replyPlayback = createReplyPlaybackQueue(liveVoice);
@@ -191,7 +195,7 @@ async function run(logger: StandaloneLogger, options: { port: number; live?: boo
   process.on('SIGTERM', () => requestShutdown('SIGTERM'));
 
   // 这一句里注册路由表、状态仓与桌面 Helper（含 bridge 管道）。
-  if (options.live) return;
+  if (!ai) return;
   apply(context.ctx);
 
   let pets: Record<string, unknown>[] = [];
@@ -245,6 +249,19 @@ async function main(): Promise<number> {
     console.log(USAGE);
     return 0;
   }
+  let room: PublicModel | undefined;
+  if (options.publicModelStdin || options.checkPublicModel) {
+    try {
+      room = publicModel.parse(JSON.parse(readFileSync(0, 'utf8')));
+    } catch {
+      console.error('Invalid public model settings.');
+      return 2;
+    }
+  }
+  if (options.checkPublicModel) {
+    console.log(await checkPublicModel(room));
+    return 0;
+  }
   // 独立模式常常没有终端，日志必须同时落盘；插件会复用同一个 logger。
   const logger: StandaloneLogger = options.live
     ? { info: console.error, warn: console.warn, error: console.error, debug: () => {} }
@@ -252,7 +269,7 @@ async function main(): Promise<number> {
   // 纯模块没有 ctx.logger，靠默认出口落盘。
   setDefaultLogger(logger);
   if (options.check) return runCheck(logger);
-  await run(logger, options);
+  await run(logger, options, room);
   return 0;
 }
 

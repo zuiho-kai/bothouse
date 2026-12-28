@@ -155,8 +155,8 @@ video_id="fixture"
 	}))
 	defer server.Close()
 	edit := core.RoomEdit{Action: "public", Name: "studio", Model: "chat", ModelURL: server.URL + "/custom?version=1", ModelHeaders: map[string]string{"Authorization": "Bearer fixture", "X-Tenant": "demo"}, Pet: "main", PetPort: 1234}
-	if _, err := testRoomModel(t.Context(), path, edit); err != nil {
-		t.Fatal(err)
+	if model, err := roomTestModel(path, edit); err != nil || model.URL != edit.ModelURL || model.Name != edit.Model || model.Headers["Authorization"] != edit.ModelHeaders["Authorization"] {
+		t.Fatal("incorrect room test settings", err)
 	}
 	if err := config.UpdateLivestreamRoom(edit, dir); err != nil {
 		t.Fatal(err)
@@ -178,8 +178,8 @@ video_id="fixture"
 	if err := config.UpdateLivestreamRoom(edit, dir); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := testRoomModel(t.Context(), path, edit); err != nil {
-		t.Fatal(err)
+	if model, err := roomTestModel(path, edit); err != nil || model.Headers["Authorization"] != "Bearer fixture" || model.Headers["X-Tenant"] != "demo" {
+		t.Fatal("incorrect room test settings", err)
 	}
 	cfg, err := config.LoadPermissive(path)
 	if err != nil {
@@ -206,13 +206,14 @@ video_id="fixture"
 	}
 	edit.ModelURL = server.URL + "/redirect"
 	edit.ModelHeaders = map[string]string{"Authorization": "Bearer fixture"}
-	if _, err := testRoomModel(t.Context(), path, edit); err == nil {
+	opts.Model.URL, opts.Model.Headers = edit.ModelURL, edit.ModelHeaders
+	if _, err := opts.Model.Test(t.Context()); err == nil {
 		t.Fatal("accepted redirect")
 	}
 	edit.ModelURL = server.URL + "/other"
 	edit.ModelHeaders = nil
-	if _, err := testRoomModel(t.Context(), path, edit); err != nil {
-		t.Fatal(err)
+	if model, err := roomTestModel(path, edit); err != nil || len(model.Headers) != 0 {
+		t.Fatal("incorrect room test settings", err)
 	}
 	if err := config.UpdateLivestreamRoom(edit, dir); err != nil {
 		t.Fatal(err)
@@ -220,5 +221,52 @@ video_id="fixture"
 	rows, err = listRooms(path)
 	if err != nil || rows[0].HasModelHeaders {
 		t.Fatal("changing URL retained credentials", err)
+	}
+}
+
+func TestRoomModelHeadersStayWithSelectedRoom(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	const endpoint = "https://example.test/chat"
+	const rooms = `[[livestream_rooms]]
+name="one"
+public_model_url="https://example.test/chat"
+public_model_headers={Authorization="first"}
+[[livestream_rooms]]
+name="two"
+public_model_url="https://example.test/chat"
+public_model_headers={Authorization="second"}
+`
+	if err := os.WriteFile(path, []byte(rooms), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"one": "first", "two": "second", "unknown": ""} {
+		m, err := roomTestModel(path, core.RoomEdit{Name: name, Model: "draft", ModelURL: endpoint})
+		if err != nil || m.Headers["Authorization"] != want {
+			t.Fatal("headers crossed room boundaries", err)
+		}
+	}
+}
+
+func TestPetRoomModelSelection(t *testing.T) {
+	rooms := []config.LivestreamRoom{
+		{Name: "one", Model: "first", ModelPort: 11434},
+		{Name: "two", Model: "second", ModelURL: "https://example.test/custom?version=1", ModelHeaders: map[string]string{"X-Tenant": "fixture"}},
+	}
+	for _, name := range []string{"", "missing"} {
+		if _, err := selectPetRoom(rooms, name); err == nil {
+			t.Fatal("picked an unrelated room")
+		}
+	}
+	room, err := selectPetRoom(rooms, "two")
+	if err != nil || room.Name != "second" || room.URL != rooms[1].ModelURL || room.Headers["X-Tenant"] != "fixture" {
+		t.Fatal("lost public model settings", err)
+	}
+	room, err = selectPetRoom(rooms[:1], "")
+	if err != nil || room.Name != "first" || room.URL != "http://127.0.0.1:11434/v1/chat/completions" || len(room.Headers) != 0 {
+		t.Fatal("lost port-only model", err)
+	}
+	room, err = selectPetRoom(nil, "")
+	if err != nil || room.Name != "" {
+		t.Fatal("empty profile should allow manual playback")
 	}
 }

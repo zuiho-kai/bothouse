@@ -1,32 +1,50 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { createStandaloneAi } from './ai-provider.ts';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
 import { createStandaloneLogger } from './logger.ts';
-import { rehearsal } from './rehearsal.ts';
+import { checkPublicModel, rehearsal } from './rehearsal.ts';
 import { createRequestSecurity } from './request-security.ts';
 import { listenStandaloneServer } from './server.ts';
 import type { LiveActor } from '../shared/live.ts';
 
-test('live Start probes only the selected local model and never returns its output or key', async (t) => {
+test('live Start probes only the room public model and never returns its output or key', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'pet-rehearsal-'));
+  mkdirSync(join(home, 'dsh-pet'));
   const logger = createStandaloneLogger();
   const probes: string[] = [];
-  const ai = createStandaloneAi(home, logger, {
-    fetch: async (_url, options) => {
-      probes.push(JSON.parse(String(options?.body)).model);
-      return new Response('not connected', { status: 401 });
-    },
+  const modelServer = createServer(async (req, res) => {
+    let body = '';
+    req.on('data', (chunk: Buffer) => {
+      body += chunk;
+    });
+    await once(req, 'end');
+    probes.push(JSON.parse(body).model);
+    assert.equal(req.headers.authorization, 'Bearer fixture');
+    if (req.url === '/redirect') {
+      res.writeHead(307, { location: '/chat' }).end();
+      return;
+    }
+    assert.equal(req.url, '/chat?version=1');
+    res.end(
+      JSON.stringify({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'secret reply' } }] }),
+    );
   });
-  t.after(() => ai.dispose());
-  const live = rehearsal(home, ai);
-  assert.equal(await live.checkModel(), 'unconfigured');
-  await ai.saveSettings({ baseUrl: 'https://example.test/v1', model: 'cloud', apiKey: 'fixture' });
-  assert.equal(await live.checkModel(), 'not-local');
-  assert.deepEqual(probes, []);
-  await ai.saveSettings({ baseUrl: 'http://127.0.0.1:11434/v1', model: 'chosen', clearApiKey: true });
+  modelServer.listen(0, '127.0.0.1');
+  await once(modelServer, 'listening');
+  t.after(() => modelServer.close());
+  const addr = modelServer.address();
+  assert.ok(addr && typeof addr !== 'string');
+  const baseUrl = 'http://127.0.0.1:' + addr.port;
+  const room = { model: 'chosen', url: baseUrl + '/chat?version=1', headers: { Authorization: 'Bearer fixture' } };
+  assert.equal(await rehearsal(home).checkModel(), 'unconfigured');
+  assert.equal(await checkPublicModel({ ...room, url: baseUrl + '/redirect' }), 'unavailable');
+  assert.deepEqual(probes, ['chosen']);
+  probes.length = 0;
+  const live = rehearsal(home, room);
   const security = createRequestSecurity();
   const server = await listenStandaloneServer({
     port: 0,
@@ -44,10 +62,10 @@ test('live Start probes only the selected local model and never returns its outp
     assert.equal((await fetch(base + path, { headers })).status, 404);
   }
   const res = await fetch(base + '/live/cue', { method: 'POST', headers, body: JSON.stringify({ type: 'start' }) });
-  assert.deepEqual(await res.json(), { ok: true, type: 'start', pet: 'main', receivers: 0, model: 'unavailable' });
+  assert.deepEqual(await res.json(), { ok: true, type: 'start', pet: 'main', receivers: 0, model: 'ready' });
   assert.equal((await fetch(base + '/live/model-status')).status, 403);
-  assert.deepEqual(await (await fetch(base + '/live/model-status', { headers })).json(), { model: 'unavailable' });
+  assert.deepEqual(await (await fetch(base + '/live/model-status', { headers })).json(), { model: 'ready' });
   assert.deepEqual(probes, ['chosen']);
   live.save({ pet: 'other', pets: ['other', 'main'] });
-  assert.deepEqual(rehearsal(home, ai).read(), { pet: 'other', pets: ['other', 'main'] });
+  assert.deepEqual(rehearsal(home).read(), { pet: 'other', pets: ['other', 'main'] });
 });

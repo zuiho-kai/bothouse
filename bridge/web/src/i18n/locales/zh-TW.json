@@ -1101,7 +1101,7 @@
       "invalidName": "請輸入模型名稱。",
       "testError": "請檢查 API 網址、請求標頭和模型名稱。",
       "saveError": "無法儲存此直播間的設定。請重新整理頁面後檢查。",
-      "sample": "範例回覆",
+      "connected": "公開模型已連線。",
       "restart": "已儲存。重新啟動 Bothouse 後生效。",
       "url": "API 網址",
       "invalidURL": "請輸入完整的 HTTP 或 HTTPS 網址，不含憑證或片段。",

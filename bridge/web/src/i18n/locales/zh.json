@@ -1244,7 +1244,7 @@
       "invalidName": "请输入模型名称。",
       "testError": "请检查 API 地址、请求头和模型名称。",
       "saveError": "无法保存此直播间的设置。请刷新页面后检查。",
-      "sample": "示例回复",
+      "connected": "公开模型已连接。",
       "restart": "已保存。重启 Bothouse 后生效。",
       "url": "API 地址",
       "invalidURL": "请输入完整的 HTTP 或 HTTPS 地址，不含凭据或片段。",

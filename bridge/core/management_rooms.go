@@ -138,12 +138,12 @@ func (m *ManagementServer) handleRooms(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if change.Action == "test" {
-				reply, err := m.rooms.Test(r.Context(), change)
+				status, err := m.rooms.Test(r.Context(), change)
 				if err != nil {
 					mgmtError(w, 502, "model test failed")
 					return
 				}
-				mgmtJSON(w, 200, map[string]string{"reply": reply})
+				mgmtJSON(w, 200, map[string]string{"status": status})
 				return
 			}
 			if change.PetPort < 1 || change.PetPort > 65535 ||

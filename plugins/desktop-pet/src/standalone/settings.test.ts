@@ -101,13 +101,14 @@ async function setupPage(search = '', language = 'zh'): Promise<Page> {
         textContent: '',
         dataset: {},
         children: [],
-        querySelectorAll: (selector) => selector === '[data-cue]' && id === 'live-controls'
-          ? ['start', 'say', 'transition', 'interrupt', 'stop'].map((cue) => {
-              const button = element('live-' + cue);
-              button.dataset.cue = cue;
-              return button;
-            })
-          : [],
+        querySelectorAll: (selector) =>
+          selector === '[data-cue]' && id === 'live-controls'
+            ? ['start', 'say', 'transition', 'interrupt', 'stop'].map((cue) => {
+                const button = element('live-' + cue);
+                button.dataset.cue = cue;
+                return button;
+              })
+            : [],
         listeners: {},
         addEventListener(name, fn) {
           this.listeners[name] = fn;
@@ -274,7 +275,7 @@ test('rehearsal restores the preview and keeps model errors visible without an O
   assert.equal(saved.options.method, 'PUT');
   assert.deepEqual(JSON.parse(saved.options.body!), { pet: 'other', pets: ['other', 'main'] });
   await page.element('live-start').onclick!();
-  assert.match(page.element('live-model-status').textContent, /Local model did not respond/);
+  assert.match(page.element('live-model-status').textContent, /Public model did not respond/);
   assert.match(page.element('live-status').textContent, /OBS/);
 });
 

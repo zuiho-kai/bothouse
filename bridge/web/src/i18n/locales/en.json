@@ -1244,7 +1244,7 @@
       "invalidName": "Enter a model name.",
       "testError": "Check the API URL, headers and model name.",
       "saveError": "Could not save this room. Refresh the page and check the settings.",
-      "sample": "Sample reply",
+      "connected": "Public model connected.",
       "restart": "Saved. Restart Bothouse to apply this model.",
       "url": "API URL",
       "invalidURL": "Enter a full HTTP or HTTPS URL without credentials or a fragment.",

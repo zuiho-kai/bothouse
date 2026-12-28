@@ -14,7 +14,7 @@ func TestLivestreamRoomSettingsValidation(t *testing.T) {
 			if c.ModelURL != "https://example.test/custom?version=1" || c.ModelHeaders["Authorization"] != "Bearer demo" {
 				t.Error("incorrect request settings")
 			}
-			return "sample", nil
+			return "ready", nil
 		},
 		List:   func() ([]RoomView, error) { return []RoomView{}, nil },
 		Update: func(c RoomEdit) error { saved = append(saved, c); return nil },
@@ -22,6 +22,9 @@ func TestLivestreamRoomSettingsValidation(t *testing.T) {
 	post := func(data string) int {
 		rec := httptest.NewRecorder()
 		m.handleRooms(rec, httptest.NewRequest("POST", "/", strings.NewReader(data)))
+		if rec.Code == 200 && strings.Contains(data, `"action":"test"`) && strings.TrimSpace(rec.Body.String()) != `{"data":{"status":"ready"},"ok":true}` {
+			t.Fatal("expected only a connection status", rec.Body.String())
+		}
 		return rec.Code
 	}
 	const good = `{"action":"public","name":"studio","public_model":"qwen","public_model_port":11434,"public_pet":"host","public_pet_port":4000}`
@@ -35,7 +38,7 @@ func TestLivestreamRoomSettingsValidation(t *testing.T) {
 	}
 	const endpoint = `{"action":"public","name":"studio","public_model":"chat","public_model_url":"https://example.test/custom?version=1","public_model_headers":{"Authorization":"Bearer demo"},"public_pet":"host","public_pet_port":4000}`
 	if post(strings.Replace(endpoint, `"public"`, `"test"`, 1)) != 200 || len(saved) != 1 {
-		t.Fatal("sample must not save")
+		t.Fatal("testing must not save")
 	}
 	if post(endpoint) != 200 {
 		t.Fatal("direct model URL rejected")

@@ -28,7 +28,7 @@ export default function PublicModel({ room, onSaved }: { room: Room; onSaved?: (
   const [topic, setTopic] = useState(room.public_topic);
   const [busy, setBusy] = useState<'test' | 'save'>();
   const [error, setError] = useState('');
-  const [reply, setReply] = useState('');
+  const [connected, setConnected] = useState(false);
   const [restart, setRestart] = useState(false);
   const stageValid = pet.trim() && /^\d+$/.test(stagePort) && Number(stagePort) > 0 && Number(stagePort) <= 65535;
   const endpoint = url.trim();
@@ -45,7 +45,7 @@ export default function PublicModel({ room, onSaved }: { room: Room; onSaved?: (
 
   function edited() {
     setError('');
-    setReply('');
+    setConnected(false);
   }
 
   async function run(action: 'test' | 'save') {
@@ -57,7 +57,9 @@ export default function PublicModel({ room, onSaved }: { room: Room; onSaved?: (
     };
     try {
       if (action === 'test') {
-        setReply((await testPublicModel(settings)).reply);
+        const { status } = await testPublicModel(settings);
+        if (status === 'ready') setConnected(true);
+        else setError('testError');
       } else {
         const result = await savePublicSettings({ ...settings, public_pet: pet.trim(),
           public_pet_port: Number(stagePort), public_topic: topic.trim() });
@@ -114,7 +116,7 @@ export default function PublicModel({ room, onSaved }: { room: Room; onSaved?: (
           </div>
         </fieldset>
         {(invalid || error === 'testError') && <p role="alert" className="text-red-700 dark:text-red-400">{label(invalid || error)}</p>}
-        {reply && <p role="status" className="break-words text-ink">{label('sample')} {reply}</p>}
+        {connected && <p role="status" className="text-ink">{label('connected')}</p>}
         <fieldset disabled={!!busy} className="grid gap-3 sm:grid-cols-2">
           <Input label={t('livestreams.pet')} aria-label={t('livestreams.pet')} value={pet} maxLength={64} onChange={e => setPet(e.target.value)} />
           <Input label={t('livestreams.stagePort')} aria-label={t('livestreams.stagePort')} value={stagePort} inputMode="numeric" onChange={e => setStagePort(e.target.value)} />

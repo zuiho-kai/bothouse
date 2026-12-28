@@ -133,17 +133,21 @@ func wireLivestreamRooms(srv *core.ManagementServer, path, dataDir string, liste
 		Store:     func(name string) core.WizardStore { return config.RoomStore{Name: name} },
 		Update:    func(change core.RoomEdit) error { return config.UpdateLivestreamRoom(change, dataDir) },
 		Test: func(ctx context.Context, change core.RoomEdit) (string, error) {
-			return testRoomModel(ctx, path, change)
+			model, err := roomTestModel(path, change)
+			if err != nil {
+				return "", err
+			}
+			return model.check(ctx, dataDir)
 		},
 	})
 }
 
-func testRoomModel(ctx context.Context, path string, change core.RoomEdit) (string, error) {
-	model := livestream.LocalModel{Name: change.Model, URL: change.ModelURL, Port: change.ModelPort, Headers: change.ModelHeaders}
+func roomTestModel(path string, change core.RoomEdit) (petPublicModel, error) {
+	model := newPetPublicModel(change.Model, change.ModelURL, change.ModelPort, change.ModelHeaders)
 	if change.ModelHeaders == nil && change.ModelURL != "" {
-		cfg, err := config.LoadPermissive(path)
+		cfg, err := config.LoadForSetup(path)
 		if err != nil {
-			return "", err
+			return petPublicModel{}, err
 		}
 		for _, room := range cfg.LivestreamRooms {
 			if room.Name == change.Name && room.ModelURL == change.ModelURL {
@@ -152,5 +156,5 @@ func testRoomModel(ctx context.Context, path string, change core.RoomEdit) (stri
 			}
 		}
 	}
-	return model.Test(ctx)
+	return model, nil
 }

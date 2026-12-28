@@ -1058,7 +1058,7 @@
       "invalidName": "모델 이름을 입력하세요.",
       "testError": "API URL, 헤더 및 모델 이름을 확인하세요.",
       "saveError": "이 방송의 설정을 저장하지 못했습니다. 새로 고친 후 확인하세요.",
-      "sample": "예시 응답",
+      "connected": "공개 모델에 연결되었습니다.",
       "restart": "저장했습니다. Bothouse를 다시 시작하면 적용됩니다.",
       "url": "API URL",
       "invalidURL": "인증 정보나 프래그먼트가 없는 전체 HTTP 또는 HTTPS URL을 입력하세요.",

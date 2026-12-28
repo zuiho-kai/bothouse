@@ -40,7 +40,7 @@ type ModelSettings = Pick<Room, 'name' | 'public_model'> & {
 };
 
 export function testPublicModel(settings: ModelSettings) {
-  return api.post<{ reply: string }>(roomsPath, { action: 'test', ...settings });
+  return api.post<{ status: 'ready' | 'unavailable' | 'unconfigured' }>(roomsPath, { action: 'test', ...settings });
 }
 
 export function savePublicSettings(settings: ModelSettings & Pick<Room, 'public_pet' | 'public_pet_port' | 'public_topic'>) {

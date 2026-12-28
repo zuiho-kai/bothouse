@@ -144,17 +144,15 @@ if (liveControls) {
     }
   };
   const modelMessages = english ? {
-    checking: 'Checking the saved local model…',
-    ready: 'Local model connected.',
-    unconfigured: 'No local model selected. Save a local endpoint and model in AI settings.',
-    'not-local': 'The saved model is remote. Select a local model in AI settings.',
-    unavailable: 'Local model did not respond. Check the server, model and API key, then press Start again.',
+    checking: 'Checking the room’s public model…',
+    ready: 'Public model connected.',
+    unconfigured: 'Select a public model in Bothouse → Livestreams and start again with bothouse pet start --live --room <name>.',
+    unavailable: 'Public model did not respond. Check the room’s endpoint, model and headers in Bothouse → Livestreams.',
   } : {
-    checking: '正在检查已保存的本地模型…',
-    ready: '本地模型已连接。',
-    unconfigured: '尚未选择本地模型。请在 AI 设置中保存本地地址和模型。',
-    'not-local': '已保存的模型在远端。请在 AI 设置中选择本地模型。',
-    unavailable: '本地模型未响应。请检查服务、模型和密钥，然后重新点击开始。',
+    checking: '正在检查直播间公开模型…',
+    ready: '公开模型已连接。',
+    unconfigured: '请在 Bothouse → 直播间中设置公开模型，然后运行 bothouse pet start --live --room <名称>。',
+    unavailable: '公开模型未响应。请在 Bothouse → 直播间中检查接口地址、模型和请求头。',
   };
   liveControls.querySelectorAll('[data-cue]').forEach((button) => {
     button.onclick = async () => {

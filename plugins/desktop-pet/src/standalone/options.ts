@@ -15,6 +15,8 @@ import { DEFAULT_STANDALONE_PORT } from './server.ts';
 export interface CliOptions {
   port: number;
   live?: boolean;
+  publicModelStdin?: boolean;
+  checkPublicModel?: boolean;
   check: boolean;
   help: boolean;
 }
@@ -47,6 +49,10 @@ export function parseArgs(argv: string[]): { options: CliOptions } | { error: st
     const arg = argv[index] ?? '';
     if (arg === '--live') {
       options.live = true;
+    } else if (arg === '--public-model-stdin') {
+      options.publicModelStdin = true;
+    } else if (arg === '--check-public-model') {
+      options.checkPublicModel = true;
     } else if (arg === '--check') {
       options.check = true;
     } else if (arg === '-h' || arg === '--help') {

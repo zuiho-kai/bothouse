@@ -1081,7 +1081,7 @@
       "invalidName": "モデル名を入力してください。",
       "testError": "API URL、ヘッダー、モデル名を確認してください。",
       "saveError": "このルームの設定を保存できません。再読み込みして確認してください。",
-      "sample": "返答例",
+      "connected": "公開モデルに接続しました。",
       "restart": "保存しました。Bothouse の再起動で反映されます。",
       "url": "API URL",
       "invalidURL": "認証情報やフラグメントを含まない HTTP または HTTPS の URL を入力してください。",

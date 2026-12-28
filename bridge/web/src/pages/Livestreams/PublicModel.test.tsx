@@ -30,7 +30,7 @@ async function render(props: Room) {
 }
 
 it('tests a full URL and masked headers without first saving or querying a catalog', async () => {
-  const post = vi.spyOn(api, 'post').mockResolvedValue({ reply: 'Welcome!' });
+  const post = vi.spyOn(api, 'post').mockResolvedValue({ status: 'ready' });
   const ui = await render(room);
   try {
     expect(ui.input('url').value).toBe('http://127.0.0.1:11434/v1/chat/completions');
@@ -44,14 +44,14 @@ it('tests a full URL and masked headers without first saving or querying a catal
     expect(ui.input('value').type).toBe('password');
     ui.change('value', 'Bearer fixture');
     await ui.click('test');
-    expect(ui.host.textContent).toContain('Welcome!');
+    expect(ui.host.textContent).toContain('connected');
     expect(post.mock.calls).toEqual([['/livestreams/rooms', {
       action: 'test', name: 'host', public_model: 'chat', public_model_url: url,
       public_model_headers: { Authorization: 'Bearer fixture' },
     }]]);
     ui.change('header', 'Host');
     expect(ui.button('test').disabled).toBe(true);
-    expect(ui.host.textContent).not.toContain('Welcome!');
+    expect(ui.host.textContent).not.toContain('connected');
     ui.change('header', 'X-Key');
     ui.change('url', 'file:///bad');
     expect(ui.button('savePublic').disabled).toBe(true);
@@ -60,7 +60,7 @@ it('tests a full URL and masked headers without first saving or querying a catal
 });
 
 it('retains a port-only room and saves manual settings when the model is offline', async () => {
-  const post = vi.spyOn(api, 'post').mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ restart_required: true });
+  const post = vi.spyOn(api, 'post').mockResolvedValueOnce({ status: 'unavailable' }).mockResolvedValueOnce({ restart_required: true });
   const ui = await render({ ...room, public_model: 'saved', public_model_port: 8080 });
   try {
     await ui.click('test');
