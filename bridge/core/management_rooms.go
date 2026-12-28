@@ -27,16 +27,24 @@ type RoomEdit struct {
 	Topic        string            `json:"public_topic"`
 }
 
+type StageStatus struct {
+	State     string `json:"state"`
+	PlayerURL string `json:"player_url,omitempty"`
+	Playing   bool   `json:"playing"`
+	Problem   string `json:"problem,omitempty"`
+}
+
 type RoomView struct {
-	Name            string      `json:"name"`
-	Model           string      `json:"public_model"`
-	ModelPort       int         `json:"public_model_port"`
-	ModelURL        string      `json:"public_model_url,omitempty"`
-	HasModelHeaders bool        `json:"has_model_headers,omitempty"`
-	Pet             string      `json:"public_pet"`
-	PetPort         int         `json:"public_pet_port"`
-	Topic           string      `json:"public_topic"`
-	Inputs          []RoomInput `json:"inputs"`
+	Stage           *StageStatus `json:"stage,omitempty"`
+	Name            string       `json:"name"`
+	Model           string       `json:"public_model"`
+	ModelPort       int          `json:"public_model_port"`
+	ModelURL        string       `json:"public_model_url,omitempty"`
+	HasModelHeaders bool         `json:"has_model_headers,omitempty"`
+	Pet             string       `json:"public_pet"`
+	PetPort         int          `json:"public_pet_port"`
+	Topic           string       `json:"public_topic"`
+	Inputs          []RoomInput  `json:"inputs"`
 }
 
 type RoomInput struct {
@@ -48,6 +56,7 @@ type RoomInput struct {
 }
 
 type RoomActions struct {
+	Stage     func(context.Context, string, string) error
 	Listeners map[LivestreamTarget]LivestreamListener
 	Test      func(context.Context, RoomEdit) (string, error)
 	List      func() ([]RoomView, error)
@@ -123,6 +132,13 @@ func (m *ManagementServer) handleRooms(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		switch change.Action {
+		case "launch", "restart", "stop", "play", "pause":
+			if m.rooms.Stage == nil || m.rooms.Stage(r.Context(), change.Name, change.Action) != nil {
+				mgmtError(w, 409, "check the room, stage and player")
+				return
+			}
+			mgmtJSON(w, 200, map[string]bool{"ok": true})
+			return
 		case "create":
 		case "move":
 			if change.Project == "" || change.Kind == "" || change.ID == "" {
@@ -146,7 +162,7 @@ func (m *ManagementServer) handleRooms(w http.ResponseWriter, r *http.Request) {
 				mgmtJSON(w, 200, map[string]string{"reply": reply})
 				return
 			}
-			if change.PetPort < 1 || change.PetPort > 65535 ||
+			if change.PetPort < 0 || change.PetPort > 65535 ||
 				change.Pet == "" || strings.ContainsAny(change.Pet, "/\\:,") || strings.IndexFunc(change.Pet, unicode.IsSpace) >= 0 ||
 				!ValidRoomName(change.Pet) || strings.Contains(change.Topic, "${") || utf8.RuneCountInString(change.Topic) > 72 || strings.IndexFunc(change.Topic, unicode.IsControl) >= 0 {
 				mgmtError(w, 400, "invalid public settings")

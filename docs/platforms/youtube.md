@@ -1,6 +1,6 @@
 # YouTube Live chat setup
 
-Connect a public livestream's chat to a livestream room. A separate public-chat model sends replies to the selected desktop pet stage.
+Connect a public livestream's chat to a livestream room. A separate public-chat model sends replies to the selected room stage.
 
 ## Set up in Bothouse
 

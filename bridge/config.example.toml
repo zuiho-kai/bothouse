@@ -2359,7 +2359,8 @@ app_secret = "your-feishu-app-secret"
 # Optional request headers. Keep secret values in the secret store.
 # public_model_headers = { Authorization = "${secret:stream-authorization}" }
 # Legacy public_model_port is still supported when public_model_url is absent.
-# public_pet_port = 18453
+# Leave public_pet_port unset to launch an isolated pet from this room.
+# Only set public_pet_port for a manually operated live host.
 # public_pet = "main"
 # public_topic = "Music"
 

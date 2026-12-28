@@ -25,7 +25,7 @@ func TestLivestreamRoomSettingsValidation(t *testing.T) {
 		return rec.Code
 	}
 	const good = `{"action":"public","name":"studio","public_model":"qwen","public_model_port":11434,"public_pet":"host","public_pet_port":4000}`
-	for _, body := range []string{strings.ReplaceAll(good, "qwen", "https://remote"), strings.ReplaceAll(good, "qwen", "qwen:cloud"), strings.ReplaceAll(good, "4000", "0"), strings.ReplaceAll(good, "11434", "65536"), `{"action":"move","name":"new"}`, `{"action":"create","name":"${TOKEN}"}`} {
+	for _, body := range []string{strings.ReplaceAll(good, "qwen", "https://remote"), strings.ReplaceAll(good, "qwen", "qwen:cloud"), strings.ReplaceAll(good, "4000", "-1"), strings.ReplaceAll(good, "11434", "65536"), `{"action":"move","name":"new"}`, `{"action":"create","name":"${TOKEN}"}`} {
 		if post(body) != 400 {
 			t.Error("accepted invalid request", body)
 		}
@@ -50,6 +50,9 @@ func TestLivestreamRoomSettingsValidation(t *testing.T) {
 		if post(bad) != 400 {
 			t.Error("invalid URL or header accepted")
 		}
+	}
+	if post(strings.ReplaceAll(good, "4000", "0")) != 200 || saved[len(saved)-1].PetPort != 0 {
+		t.Fatal("managed room must save without a fixed port")
 	}
 	m.token = ""
 	if post(good) != 403 {
@@ -84,5 +87,37 @@ func TestLivestreamRoomWizardTargetsOnlyRoom(t *testing.T) {
 	m.handleSetupApply(rec, httptest.NewRequest("POST", "/", strings.NewReader(strings.ReplaceAll(body, "[]", `[{"reuse_project":"host"}]`))))
 	if rec.Code != 400 || room.batches != 1 || projects.batches != 0 {
 		t.Fatal("accepted ambiguous project and room")
+	}
+}
+
+func TestLivestreamStageActionsRequireAuthAndNeverSaveSettings(t *testing.T) {
+	var actions []string
+	m := &ManagementServer{rooms: RoomActions{
+		List: func() ([]RoomView, error) { return nil, nil },
+		Stage: func(_ context.Context, name, action string) error {
+			if name != "studio" {
+				t.Fatalf("wrong room %q", name)
+			}
+			actions = append(actions, action)
+			return nil
+		},
+	}}
+	post := func(action string) int {
+		rec := httptest.NewRecorder()
+		body := `{"name":"studio","action":"` + action + `","public_pet_port":4111}`
+		m.handleRooms(rec, httptest.NewRequest("POST", "/", strings.NewReader(body)))
+		return rec.Code
+	}
+	if post("launch") != 403 || len(actions) > 0 {
+		t.Fatal("stage reachable without management token")
+	}
+	m.token = "fixture"
+	for _, action := range []string{"launch", "play", "pause", "restart", "stop"} {
+		if post(action) != 200 {
+			t.Fatal(action)
+		}
+	}
+	if post("say") != 400 || strings.Join(actions, ",") != "launch,play,pause,restart,stop" {
+		t.Fatal(actions)
 	}
 }

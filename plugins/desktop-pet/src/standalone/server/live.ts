@@ -11,9 +11,8 @@ import { sendJson } from './respond.ts';
 export function createReplyPlaybackRoutes(
   resolveActor: StandaloneServerOptions['liveActor'],
   queue = createReplyPlaybackQueue(liveVoice),
+  actors = new Map<string, LiveActor>(),
 ) {
-  let actors = new Map<string, LiveActor>();
-
   return async (req: IncomingMessage, res: ServerResponse, path: string): Promise<void> => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     const desktop = path.startsWith('/replies/');

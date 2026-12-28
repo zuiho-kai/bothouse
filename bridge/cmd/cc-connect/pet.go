@@ -59,6 +59,10 @@ func petPackageURL() string {
 	if p := os.Getenv("BOTHOUSE_PET_PACKAGE"); p != "" {
 		return p
 	}
+	return releasePetPackageURL()
+}
+
+func releasePetPackageURL() string {
 	if petReleaseTag.MatchString(version) {
 		return "https://github.com/zuiho-kai/bothouse/releases/download/" + version + "/bothouse-pet.tgz"
 	}

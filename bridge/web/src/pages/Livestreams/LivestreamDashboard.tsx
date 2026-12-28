@@ -8,6 +8,7 @@ import { RoomMonitor } from './RoomMonitor';
 import { Button, Card, Input, LoadingState, PageHeader } from '@/components/ui';
 import TwitchSetup from '../Setup/TwitchSetup';
 import YouTubeSetup from '../Setup/YouTubeSetup';
+import LivestreamStage from './LivestreamStage';
 import PublicModel from './PublicModel';
 
 const platforms = [
@@ -42,6 +43,7 @@ function RoomPanel({ room, reload, stale }: { room: Room; stale: boolean; reload
           );
         })}
       </div>
+      {room.stage && <LivestreamStage name={room.name} stage={room.stage} stale={stale} reload={reload} />}
       <PublicModel room={room} onSaved={reload} />
     </Card>
   );

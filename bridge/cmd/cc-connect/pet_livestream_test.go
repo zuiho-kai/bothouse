@@ -150,6 +150,11 @@ func TestLivestreamKeepsListeningAfterHTTPFailures(t *testing.T) {
 	defer model.Close()
 	cues := make(chan string, 3)
 	stage := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/live/events" {
+			w.Header().Set("Content-Type", "text/event-stream")
+			io.WriteString(w, "data: {\"type\":\"start\",\"actor\":{\"id\":\"main\"}}\n\n")
+			return
+		}
 		var cue livestream.SayCue
 		if err := json.NewDecoder(r.Body).Decode(&cue); err != nil {
 			t.Error(err)

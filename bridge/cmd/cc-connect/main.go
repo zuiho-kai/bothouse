@@ -673,7 +673,9 @@ func runMain() {
 	// CONEST_MEDIA_NAS_ROOT: the NAS share it lives on (unset = no NAS).
 	core.EnableMediaLibrary(os.Getenv("CONEST_MEDIA_BIN_DIR"), os.Getenv("CONEST_MEDIA_NAS_ROOT"))
 
-	roomListeners, stopRooms := startLivestreamInputs(roomInputs, core.CreatePlatform)
+	stages := newRoomStages(cfg)
+	defer stages.close()
+	roomListeners, stopRooms := stages.startLivestreamInputs(roomInputs, core.CreatePlatform)
 	var startErrors []error
 	for _, e := range engines {
 		if err := e.Start(); err != nil {
@@ -861,7 +863,7 @@ func runMain() {
 			mgmtSrv.SetBridgeServer(bridgeSrv)
 		}
 		mgmtSrv.SetSetupFeishuSave(saveFeishuSetup)
-		wireLivestreamRooms(mgmtSrv, configPath, cfg.DataDir, roomListeners)
+		stages.wireLivestreamRooms(mgmtSrv, configPath, cfg.DataDir, roomListeners)
 		// 接入应用 (#150): read config.toml per request so a `module add|disable` run outside
 		// the service shows up without a restart; a read error keeps the last good rows.
 		mgmtSrv.SetPlatformModules(func() map[string]core.PlatformModule {

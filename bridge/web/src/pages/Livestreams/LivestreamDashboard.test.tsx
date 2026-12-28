@@ -36,6 +36,7 @@ it('creates a room without a role and keeps public settings through a platform s
     expect(host.querySelector('select')).toBeNull();
     change('name', 'local-chat');
     change('url', 'https://model.example/custom');
+    expect(button('savePublic').disabled).toBe(false);
     change('stagePort', '65536');
     expect(button('savePublic').disabled).toBe(true);
     change('stagePort', '4400');
@@ -98,5 +99,40 @@ it('refreshes only the selected room input and preserves the queue and unsaved s
   } finally {
     act(() => root.unmount());
     host.remove();
+  }
+});
+
+it('only controls the selected managed stage and requires a player before starting playback', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const stage = { state: 'stopped', playing: false, player_url: '' };
+  vi.spyOn(api, 'get').mockImplementation(async () => ({ rooms: [
+    { name: 'Manual', public_model: '', public_topic: '', public_pet_port: 4567, inputs: [] },
+    { name: 'Studio', public_model: '', public_topic: '', stage: { ...stage }, inputs: [] },
+  ], legacy: [] }));
+  const post = vi.spyOn(api, 'post').mockResolvedValue({});
+  const button = (label: string) => Array.from(host.querySelectorAll('button')).find(b => b.textContent === label);
+  try {
+    await act(async () => root.render(<LivestreamDashboard />));
+    expect(button('launch')).toBeUndefined();
+    await act(async () => button('Studio')!.click());
+    expect(post).not.toHaveBeenCalled();
+    stage.state = 'waiting';
+    stage.player_url = 'http://127.0.0.1:4001/session/live?pets=main';
+    await act(async () => button('launch')!.click());
+    expect(post).toHaveBeenCalledWith('/livestreams/rooms', { action: 'launch', name: 'Studio' });
+    expect(button('play')).toBeUndefined();
+    expect(host.querySelector('a')?.href).toBe(stage.player_url);
+    stage.state = 'ready';
+    await act(async () => { window.dispatchEvent(new Event('cc:refresh')); });
+    stage.playing = true;
+    await act(async () => button('play')!.click());
+    expect(post).toHaveBeenLastCalledWith('/livestreams/rooms', { action: 'play', name: 'Studio' });
+    expect(button('pause')).toBeDefined();
+    await act(async () => button('stop')!.click());
+    expect(post).toHaveBeenLastCalledWith('/livestreams/rooms', { action: 'stop', name: 'Studio' });
+  } finally {
+    act(() => root.unmount());
   }
 });

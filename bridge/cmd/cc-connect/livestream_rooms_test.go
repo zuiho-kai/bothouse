@@ -41,7 +41,7 @@ func TestLivestreamRoomInputsAreIndependent(t *testing.T) {
 		t.Fatal("project still starts a livestream")
 	}
 	var calls []*fakeRoomInput
-	listeners, stop := startLivestreamInputs(livestreamInputs(cfg), func(kind string, opts map[string]any) (core.Platform, error) {
+	listeners, stop := newRoomStages(cfg).startLivestreamInputs(livestreamInputs(cfg), func(kind string, opts map[string]any) (core.Platform, error) {
 		if opts["cc_project"] != nil || opts["cc_livestream_broadcast"] == nil {
 			t.Fatal("missing stage or leaked project")
 		}
@@ -78,7 +78,7 @@ func TestLivestreamRoomInputsAreIndependent(t *testing.T) {
 
 func TestLivestreamRoomDashboardReportsStartupProblem(t *testing.T) {
 	inputs := []roomInput{{room: "studio", platform: config.PlatformConfig{Type: "youtube"}}}
-	listeners, stop := startLivestreamInputs(inputs, func(string, map[string]any) (core.Platform, error) {
+	listeners, stop := newRoomStages(&config.Config{}).startLivestreamInputs(inputs, func(string, map[string]any) (core.Platform, error) {
 		return livestream.NewFollowingRoom("youtube", nil, livestream.Options{ProfileKind: "youtube_channel", ProfileID: "fixture"}), nil
 	})
 	defer stop()

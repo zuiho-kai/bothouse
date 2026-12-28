@@ -112,3 +112,9 @@ The overlay follows the selected pet's work state and broadcast messages. Subtit
    （在 bothouse 仓库根目录跑）。冲突只会出在带「bothouse fork」注释的地方，保留我们的改动。
 3. 上游改了 `assets/webm` 或 `assets/memes`：重算 `assets/roles/recommended/dsh-pet-whale.json`（新提交号 + 各文件 sha256），这两个目录本身不要打进来。
 4. 把本文件和 `dsh-pet-whale.json` 里的基线提交号改成新的。
+
+## Managed livestream stage
+
+`npm run bundle` also builds `lib/stage.js`. Only Bothouse launches this entry. It uses the public player, speech renderer and its own playback queue. It does not initialize the desktop plugin, helper, settings store, role bindings, AI provider or standalone runtime file. The bridge supplies the room and instance IDs and selected built-in actors. The loopback server exposes only the player routes in that instance's URL space.
+
+For a local [room setup](../../docs/platforms/livestream.md#deliver-public-replies-to-a-pet-stage), set `BOTHOUSE_LIVESTREAM_PET_DIR` to the built package root. With a speech engine installed, run `BOTHOUSE_STAGE_INTEGRATION=1 go test -tags no_web -count=1 ./cmd/cc-connect -run TestStage` from `bridge`. This starts an isolated web-only desktop fixture and two room stages without contacting a broadcast.

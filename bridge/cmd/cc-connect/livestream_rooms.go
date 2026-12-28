@@ -55,14 +55,18 @@ func (l roomLifecycle) OnPlatformUnavailable(p core.Platform, _ error) {
 	slog.Warn("livestream input unavailable", "room", l.name, "platform", p.Name())
 }
 
-func startLivestreamInputs(inputs []roomInput, create func(string, map[string]any) (core.Platform, error)) (map[core.LivestreamTarget]core.LivestreamListener, func()) {
+func (s *roomStages) startLivestreamInputs(inputs []roomInput, create func(string, map[string]any) (core.Platform, error)) (map[core.LivestreamTarget]core.LivestreamListener, func()) {
 	listeners := make(map[core.LivestreamTarget]core.LivestreamListener)
 	var running []core.Platform
 	for _, input := range inputs {
 		pc := input.platform
 		opts := map[string]any{}
 		maps.Copy(opts, pc.Options)
-		opts["cc_livestream_broadcast"] = configuredLivestreamBroadcast(opts)
+		if input.legacy {
+			opts["cc_livestream_broadcast"] = configuredLivestreamBroadcast(opts)
+		} else {
+			opts["cc_livestream_broadcast"] = s.broadcast(input.room)
+		}
 		if pc.Type == "twitch" {
 			opts["cc_save_twitch_refresh_token"] = func(previous, next string) error {
 				if input.legacy {
@@ -123,15 +127,44 @@ func listRooms(path string) ([]core.RoomView, error) {
 	return rows, nil
 }
 
-func wireLivestreamRooms(srv *core.ManagementServer, path, dataDir string, listeners map[core.LivestreamTarget]core.LivestreamListener) {
+func (s *roomStages) wireLivestreamRooms(srv *core.ManagementServer, path, dataDir string, listeners map[core.LivestreamTarget]core.LivestreamListener) {
 	srv.SetLivestreamModels(core.LivestreamModelActions{
 		Catalog: livestream.InstalledModels, Test: livestream.TestPublicModel, Save: config.SaveLivestreamModel,
 	})
 	srv.SetLivestreamRooms(core.RoomActions{
 		Listeners: listeners,
-		List:      func() ([]core.RoomView, error) { return listRooms(path) },
-		Store:     func(name string) core.WizardStore { return config.RoomStore{Name: name} },
-		Update:    func(change core.RoomEdit) error { return config.UpdateLivestreamRoom(change, dataDir) },
+		List: func() ([]core.RoomView, error) {
+			rows, err := listRooms(path)
+			for i, room := range rows {
+				if room.PetPort == 0 {
+					status := s.status(room.Name)
+					rows[i].Stage = &status
+				}
+			}
+			return rows, err
+		},
+		Stage: func(ctx context.Context, name, action string) error {
+			var cfg config.Config
+			if _, err := toml.DecodeFile(path, &cfg); err != nil {
+				return err
+			}
+			for _, room := range cfg.LivestreamRooms {
+				if room.Name == name && room.PetPort == 0 {
+					return s.control(ctx, room, action)
+				}
+			}
+			return errStageUnavailable
+		},
+		Store: func(name string) core.WizardStore { return config.RoomStore{Name: name} },
+		Update: func(change core.RoomEdit) error {
+			if err := config.UpdateLivestreamRoom(change, dataDir); err != nil {
+				return err
+			}
+			if change.Action == "public" {
+				s.configure(change.Name, change.Pet, change.PetPort)
+			}
+			return nil
+		},
 		Test: func(ctx context.Context, change core.RoomEdit) (string, error) {
 			return testRoomModel(ctx, path, change)
 		},

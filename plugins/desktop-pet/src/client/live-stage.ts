@@ -64,7 +64,7 @@ function mountLiveActor(
   unlock.textContent = '点击播放声音';
   unlock.hidden = true;
   document.body.append(unlock);
-  const stream = new EventSource(`/live/events?pet=${encodeURIComponent(pet)}&playback=1`);
+  const stream = new EventSource(`./live/events?pet=${encodeURIComponent(pet)}&playback=1`);
   let player: OwnAnimation | undefined;
   let actor: LiveActor | undefined;
   let clip = '';
@@ -150,7 +150,7 @@ function mountLiveActor(
     if (speechAck) {
       const ack = speechAck;
       speechAck = undefined;
-      void fetch('/live/played', {
+      void fetch('./live/played', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ ack, played }),
@@ -200,7 +200,7 @@ function mountLiveActor(
 
   function say(cue: Extract<LiveEvent, { type: 'say' }>): void {
     animate('idle');
-    const audio = new Audio(cue.audio);
+    const audio = new Audio('.' + cue.audio);
     if (!audioContext && typeof AudioContext !== 'undefined') {
       audioContext = new AudioContext();
       audioContext.onstatechange = monitorSpeech;

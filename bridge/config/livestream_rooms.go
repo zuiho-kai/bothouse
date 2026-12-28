@@ -22,7 +22,7 @@ type LivestreamRoom struct {
 	ModelURL     string            `toml:"public_model_url,omitempty"`
 	ModelHeaders map[string]string `toml:"public_model_headers,omitempty"`
 	Pet          string            `toml:"public_pet"`
-	PetPort      int               `toml:"public_pet_port"`
+	PetPort      int               `toml:"public_pet_port,omitempty"`
 	Topic        string            `toml:"public_topic"`
 	Platforms    []PlatformConfig  `toml:"platforms"`
 }
@@ -36,6 +36,9 @@ func (c *Config) validateRooms() error {
 			return fmt.Errorf("invalid or duplicate livestream room %q", room.Name)
 		}
 		seen[room.Name] = true
+		if room.PetPort < 0 || room.PetPort > 65535 {
+			return fmt.Errorf("invalid public_pet_port for room %q", room.Name)
+		}
 		if (room.ModelURL != "" || len(room.ModelHeaders) > 0) && !core.ValidModelEndpoint(room.ModelURL, room.ModelHeaders) {
 			return fmt.Errorf("invalid model endpoint or headers for room %q", room.Name)
 		}
@@ -145,7 +148,12 @@ func UpdateLivestreamRoom(change core.RoomEdit, dataDir string) error {
 				}
 				room["public_model_headers"] = refs
 			}
-			room["public_pet"], room["public_pet_port"] = change.Pet, change.PetPort
+			room["public_pet"] = change.Pet
+			if change.PetPort == 0 {
+				delete(room, "public_pet_port")
+			} else {
+				room["public_pet_port"] = change.PetPort
+			}
 			room["public_topic"] = change.Topic
 		default:
 			return errors.New("unknown room change")

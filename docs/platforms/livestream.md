@@ -1,4 +1,4 @@
-# Livestream chat with the desktop pet
+# Livestream chat with a room pet
 
 ## Livestream dashboard
 
@@ -25,24 +25,32 @@ Each save makes a timestamped `config.toml.bak-*` beside the file. Saving may no
 1. In **Livestreams**, expand **Public settings**. Enter the model name and the full HTTP or HTTPS URL for a Chat Completions request. Bothouse uses this URL as entered, including its path and query, and never follows redirects. Existing port-only rooms still use `http://127.0.0.1:<port>/v1/chat/completions`.
 2. Select **Add header** if your server needs authentication or routing information. For example, enter `Authorization` and the complete value `Bearer <token>`. You can add more headers. The default content type is `application/json`. Bothouse manages transport headers such as `Host` and `Content-Length`.
 3. Select **Test model** to ask for a sample greeting. The bridge sends the current URL, model and headers without saving, broadcasting, or sending viewer chat. The API must accept non-streaming Chat Completions requests with `tool_choice=none` and return assistant text.
-4. Enter the pet ID, stage port and optional public topic. Select **Save public settings** and restart Bothouse to apply them. You can save while the server is offline.
+4. Enter the public pet ID (default `main`) and an optional public topic. Leave the stage port blank for an independent room stage. Select **Save public settings** and restart Bothouse to apply them. You can save while the server is offline.
 
 Choose a trusted endpoint. Live requests send admitted viewer messages and the public topic to this server. Use HTTPS for remote servers. Keep credentials out of the URL because it is visible in the dashboard and config. Header values go into the Bothouse secret store. The dashboard can replace or clear the full set without displaying saved values. Changing the URL drops existing headers from the room. Old secret references remain usable by configuration backups.
 
 ### Deliver public replies to a pet stage
 
-Find the local stage port with `bothouse pet status` and enter the ID of the pet that should speak. The following example shows the room settings before its platform tables.
+Each room can run its own **Livestream pet**. Twitch and YouTube in that room share its stage. The desktop companion and other rooms keep their own processes, settings and playback, even when every pet is called `main`.
+
+1. Install Node.js 22.12+ and npm. For speech, install eSpeak or eSpeak NG on the Bothouse machine, or use the system voice on macOS. On first launch Bothouse installs its release package under `<data_dir>/livestream-stages/app/`. For a source build, run `npm run bundle` in `plugins/desktop-pet` with the development dependencies installed. Set `BOTHOUSE_LIVESTREAM_PET_DIR` to that absolute package directory before starting Bothouse. It must contain `lib/stage.js`, `lib/overlay.js` and the bundled skin assets.
+2. After applying room settings, select **Launch livestream pet**. The stage starts off air. **Waiting for player** means the stage is listening. Chat connection status is separate.
+3. Open the displayed link on the same machine or use **Copy OBS URL** and paste it into an OBS Browser Source. Keep the link private. When **Player ready** appears, select **Start playback**. Closing the dashboard leaves playback running. **Pause playback** clears current and queued speech. **Stop stage** ends only this room's child.
+4. After **Restart stage** or a Bothouse restart, open the new player link or replace the source URL in OBS and start playback again. Bothouse follows the new port without a settings edit. A disconnected player can reopen the current link. Failed deliveries are skipped. The next eligible reply uses the current stage.
+
+For managed stages, `main` uses the package default. Other IDs refer to built-in directories in `assets/roles` containing `idle.webm` and `talk.webm`. For multiple characters, set `public_pets = "main,claude"` under an input's platform options. The room player includes the characters from both enabled inputs. Private desktop skins and role bindings are never imported.
+
+Existing manual ports stay pinned. To opt in, clear **Pet stage port** and save. Only enter a positive port for an explicitly operated compatible standalone live host. Start its public stage before sending. The port check verifies an active actor, but cannot establish room ownership for manual hosts. The example below uses a managed stage.
 
 ~~~toml
 [[livestream_rooms]]
 name = "studio"
 public_model = "local-chat"
 public_model_url = "http://127.0.0.1:8080/v1/chat/completions"
-public_pet_port = 18453
 public_pet = "main"
 ~~~
 
-Select the pet, start its public stage and restart Bothouse to load the saved settings. Check for **Connected** beside the input and test with an allowed viewer. The sample reply in the settings panel never goes on air.
+Check for **Connected** beside the input and **Player ready** with playback enabled in the room. The sample reply in the settings panel never goes on air.
 
 ## Local preview
 
@@ -106,7 +114,7 @@ Start a multi-character stage through the authenticated cue API with `{"type":"s
 
 ## Reply playback queue API
 
-Twitch, YouTube, local preview and private user-chat replies share one playback FIFO across all participating pets. Each enqueue event carries its target `pet` and destination. The host dispatches the head entry to that pet's playback consumer and advances after the current entry finishes. Public replies use the active stage, which keeps its audio available until all participating playback screens finish or disconnect. Private replies use an authenticated desktop playback stream.
+The following HTTP control API applies to the standalone host used for manual ports and local preview. On that host Twitch, YouTube, local preview and private user-chat replies share one playback FIFO across all participating pets. A managed room has a separate public-only FIFO and accepts commands only from Bothouse over its private pipe. Each enqueue event carries its target `pet` and destination. The host dispatches the head entry to that pet's playback consumer and advances after the current entry finishes. Public replies use the active stage, which keeps its audio available until all participating playback screens finish or disconnect. Private replies use an authenticated desktop playback stream.
 
 The authenticated `POST /live/cue` request uses the existing `X-DSH-Pet-Token` header:
 

@@ -192,7 +192,9 @@ func runSetupOnly(cfg *config.Config, configPath string, release func()) bool {
 	srv.SetUsageImporter(core.NewUsageImporter(cfg.DataDir, usageLedger, usageLogSources(cfg.Projects)...))
 	srv.SetSetupFeishuSave(saveFeishuSetup)
 	srv.SetWizard(configWizardStore{}, cfg.DataDir)
-	wireLivestreamRooms(srv, configPath, cfg.DataDir, nil)
+	stages := newRoomStages(cfg)
+	defer stages.close()
+	stages.wireLivestreamRooms(srv, configPath, cfg.DataDir, nil)
 	// The 系统 page belongs to the wizard and edits global settings (language, log level, …);
 	// without these two it answered 503 to every load and save on a fresh install (#1370).
 	// Same wiring as normal mode, so the two cannot drift apart.

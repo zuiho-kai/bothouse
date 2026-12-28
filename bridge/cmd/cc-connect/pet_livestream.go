@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -105,8 +107,44 @@ func configuredLivestreamBroadcast(opts map[string]any) livestream.Broadcast {
 		if target == "" {
 			target = pet
 		}
+		if !client.liveActorReady(ctx, target) {
+			return errStageUnavailable
+		}
 		return client.sayLive(ctx, livestream.SayCue{Type: "say", Pet: target, Text: reply.Text})
 	}
+}
+
+// A pinned port can be reused by a desktop-only build. Check its initial
+// public event without sending a token, text or playback registration.
+func (client *dshPetClient) liveActorReady(ctx context.Context, pet string) bool {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	endpoint := fmt.Sprintf("http://127.0.0.1:%d/live/events?pet=%s", client.port, url.QueryEscape(pet))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return false
+	}
+	resp, err := client.http.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+		return false
+	}
+	lines := bufio.NewScanner(resp.Body)
+	for lines.Scan() {
+		data, ok := strings.CutPrefix(lines.Text(), "data:")
+		if !ok {
+			continue
+		}
+		var event struct {
+			Type  string
+			Actor struct{ ID string }
+		}
+		return json.Unmarshal([]byte(data), &event) == nil && event.Type == "start" && event.Actor.ID == pet
+	}
+	return false
 }
 
 func newLivePetClient(port int) *dshPetClient {

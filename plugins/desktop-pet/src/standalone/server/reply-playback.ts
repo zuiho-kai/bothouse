@@ -204,7 +204,7 @@ export function createReplyPlaybackQueue(synthesizeLive: (text: string, signal: 
     return active?.destination === 'live' && !active.interrupted && active.id === id ? active.wav : undefined;
   }
 
-  return { enqueue, cut, broadcast, connect, acknowledge, liveAudio };
+  return { enqueue, cut, broadcast, connect, acknowledge, liveAudio, players };
 }
 
 export type ReplyPlaybackQueue = ReturnType<typeof createReplyPlaybackQueue>;

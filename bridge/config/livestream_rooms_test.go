@@ -94,6 +94,17 @@ func TestLivestreamRoomWithoutProject(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	saved, err := os.ReadFile(ConfigPath)
+	if err != nil || !strings.Contains(string(saved), "public_pet_port") {
+		t.Fatal("manual port was lost")
+	}
+	if err := UpdateLivestreamRoom(core.RoomEdit{Action: "public", Name: "studio", Model: "local", ModelPort: 11434, Pet: "main"}, filepath.Dir(ConfigPath)); err != nil {
+		t.Fatal(err)
+	}
+	saved, err = os.ReadFile(ConfigPath)
+	if err != nil || strings.Contains(string(saved), "public_pet_port") {
+		t.Fatal("managed stage must not pin a port")
+	}
 	store := RoomStore{"studio"}
 	for _, platform := range []string{"twitch", "youtube", "twitch", "discord"} {
 		_, err := store.ApplyProjects(func(s core.WizardSnapshot) ([]core.WizardProjectWrite, error) {

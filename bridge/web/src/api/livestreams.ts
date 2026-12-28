@@ -14,7 +14,19 @@ export function getLivestreams() {
   return api.get<{ rooms: Room[]; legacy: LivestreamRoom[] }>('/livestreams/status');
 }
 
+export type StageAction = 'launch' | 'restart' | 'stop' | 'play' | 'pause';
+
+export function controlStage(name: string, action: StageAction) {
+  return api.post(roomsPath, { name, action });
+}
+
 export type Room = {
+  stage?: {
+    state: 'stopped' | 'launching' | 'offline' | 'waiting' | 'ready';
+    playing: boolean;
+    player_url?: string;
+    problem?: 'assets' | 'package' | 'exited' | 'voice';
+  };
   name: string;
   public_model: string;
   public_model_port: number;

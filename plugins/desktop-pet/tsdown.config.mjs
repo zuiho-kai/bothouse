@@ -36,6 +36,11 @@ const shared = {
 export default defineConfig([
   {
     ...shared,
+    target: 'es2022',
+    entry: { stage: 'src/standalone/stage.ts' },
+  },
+  {
+    ...shared,
     platform: 'browser',
     entry: { overlay: 'src/client/overlay.ts' },
   },

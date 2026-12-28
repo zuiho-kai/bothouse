@@ -30,7 +30,7 @@ export default function PublicModel({ room, onSaved }: { room: Room; onSaved?: (
   const [error, setError] = useState('');
   const [reply, setReply] = useState('');
   const [restart, setRestart] = useState(false);
-  const stageValid = pet.trim() && /^\d+$/.test(stagePort) && Number(stagePort) > 0 && Number(stagePort) <= 65535;
+  const stageValid = pet.trim() && (stagePort === '' || (/^\d+$/.test(stagePort) && Number(stagePort) > 0 && Number(stagePort) <= 65535));
   const endpoint = url.trim();
   const model = name.trim();
   const sameURL = endpoint === savedURL;
@@ -117,7 +117,7 @@ export default function PublicModel({ room, onSaved }: { room: Room; onSaved?: (
         {reply && <p role="status" className="break-words text-ink">{label('sample')} {reply}</p>}
         <fieldset disabled={!!busy} className="grid gap-3 sm:grid-cols-2">
           <Input label={t('livestreams.pet')} aria-label={t('livestreams.pet')} value={pet} maxLength={64} onChange={e => setPet(e.target.value)} />
-          <Input label={t('livestreams.stagePort')} aria-label={t('livestreams.stagePort')} value={stagePort} inputMode="numeric" onChange={e => setStagePort(e.target.value)} />
+          <Input label={t('livestreams.stagePort')} aria-label={t('livestreams.stagePort')} placeholder={t('livestreams.stage.auto')} value={stagePort} inputMode="numeric" onChange={e => setStagePort(e.target.value)} />
           <div className="sm:col-span-2">
             <Input label={t('livestreams.topic')} aria-label={t('livestreams.topic')} maxLength={72} value={topic} onChange={e => setTopic(e.target.value)} />
             <p className="mt-2 text-xs text-ink-soft">{t('livestreams.stageHint')}</p>
