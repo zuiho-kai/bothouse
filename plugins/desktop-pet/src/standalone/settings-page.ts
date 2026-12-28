@@ -71,7 +71,45 @@ if (liveControls) {
   const preview = document.getElementById('live-preview');
   const line = document.getElementById('live-line');
   const status = document.getElementById('live-status');
+  const voiceStatus = document.getElementById('live-voice-status');
+  const voiceRecheck = document.getElementById('live-voice-recheck');
   const english = document.documentElement.lang === 'en';
+  const checkLiveVoice = async () => {
+    if (!voiceStatus) return;
+    voiceStatus.textContent = english ? 'Checking local speech engine…' : '正在检查本机语音引擎…';
+    voiceStatus.dataset.error = 'false';
+    voiceStatus.dataset.ok = 'false';
+    try {
+      const response = await fetch('/live/voice-status', {
+        credentials: 'same-origin',
+        headers: { 'X-DSH-Pet-Token': TOKEN },
+        cache: 'no-store',
+      });
+      const data = await response.json();
+      if (!response.ok || !data.available) {
+        voiceStatus.dataset.error = 'true';
+        voiceStatus.textContent = english
+          ? 'Livestream speech is unavailable. Install eSpeak NG, restart the desktop pet, then click Recheck before starting rehearsal.'
+          : '直播语音不可用。请安装 eSpeak NG，重启桌宠后点击“重新检查语音引擎”，再开始试播。';
+        if (data.installUrl) {
+          const link = document.createElement('a');
+          link.href = data.installUrl;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          link.textContent = english ? ' Download eSpeak NG' : ' 下载 eSpeak NG';
+          voiceStatus.append(link);
+        }
+        return;
+      }
+      voiceStatus.dataset.ok = 'true';
+      voiceStatus.textContent = english ? 'Livestream speech ready (' + data.engine + ').' : '直播语音已就绪（' + data.engine + '）。';
+    } catch {
+      voiceStatus.dataset.error = 'true';
+      voiceStatus.textContent = english ? 'Could not check the local speech engine. Click Recheck.' : '无法检查本机语音引擎，请点击“重新检查语音引擎”。';
+    }
+  };
+  voiceRecheck.onclick = checkLiveVoice;
+  void checkLiveVoice();
   let revision = 0;
   const selectedPets = () => stagePets.value.split(',').map((id) => id.trim()).filter(Boolean);
   actor.oninput = stagePets.oninput = () => {
