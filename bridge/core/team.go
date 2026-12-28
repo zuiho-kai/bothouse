@@ -238,7 +238,12 @@ func (e *Engine) SetTeam(dir, name string, inject bool) {
 		} else if !os.IsNotExist(err) {
 			slog.Warn("team: cannot read saved cooldown", "path", path, "error", err)
 		}
-		go e.runTeamWriter()
+		wg := teamWGOf(e)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			e.runTeamWriter()
+		}()
 	}
 	slog.Info("team status enabled", "dir", dir, "name", name, "inject", inject)
 }
@@ -337,9 +342,10 @@ func (e *Engine) runTeamWriter() {
 			}
 			f.Sessions = append(f.Sessions, en)
 		}
+		pp := e.publicProgress
 		t.mu.Unlock()
-		if e.publicProgress != nil {
-			f.Tasks = e.publicProgress.taskLinks()
+		if pp != nil {
+			f.Tasks = pp.taskLinks()
 		}
 		sort.Slice(f.Sessions, func(i, j int) bool { return f.Sessions[i].Key < f.Sessions[j].Key })
 		f.QuotaScoped = true

@@ -1,7 +1,6 @@
 package core
 
 import (
-	"bytes"
 	"encoding/json"
 	"log/slog"
 	"os"
@@ -255,7 +254,7 @@ func TestTurnJournalBeginRecordsInitiator(t *testing.T) {
 // journalTurnEnd: every outcome deletes the entry except while the bridge stops (broken:
 // bridge_stopping keeps and marks it), and each end writes one "turn outcome" line.
 func TestTurnOutcomeJournalEndDeleteOrMark(t *testing.T) {
-	buf := &bytes.Buffer{}
+	buf := &syncLogBuffer{}
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(buf, &slog.HandlerOptions{Level: slog.LevelInfo})))
 	defer slog.SetDefault(prev)
@@ -324,6 +323,8 @@ func TestTurnOutcomeJournalEndDeleteOrMark(t *testing.T) {
 			if stopping && out.Reason != outcomeReasonBridgeStopping && !strings.Contains(line, "prior_outcome="+string(out.Kind)) {
 				t.Fatalf("log line misses prior outcome: %s", line)
 			}
+			e.cancel()
+			stopTurnSupervisor(e)
 		}
 	}
 }

@@ -271,7 +271,11 @@ func TestBoardQuickOffOnLeavesOneLoop(t *testing.T) {
 		e.runTeamBoard(0)
 		close(done)
 	}()
-	defer e.cancel()
+	defer func() {
+		e.cancel()
+		<-done
+		waitTeamBoard(e)
+	}()
 	e.SetTeamBoard(false)
 	e.SetTeamBoard(true) // a new loop starts before the old one woke
 	select {

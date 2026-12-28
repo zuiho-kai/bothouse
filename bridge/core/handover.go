@@ -543,6 +543,7 @@ func splitPeerEntries(e *Engine, entries []TurnJournalEntry) (mine, deferred []T
 // takeover state of one engine
 type handoverTakeover struct {
 	mu       sync.Mutex
+	wg       sync.WaitGroup
 	running  bool
 	deferred map[string]TurnJournalEntry // inherited entries left to a retiring process, by TurnID
 	adopted  map[string]bool             // peer side-journal TurnIDs already taken over
@@ -579,16 +580,24 @@ func deferToPeer(e *Engine, entries []TurnJournalEntry) {
 var handoverTakeoverEvery = 2 * time.Second
 
 func startHandoverTakeover(e *Engine) {
+	every := handoverTakeoverEvery
 	t := takeover(e)
 	t.mu.Lock()
-	if t.running {
+	if t.running || e.ctx.Err() != nil {
 		t.mu.Unlock()
 		return
 	}
 	t.running = true
+	t.wg.Add(1)
 	t.mu.Unlock()
 	go func() {
-		tick := time.NewTicker(handoverTakeoverEvery)
+		defer func() {
+			t.mu.Lock()
+			t.running = false
+			t.mu.Unlock()
+			t.wg.Done()
+		}()
+		tick := time.NewTicker(every)
 		defer tick.Stop()
 		for {
 			select {
@@ -597,13 +606,20 @@ func startHandoverTakeover(e *Engine) {
 			case <-tick.C:
 			}
 			if done := takeoverStep(e); done {
-				t.mu.Lock()
-				t.running = false
-				t.mu.Unlock()
 				return
 			}
 		}
 	}()
+}
+
+// stopHandoverTakeover waits for any active takeover loop on e to exit. Call after e.cancel().
+func stopHandoverTakeover(e *Engine) {
+	v, ok := takeovers.Load(e)
+	if !ok {
+		return
+	}
+	v.(*handoverTakeover).wg.Wait()
+	takeovers.Delete(e)
 }
 
 // takeoverStep takes over the chats the retiring processes let go of; true when nothing is left

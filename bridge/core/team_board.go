@@ -17,6 +17,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/chenhg5/cc-connect/core/team"
@@ -48,6 +49,13 @@ type boardChat struct {
 	GaveUpAt time.Time `json:"gave_up_at,omitzero"`
 }
 
+var teamWGs sync.Map // *Engine -> *sync.WaitGroup
+
+func teamWGOf(e *Engine) *sync.WaitGroup {
+	v, _ := teamWGs.LoadOrStore(e, &sync.WaitGroup{})
+	return v.(*sync.WaitGroup)
+}
+
 // SetTeamBoard turns the live board on or off. It only runs on the primary role; a
 // project that is no longer the lead removes the boards it posted before.
 func (e *Engine) SetTeamBoard(on bool) {
@@ -63,7 +71,13 @@ func (e *Engine) SetTeamBoard(on bool) {
 		t.board = false
 		t.mu.Unlock()
 		if _, err := os.Stat(filepath.Join(t.dir, e.name+teamBoardFileExt)); err == nil {
-			go e.retireTeamBoards()
+			every, tries := teamBoardRetireEvery, teamBoardRetireTries
+			wg := teamWGOf(e)
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				retireTeamBoardsWith(e, every, tries)
+			}()
 		}
 		return
 	}
@@ -76,13 +90,31 @@ func (e *Engine) SetTeamBoard(on bool) {
 	gen := t.boardGen
 	t.mu.Unlock()
 	if start {
-		go e.runTeamBoard(gen)
+		interval, fileCheck, retireTries := teamBoardInterval, teamBoardFileCheck, teamBoardRetireTries
+		wg := teamWGOf(e)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			runTeamBoardWith(e, gen, interval, fileCheck, retireTries)
+		}()
+	}
+}
+
+// waitTeamBoard waits for active team writer, board publisher, or retirement goroutines to exit. Call after e.cancel().
+func waitTeamBoard(e *Engine) {
+	if v, ok := teamWGs.Load(e); ok {
+		v.(*sync.WaitGroup).Wait()
+		teamWGs.Delete(e)
 	}
 }
 
 // runTeamBoard refreshes the boards until the board is turned off or a newer loop (gen) started.
 func (e *Engine) runTeamBoard(gen uint64) {
-	tick := time.NewTicker(teamBoardInterval)
+	runTeamBoardWith(e, gen, teamBoardInterval, teamBoardFileCheck, teamBoardRetireTries)
+}
+
+func runTeamBoardWith(e *Engine, gen uint64, interval, fileCheck time.Duration, retireTries int) {
+	tick := time.NewTicker(interval)
 	defer tick.Stop()
 	t := e.team
 	statePath := filepath.Join(t.dir, e.name+teamBoardFileExt)
@@ -94,9 +126,8 @@ func (e *Engine) runTeamBoard(gen uint64) {
 	}
 	cardTries := 0 // retireBoardPyCards runs on the first ticks until done (platforms may still be connecting)
 	// The task board file changes on th give, [report], [ask] and board update/pause/done: the
-	// boards follow within teamBoardFileCheck instead of the next teamBoardInterval tick (user,
-	// 2026-10-30 approved plan: 表的刷新改成事件驱动).
-	fileTick := time.NewTicker(teamBoardFileCheck)
+	// boards follow within fileCheck instead of the next interval tick.
+	fileTick := time.NewTicker(fileCheck)
 	defer fileTick.Stop()
 	var fileMod, poolMod time.Time
 	var pending bool
@@ -135,10 +166,10 @@ func (e *Engine) runTeamBoard(gen uint64) {
 		if !on || cur != gen {
 			return
 		}
-		if cardTries < teamBoardRetireTries {
+		if cardTries < retireTries {
 			cardTries++
 			if e.retireBoardPyCards(t.dir) {
-				cardTries = teamBoardRetireTries // all gone (or none): stop looking
+				cardTries = retireTries // all gone (or none): stop looking
 			}
 		}
 		pending = dispatchReadySteps(e, readTeamTaskBoard(t.dir))
@@ -210,10 +241,14 @@ var (
 // stay in the file so the next start tries again; boards the platform reports as
 // unremovable are dropped after one try.
 func (e *Engine) retireTeamBoards() {
+	retireTeamBoardsWith(e, teamBoardRetireEvery, teamBoardRetireTries)
+}
+
+func retireTeamBoardsWith(e *Engine, every time.Duration, tries int) {
 	statePath := filepath.Join(e.team.dir, e.name+teamBoardFileExt)
-	tick := time.NewTicker(teamBoardRetireEvery)
+	tick := time.NewTicker(every)
 	defer tick.Stop()
-	for try := 0; try < teamBoardRetireTries; try++ {
+	for try := 0; try < tries; try++ {
 		select {
 		case <-e.ctx.Done():
 			return

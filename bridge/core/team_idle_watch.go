@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -649,21 +650,80 @@ func (e *Engine) backgroundRunStartedSince(key string, since time.Time) bool {
 	return false
 }
 
+type idleWatchTracker struct {
+	mu      sync.Mutex
+	stopped bool
+	timers  map[*time.Timer]struct{}
+	wg      sync.WaitGroup
+}
+
+var idleWatches sync.Map // *Engine -> *idleWatchTracker
+
+func idleWatchOf(e *Engine) *idleWatchTracker {
+	v, _ := idleWatches.LoadOrStore(e, &idleWatchTracker{timers: map[*time.Timer]struct{}{}})
+	return v.(*idleWatchTracker)
+}
+
+func scheduleIdleWake(e *Engine, d time.Duration, a idleAssignment) {
+	tr := idleWatchOf(e)
+	tr.mu.Lock()
+	if tr.stopped || e.ctx.Err() != nil {
+		tr.mu.Unlock()
+		return
+	}
+	tr.wg.Add(1)
+	var tm *time.Timer
+	tm = time.AfterFunc(d, func() {
+		defer tr.wg.Done()
+		tr.mu.Lock()
+		delete(tr.timers, tm)
+		stopped := tr.stopped
+		tr.mu.Unlock()
+		if stopped || e.ctx.Err() != nil {
+			return
+		}
+		e.fireIdleWake(a)
+	})
+	tr.timers[tm] = struct{}{}
+	tr.mu.Unlock()
+}
+
+// stopIdleWatches cancels pending idle-wake timers and waits for running callbacks to exit.
+// Call after e.cancel().
+func stopIdleWatches(e *Engine) {
+	v, ok := idleWatches.Load(e)
+	if !ok {
+		return
+	}
+	tr := v.(*idleWatchTracker)
+	tr.mu.Lock()
+	tr.stopped = true
+	for tm := range tr.timers {
+		if tm.Stop() {
+			tr.wg.Done()
+		}
+		delete(tr.timers, tm)
+	}
+	tr.mu.Unlock()
+	tr.wg.Wait()
+	idleWatches.Delete(e)
+}
+
 func (e *Engine) armIdleWake(a idleAssignment) {
-	time.AfterFunc(watchTurnEndDelay, func() { e.fireIdleWake(a) })
+	scheduleIdleWake(e, watchTurnEndDelay, a)
 }
 
 // armReleaseHoldRecheck: while held for a release the watch looks again every ten-minute check
 // (沿用 watchCheckAfter); once the hold is gone (board unhold) fireIdleWake carries on as usual.
 func (e *Engine) armReleaseHoldRecheck(a idleAssignment) {
-	time.AfterFunc(watchCheckAfter(), func() { e.fireIdleWake(a) })
+	scheduleIdleWake(e, watchCheckAfter(), a)
 }
 
 // armIdleWakeRetry: the workspace still looks busy, so look again later. The timer is not
 // reset on the handoff (unlike a wake), so a workspace that stays busy cannot extend its own
 // grace; the retry walks the same checks until they are all false, then escalates as before.
 func armIdleWakeRetry(e *Engine, a idleAssignment) {
-	time.AfterFunc(watchWakeRetry, func() { e.fireIdleWake(a) })
+	scheduleIdleWake(e, watchWakeRetry, a)
 }
 
 func (e *Engine) fireIdleWake(a idleAssignment) {

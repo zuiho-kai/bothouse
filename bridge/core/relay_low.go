@@ -59,6 +59,7 @@ const relayHoldSlack = 30 * time.Second
 // relayLowState is one engine's refusal streak. Kept outside Engine (engine_shape_test.go).
 type relayLowState struct {
 	mu        sync.Mutex
+	wg        sync.WaitGroup
 	since     time.Time // first refusal of the streak; zero = not low
 	lastSince time.Time // since of the streak that ended at clearedAt
 	clearedAt time.Time
@@ -103,12 +104,13 @@ func relayLowSince(e *Engine) time.Time {
 // noteRelayLow records a balance refusal of a turn on sessionKey: e holds new turns for one probe
 // interval at a time, and a probe loop runs until the upstream answers.
 func noteRelayLow(e *Engine, sessionKey, errText string) {
+	probeEvery, reportAfter, maxOut, flapWindow := relayProbeInterval, relayReportAfter, relayProbeMaxOutput, relayFlapWindow
 	now := time.Now()
 	st := relayLowOf(e)
 	st.mu.Lock()
 	if st.since.IsZero() {
 		st.since, st.reported = now, false
-		if !st.clearedAt.IsZero() && now.Sub(st.clearedAt) < relayFlapWindow {
+		if !st.clearedAt.IsZero() && now.Sub(st.clearedAt) < flapWindow {
 			st.since = st.lastSince
 		}
 		st.chat = ""
@@ -122,22 +124,33 @@ func noteRelayLow(e *Engine, sessionKey, errText string) {
 	}
 	st.lastErr = errText
 	_, canPing := e.agent.(UpstreamPinger)
-	start := canPing && !st.running
+	start := canPing && !st.running && e.ctx.Err() == nil
 	if start {
 		st.running = true
+		st.wg.Add(1)
 	}
 	since := st.since
 	st.mu.Unlock()
 	e.capMu.Lock()
-	if until := now.Add(relayProbeInterval + relayHoldSlack); e.capUntil.Before(until) {
+	if until := now.Add(probeEvery + relayHoldSlack); e.capUntil.Before(until) {
 		e.capUntil = until
 	}
 	e.capWhy = relayLowWhy
 	e.capMu.Unlock()
 	slog.Warn("relay balance: upstream refused for its balance, probing until it answers", "project", e.name, "session_key", sessionKey, "since", since, "probe", canPing)
 	if start {
-		go relayProbeLoop(e, st)
+		go relayProbeLoop(e, st, probeEvery, reportAfter, maxOut)
 	}
+}
+
+// stopRelayProbe waits for any active upstream balance probe loop on e to exit. Call after e.cancel().
+func stopRelayProbe(e *Engine) {
+	v, ok := relayLows.Load(e)
+	if !ok {
+		return
+	}
+	v.(*relayLowState).wg.Wait()
+	relayLows.Delete(e)
 }
 
 // relayLowClear ends the streak (the upstream answered). It does not release held messages;
@@ -164,7 +177,8 @@ func relayLowClear(e *Engine, reason string) bool {
 // relayProbeLoop asks the upstream every relayProbeInterval until it answers, then lifts the
 // cooldown and re-sends what was held (capacityRecover). Each failed probe holds new turns for one
 // more interval; a streak older than relayReportAfter is told to its chat once.
-func relayProbeLoop(e *Engine, st *relayLowState) {
+func relayProbeLoop(e *Engine, st *relayLowState, probeEvery, reportAfter time.Duration, maxOut int) {
+	defer st.wg.Done()
 	defer func() {
 		st.mu.Lock()
 		st.running = false
@@ -175,7 +189,7 @@ func relayProbeLoop(e *Engine, st *relayLowState) {
 		select {
 		case <-e.ctx.Done():
 			return
-		case <-time.After(relayProbeInterval):
+		case <-time.After(probeEvery):
 		}
 		if !relayLowActive(e) {
 			return
@@ -188,7 +202,7 @@ func relayProbeLoop(e *Engine, st *relayLowState) {
 			model = ""
 		}
 		ctx, cancel := context.WithTimeout(e.ctx, relayHoldSlack)
-		status, body, err := pinger.PingUpstream(ctx, model, relayProbeMaxOutput)
+		status, body, err := pinger.PingUpstream(ctx, model, maxOut)
 		cancel()
 		if relayProbeAnswered(status, body, err) {
 			slog.Info("relay balance: probe answered", "project", e.name, "status", status)
@@ -197,7 +211,7 @@ func relayProbeLoop(e *Engine, st *relayLowState) {
 		}
 		now := time.Now()
 		e.capMu.Lock()
-		if until := now.Add(relayProbeInterval + relayHoldSlack); e.capUntil.Before(until) {
+		if until := now.Add(probeEvery + relayHoldSlack); e.capUntil.Before(until) {
 			e.capUntil = until
 		}
 		e.capWhy = relayLowWhy
@@ -206,7 +220,7 @@ func relayProbeLoop(e *Engine, st *relayLowState) {
 		if err == nil && isRelayBalanceError(body) {
 			st.lastErr = body
 		}
-		report := !st.reported && !st.since.IsZero() && now.Sub(st.since) >= relayReportAfter && st.chat != ""
+		report := !st.reported && !st.since.IsZero() && now.Sub(st.since) >= reportAfter && st.chat != ""
 		if report {
 			st.reported = true
 		}
