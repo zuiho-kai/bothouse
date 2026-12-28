@@ -74,6 +74,9 @@ type teamTaskEvent struct {
 	// Reopen: a completed task taken back for rework (board resume of a done row) goes
 	// closed → paused; nothing else leaves closed.
 	Reopen bool
+	// Archive: archiving a board-only item that was never dispatched creates a closed record so
+	// a later reopen/resume transition has bridge state to resume from.
+	Archive bool
 	// LateReturn: the handback of a task the watch paused (watchParkWhy) and nobody took up since:
 	// paused → returned/failed. A pause a person ordered does not take it.
 	LateReturn bool
@@ -131,6 +134,9 @@ func planTeamTaskTransition(tasks map[int]TeamTask, ev teamTaskEvent, now time.T
 	}
 	if ev.Reopen {
 		ok = cur.State == TeamTaskClosed && ev.To == TeamTaskPaused
+	}
+	if ev.Archive && cur.State == "" && ev.To == TeamTaskClosed {
+		ok = true
 	}
 	if ev.LateReturn && teamTaskParkedByWatch(cur) && (ev.To == TeamTaskReturned || ev.To == TeamTaskFailed) {
 		ok = true

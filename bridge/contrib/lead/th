@@ -198,8 +198,11 @@ def attach_prev_leg(path, nid, key):
         print(f"th: 上一棒留下的东西没附上（{type(e).__name__}: {e}），照常派活", file=sys.stderr)
 
 
-_HANDOFF_HEAD_RE = re.compile(r"#{1,6}[ \t]*(.+?)[ \t]*$")
-_HANDOFF_HEAD_NAMES = frozenset((board.FORWARD_HEAD.lstrip("# "), "交给工作区", "用户原话", "验收标准", "停止条件"))
+_HANDOFF_HEAD_RE = re.compile(r"^(#{1,6})[ \t]*(.+?)[ \t]*$")
+_FENCE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
+_HANDOFF_DIRECT_HEADS = frozenset((board.FORWARD_HEAD.lstrip("# "), "交给工作区"))
+_HANDOFF_SPEC_HEADS = frozenset(("用户原话", "验收标准", "停止条件", "目标"))
+_HANDOFF_CORE_HEADS = frozenset(("用户原话", "验收标准"))
 
 
 def is_handoff(path):
@@ -219,10 +222,32 @@ def is_handoff(path):
         return False
     try:
         with open(p, encoding="utf-8", errors="replace") as fh:
-            return any(
-                (m := _HANDOFF_HEAD_RE.match(line.rstrip())) and m.group(1) in _HANDOFF_HEAD_NAMES
-                for line in fh
-            )
+            fence_char = ""
+            fence_len = 0
+            seen_spec = set()
+            for raw in fh:
+                if fence_char:
+                    stripped = raw.strip()
+                    if len(stripped) >= fence_len and set(stripped) == {fence_char}:
+                        fence_char = ""
+                        fence_len = 0
+                    continue
+                fm = _FENCE_RE.match(raw)
+                if fm:
+                    fence_char = fm.group(1)[0]
+                    fence_len = len(fm.group(1))
+                    continue
+                m = _HANDOFF_HEAD_RE.match(raw.rstrip())
+                if not m:
+                    continue
+                title = m.group(2)
+                if title in _HANDOFF_DIRECT_HEADS:
+                    return True
+                if title in _HANDOFF_SPEC_HEADS:
+                    seen_spec.add(title)
+                    if len(seen_spec) >= 2 and (seen_spec & _HANDOFF_CORE_HEADS):
+                        return True
+            return False
     except OSError:
         return False
 

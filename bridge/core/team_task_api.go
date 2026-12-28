@@ -131,7 +131,32 @@ func (s *APIServer) handleTeamTaskTransition(w http.ResponseWriter, r *http.Requ
 			return
 		}
 	}
+	by := req.By
+	if by == "" {
+		by = "board"
+	}
 	if !ok {
+		if !req.Archive || item == nil {
+			apiJSON(w, http.StatusOK, res)
+			return
+		}
+		t, err := transitionTeamTaskLocked(e.dataDir, teamTaskEvent{
+			ID:      req.ID,
+			To:      to,
+			Chat:    teamChatKey(firstNonEmpty(item.Chat, item.SK, archiveKey)),
+			By:      by,
+			Why:     req.Why,
+			Archive: true,
+		}, time.Now())
+		if errors.Is(err, ErrTeamTaskTransition) {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		res.Known, res.State = true, string(t.State)
 		apiJSON(w, http.StatusOK, res)
 		return
 	}
@@ -143,10 +168,6 @@ func (s *APIServer) handleTeamTaskTransition(w http.ResponseWriter, r *http.Requ
 	if to == TeamTaskPaused && teamTaskInWork(cur.State) {
 		http.Error(w, "task is in a workspace: pause it with the workspace park", http.StatusConflict)
 		return
-	}
-	by := req.By
-	if by == "" {
-		by = "board"
 	}
 	t, err := transitionTeamTaskLocked(e.dataDir, teamTaskEvent{ID: req.ID, To: to, By: by, Why: req.Why, Reopen: req.Reopen}, time.Now())
 	if errors.Is(err, ErrTeamTaskTransition) {

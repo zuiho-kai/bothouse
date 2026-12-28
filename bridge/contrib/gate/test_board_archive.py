@@ -346,6 +346,115 @@ class BoardArchiveTest(unittest.TestCase):
         done_map = json.loads(r.stdout)
         self.assertEqual(list(done_map.keys()), ["70"])
 
+    def test_archive_multi_dependency_queued_step_stays_blocked(self):
+        # Parent G contains A (101), B (102, already accepted), and queued step C (103)
+        # depending on [A, B]. Archiving A must keep C blocked rather than ready on [B].
+        self.write_board([
+            {"id": 100, "what": "parent whole", "where": "-", "status": "推进中", "who": "lead", "at": "12-01 10:00",
+             "chat": MAIN, "sk": MAIN, "goal": True, "whole_task": True, "goal_version": 2,
+             "goal_steps": [101, 102, 103], "depends_on": [101, 102, 103]},
+            {"id": 101, "what": "step A", "where": "-", "status": "推进中", "who": "worker", "at": "12-01 10:00",
+             "chat": MAIN, "sk": MAIN, "step_goal": 100},
+            {"id": 103, "what": "queued step C", "where": "-", "status": "排队", "who": "worker", "at": "12-01 10:00",
+             "chat": MAIN, "sk": MAIN, "step_pending": True, "step_goal": 100, "depends_on": [101, 102]},
+        ])
+        self.write_board([
+            {"id": 102, "what": "step B", "where": "-", "status": "已完成", "who": "worker", "at": "12-01 10:00",
+             "chat": MAIN, "sk": MAIN, "step_goal": 100, "done_at": "12-01 10:05",
+             "review_accepted_at": "2026-12-01T00:05:00+00:00"},
+        ], name="board-done.jsonl")
+
+        r = self.cli("archive", "101", "step A dropped")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("#103", r.stdout)
+        self.assertIn("保持排队未唤醒", r.stdout)
+
+        open_by_id = {row["id"]: row for row in self.read_jsonl("board.jsonl")}
+        self.assertNotIn("depends_on", open_by_id[103])
+        self.assertIn("#101", open_by_id[103]["status"])
+
+        code = (
+            "import importlib.util, json\n"
+            f"spec = importlib.util.spec_from_file_location('board', {str(HERE / 'board.py')!r})\n"
+            "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
+            f"print(json.dumps([it['id'] for it, _ in m.ready_steps({MAIN!r})]))\n"
+        )
+        r_ready = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, env=self.base_env, timeout=30)
+        self.assertEqual(r_ready.returncode, 0, r_ready.stderr)
+        self.assertEqual(json.loads(r_ready.stdout), [])
+
+    def test_archive_unwritable_done_file_preserves_open_item_and_retry_succeeds(self):
+        self.write_board([
+            {"id": 65, "what": "protected goal", "where": "-", "status": "推进中", "who": "lead", "at": "12-01 10:00",
+             "chat": MAIN, "sk": MAIN, "goal": True, "goal_version": 1},
+        ])
+        done_path = self.state / "board-done.jsonl"
+        done_path.write_text("", encoding="utf-8")
+        done_path.chmod(0o444)
+        self.addCleanup(lambda: done_path.exists() and done_path.chmod(0o644))
+
+        r_fail = self.cli("archive", "65", "obsolete")
+        self.assertNotEqual(r_fail.returncode, 0)
+        # Open item must remain recoverable on board.jsonl when board-done.jsonl append fails.
+        self.assertEqual([r["id"] for r in self.read_jsonl("board.jsonl")], [65])
+        self.assertEqual(self.read_jsonl("board-done.jsonl"), [])
+
+        # Restoring writability lets retry succeed cleanly.
+        done_path.chmod(0o644)
+        r_retry = self.cli("archive", "65", "obsolete")
+        self.assertEqual(r_retry.returncode, 0, r_retry.stderr)
+        self.assertEqual(self.read_jsonl("board.jsonl"), [])
+        done_rows = self.read_jsonl("board-done.jsonl")
+        self.assertEqual([r["id"] for r in done_rows], [65])
+        self.assertTrue(done_rows[0]["archived"])
+
+    def test_archive_retry_after_partial_write_does_not_duplicate_done_row(self):
+        # Simulate a prior crash after board-done.jsonl append succeeded but before board.jsonl removal.
+        open_row = {
+            "id": 66, "what": "goal interrupted mid-archive", "where": "-", "status": "推进中",
+            "who": "lead", "at": "12-01 10:00", "chat": MAIN, "sk": MAIN, "goal": True, "goal_version": 1,
+        }
+        self.write_board([open_row])
+        self.write_board([{
+            **open_row, "status": "已归档", "done_at": "12-01 10:01",
+            "archived": True, "archived_at": "2026-12-01T00:01:00+00:00",
+            "archived_by": "leadbot", "archive_why": "obsolete", "archived_from": MAIN,
+        }], name="board-done.jsonl")
+
+        r = self.cli("archive", "66", "obsolete")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.read_jsonl("board.jsonl"), [])
+        done_rows = [row for row in self.read_jsonl("board-done.jsonl") if row["id"] == 66]
+        self.assertEqual(len(done_rows), 1)
+        self.assertEqual(done_rows[0]["archive_why"], "obsolete")
+
+    def test_resume_after_cross_channel_archive_clears_cross_channel_metadata(self):
+        self.write_board([
+            {"id": 80, "what": "cross-channel archived task", "where": "-", "status": "推进中",
+             "who": "lead", "at": "12-01 10:00", "chat": MAIN, "sk": MAIN, "goal": True},
+        ])
+        r_arc = self.cli("archive", "80", "first archive", "--cross-channel", "ops cleanup", key=OTHER)
+        self.assertEqual(r_arc.returncode, 0, r_arc.stderr)
+        first_done = self.read_jsonl("board-done.jsonl")[0]
+        self.assertEqual(first_done["cross_channel_why"], "ops cleanup")
+        self.assertEqual(first_done["cross_channel_by"], "leadbot")
+        self.assertEqual(first_done["cross_channel_from"], OTHER)
+
+        # Resume in owning chat must strip cross-channel audit fields from the open row.
+        r_res = self.cli("resume", "80", key=MAIN)
+        self.assertEqual(r_res.returncode, 0, r_res.stderr)
+        open_80 = next(r for r in self.read_jsonl("board.jsonl") if r["id"] == 80)
+        for key in ("cross_channel_why", "cross_channel_by", "cross_channel_from"):
+            self.assertNotIn(key, open_80)
+
+        # Re-archiving from owning chat without --cross-channel must not inherit stale audit fields.
+        r_arc2 = self.cli("archive", "80", "second archive", key=MAIN)
+        self.assertEqual(r_arc2.returncode, 0, r_arc2.stderr)
+        second_done = self.read_jsonl("board-done.jsonl")[-1]
+        self.assertEqual(second_done["archive_why"], "second archive")
+        for key in ("cross_channel_why", "cross_channel_by", "cross_channel_from"):
+            self.assertNotIn(key, second_done)
+
 
 if __name__ == "__main__":
     unittest.main()

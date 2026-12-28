@@ -41,6 +41,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/chenhg5/cc-connect/core/team"
 )
 
 func TestCUJ_Input1_SwitchRejectsStaleVoiceBinding(t *testing.T) {
@@ -2893,4 +2895,95 @@ func TestCUJ_Permission2_SessionApproveAllAcrossTurnCloseAndReset(t *testing.T) 
 		return strings.Contains(strings.Join(p.getSent(), "\n"), "turn-3-done")
 	})
 	waitForInteractiveStateRemoved(t, e, key)
+}
+
+func TestCUJ_TeamArchiveBoardOnlyGoalDelayedReportAndResume(t *testing.T) {
+	p := newStubForumPlatform()
+	e := NewEngine("lead", &stubAgent{}, []Platform{p}, "", LangEnglish)
+	e.dataDir = t.TempDir()
+	e.SetTeam(t.TempDir(), "lead", true)
+	e.ensureTeamWS()
+	writeBoard := func(name string, rows ...map[string]any) {
+		t.Helper()
+		var buf strings.Builder
+		for _, row := range rows {
+			b, err := json.Marshal(row)
+			if err != nil {
+				t.Fatal(err)
+			}
+			buf.Write(b)
+			buf.WriteByte('\n')
+		}
+		writeTaskBoard(t, e.team.dir, name, buf.String())
+	}
+	writeBoard(team.TaskBoardFile, map[string]any{
+		"id": 21, "what": "board-only protected goal", "short": "protected goal",
+		"status": "在做", "who": "lead", "at": "12-01 10:00",
+		"chat": "discord:chatA", "sk": "discord:chatA", "dispatcher": e.name,
+		"goal": true, "closure_original": "deliver feature end to end",
+	})
+	e.syncTaskForum()
+	if fp := p.post("th1"); fp.tag != TaskForumTagRunning || fp.archived {
+		t.Fatalf("initial forum post = %+v, want active unarchived post", fp)
+	}
+
+	s := &APIServer{engines: map[string]*Engine{e.name: e}}
+	transition := func(body string) (int, TeamTaskTransitionResult) {
+		rec := httptest.NewRecorder()
+		s.handleTeamTaskTransition(rec, httptest.NewRequest(http.MethodPost, "/team/task/transition", strings.NewReader(body)))
+		var res TeamTaskTransitionResult
+		_ = json.Unmarshal(rec.Body.Bytes(), &res)
+		return rec.Code, res
+	}
+	checkWS := func(body string) TeamWorkspaceCheckResult {
+		rec := httptest.NewRecorder()
+		s.handleTeamWorkspaceCheck(rec, httptest.NewRequest(http.MethodPost, "/team/workspace/check", strings.NewReader(body)))
+		var res TeamWorkspaceCheckResult
+		_ = json.Unmarshal(rec.Body.Bytes(), &res)
+		return res
+	}
+
+	// Action 1: Archive the board-only protected goal from its owning chat.
+	if code, res := transition(`{"id":21,"to":"closed","why":"replaced by newer plan","archive":true,"project":"lead","session_key":"discord:chatA"}`); code != http.StatusOK || !res.Known || res.State != string(TeamTaskClosed) {
+		t.Fatalf("archive transition = %d %+v, want 200 known=true closed", code, res)
+	}
+	writeBoard(team.TaskBoardFile)
+	writeBoard(team.TaskBoardDoneFile, map[string]any{
+		"id": 21, "what": "board-only protected goal", "short": "protected goal",
+		"status": "已归档", "who": "lead", "at": "12-01 10:00", "done_at": "12-01 10:05",
+		"chat": "discord:chatA", "sk": "discord:chatA", "dispatcher": e.name,
+		"goal": true, "archived": true, "archive_why": "replaced by newer plan",
+	})
+	e.syncTaskForum()
+	if fp := p.post("th1"); !fp.archived || fp.tag != TaskForumTagDone || !strings.Contains(fp.card, "**📦 已归档**") || !strings.Contains(fp.card, "归档：replaced by newer plan") {
+		t.Fatalf("post after archive = %+v, want archived card with reason", fp)
+	}
+
+	// Action 2: A delayed report arrives after archive and must be rejected without reopening the visible post.
+	if code, _ := transition(`{"id":21,"to":"returned","project":"lead","session_key":"discord:ws1","handoff":"stale-handoff"}`); code != http.StatusConflict {
+		t.Fatalf("delayed report transition = %d, want 409 conflict", code)
+	}
+	e.syncTaskForum()
+	if fp := p.post("th1"); !fp.archived || fp.tag != TaskForumTagDone || !strings.Contains(fp.card, "**📦 已归档**") {
+		t.Fatalf("post after delayed report = %+v, want archived unchanged", fp)
+	}
+
+	// Action 3: Explicitly resume the archived goal from its owning chat and verify visible state reopens.
+	chk := checkWS(`{"board":21,"action":"resume","project":"lead","session_key":"discord:chatA"}`)
+	if !chk.Allowed || chk.State != string(TeamTaskClosed) {
+		t.Fatalf("resume check after board-only archive = %+v, want allowed closed", chk)
+	}
+	if code, res := transition(`{"id":21,"to":"paused","reopen":true,"project":"lead","session_key":"discord:chatA"}`); code != http.StatusOK || !res.Known || res.State != string(TeamTaskPaused) {
+		t.Fatalf("reopen transition = %d %+v, want 200 known=true paused", code, res)
+	}
+	writeBoard(team.TaskBoardDoneFile)
+	writeBoard(team.TaskBoardFile, map[string]any{
+		"id": 21, "what": "board-only protected goal", "short": "protected goal",
+		"status": "待接续", "who": "lead", "at": "12-01 10:10", "paused": "12-01 10:10",
+		"chat": "discord:chatA", "sk": "discord:chatA", "dispatcher": e.name, "goal": true,
+	})
+	e.syncTaskForum()
+	if fp := p.post("th1"); fp.archived || fp.tag != TaskForumTagPaused || strings.Contains(fp.card, "**📦 已归档**") {
+		t.Fatalf("post after resume = %+v, want unarchived paused post", fp)
+	}
 }

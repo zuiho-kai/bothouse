@@ -484,22 +484,62 @@ class AppendForward(unittest.TestCase):
                 p.write_text("# 交接\n\n## 交给工作区\n做 A。\n", encoding="utf-8")
                 self.assertTrue(board.append_forward(str(p), "11:20 新结果"))
                 self.assertIn("## 转交结果\n- 11:20 新结果", self.read(p))
-        for idx, heading in enumerate(("# 用户原话", "### 验收标准", "##  停止条件")):
-            with self.subTest(heading=heading):
+        for idx, body in enumerate((
+            "# 任务\n\n# 用户原话\n内容\n\n### 验收标准\n1. 通过\n",
+            "# 任务\n\n## 用户原话\n内容\n\n##  验收标准\n1. 通过\n\n##  停止条件\n交回即可\n",
+        )):
+            with self.subTest(case=idx):
                 p = self.dir / f"task-level-{idx}.md"
-                p.write_text(f"# 任务\n\n{heading}\n内容\n", encoding="utf-8")
-                self.assertTrue(board.append_forward(str(p), "11:20 新结果"))
-                self.assertIn("## 转交结果\n- 11:20 新结果", self.read(p))
-        for heading in ("## 用户原话", "## 验收标准", "## 停止条件"):
-            with self.subTest(heading=heading):
-                p = self.dir / f"task-{heading.strip('# ')}.md"
-                p.write_text(f"# 任务\n\n{heading}\n内容\n", encoding="utf-8")
+                p.write_text(body, encoding="utf-8")
                 self.assertTrue(board.append_forward(str(p), "11:20 新结果"))
                 self.assertIn("## 转交结果\n- 11:20 新结果", self.read(p))
         p = self.dir / "legacy-handoff"
         p.write_text("# 交接\n\n## 转交结果\n- 早期一条\n", encoding="utf-8")
         board.append_forward(str(p), "11:20 新结果")
         self.assertIn("- 早期一条\n- 11:20 新结果", self.read(p))
+
+    def test_non_handoff_markdown_with_single_section_is_rejected(self):
+        """只含单个「## 验收标准」「## 用户原话」「## 停止条件」的报告/说明文档或代码块示例不算交接文件。"""
+        cases = {
+            "report-acceptance-only.md": "# 验收报告\n\n## 验收标准\n- 第 1 条通过\n\n## 结论\n已完成\n",
+            "notes-quote-only.md": "# 讨论摘录\n\n## 用户原话\n> 记一笔\n",
+            "doc-stop-only.md": "# 规范\n\n## 停止条件\n超时即停\n",
+            "doc-fenced-example.md": "# 模板说明\n\n```markdown\n## 用户原话\n示例\n\n## 验收标准\n示例\n```\n",
+        }
+        for name, body in cases.items():
+            with self.subTest(name=name):
+                p = self.dir / name
+                p.write_text(body, encoding="utf-8")
+                original = p.read_bytes()
+                self.assertFalse(board.is_handoff_file(str(p)))
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.assertFalse(board.append_forward(str(p), "11:20 不应写入"))
+                self.assertEqual(p.read_bytes(), original)
+
+    def test_forward_reuses_existing_non_h2_heading_without_duplicate(self):
+        """已有非二级「转交结果」标题（如 ### 转交结果）时直接追加到该节，不重复建「## 转交结果」。"""
+        p = self.dir / "h3-forward.md"
+        p.write_text("# 交接\n\n### 转交结果\n- 早期一条\n\n### 检查点\n- 保留\n", encoding="utf-8")
+        self.assertTrue(board.is_handoff_file(str(p)))
+        self.assertTrue(board.append_forward(str(p), "11:20 新结果"))
+        got = self.read(p)
+        self.assertIn("### 转交结果\n- 早期一条\n- 11:20 新结果\n\n### 检查点\n- 保留\n", got)
+        self.assertEqual(got.count("转交结果"), 1)
+
+        p_eof = self.dir / "h3-eof.md"
+        p_eof.write_text("# 交接\n\n### 转交结果\n- 早期一条\n", encoding="utf-8")
+        self.assertTrue(board.append_forward(str(p_eof), "11:21 末尾追加"))
+        got_eof = self.read(p_eof)
+        self.assertIn("### 转交结果\n- 早期一条\n- 11:21 末尾追加\n", got_eof)
+        self.assertEqual(got_eof.count("转交结果"), 1)
+
+        # Subheading inside ## 转交结果 or issue-number line (#123) must not split the section prematurely.
+        p_sub = self.dir / "h2-sub.md"
+        p_sub.write_text("# 交接\n\n## 转交结果\n- 早期一条\n#1234 说明\n### 补充\n- 细项\n\n## 检查点\n- 保留\n", encoding="utf-8")
+        self.assertTrue(board.append_forward(str(p_sub), "11:22 追加在二级节尾"))
+        got_sub = self.read(p_sub)
+        self.assertIn("### 补充\n- 细项\n- 11:22 追加在二级节尾\n\n## 检查点", got_sub)
+        self.assertEqual(got_sub.count("转交结果"), 1)
 
     def test_missing_path_and_url_are_not_handoff(self):
         self.assertFalse(board.is_handoff_file(""))

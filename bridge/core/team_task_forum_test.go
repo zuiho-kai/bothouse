@@ -896,3 +896,60 @@ func TestTaskForumArchivedRowDistinguishedFromCompleted(t *testing.T) {
 		t.Fatalf("archived item card should distinguish archived from completed: %q", fp.card)
 	}
 }
+
+func TestTaskForumRefreshesArchiveDetailsOnAlreadyDonePost(t *testing.T) {
+	e, p, dir := forumTestEngine(t)
+	writeTaskBoard(t, dir, team.TaskBoardFile, `{"id":12,"what":"legacy task","status":"在做","who":"dev","at":"11-14 10:00","sk":"discord:111","chat":"discord:111"}`+"\n")
+	e.syncTaskForum()
+
+	// Complete and archive the post first.
+	writeTaskBoard(t, dir, team.TaskBoardFile, "")
+	writeTaskBoard(t, dir, team.TaskBoardDoneFile, `{"id":12,"what":"legacy task","status":"已完成","who":"dev","at":"11-14 10:00","sk":"discord:111","chat":"discord:111","done_at":"11-14 10:05"}`+"\n")
+	e.syncTaskForum()
+	fp := p.post("th1")
+	if !fp.archived || fp.tag != TaskForumTagDone || !strings.Contains(fp.card, "**✅ 完成**") {
+		t.Fatalf("initial completed post = %+v", fp)
+	}
+	updatesAfterDone := p.updates
+	// Unchanged done post must be skipped with no extra edits.
+	e.syncTaskForum()
+	if p.updates != updatesAfterDone {
+		t.Fatalf("unchanged completed post edited again: updates %d -> %d", updatesAfterDone, p.updates)
+	}
+
+	// Reopened and archived before the next forum sync: already-Done/Archived post must refresh to archived card.
+	writeTaskBoard(t, dir, team.TaskBoardDoneFile, `{"id":12,"what":"legacy task","status":"已归档","who":"dev","at":"11-14 10:00","sk":"discord:111","chat":"discord:111","done_at":"11-14 10:10","archived":true,"archive_why":"superseded by new work"}`+"\n")
+	e.syncTaskForum()
+	fp = p.post("th1")
+	if !fp.archived || fp.tag != TaskForumTagDone {
+		t.Fatalf("refreshed archived post = %+v, want archived with done tag", fp)
+	}
+	if !strings.Contains(fp.card, "**📦 已归档**") || !strings.Contains(fp.card, "归档：superseded by new work") || strings.Contains(fp.card, "**✅ 完成**") {
+		t.Fatalf("refreshed archived card = %q, want archived label and reason", fp.card)
+	}
+	updatesAfterArchive := p.updates
+	e.syncTaskForum()
+	if p.updates != updatesAfterArchive {
+		t.Fatalf("unchanged archived post edited again: updates %d -> %d", updatesAfterArchive, p.updates)
+	}
+
+	// Re-archived with a shorter prefix reason must still refresh the card.
+	writeTaskBoard(t, dir, team.TaskBoardDoneFile, `{"id":12,"what":"legacy task","status":"已归档","who":"dev","at":"11-14 10:00","sk":"discord:111","chat":"discord:111","done_at":"11-14 10:15","archived":true,"archive_why":"superseded"}`+"\n")
+	e.syncTaskForum()
+	fp = p.post("th1")
+	if !fp.archived || !strings.Contains(fp.card, "归档：superseded\n") || strings.Contains(fp.card, "superseded by new work") {
+		t.Fatalf("updated archive reason card = %q, want shortened reason", fp.card)
+	}
+
+	// When previous thread archive failed (tag=Done, archived=false) and reason changed before retry,
+	// the retry must refresh the card instead of reusing the stale card.
+	e.taskForumRT().mu.Lock()
+	e.taskForumRT().state.Posts["12"].Archived = false
+	e.taskForumRT().mu.Unlock()
+	writeTaskBoard(t, dir, team.TaskBoardDoneFile, `{"id":12,"what":"legacy task","status":"已归档","who":"dev","at":"11-14 10:00","sk":"discord:111","chat":"discord:111","done_at":"11-14 10:20","archived":true,"archive_why":"dropped"}`+"\n")
+	e.syncTaskForum()
+	fp = p.post("th1")
+	if !fp.archived || !strings.Contains(fp.card, "归档：dropped") || strings.Contains(fp.card, "归档：superseded") {
+		t.Fatalf("archive retry card = %q, want updated reason dropped", fp.card)
+	}
+}

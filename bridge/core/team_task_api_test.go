@@ -272,6 +272,69 @@ func TestTeamTaskTransitionAPIArchive(t *testing.T) {
 	}
 }
 
+func TestTeamTaskTransitionAPIArchiveBoardOnlyCanResume(t *testing.T) {
+	e, _, _ := exitFixture(t, nil)
+	e.SetTeam(t.TempDir(), "lead", true)
+	e.ensureTeamWS()
+	writeBoardRows(t, e.team.dir, team.TaskBoardFile,
+		map[string]any{
+			"id": 15, "what": "board-only protected goal", "chat": "discord:chatA", "sk": "discord:chatA",
+			"dispatcher": e.name, "goal": true, "closure_original": "original requirement",
+		},
+	)
+	s := &APIServer{engines: map[string]*Engine{e.name: e}}
+	call := func(body string) (int, string, TeamTaskTransitionResult) {
+		rec := httptest.NewRecorder()
+		s.handleTeamTaskTransition(rec, httptest.NewRequest(http.MethodPost, "/team/task/transition", strings.NewReader(body)))
+		var r TeamTaskTransitionResult
+		_ = json.Unmarshal(rec.Body.Bytes(), &r)
+		return rec.Code, strings.TrimSpace(rec.Body.String()), r
+	}
+
+	// Archiving an unknown ID not present on any board file does not fabricate state.
+	if code, body, r := call(`{"id":999,"to":"closed","why":"obsolete","archive":true,"project":"` + e.name + `","session_key":"discord:chatA"}`); code != http.StatusOK || r.Known {
+		t.Fatalf("archive nonexistent id = %d %q %+v, want 200 known=false", code, body, r)
+	}
+	if task, known, err := e.TeamTask(999); err != nil || known {
+		t.Fatalf("nonexistent id gained bridge state: %+v known=%t err=%v", task, known, err)
+	}
+
+	// Cross-channel archive of a board-only item creates a closed bridge record bound to its owning chat.
+	if code, body, r := call(`{"id":15,"to":"closed","why":"superseded","archive":true,"project":"` + e.name + `","session_key":"discord:chatB","cross_channel_why":"cleanup"}`); code != http.StatusOK || !r.Known || r.State != string(TeamTaskClosed) {
+		t.Fatalf("board-only archive = %d %q %+v, want 200 known=true closed", code, body, r)
+	}
+	task, known, err := e.TeamTask(15)
+	if err != nil || !known || task.State != TeamTaskClosed || task.Chat != "discord:chatA" || task.Why != "superseded" {
+		t.Fatalf("board-only archived task = %+v known=%t err=%v", task, known, err)
+	}
+
+	// Simulate board.py moving the row to board-done.jsonl.
+	writeBoardRows(t, e.team.dir, team.TaskBoardFile)
+	writeBoardRows(t, e.team.dir, team.TaskBoardDoneFile,
+		map[string]any{
+			"id": 15, "what": "board-only protected goal", "chat": "discord:chatA", "sk": "discord:chatA",
+			"dispatcher": e.name, "goal": true, "archived": true, "archive_why": "superseded", "done_at": "12-01 10:00",
+		},
+	)
+
+	// Resume from another chat is denied, while resume from the owning chat is allowed and reopens cleanly.
+	otherCheck := (workspaceStateChecker{e}).CheckTeamWorkspace(TeamWorkspaceCheckRequest{
+		Board: 15, Action: "resume", Project: e.name, SessionKey: "discord:chatB",
+	})
+	if otherCheck.Allowed {
+		t.Fatalf("other chat unexpectedly allowed to resume: %+v", otherCheck)
+	}
+	ownCheck := (workspaceStateChecker{e}).CheckTeamWorkspace(TeamWorkspaceCheckRequest{
+		Board: 15, Action: "resume", Project: e.name, SessionKey: "discord:chatA",
+	})
+	if !ownCheck.Allowed || ownCheck.State != string(TeamTaskClosed) {
+		t.Fatalf("owning chat resume check = %+v, want allowed closed", ownCheck)
+	}
+	if code, body, r := call(`{"id":15,"to":"paused","reopen":true,"project":"` + e.name + `","session_key":"discord:chatA"}`); code != http.StatusOK || !r.Known || r.State != string(TeamTaskPaused) {
+		t.Fatalf("reopen board-only archived task = %d %q %+v, want 200 paused", code, body, r)
+	}
+}
+
 func TestArchivedBoardItemExcludedFromCompletionHelpers(t *testing.T) {
 	dir := t.TempDir()
 	writeBoardRows(t, dir, team.TaskBoardDoneFile,
