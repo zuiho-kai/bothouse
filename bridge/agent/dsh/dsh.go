@@ -81,16 +81,7 @@ func New(opts map[string]any) (core.Agent, error) {
 	base.SetNoSessionSetMode(true)
 	_, channelAddDirs := core.ChannelFolderOptions(opts)
 	dataDir, _ := opts["cc_data_dir"].(string)
-	var userNodeOpts string
-	hasUserNodeOpts := false
-	switch m := opts["env"].(type) {
-	case map[string]string:
-		userNodeOpts = m["NODE_OPTIONS"]
-		_, hasUserNodeOpts = m["NODE_OPTIONS"]
-	case map[string]any:
-		userNodeOpts, _ = m["NODE_OPTIONS"].(string)
-		_, hasUserNodeOpts = m["NODE_OPTIONS"]
-	}
+	userNodeOpts, hasUserNodeOpts := nodeOptionsFromEnv(opts["env"])
 	if !hasUserNodeOpts {
 		userNodeOpts = os.Getenv("NODE_OPTIONS")
 	}
@@ -103,6 +94,46 @@ func New(opts map[string]any) (core.Agent, error) {
 	agent.Agent.SetStartEnv(agent.sessionStartEnv)
 	agent.prepareSteerNow()
 	return agent, nil
+}
+
+// SetEnvVar keeps the steer hook's base NODE_OPTIONS in sync with configured environment updates.
+// The embedded ACP agent appends its start env after configured values, so a stale constructor
+// snapshot here would override a later update on the next session.
+func (a *Agent) SetEnvVar(key, value string) {
+	if strings.EqualFold(key, "NODE_OPTIONS") {
+		a.steerHookMu.Lock()
+		a.userNodeOpts = value
+		a.steerHookMu.Unlock()
+	}
+	a.Agent.SetEnvVar(key, value)
+}
+
+// nodeOptionsFromEnv finds NODE_OPTIONS case-insensitively because Windows environment names are
+// case-insensitive. An explicitly empty value is present and must mask the inherited process value.
+func nodeOptionsFromEnv(env any) (string, bool) {
+	if m, ok := env.(map[string]string); ok {
+		if v, exists := m["NODE_OPTIONS"]; exists {
+			return v, true
+		}
+		for k, v := range m {
+			if strings.EqualFold(k, "NODE_OPTIONS") {
+				return v, true
+			}
+		}
+	}
+	if m, ok := env.(map[string]any); ok {
+		if v, exists := m["NODE_OPTIONS"]; exists {
+			s, _ := v.(string)
+			return s, true
+		}
+		for k, v := range m {
+			if strings.EqualFold(k, "NODE_OPTIONS") {
+				s, _ := v.(string)
+				return s, true
+			}
+		}
+	}
+	return "", false
 }
 
 // prepareSteerNow patches non-ASAR DSH installs in place and, for desktop ASAR installs, refreshes
@@ -122,9 +153,10 @@ func (a *Agent) sessionStartEnv(mode string) []string {
 	}
 	a.steerHookMu.Lock()
 	hookPath := a.steerHookPath
+	userNodeOpts := a.userNodeOpts
 	a.steerHookMu.Unlock()
 	if hookPath != "" {
-		out = append(out, "NODE_OPTIONS="+mergeNodeOptionsForSteer(a.userNodeOpts, hookPath))
+		out = append(out, "NODE_OPTIONS="+mergeNodeOptionsForSteer(userNodeOpts, hookPath))
 	}
 	return out
 }

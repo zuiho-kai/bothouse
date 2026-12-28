@@ -308,7 +308,9 @@ func TestNewRespectsExplicitlyEmptyNodeOptions(t *testing.T) {
 	// With explicit NODE_OPTIONS="", userNodeOpts must stay "" (not inherit os.Environ).
 	agentIface, err := New(map[string]any{
 		"cmd": shim, "args": []any{"--profile", "acp"},
-		"env": map[string]any{"NODE_OPTIONS": ""},
+		// Windows environment names are case-insensitive. Keep the lower-case spelling
+		// here so an explicitly empty setting cannot fall back to the parent process.
+		"env": map[string]any{"node_options": ""},
 	})
 	if err != nil {
 		t.Fatalf("New failed: %v", err)
@@ -324,6 +326,27 @@ func TestNewRespectsExplicitlyEmptyNodeOptions(t *testing.T) {
 	}
 	if !strings.Contains(out, fileURLForPath(hookPath)) {
 		t.Fatalf("expected hook to still be injected for empty NODE_OPTIONS: %q", out)
+	}
+}
+
+func TestSetEnvVarRefreshesSteerNodeOptions(t *testing.T) {
+	a := &Agent{userNodeOpts: "--max-old-space-size=512"}
+	a.steerHookPath = filepath.Join(t.TempDir(), "steer.mjs")
+
+	a.SetEnvVar("NODE_OPTIONS", "--no-warnings")
+	got := strings.Join(a.sessionStartEnv("workspace-write"), " ")
+	if strings.Contains(got, "max-old-space-size=512") || !strings.Contains(got, "--no-warnings") {
+		t.Fatalf("session did not use latest NODE_OPTIONS: %q", got)
+	}
+
+	// An explicit empty update clears the previous value while keeping the bridge hook.
+	a.SetEnvVar("node_options", "")
+	got = strings.Join(a.sessionStartEnv("workspace-write"), " ")
+	if strings.Contains(got, "no-warnings") || strings.Contains(got, "max-old-space-size=512") {
+		t.Fatalf("explicit empty NODE_OPTIONS was not preserved: %q", got)
+	}
+	if !strings.Contains(got, fileURLForPath(a.steerHookPath)) {
+		t.Fatalf("steer hook was dropped after explicit empty NODE_OPTIONS: %q", got)
 	}
 }
 
