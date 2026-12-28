@@ -560,6 +560,42 @@ class AppendForward(unittest.TestCase):
         )
         self.assertFalse(board.is_handoff_file(str(p_tilde)))
 
+    def test_indented_code_fence_follows_commonmark_three_space_limit(self):
+        """四空格或 Tab 缩进的反引号是缩进代码块，不是围栏开闭标记；0-3 空格缩进仍按围栏处理。"""
+        # 4-space indented backtick marker must not open a fence that hides subsequent headings.
+        p_four = self.dir / "four-space-opener.md"
+        p_four.write_text(
+            "# 任务说明\n\n    ```\n\n## 用户原话\n内容\n\n## 验收标准\n1. 通过\n",
+            encoding="utf-8",
+        )
+        self.assertTrue(board.is_handoff_file(str(p_four)))
+        self.assertTrue(board.append_forward(str(p_four), "11:26 新结果"))
+        self.assertIn("## 转交结果\n- 11:26 新结果", self.read(p_four))
+
+        # Tab-indented backtick marker must also not open a fence.
+        p_tab = self.dir / "tab-opener.md"
+        p_tab.write_text(
+            "# 任务说明\n\n\t```\n\n## 用户原话\n内容\n\n## 验收标准\n1. 通过\n",
+            encoding="utf-8",
+        )
+        self.assertTrue(board.is_handoff_file(str(p_tab)))
+
+        # 4-space indented backticks inside a valid 3-space fence must not prematurely close it.
+        p_unclosed = self.dir / "four-space-non-closer.md"
+        p_unclosed.write_text(
+            "# 示例文档\n\n   ```markdown\n    ```\n## 用户原话\n示例\n\n## 验收标准\n示例\n",
+            encoding="utf-8",
+        )
+        self.assertFalse(board.is_handoff_file(str(p_unclosed)))
+
+        # 3-space indented opening and closing fences work normally.
+        p_three = self.dir / "three-space-fence.md"
+        p_three.write_text(
+            "# 任务说明\n\n   ```markdown\n示例\n   ```\n\n## 用户原话\n内容\n\n## 验收标准\n1. 通过\n",
+            encoding="utf-8",
+        )
+        self.assertTrue(board.is_handoff_file(str(p_three)))
+
     def test_missing_path_and_url_are_not_handoff(self):
         self.assertFalse(board.is_handoff_file(""))
         self.assertFalse(board.is_handoff_file("   "))

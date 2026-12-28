@@ -55,22 +55,34 @@ type teamWGTracker struct {
 	wg      sync.WaitGroup
 }
 
-var teamWGs sync.Map // *Engine -> *teamWGTracker
+var (
+	teamWGsMu sync.Mutex
+	teamWGs   = map[*Engine]*teamWGTracker{}
+)
 
 func teamWGOf(e *Engine) *teamWGTracker {
-	v, _ := teamWGs.LoadOrStore(e, &teamWGTracker{})
-	return v.(*teamWGTracker)
+	teamWGsMu.Lock()
+	defer teamWGsMu.Unlock()
+	if e.ctx.Err() != nil {
+		return nil
+	}
+	tr := teamWGs[e]
+	if tr == nil {
+		tr = &teamWGTracker{}
+		teamWGs[e] = tr
+	}
+	return tr
 }
 
-func startTeamGoroutine(e *Engine, fn func()) {
-	if e.ctx.Err() != nil {
-		return
-	}
+func startTeamGoroutine(e *Engine, fn func()) bool {
 	tr := teamWGOf(e)
+	if tr == nil {
+		return false
+	}
 	tr.mu.Lock()
 	if tr.stopped || e.ctx.Err() != nil {
 		tr.mu.Unlock()
-		return
+		return false
 	}
 	tr.wg.Add(1)
 	tr.mu.Unlock()
@@ -78,6 +90,7 @@ func startTeamGoroutine(e *Engine, fn func()) {
 		defer tr.wg.Done()
 		fn()
 	}()
+	return true
 }
 
 // SetTeamBoard turns the live board on or off. It only runs on the primary role; a
@@ -120,16 +133,17 @@ func (e *Engine) SetTeamBoard(on bool) {
 
 // waitTeamBoard waits for active team writer, board publisher, or retirement goroutines to exit. Call after e.cancel().
 func waitTeamBoard(e *Engine) {
-	v, ok := teamWGs.Load(e)
-	if !ok {
+	teamWGsMu.Lock()
+	tr := teamWGs[e]
+	delete(teamWGs, e)
+	teamWGsMu.Unlock()
+	if tr == nil {
 		return
 	}
-	tr := v.(*teamWGTracker)
 	tr.mu.Lock()
 	tr.stopped = true
 	tr.mu.Unlock()
 	tr.wg.Wait()
-	teamWGs.Delete(e)
 }
 
 // runTeamBoard refreshes the boards until the board is turned off or a newer loop (gen) started.

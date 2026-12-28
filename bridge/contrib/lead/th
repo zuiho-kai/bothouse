@@ -199,7 +199,8 @@ def attach_prev_leg(path, nid, key):
 
 
 _HANDOFF_HEAD_RE = re.compile(r"^(#{1,6})[ \t]*(.+?)[ \t]*$")
-_FENCE_RE = re.compile(r"^[ \t]*(?:(`{3,})[^`]*$|(~{3,}))")
+_FENCE_RE = re.compile(r"^ {0,3}(?:(`{3,})[^`]*$|(~{3,}))")
+_FENCE_CLOSE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
 _HANDOFF_DIRECT_HEADS = frozenset((board.FORWARD_HEAD.lstrip("# "), "交给工作区"))
 _HANDOFF_SPEC_HEADS = frozenset(("用户原话", "验收标准", "停止条件", "目标"))
 _HANDOFF_CORE_HEADS = frozenset(("用户原话", "验收标准"))
@@ -226,13 +227,14 @@ def is_handoff(path):
             fence_len = 0
             seen_spec = set()
             for raw in fh:
+                line_no_eol = raw.rstrip("\r\n")
                 if fence_char:
-                    stripped = raw.strip()
-                    if len(stripped) >= fence_len and set(stripped) == {fence_char}:
+                    cm = _FENCE_CLOSE_RE.match(line_no_eol)
+                    if cm and cm.group(1)[0] == fence_char and len(cm.group(1)) >= fence_len:
                         fence_char = ""
                         fence_len = 0
                     continue
-                fm = _FENCE_RE.match(raw.rstrip("\r\n"))
+                fm = _FENCE_RE.match(line_no_eol)
                 if fm:
                     fence = fm.group(1) or fm.group(2)
                     fence_char = fence[0]

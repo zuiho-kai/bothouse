@@ -697,7 +697,7 @@ func TestStopHelpersGuardConcurrentStartAndStop(t *testing.T) {
 	for range 20 {
 		e := NewEngine("stop-guard", &noopUpstreamPinger{}, nil, "", LangEnglish)
 		var starters sync.WaitGroup
-		starters.Add(3)
+		starters.Add(4)
 		go func() {
 			defer starters.Done()
 			for range 10 {
@@ -716,20 +716,58 @@ func TestStopHelpersGuardConcurrentStartAndStop(t *testing.T) {
 				noteRelayLow(e, "discord:111", relayRefusalText)
 			}
 		}()
+		go func() {
+			defer starters.Done()
+			for range 10 {
+				scheduleIdleWake(e, time.Hour, idleAssignment{})
+			}
+		}()
 
 		e.cancel()
 		waitTeamBoard(e)
 		stopHandoverTakeover(e)
 		stopRelayProbe(e)
+		stopIdleWatches(e)
 		starters.Wait()
 
-		// Once canceled and stopped, no late starter may launch a goroutine.
+		// Once canceled and stopped, no late starter may register a goroutine or recreate deleted trackers.
 		ran := make(chan struct{}, 1)
-		startTeamGoroutine(e, func() { ran <- struct{}{} })
+		if startTeamGoroutine(e, func() { ran <- struct{}{} }) {
+			t.Fatal("startTeamGoroutine registered after stop")
+		}
+		scheduleIdleWake(e, time.Millisecond, idleAssignment{})
+		noteRelayLow(e, "discord:111", relayRefusalText)
+		startHandoverTakeover(e)
+
+		teamWGsMu.Lock()
+		_, hasTeamWG := teamWGs[e]
+		teamWGsMu.Unlock()
+		if hasTeamWG {
+			t.Fatal("late startTeamGoroutine recreated teamWGs entry after stop")
+		}
+		idleWatchesMu.Lock()
+		_, hasIdleWatch := idleWatches[e]
+		idleWatchesMu.Unlock()
+		if hasIdleWatch {
+			t.Fatal("late scheduleIdleWake recreated idleWatches entry after stop")
+		}
+		relayLowsMu.Lock()
+		_, hasRelayLow := relayLows[e]
+		relayLowsMu.Unlock()
+		if hasRelayLow {
+			t.Fatal("late noteRelayLow recreated relayLows entry after stop")
+		}
+		takeoversMu.Lock()
+		_, hasTakeover := takeovers[e]
+		takeoversMu.Unlock()
+		if hasTakeover {
+			t.Fatal("late startHandoverTakeover recreated takeovers entry after stop")
+		}
+
 		select {
 		case <-ran:
 			t.Fatal("startTeamGoroutine launched after stop")
-		default:
+		case <-time.After(5 * time.Millisecond):
 		}
 	}
 }

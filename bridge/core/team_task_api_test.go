@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -332,6 +333,39 @@ func TestTeamTaskTransitionAPIArchiveBoardOnlyCanResume(t *testing.T) {
 	}
 	if code, body, r := call(`{"id":15,"to":"paused","reopen":true,"project":"` + e.name + `","session_key":"discord:chatA"}`); code != http.StatusOK || !r.Known || r.State != string(TeamTaskPaused) {
 		t.Fatalf("reopen board-only archived task = %d %q %+v, want 200 paused", code, body, r)
+	}
+}
+
+func TestTeamTaskTransitionAPIArchiveRejectsUnownedBoardItem(t *testing.T) {
+	e, _, _ := exitFixture(t, nil)
+	e.SetTeam(t.TempDir(), "lead", true)
+	e.ensureTeamWS()
+	writeBoardRows(t, e.team.dir, team.TaskBoardFile,
+		map[string]any{"id": 16, "what": "unowned row", "dispatcher": e.name},
+		map[string]any{"id": 17, "what": "bare prefix row", "chat": "discord:", "sk": "   ", "dispatcher": e.name},
+	)
+	s := &APIServer{engines: map[string]*Engine{e.name: e}}
+	call := func(body string) (int, string) {
+		rec := httptest.NewRecorder()
+		s.handleTeamTaskTransition(rec, httptest.NewRequest(http.MethodPost, "/team/task/transition", strings.NewReader(body)))
+		return rec.Code, strings.TrimSpace(rec.Body.String())
+	}
+
+	for _, id := range []int{16, 17} {
+		req := `{"id":` + strconv.Itoa(id) + `,"to":"closed","why":"obsolete","archive":true,"project":"` + e.name + `","session_key":"discord:chatB","cross_channel_why":"cleanup"}`
+		code, body := call(req)
+		if code != http.StatusConflict || !strings.Contains(body, "task owner chat is required for archive") {
+			t.Fatalf("archive unowned id=%d = %d %q, want 409 missing owner", id, code, body)
+		}
+		if task, known, err := e.TeamTask(id); err != nil || known {
+			t.Fatalf("unowned id=%d persisted caller as owner: %+v known=%t err=%v", id, task, known, err)
+		}
+		chk := (workspaceStateChecker{e}).CheckTeamWorkspace(TeamWorkspaceCheckRequest{
+			Board: id, Action: "resume", Project: e.name, SessionKey: "discord:chatB",
+		})
+		if chk.Allowed {
+			t.Fatalf("caller unexpectedly allowed to resume unowned id=%d: %+v", id, chk)
+		}
 	}
 }
 

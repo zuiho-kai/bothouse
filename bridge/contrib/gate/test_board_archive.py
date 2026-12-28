@@ -428,6 +428,30 @@ class BoardArchiveTest(unittest.TestCase):
         self.assertEqual(len(done_rows), 1)
         self.assertEqual(done_rows[0]["archive_why"], "obsolete")
 
+    def test_archive_retry_updates_changed_payload_in_place(self):
+        # If open-board rewrite failed and a same-minute update changed `where` (keeping `at`
+        # and `goal_version` equal), retrying with the same reason must update the archived row
+        # in place instead of keeping stale `where` and deleting the updated open row.
+        base = {
+            "id": 69, "what": "retry updated payload", "where": "old.md", "status": "推进中",
+            "who": "lead", "at": "12-01 10:00", "chat": MAIN, "sk": MAIN, "goal_version": 1,
+        }
+        updated_open = {**base, "where": "new.md"}
+        self.write_board([updated_open])
+        self.write_board([{
+            **base, "status": "已归档", "done_at": "12-01 10:00",
+            "archived": True, "archived_at": "2026-12-01T00:00:05+00:00",
+            "archived_by": "leadbot", "archive_why": "obsolete", "archived_from": MAIN,
+        }], name="board-done.jsonl")
+
+        r = self.cli("archive", "69", "obsolete")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.read_jsonl("board.jsonl"), [])
+        done_rows = [row for row in self.read_jsonl("board-done.jsonl") if row["id"] == 69]
+        self.assertEqual(len(done_rows), 1)
+        self.assertEqual(done_rows[0]["where"], "new.md")
+        self.assertEqual(done_rows[0]["archive_why"], "obsolete")
+
     def test_resume_after_cross_channel_archive_clears_cross_channel_metadata(self):
         self.write_board([
             {"id": 80, "what": "cross-channel archived task", "where": "-", "status": "推进中",

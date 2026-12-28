@@ -140,10 +140,15 @@ func (s *APIServer) handleTeamTaskTransition(w http.ResponseWriter, r *http.Requ
 			apiJSON(w, http.StatusOK, res)
 			return
 		}
+		ownerChat := boardItemOwnerChat(item)
+		if ownerChat == "" {
+			http.Error(w, "task owner chat is required for archive", http.StatusConflict)
+			return
+		}
 		t, err := transitionTeamTaskLocked(e.dataDir, teamTaskEvent{
 			ID:      req.ID,
 			To:      to,
-			Chat:    teamChatKey(firstNonEmpty(item.Chat, item.SK, archiveKey)),
+			Chat:    ownerChat,
 			By:      by,
 			Why:     req.Why,
 			Archive: true,
@@ -182,10 +187,25 @@ func (s *APIServer) handleTeamTaskTransition(w http.ResponseWriter, r *http.Requ
 	apiJSON(w, http.StatusOK, res)
 }
 
+func boardItemOwnerChat(item *teamTaskBoardItem) string {
+	if item == nil {
+		return ""
+	}
+	for _, raw := range []string{item.Chat, item.SK} {
+		if strings.TrimSpace(raw) == "" {
+			continue
+		}
+		if key := teamChatKey(raw); strings.TrimSpace(teamChannelID(key)) != "" {
+			return key
+		}
+	}
+	return ""
+}
+
 func checkArchiveTransitionLocked(bot string, iso *ChannelIsolator, st *teamWorkspaceState, item *teamTaskBoardItem, cur TeamTask, known bool, key, handoff, crossChannelWhy string) (int, string) {
 	var taskChat, taskWS string
 	if item != nil {
-		taskChat = firstNonEmpty(item.Chat, item.SK)
+		taskChat = boardItemOwnerChat(item)
 		taskWS = item.WS
 	}
 	if known {

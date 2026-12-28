@@ -941,11 +941,25 @@ func TestTaskForumRefreshesArchiveDetailsOnAlreadyDonePost(t *testing.T) {
 		t.Fatalf("updated archive reason card = %q, want shortened reason", fp.card)
 	}
 
-	// When previous thread archive failed (tag=Done, archived=false) and reason changed before retry,
+	// When previous thread archive failed (tag=Done, archived=false persisted on disk) and reason changed before retry,
 	// the retry must refresh the card instead of reusing the stale card.
 	e.taskForumRT().mu.Lock()
-	e.taskForumRT().state.Posts["12"].Archived = false
+	s := e.taskForumLoadLocked()
+	s.Posts["12"].Archived = false
+	e.taskForumSaveLocked()
 	e.taskForumRT().mu.Unlock()
+	p.mu.Lock()
+	p.posts["th1"].archived = false
+	p.mu.Unlock()
+
+	e.taskForumRT().mu.Lock()
+	reloaded := e.taskForumLoadLocked()
+	reloadedArchived := reloaded.Posts["12"].Archived
+	e.taskForumRT().mu.Unlock()
+	if reloadedArchived {
+		t.Fatal("failed-archive test setup did not persist Archived=false")
+	}
+
 	writeTaskBoard(t, dir, team.TaskBoardDoneFile, `{"id":12,"what":"legacy task","status":"已归档","who":"dev","at":"11-14 10:00","sk":"discord:111","chat":"discord:111","done_at":"11-14 10:20","archived":true,"archive_why":"dropped"}`+"\n")
 	e.syncTaskForum()
 	fp = p.post("th1")

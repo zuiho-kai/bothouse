@@ -657,15 +657,30 @@ type idleWatchTracker struct {
 	wg      sync.WaitGroup
 }
 
-var idleWatches sync.Map // *Engine -> *idleWatchTracker
+var (
+	idleWatchesMu sync.Mutex
+	idleWatches   = map[*Engine]*idleWatchTracker{}
+)
 
 func idleWatchOf(e *Engine) *idleWatchTracker {
-	v, _ := idleWatches.LoadOrStore(e, &idleWatchTracker{timers: map[*time.Timer]struct{}{}})
-	return v.(*idleWatchTracker)
+	idleWatchesMu.Lock()
+	defer idleWatchesMu.Unlock()
+	if e.ctx.Err() != nil {
+		return nil
+	}
+	tr := idleWatches[e]
+	if tr == nil {
+		tr = &idleWatchTracker{timers: map[*time.Timer]struct{}{}}
+		idleWatches[e] = tr
+	}
+	return tr
 }
 
 func scheduleIdleWake(e *Engine, d time.Duration, a idleAssignment) {
 	tr := idleWatchOf(e)
+	if tr == nil {
+		return
+	}
 	tr.mu.Lock()
 	if tr.stopped || e.ctx.Err() != nil {
 		tr.mu.Unlock()
@@ -691,11 +706,13 @@ func scheduleIdleWake(e *Engine, d time.Duration, a idleAssignment) {
 // stopIdleWatches cancels pending idle-wake timers and waits for running callbacks to exit.
 // Call after e.cancel().
 func stopIdleWatches(e *Engine) {
-	v, ok := idleWatches.Load(e)
-	if !ok {
+	idleWatchesMu.Lock()
+	tr := idleWatches[e]
+	delete(idleWatches, e)
+	idleWatchesMu.Unlock()
+	if tr == nil {
 		return
 	}
-	tr := v.(*idleWatchTracker)
 	tr.mu.Lock()
 	tr.stopped = true
 	for tm := range tr.timers {
@@ -706,7 +723,6 @@ func stopIdleWatches(e *Engine) {
 	}
 	tr.mu.Unlock()
 	tr.wg.Wait()
-	idleWatches.Delete(e)
 }
 
 func (e *Engine) armIdleWake(a idleAssignment) {

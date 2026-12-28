@@ -70,20 +70,37 @@ type relayLowState struct {
 	running   bool // a probe loop runs
 }
 
-var relayLows sync.Map // *Engine -> *relayLowState
+var (
+	relayLowsMu sync.Mutex
+	relayLows   = map[*Engine]*relayLowState{}
+)
 
 func relayLowOf(e *Engine) *relayLowState {
-	v, _ := relayLows.LoadOrStore(e, &relayLowState{})
-	return v.(*relayLowState)
+	relayLowsMu.Lock()
+	defer relayLowsMu.Unlock()
+	if e.ctx.Err() != nil {
+		return nil
+	}
+	st := relayLows[e]
+	if st == nil {
+		st = &relayLowState{}
+		relayLows[e] = st
+	}
+	return st
+}
+
+func relayLowLookup(e *Engine) *relayLowState {
+	relayLowsMu.Lock()
+	defer relayLowsMu.Unlock()
+	return relayLows[e]
 }
 
 // relayLowActive: e's upstream refused for its balance and has not answered since.
 func relayLowActive(e *Engine) bool {
-	v, ok := relayLows.Load(e)
-	if !ok {
+	st := relayLowLookup(e)
+	if st == nil {
 		return false
 	}
-	st := v.(*relayLowState)
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	return !st.since.IsZero()
@@ -92,11 +109,10 @@ func relayLowActive(e *Engine) bool {
 // relayLowSince: the start of e's refusal streak, zero when none. Notices about the streak key on
 // it: the hold is renewed one interval at a time, so its end is not a stable "same cooldown".
 func relayLowSince(e *Engine) time.Time {
-	v, ok := relayLows.Load(e)
-	if !ok {
+	st := relayLowLookup(e)
+	if st == nil {
 		return time.Time{}
 	}
-	st := v.(*relayLowState)
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	return st.since
@@ -108,6 +124,9 @@ func noteRelayLow(e *Engine, sessionKey, errText string) {
 	probeEvery, reportAfter, maxOut, flapWindow := relayProbeInterval, relayReportAfter, relayProbeMaxOutput, relayFlapWindow
 	now := time.Now()
 	st := relayLowOf(e)
+	if st == nil {
+		return
+	}
 	st.mu.Lock()
 	if st.since.IsZero() {
 		st.since, st.reported = now, false
@@ -146,26 +165,26 @@ func noteRelayLow(e *Engine, sessionKey, errText string) {
 
 // stopRelayProbe waits for any active upstream balance probe loop on e to exit. Call after e.cancel().
 func stopRelayProbe(e *Engine) {
-	v, ok := relayLows.Load(e)
-	if !ok {
+	relayLowsMu.Lock()
+	st := relayLows[e]
+	delete(relayLows, e)
+	relayLowsMu.Unlock()
+	if st == nil {
 		return
 	}
-	st := v.(*relayLowState)
 	st.mu.Lock()
 	st.stopped = true
 	st.mu.Unlock()
 	st.wg.Wait()
-	relayLows.Delete(e)
 }
 
 // relayLowClear ends the streak (the upstream answered). It does not release held messages;
 // capacityRecover does, and calls this.
 func relayLowClear(e *Engine, reason string) bool {
-	v, ok := relayLows.Load(e)
-	if !ok {
+	st := relayLowLookup(e)
+	if st == nil {
 		return false
 	}
-	st := v.(*relayLowState)
 	st.mu.Lock()
 	was := !st.since.IsZero()
 	if was {

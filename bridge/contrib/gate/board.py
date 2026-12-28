@@ -347,6 +347,9 @@ def _append_done_locked(recs):
         os.fsync(f.fileno())
 
 
+_ARCHIVE_RETRY_VOLATILE_KEYS = frozenset(("done_at", "archived_at"))
+
+
 def _persist_archived_done_locked(rec):
     """Persist an archived record to board-done.jsonl without duplicating a partial-write retry."""
     if rec.get("archived") is not True:
@@ -361,11 +364,11 @@ def _persist_archived_done_locked(rec):
             and prev.get("at") == rec.get("at")
             and prev.get("goal_version") == rec.get("goal_version")
         ):
-            same_meta = all(
-                prev.get(k) == rec.get(k)
-                for k in ("archive_why", "superseded_by", "cross_channel_why", "cross_channel_by", "cross_channel_from")
+            same_payload = (
+                {k: v for k, v in prev.items() if k not in _ARCHIVE_RETRY_VOLATILE_KEYS}
+                == {k: v for k, v in rec.items() if k not in _ARCHIVE_RETRY_VOLATILE_KEYS}
             )
-            if same_meta:
+            if same_payload:
                 return
             done_recs[last_idx] = rec
             _write(done_recs, "board-done.jsonl", externalize=False)
@@ -1571,7 +1574,8 @@ HANDOFF_SUFFIXES = (".md", ".markdown", ".prompt")
 HANDOFF_HEADS = (FORWARD_HEAD, "## 交给工作区", "## 用户原话", "## 验收标准", "## 停止条件")
 _HANDOFF_HEAD_RE = re.compile(r"^(#{1,6})[ \t]*(.+?)[ \t]*$")
 _ATX_HEAD_RE = re.compile(r"^(#{1,6})[ \t]+\S")
-_FENCE_RE = re.compile(r"^[ \t]*(?:(`{3,})[^`]*$|(~{3,}))")
+_FENCE_RE = re.compile(r"^ {0,3}(?:(`{3,})[^`]*$|(~{3,}))")
+_FENCE_CLOSE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
 _HANDOFF_HEAD_NAMES = frozenset(h.lstrip("# ") for h in HANDOFF_HEADS)
 _HANDOFF_DIRECT_HEADS = frozenset(("转交结果", "交给工作区"))
 _HANDOFF_SPEC_HEADS = frozenset(("用户原话", "验收标准", "停止条件", "目标"))
@@ -1583,13 +1587,14 @@ def _iter_non_fenced_lines(lines):
     fence_char = ""
     fence_len = 0
     for idx, raw in enumerate(lines):
+        line_no_eol = raw.rstrip("\r\n")
         if fence_char:
-            stripped = raw.strip()
-            if len(stripped) >= fence_len and set(stripped) == {fence_char}:
+            cm = _FENCE_CLOSE_RE.match(line_no_eol)
+            if cm and cm.group(1)[0] == fence_char and len(cm.group(1)) >= fence_len:
                 fence_char = ""
                 fence_len = 0
             continue
-        m = _FENCE_RE.match(raw.rstrip("\r\n"))
+        m = _FENCE_RE.match(line_no_eol)
         if m:
             fence = m.group(1) or m.group(2)
             fence_char = fence[0]
