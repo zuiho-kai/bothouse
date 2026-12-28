@@ -113,6 +113,18 @@ func (turn *interactiveTurn) restoreRichToolCall(name string) {
 	}
 }
 
+// withScheduledJobLabel prefixes a failure with the label prepared by cron or
+// timer setup. Queued and retried turns already carry this same board label.
+func (turn *interactiveTurn) withScheduledJobLabel(message string) string {
+	turn.state.mu.Lock()
+	scheduled, label := turn.state.turnScheduled, turn.state.turnDesc
+	turn.state.mu.Unlock()
+	if scheduled && strings.HasPrefix(label, "⏰ [") {
+		return label + "\n" + message
+	}
+	return message
+}
+
 // interactiveTurn is the state processInteractiveEvents keeps while it reads
 // one agent turn (and the queued turns chained after it): what used to be the
 // function's local variables and the closures over them. One value lives for
