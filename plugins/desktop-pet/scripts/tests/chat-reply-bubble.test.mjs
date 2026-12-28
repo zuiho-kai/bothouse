@@ -3,6 +3,72 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 
+test('the desktop queued reply keeps its bubble until speech completes and blocks automatic replacement', async () => {
+  class PetSprite {}
+  const shown = [];
+  let cleared = 0;
+  let finishVoice;
+  const sprite = {
+    pet: { id: 'main' },
+    animations: { events: { whisper: ['talk'] } },
+    showWhisper: (...args) => shown.push(args),
+    clearWhisper: () => {
+      cleared++;
+    },
+  };
+  const context = {
+    PetSprite,
+    sprites: [sprite],
+    BUBBLE_DURATION_MS: 10000,
+    S: {
+      isVoiceInputActive: () => false,
+      readSay: (leaf) => leaf,
+      playSayVoice: (_cue, onSpeech, signal) =>
+        new Promise((resolve) => {
+          assert.equal(typeof onSpeech, 'function');
+          finishVoice = resolve;
+          signal?.addEventListener('abort', () => resolve(false), { once: true });
+        }),
+      waitForReplyDisplay: async () => {},
+    },
+  };
+  const script = new URL('../../runtime/electron-helper/events.js', import.meta.url);
+  runInNewContext(readFileSync(script, 'utf8'), context);
+  const first = new AbortController();
+  const playback = context.playDesktopQueuedReply(
+    {
+      text: 'The entire answer',
+      presentation: { voiceTo: 'desktop', replyDetails: 'model', replyTo: 'What happened?' },
+    },
+    first.signal,
+  );
+  assert.deepEqual(shown[0], [
+    'The entire answer',
+    undefined,
+    undefined,
+    10000,
+    false,
+    true,
+    'model',
+    'What happened?',
+  ]);
+  context.applySayLeaf('main', { kind: 'say', text: 'automatic whisper' });
+  assert.equal(shown.length, 1);
+  finishVoice(true);
+  assert.equal(await playback, true);
+  const second = new AbortController();
+  const interrupted = context.playDesktopQueuedReply(
+    {
+      text: 'Second queued reply',
+      presentation: { voiceTo: 'desktop' },
+    },
+    second.signal,
+  );
+  second.abort();
+  assert.equal(await interrupted, false);
+  assert.equal(cleared, 1);
+});
+
 test('the desktop pet shows its chat reply ahead of the completion bubble', () => {
   class PetSprite {}
   const desktopRenderer = new URL('../../runtime/electron-helper/sprite/bubble.js', import.meta.url);

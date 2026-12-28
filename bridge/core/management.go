@@ -479,7 +479,8 @@ func (m *ManagementServer) buildHandler(mux *http.ServeMux) http.Handler {
 
 	// 接入应用 (#150): which chat apps are wired, and where each one is added
 	mux.HandleFunc(prefix+"/modules", m.wrap(m.handleModules))
-	mux.HandleFunc(prefix+"/livestreams/events", m.wrap(m.handleLivestreamEvents))
+	mux.HandleFunc(prefix+"/livestreams/status", m.wrap(m.handleLivestreamStatus))
+	mux.HandleFunc(prefix+"/livestreams/refresh", m.wrap(m.handleLivestreamRefresh))
 	mux.HandleFunc(prefix+"/livestreams/rooms", m.wrap(m.handleRooms))
 	mux.HandleFunc(prefix+"/livestreams/model", m.wrap(m.handleLivestreamModel))
 

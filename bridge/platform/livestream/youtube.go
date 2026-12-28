@@ -59,14 +59,28 @@ func (source YouTubeSource) Run(ctx context.Context, ready func(), emit func(Mes
 	key := os.Getenv("YOUTUBE_API_KEY")
 	var token string
 	var previous map[string]bool
+	var interval time.Duration
+	backoff := time.Second
 	for ctx.Err() == nil {
 		page, err := source.list(ctx, client, key, token)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		if err != nil {
-			return err
+			var retry retryError
+			if !errors.As(err, &retry) {
+				return err
+			}
+			// Preserve the cursor and deduplication window while the provider recovers.
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(max(backoff, interval, retry.delay)):
+				backoff = min(2*backoff, time.Minute)
+				continue
+			}
 		}
+		backoff = time.Second
 		seen := make(map[string]bool, len(page.Items))
 		for _, item := range page.Items {
 			if ctx.Err() != nil {
@@ -98,10 +112,11 @@ func (source YouTubeSource) Run(ctx context.Context, ready func(), emit func(Mes
 			ready()
 		}
 		previous, token = seen, page.NextPageToken
+		interval = time.Duration(page.PollingIntervalMillis) * time.Millisecond
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(time.Duration(page.PollingIntervalMillis) * time.Millisecond):
+		case <-time.After(interval):
 		}
 	}
 	return ctx.Err()
@@ -125,7 +140,7 @@ func (source YouTubeSource) list(ctx context.Context, client *http.Client, key, 
 	}
 	response, err := client.Do(request)
 	if err != nil {
-		return nil, errors.New("youtube: chat request failed or timed out")
+		return nil, RetryAfter(errors.New("youtube: chat request failed or timed out"), 0)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
@@ -133,7 +148,7 @@ func (source YouTubeSource) list(ctx context.Context, client *http.Client, key, 
 		if response.StatusCode < 500 && response.StatusCode != http.StatusTooManyRequests {
 			return nil, Permanent(err)
 		}
-		return nil, err
+		return nil, RetryAfter(err, RetryAfterDelay(response.Header.Get("Retry-After")))
 	}
 	const limit = 2 << 20
 	payload, err := io.ReadAll(io.LimitReader(response.Body, limit+1))

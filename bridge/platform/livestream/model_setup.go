@@ -58,6 +58,6 @@ func TestPublicModel(ctx context.Context, name string, port int) (string, error)
 }
 
 func (model LocalModel) Test(ctx context.Context) (string, error) {
-	reply, err := model.answer(ctx, Entry{Message: Message{Text: "Greet the audience in one short sentence."}})
+	reply, err := model.answer(ctx, Entry{Message: Message{Text: "Greet the audience in one short sentence."}}, "", PublicReply{})
 	return reply.Text, err
 }

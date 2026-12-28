@@ -40,17 +40,19 @@ type RoomView struct {
 }
 
 type RoomInput struct {
-	Type     string `json:"type"`
-	ID       string `json:"id"`
-	Kind     string `json:"kind"`
-	Disabled bool   `json:"disabled"`
+	Runtime  *LivestreamStatus `json:"runtime,omitempty"`
+	Type     string            `json:"type"`
+	ID       string            `json:"id"`
+	Kind     string            `json:"kind"`
+	Disabled bool              `json:"disabled"`
 }
 
 type RoomActions struct {
-	Test   func(context.Context, RoomEdit) (string, error)
-	List   func() ([]RoomView, error)
-	Update func(RoomEdit) error
-	Store  func(name string) WizardStore
+	Listeners map[LivestreamTarget]LivestreamListener
+	Test      func(context.Context, RoomEdit) (string, error)
+	List      func() ([]RoomView, error)
+	Update    func(RoomEdit) error
+	Store     func(name string) WizardStore
 }
 
 func (m *ManagementServer) SetLivestreamRooms(rooms RoomActions) { m.rooms = rooms }

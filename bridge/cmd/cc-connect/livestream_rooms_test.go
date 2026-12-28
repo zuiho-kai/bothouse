@@ -17,9 +17,13 @@ import (
 
 type fakeRoomInput struct {
 	core.Platform
+	kind             string
 	started, stopped bool
 }
 
+func (f *fakeRoomInput) LivestreamProfile() (string, string)     { return f.kind, "same" }
+func (f *fakeRoomInput) LivestreamStatus() core.LivestreamStatus { return core.LivestreamStatus{} }
+func (f *fakeRoomInput) RefreshLivestream() error                { return nil }
 func (f *fakeRoomInput) Start(handler core.MessageHandler) error {
 	f.started = handler == nil
 	return nil
@@ -37,7 +41,7 @@ func TestLivestreamRoomInputsAreIndependent(t *testing.T) {
 		t.Fatal("project still starts a livestream")
 	}
 	var calls []*fakeRoomInput
-	stop := startLivestreamInputs(livestreamInputs(cfg), func(kind string, opts map[string]any) (core.Platform, error) {
+	listeners, stop := startLivestreamInputs(livestreamInputs(cfg), func(kind string, opts map[string]any) (core.Platform, error) {
 		if opts["cc_project"] != nil || opts["cc_livestream_broadcast"] == nil {
 			t.Fatal("missing stage or leaked project")
 		}
@@ -53,7 +57,7 @@ func TestLivestreamRoomInputsAreIndependent(t *testing.T) {
 		default:
 			t.Fatal(kind)
 		}
-		f := &fakeRoomInput{}
+		f := &fakeRoomInput{kind: kind}
 		calls = append(calls, f)
 		return f, nil
 	})
@@ -61,10 +65,26 @@ func TestLivestreamRoomInputsAreIndependent(t *testing.T) {
 	if len(calls) != 2 {
 		t.Fatal("incorrect startup count")
 	}
+	if listeners[core.LivestreamTarget{Room: "studio", Kind: "youtube", ID: "same"}] != calls[0] ||
+		listeners[core.LivestreamTarget{Project: "legacy", Kind: "twitch", ID: "same"}] != calls[1] {
+		t.Fatal("running inputs missing from dashboard")
+	}
 	for _, c := range calls {
 		if !c.started || !c.stopped {
 			t.Fatal("unexpected handler or lifecycle")
 		}
+	}
+}
+
+func TestLivestreamRoomDashboardReportsStartupProblem(t *testing.T) {
+	inputs := []roomInput{{room: "studio", platform: config.PlatformConfig{Type: "youtube"}}}
+	listeners, stop := startLivestreamInputs(inputs, func(string, map[string]any) (core.Platform, error) {
+		return livestream.NewFollowingRoom("youtube", nil, livestream.Options{ProfileKind: "youtube_channel", ProfileID: "fixture"}), nil
+	})
+	defer stop()
+	listener := listeners[core.LivestreamTarget{Room: "studio", Kind: "youtube_channel", ID: "fixture"}]
+	if listener == nil || listener.LivestreamStatus().Problem != "model" {
+		t.Fatal("missing model must remain visible after the listener fails to start")
 	}
 }
 

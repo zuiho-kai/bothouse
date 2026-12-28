@@ -10,6 +10,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 
 import { createLlmFacade, createOfflineLlm, type StandaloneModelService } from './llm-facade.ts';
 import { localSpeech } from './local-speech.ts';
+import type { DesktopReplyEnqueue } from '../shared/reply-playback.ts';
 
 /** 独立模式下余额路由报出的未登记服务商 id。 */
 export const STANDALONE_PROVIDER = 'standalone';
@@ -44,6 +45,7 @@ export interface StandaloneContextOptions {
   ai?: StandaloneModelService;
   /** 给地址附加访问凭据的包装。 */
   authenticatedUrl?: (baseUrl: string) => string;
+  queueDesktopReply?: DesktopReplyEnqueue;
   /**
    * 关掉整个独立模式进程的能力（桌面 Helper 托盘的「退出」）。
    *
@@ -156,6 +158,7 @@ export function createStandaloneContext(options: StandaloneContextOptions): Stan
     webServer,
     speechToText: localSpeech(),
     connection: { authenticatedUrl: options.authenticatedUrl ?? ((baseUrl: string): string => baseUrl) },
+    ...(options.queueDesktopReply ? { queueDesktopReply: options.queueDesktopReply } : {}),
     ...(ai
       ? {
           standaloneAi: {

@@ -91,6 +91,12 @@ func TestChannelDiscoveryWaitsAndRoutesSuccessiveBroadcasts(t *testing.T) {
 	}
 	select {
 	case <-idle:
+		if kind, id := room.LivestreamProfile(); kind != "youtube_channel" || id != channel {
+			t.Fatalf("profile %s/%s", kind, id)
+		}
+		if s := room.LivestreamStatus(); s.State != "connecting" || s.Broadcast != "" || s.Received != 0 || s.LastEvent != 0 || len(s.Pending) != 0 {
+			t.Fatalf("previous broadcast leaked: %+v", s)
+		}
 	case <-time.After(4 * time.Second):
 		t.Fatal("did not resume waiting after the second broadcast")
 	}

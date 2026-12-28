@@ -267,6 +267,34 @@ describe('listenStandaloneServer —— 端口与关闭', () => {
     });
     assert.equal(outside.status, 404);
   });
+
+  test('private user reply playback works through the standalone listener without starting a livestream', async () => {
+    const server = await listenStandaloneServer({ routes: [], logger: silent, security, port: 0 });
+    closers.push(server.close);
+    const base = `http://127.0.0.1:${server.port}`;
+    const events = base + '/replies/events?pet=main&playback=1';
+    assert.equal((await fetch(events)).status, 403);
+    const response = await fetch(events, { headers: { 'x-dsh-pet-token': security.token } });
+    const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+    try {
+      assert.match((await reader.read()).value!, /"type":"ready"/);
+      const request = (path: string, body: unknown) =>
+        fetch(base + path, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-dsh-pet-token': security.token },
+          body: JSON.stringify(body),
+        });
+      const accepted = await request('/replies/queue', { text: 'private user reply' });
+      assert.equal(accepted.status, 200);
+      const receipt = await accepted.json();
+      const cue = JSON.parse((await reader.read()).value!.slice(6));
+      assert.equal(cue.id, receipt.id);
+      assert.equal(cue.text, 'private user reply');
+      assert.equal((await request('/replies/played', { ack: cue.ack, played: true })).status, 200);
+    } finally {
+      await reader.cancel();
+    }
+  });
 });
 
 describe('HTTP boundary protects every route and settings', () => {

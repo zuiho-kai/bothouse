@@ -90,7 +90,7 @@ func TestLivestreamPublicEndpointForBroadcast(t *testing.T) {
 	defer server.Close()
 	model := LocalModel{Name: "chat", URL: server.URL + "/gateway/chat?api-version=2", Headers: map[string]string{"Authorization": "Bearer test", "X-Project": "show"}}
 	var reply string
-	err := broadcastTurn(t.Context(), model, "music", Entry{Message: Message{Text: "hello"}}, func(_ context.Context, r PublicReply) error { reply = r.Text; return nil })
+	err := broadcastTurn(t.Context(), model, "music", Entry{Message: Message{Text: "hello"}}, []string{""}, func(_ context.Context, r PublicReply) error { reply = r.Text; return nil })
 	if err != nil || reply != "Hi!" {
 		t.Fatal("missing public response", err)
 	}

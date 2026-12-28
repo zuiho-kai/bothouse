@@ -55,7 +55,8 @@ func (l roomLifecycle) OnPlatformUnavailable(p core.Platform, _ error) {
 	slog.Warn("livestream input unavailable", "room", l.name, "platform", p.Name())
 }
 
-func startLivestreamInputs(inputs []roomInput, create func(string, map[string]any) (core.Platform, error)) func() {
+func startLivestreamInputs(inputs []roomInput, create func(string, map[string]any) (core.Platform, error)) (map[core.LivestreamTarget]core.LivestreamListener, func()) {
+	listeners := make(map[core.LivestreamTarget]core.LivestreamListener)
 	var running []core.Platform
 	for _, input := range inputs {
 		pc := input.platform
@@ -75,6 +76,17 @@ func startLivestreamInputs(inputs []roomInput, create func(string, map[string]an
 			if live, ok := source.(core.AsyncRecoverablePlatform); ok {
 				live.SetLifecycleHandler(roomLifecycle{input.room})
 			}
+			// Start records setup failures (model or stage) for the dashboard.
+			if listener, ok := source.(core.LivestreamListener); ok {
+				kind, id := listener.LivestreamProfile()
+				target := core.LivestreamTarget{Kind: kind, ID: id}
+				if input.legacy {
+					target.Project = input.room
+				} else {
+					target.Room = input.room
+				}
+				listeners[target] = listener
+			}
 			err = source.Start(nil)
 		}
 		if err != nil {
@@ -83,7 +95,7 @@ func startLivestreamInputs(inputs []roomInput, create func(string, map[string]an
 		}
 		running = append(running, source)
 	}
-	return func() {
+	return listeners, func() {
 		for _, p := range running {
 			if err := p.Stop(); err != nil {
 				slog.Warn("stop livestream input", "platform", p.Name(), "error", err)
@@ -111,14 +123,15 @@ func listRooms(path string) ([]core.RoomView, error) {
 	return rows, nil
 }
 
-func wireLivestreamRooms(srv *core.ManagementServer, path, dataDir string) {
+func wireLivestreamRooms(srv *core.ManagementServer, path, dataDir string, listeners map[core.LivestreamTarget]core.LivestreamListener) {
 	srv.SetLivestreamModels(core.LivestreamModelActions{
 		Catalog: livestream.InstalledModels, Test: livestream.TestPublicModel, Save: config.SaveLivestreamModel,
 	})
 	srv.SetLivestreamRooms(core.RoomActions{
-		List:   func() ([]core.RoomView, error) { return listRooms(path) },
-		Store:  func(name string) core.WizardStore { return config.RoomStore{Name: name} },
-		Update: func(change core.RoomEdit) error { return config.UpdateLivestreamRoom(change, dataDir) },
+		Listeners: listeners,
+		List:      func() ([]core.RoomView, error) { return listRooms(path) },
+		Store:     func(name string) core.WizardStore { return config.RoomStore{Name: name} },
+		Update:    func(change core.RoomEdit) error { return config.UpdateLivestreamRoom(change, dataDir) },
 		Test: func(ctx context.Context, change core.RoomEdit) (string, error) {
 			return testRoomModel(ctx, path, change)
 		},

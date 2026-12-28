@@ -5,11 +5,6 @@ import api from '@/api/client';
 import LivestreamDashboard from './LivestreamDashboard';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ i18n: {language: 'en'}, t: (key: string) => key.split('.').pop() }) }));
-vi.mock('@/api/livestreams', async importOriginal => ({
-  ...await importOriginal<typeof import('@/api/livestreams')>(),
-  subscribeLivestreams: () => () => {},
-}));
-
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -21,7 +16,7 @@ it('creates a room without a role and keeps public settings through a platform s
   document.body.appendChild(host);
   const root = createRoot(host);
   const room = { name: 'Studio', public_model: '', public_model_port: 0, public_pet: '', public_pet_port: 0, public_topic: '', inputs: [] };
-  vi.spyOn(api, 'get').mockResolvedValueOnce({ rooms: [] }).mockResolvedValue({ rooms: [room] });
+  vi.spyOn(api, 'get').mockResolvedValueOnce({ rooms: [], legacy: [] }).mockResolvedValue({ rooms: [room], legacy: [] });
   const post = vi.spyOn(api, 'post').mockResolvedValue({ restart_required: true });
   const button = (text: string) => Array.from(host.querySelectorAll('button')).find(b => b.textContent === text)!;
   function change(name: string, value: string) {
@@ -56,6 +51,50 @@ it('creates a room without a role and keeps public settings through a platform s
       public_pet: 'speaker', public_pet_port: 4400, public_topic: 'Music',
     });
     expect(host.textContent).toContain('restartRoom');
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
+});
+
+it('refreshes only the selected room input and preserves the queue and unsaved settings across polls', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  const runtime = {
+    state: 'connected', refreshes: 0, received: 1, dropped: 0, replied: 0, failed: 0, merged: 0, capacity: 32,
+    pending: [{ kind: 'chat', count: 1, text: 'viewer question' }],
+  };
+  const room = { name: 'Studio', public_model: 'original', public_pet: 'pet', public_topic: '', inputs: [
+    { type: 'twitch', kind: 'twitch_channel', id: '42', disabled: false, runtime },
+    { type: 'youtube', kind: 'youtube_video', id: 'video', disabled: true },
+  ] };
+  const get = vi.spyOn(api, 'get').mockResolvedValue({ rooms: [room], legacy: [] });
+  const post = vi.spyOn(api, 'post').mockResolvedValue({});
+  try {
+    await act(async () => root.render(<LivestreamDashboard />));
+    expect(host.textContent).toContain('connected');
+    expect(host.textContent).toContain('viewer question');
+    const buttons = Array.from(host.querySelectorAll('button')).filter(b => b.textContent?.startsWith('refresh'));
+    expect(buttons).toHaveLength(2);
+    expect(buttons[1].disabled).toBe(true);
+    const name = host.querySelector<HTMLInputElement>('input[aria-label="name"]')!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(name, 'unsaved');
+      name.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    host.querySelector('details')!.open = true;
+    await act(async () => buttons[0].click());
+    expect(post).toHaveBeenCalledWith('/livestreams/refresh', { room: 'Studio', kind: 'twitch_channel', id: '42' });
+    expect(buttons[0].disabled).toBe(true);
+    get.mockResolvedValue({ rooms: [{ ...room, inputs: [
+      { ...room.inputs[0], runtime: { ...runtime, refreshes: 1 } }, room.inputs[1],
+    ] }], legacy: [] });
+    await act(async () => { window.dispatchEvent(new Event('cc:refresh')); });
+    expect(buttons[0].disabled).toBe(false);
+    expect(host.querySelector('details')!.open).toBe(true);
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="name"]')?.value).toBe('unsaved');
   } finally {
     act(() => root.unmount());
     host.remove();
