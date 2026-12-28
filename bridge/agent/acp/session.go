@@ -162,7 +162,7 @@ func newACPSession(ctx context.Context, cfg acpSessionConfig) (*acpSession, erro
 	}
 	s.alive.Store(true)
 
-	cmd := exec.CommandContext(sessionCtx, cfg.command, cfg.args...)
+	cmd := newACPExecCommand(sessionCtx, cfg.command, cfg.args...)
 	cmd.Dir = absWorkDir
 	cmd.Env = core.MergeEnv(os.Environ(), cfg.extraEnv)
 
