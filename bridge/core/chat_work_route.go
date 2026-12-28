@@ -37,7 +37,7 @@ func routeChatWork(e *Engine, p Platform, msg *Message, session *Session, key st
 		msg.Reference != nil && msg.Reference.task != nil || msg.inputTurn != nil || msg.externalInput != nil ||
 		msg.authorization != nil || msg.resumedFrom != "" || msg.freshRetried || msg.nativeCommand ||
 		msg.timerJobID != "" || msg.cronJobID != "" || turnTriggerOf(msg) != TurnTriggerUser ||
-		e.team == nil || !explicitChatWork(userTextOf(msg)) || !e.teamWorkspacesOn() {
+		e.team == nil || !explicitChatWork(teamRequestText(msg)) || !e.teamWorkspacesOn() {
 		return false
 	}
 	if _, ok := p.(TeamWorkspaceChannels); !ok || !e.isTeamChat(msg.SessionKey) || e.isTeamWorkspaceChat(msg.SessionKey) {
@@ -45,8 +45,10 @@ func routeChatWork(e *Engine, p Platform, msg *Message, session *Session, key st
 	}
 	// th authenticates the original request against the same event stream
 	// as queued messages. No chat agent turn or journal entry was started.
+	request := *msg
+	request.userText, request.userTextSet = strings.TrimSpace(teamRequestText(msg)), true
 	q := queuedMessage{human: true, msgSessionKey: msg.SessionKey, messageID: msg.MessageID,
-		userName: msg.UserName, reference: msg.Reference, content: strings.TrimSpace(userTextOf(msg))}
+		userName: msg.UserName, reference: msg.Reference, content: request.userText}
 	e.emitQueuedHumanMessageEvent(&q)
 	if !q.eventEmitted {
 		e.replyNotice(p, msg.ReplyCtx, "未能记录原消息，未派到工作区，聊天区没有执行。")
@@ -56,5 +58,5 @@ func routeChatWork(e *Engine, p Platform, msg *Message, session *Session, key st
 	e.noteUserMessageAccepted(key, msg.UserMessageTimeMs)
 	runMessageAccepted(msg)
 	markSeen(p, session, msg)
-	return dispatchChatWork(e, p, msg)
+	return dispatchChatWork(e, p, &request)
 }
