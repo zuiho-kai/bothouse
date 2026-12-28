@@ -10,6 +10,8 @@ Right-click the desktop pet and choose **Menu language…** to open the language
 
 For **Local rehearsal** on Windows or Linux, install eSpeak NG or classic eSpeak and restart the desktop pet from a new terminal. The pet looks for `espeak` on PATH first, then `espeak-ng` if the first command is missing. You can keep the original executable name. On macOS the pet uses the built-in `say` command.
 
+Run `bothouse-pet start --live` (or `node lib/standalone.js start --live` after bundling) to start only the saved local rehearsal. Open the printed `playerUrl` in a browser or OBS. The process stays in the foreground until Ctrl+C. [Rehearsal settings and model status](../../docs/platforms/livestream.md#live-only-rehearsal)
+
 To use the pet in OBS, add the transparent overlay as a **Browser Source**. The [OBS overlay guide](BOTHOUSE.md#obs-overlay) lists the URL and subtitle options.
 
 许可：代码 MIT；素材禁止商用；二创在公开渠道须署名（同上链接）。

@@ -18,6 +18,18 @@ test('launcher runtime capability is private and only its owning process removes
     const release = writeStandaloneRuntime(home, details);
     const file = join(home, 'dsh-pet', 'standalone-runtime.json');
     const state = JSON.parse(readFileSync(file, 'utf8'));
+    const playerUrl = 'http://127.0.0.1:31381/live?pet=main';
+    const closeLive = writeStandaloneRuntime(home, {
+      port: 31381,
+      playerUrl,
+      token: 'live-only',
+      pluginRoot: details.pluginRoot,
+    });
+    const live = join(home, 'dsh-pet', 'live-runtime.json');
+    assert.equal(JSON.parse(readFileSync(live, 'utf8')).playerUrl, playerUrl);
+    closeLive();
+    assert.throws(() => readFileSync(live), /ENOENT/);
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), state);
     assert.equal(state.name, 'dsh-pet-standalone');
     assert.equal(state.pid, process.pid);
     assert.equal(state.token, details.token);

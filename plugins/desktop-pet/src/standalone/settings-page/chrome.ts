@@ -60,6 +60,7 @@ export function renderSettingsPage(language: Language): string {
     .map((type, index) => `<button type="button" class="btn" data-cue="${type}">${live[index + 4]}</button>`)
     .join(' ')}</div>
 <p class="status" role="status" id="live-status"></p>
+<p class="status" role="status" id="live-model-status"></p>
 <p class="status" role="alert" id="live-voice-status"></p><button type="button" class="btn ghost" id="live-voice-recheck">${live[9]}</button>
 </details>
 <div id="pet-cards"><p class="empty">${t('loadingConfig')}</p></div>

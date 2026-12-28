@@ -14,6 +14,7 @@ import { DEFAULT_STANDALONE_PORT } from './server.ts';
 /** 解析后的命令行选项。 */
 export interface CliOptions {
   port: number;
+  live?: boolean;
   check: boolean;
   help: boolean;
 }
@@ -21,7 +22,8 @@ export interface CliOptions {
 /** --help 正文。 */
 export const USAGE = `dsh-pet 独立模式（不需要 DSH）
 
-用法：dsh-pet-standalone [选项]
+用法：bothouse-pet [start] [选项]
+  --live         Start the saved rehearsal in the foreground without a desktop window. Prints the player URL as JSON.
 
 选项：
   --port <端口>   监听端口（默认 ${DEFAULT_STANDALONE_PORT}；被占用时自动向后顺延）
@@ -41,9 +43,11 @@ export const USAGE = `dsh-pet 独立模式（不需要 DSH）
  */
 export function parseArgs(argv: string[]): { options: CliOptions } | { error: string } {
   const options: CliOptions = { port: DEFAULT_STANDALONE_PORT, check: false, help: false };
-  for (let index = 0; index < argv.length; index += 1) {
+  for (let index = argv[0] === 'start' ? 1 : 0; index < argv.length; index += 1) {
     const arg = argv[index] ?? '';
-    if (arg === '--check') {
+    if (arg === '--live') {
+      options.live = true;
+    } else if (arg === '--check') {
       options.check = true;
     } else if (arg === '-h' || arg === '--help') {
       options.help = true;
@@ -59,6 +63,7 @@ export function parseArgs(argv: string[]): { options: CliOptions } | { error: st
       return { error: `未知参数：${arg}` };
     }
   }
+  if (options.live && options.check) return { error: '--live and --check cannot be combined' };
   return { options };
 }
 

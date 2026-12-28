@@ -19,6 +19,14 @@ describe('parseArgs —— 独立模式的命令行契约', () => {
     assert.deepEqual(parsed.options, { port: DEFAULT_STANDALONE_PORT, check: false, help: false });
   });
 
+  test('start --live runs only the live player and still accepts a port', () => {
+    assert.deepEqual(parseArgs(['start', '--live', '--port', '3901']), {
+      options: { port: 3901, live: true, check: false, help: false },
+    });
+    assert.ok('error' in parseArgs(['start', '--liv']));
+    assert.ok('error' in parseArgs(['--check', '--live']));
+  });
+
   test('--port 的两种写法等价', () => {
     const spaced = parseArgs(['--port', '3100']);
     const equals = parseArgs(['--port=3100']);

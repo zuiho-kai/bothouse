@@ -35,6 +35,8 @@ the bound role, shows bothouse usage, the team task board and opens the web admi
 
 Commands:
   start    Start the desktop pet in the background (installs it with npm on first use)
+  start --live
+           Run the saved local rehearsal in the foreground without the desktop pet. Ctrl+C stops it.
   stop     Close the desktop pet
   status   Show whether it is running, its port and log file
   skin [<role> [<look>]]
@@ -92,6 +94,27 @@ func runPet(args []string) {
 		return
 	}
 	configPath := resolveConfigPath("")
+	// A foreground rehearsal needs only the plugin, even before a project is set up.
+	if args[0] == "start" && len(args) > 1 {
+		if len(args) != 2 || args[1] != "--live" {
+			fmt.Fprint(os.Stderr, petUsage)
+			os.Exit(2)
+		}
+		dataDir, err := moduleWizardDataDir(configPath)
+		if err != nil {
+			petFail(err)
+		}
+		argv, err := findPet(petPathsFor(dataDir))
+		if err != nil {
+			petFail(err)
+		}
+		cmd := exec.Command(argv[0], append(argv[1:], "start", "--live")...)
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		if err := cmd.Run(); err != nil {
+			petFail(fmt.Errorf("start live pet: %w", err))
+		}
+		return
+	}
 	cfg, err := config.LoadPermissive(configPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error loading config: %v\n", err)
@@ -270,9 +293,9 @@ func findPet(paths petPaths) ([]string, error) {
 	if err := os.MkdirAll(paths.installDir, 0o755); err != nil {
 		return nil, err
 	}
-	fmt.Printf("installing the desktop pet from %s into %s ...\n", pkg, paths.installDir)
+	fmt.Fprintf(os.Stderr, "installing the desktop pet from %s into %s ...\n", pkg, paths.installDir)
 	cmd := exec.Command(npm, "install", "--prefix", paths.installDir, "--no-audit", "--no-fund", pkg)
-	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 	if err := cmd.Run(); err != nil {
 		return nil, fmt.Errorf("npm install %s: %w", pkg, err)
 	}

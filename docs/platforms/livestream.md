@@ -96,6 +96,18 @@ Set `allow_from` in the platform's `[projects.platforms.options]`. Use comma-sep
 
 The room processes one public turn at a time. Paid chat and gifts have priority. Within a priority level, the oldest message goes first.
 
+## Live-only rehearsal
+
+In pet settings, open **Local rehearsal**. The **Pet ID** and **Stage pet IDs** fields save when you leave each field. The profile remembers the IDs across restarts and port changes. Only the IDs are saved in `$DSH_HOME/dsh-pet/live-selection.json`. A blank list uses the single pet, initially `main`. Select **Start** to rehearse in the current window, or run the following command separately.
+
+```sh
+bothouse pet start --live
+```
+
+The foreground process prints JSON with its bound port, `playerUrl` and `model` status. Open that URL in a browser or OBS. Stop with Ctrl+C. This command starts no desktop window, chat listener or real broadcast. It uses `live-runtime.json` beside the ordinary desktop registration. Keep the runtime token private.
+
+Both entry points test the saved model in pet AI settings with a short synthetic request to a loopback endpoint. The plugin skips remote endpoints. A missing or unavailable model leaves manual playback usable. `ok` describes stage startup. Check `model` separately for `ready`, `unconfigured`, `not-local` or `unavailable`. After changing settings, start again. The authenticated `GET /live/model-status` returns the latest result without a new request and can also report `unchecked` or `checking`. The room’s public model configuration remains separate.
+
 ## Multiple characters on a stage
 
 In the pet settings, open **Local rehearsal** and enter the stage pet IDs, separated by commas (for example, `main,other`). Open the OBS source and start the stage. The preview URL is `/live?pets=main,other`. Choose the target in **Pet ID** when submitting a line manually. Each character has its own animation and subtitles, and the speaking character is highlighted.

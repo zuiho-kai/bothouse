@@ -71,6 +71,7 @@ if (liveControls) {
   const preview = document.getElementById('live-preview');
   const line = document.getElementById('live-line');
   const status = document.getElementById('live-status');
+  const modelStatus = document.getElementById('live-model-status');
   const voiceStatus = document.getElementById('live-voice-status');
   const voiceRecheck = document.getElementById('live-voice-recheck');
   const english = document.documentElement.lang === 'en';
@@ -112,9 +113,48 @@ if (liveControls) {
   void checkLiveVoice();
   let revision = 0;
   const selectedPets = () => stagePets.value.split(',').map((id) => id.trim()).filter(Boolean);
-  actor.oninput = stagePets.oninput = () => {
+  const liveHeaders = { 'X-DSH-Pet-Token': TOKEN, 'Content-Type': 'application/json' };
+  const updatePreview = () => {
     const pets = selectedPets();
     preview.href = pets.length ? '/live?pets=' + encodeURIComponent(pets.join(',')) : '/live?pet=' + encodeURIComponent(actor.value.trim() || 'main');
+  };
+  let edited = false;
+  actor.oninput = stagePets.oninput = () => {
+    edited = true;
+    updatePreview();
+  };
+  fetch('/live/selection', { headers: liveHeaders, cache: 'no-store' })
+    .then(async (response) => {
+      if (!response.ok) throw Error();
+      const saved = await response.json();
+      if (edited) return;
+      actor.value = saved.pet;
+      stagePets.value = saved.pets.join(', ');
+      updatePreview();
+    }).catch(() => { status.textContent = t('localRequestFailed'); });
+  actor.onchange = stagePets.onchange = async () => {
+    try {
+      const response = await fetch('/live/selection', {
+        method: 'PUT', headers: liveHeaders,
+        body: JSON.stringify({ pet: actor.value.trim() || 'main', pets: selectedPets() }),
+      });
+      if (!response.ok) throw Error();
+    } catch {
+      status.textContent = english ? 'Could not save the pet IDs.' : '无法保存桌宠 ID。';
+    }
+  };
+  const modelMessages = english ? {
+    checking: 'Checking the saved local model…',
+    ready: 'Local model connected.',
+    unconfigured: 'No local model selected. Save a local endpoint and model in AI settings.',
+    'not-local': 'The saved model is remote. Select a local model in AI settings.',
+    unavailable: 'Local model did not respond. Check the server, model and API key, then press Start again.',
+  } : {
+    checking: '正在检查已保存的本地模型…',
+    ready: '本地模型已连接。',
+    unconfigured: '尚未选择本地模型。请在 AI 设置中保存本地地址和模型。',
+    'not-local': '已保存的模型在远端。请在 AI 设置中选择本地模型。',
+    unavailable: '本地模型未响应。请检查服务、模型和密钥，然后重新点击开始。',
   };
   liveControls.querySelectorAll('[data-cue]').forEach((button) => {
     button.onclick = async () => {
@@ -123,14 +163,23 @@ if (liveControls) {
       const pet = (type === 'say' ? actor.value.trim() : pets[0] || actor.value.trim()) || 'main';
       const text = type === 'say' || type === 'transition' ? line.value.trim() : '';
       const current = ++revision;
+      if (type === 'start') {
+        modelStatus.dataset.error = 'false';
+        modelStatus.textContent = modelMessages.checking;
+        button.disabled = true;
+      }
       status.textContent = '…';
       try {
         const result = await fetch('/live/cue', {
           method: 'POST', credentials: 'same-origin',
-          headers: { 'X-DSH-Pet-Token': TOKEN, 'Content-Type': 'application/json' },
+          headers: liveHeaders,
           body: JSON.stringify({ type, pet, text, ...(type === 'start' && pets.length ? { pets } : {}) }),
         });
         const data = await result.json();
+        if (type === 'start') {
+          modelStatus.dataset.error = String(Boolean(data.model && data.model !== 'ready'));
+          modelStatus.textContent = modelMessages[data.model] || '';
+        }
         if (current !== revision) return;
         if (data.error === 'no-output' || (data.ok && type === 'start' && !data.receivers)) {
           status.textContent = english ? 'Open the OBS source to hear the next line.' : '请先打开 OBS 画面，再点击说话。';
@@ -138,7 +187,10 @@ if (liveControls) {
         else if (data.status === 'queued') status.textContent = english ? 'Reply queued' : '回复已排队';
         else status.textContent = button.textContent + (english ? ' · Outputs ' : ' · 已连接画面 ') + data.receivers;
       } catch {
+        if (type === 'start') modelStatus.textContent = '';
         if (current === revision) status.textContent = t('localRequestFailed');
+      } finally {
+        button.disabled = false;
       }
     };
   });
