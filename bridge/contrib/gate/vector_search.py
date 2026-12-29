@@ -9,7 +9,7 @@
 向量表跟着 wiki 走：ctxsvc 每次重建关键词索引（5 分钟）把全部行发给服务，服务只算新行、删掉没了的行（embed_svc.py /sync）。
 只用标准库：gate 的 Python 不装 numpy、torch，算向量在服务那边。
 """
-import hashlib, json, os, re, threading, urllib.request
+import hashlib, json, os, re, threading, urllib.request, weakref
 from pathlib import Path
 
 URL = os.environ.get("GATE_VECTOR", "").strip().rstrip("/")
@@ -22,7 +22,7 @@ SYNC_WAIT = 30  # 秒：发全表给服务只是登记，算向量在服务后�
 
 _FLOOR_TAG = re.compile(r"\s*<!-- 帖 t[0-9a-f]{10}·\d+楼.*?-->\s*$")  # 同 ctxsvc._FLOOR_TAG：楼层标注不进向量
 _lock = threading.Lock()
-_sent = {}  # 表名 → 已发过的关键词索引（同一个索引只发一次；重建后再发）
+_sent = {}  # 表名 → 已发过的关键词索引弱引用（避免重建索引后长期钉住旧索引内存）
 _busy = set()
 
 
@@ -63,7 +63,7 @@ def _sync(idx, name):
         keys, _ = _keys(idx)
         _post("/sync", {"table": name, "rows": {k: row_text(l[0], l[2]) for k, l in zip(keys, idx.lines)}}, SYNC_WAIT)
         with _lock:
-            _sent[name] = idx
+            _sent[name] = weakref.ref(idx)
     except Exception:  # 服务没起：下一轮再发
         pass
     finally:
@@ -75,7 +75,8 @@ def sync(idx, root):
     """这个索引还没发给服务就在后台发（不挡这一轮）。"""
     name = table(root)
     with _lock:
-        if _sent.get(name) is idx or name in _busy:
+        prev = _sent.get(name)
+        if (prev is not None and prev() is idx) or name in _busy:
             return
         _busy.add(name)
     threading.Thread(target=_sync, args=(idx, name), daemon=True).start()
