@@ -532,6 +532,9 @@ func (cs *CronScheduler) UsesNewSession(job *CronJob) bool {
 }
 
 func (cs *CronScheduler) Start() error {
+	if err := cs.store.migrateForumNight(); err != nil {
+		slog.Error("cron: forum settlement migration failed", "error", err)
+	}
 	jobs := cs.store.List()
 	for _, job := range jobs {
 		if job.Enabled && !job.IsEventJob() {
@@ -734,7 +737,7 @@ func (cs *CronScheduler) RunJobNow(id string) error {
 	cs.mu.RLock()
 	engine, ok := cs.engines[job.Project]
 	cs.mu.RUnlock()
-	if !ok {
+	if !ok && !job.isForumNight() {
 		return fmt.Errorf("%w: %q", ErrCronProjectNotFound, job.Project)
 	}
 	// #2877: a manual run of a prompt job while the project has no quota only
@@ -768,6 +771,10 @@ func (cs *CronScheduler) runJob(job *CronJob, manual bool) {
 		return
 	}
 	if !manual && !job.Enabled {
+		return
+	}
+	if job.isForumNight() {
+		cs.runForumNight(context.Background(), job)
 		return
 	}
 
