@@ -178,7 +178,7 @@ func (e *Engine) applyLocalGate(p Platform, msg *Message, session *Session, inte
 
 // injectLocal writes msg into the running turn when the agent takes mid-turn input.
 func (e *Engine) injectLocal(p Platform, msg *Message, session *Session, interactiveKey string) bool {
-	if !e.canInjectInto(e.agent, interactiveKey) || !e.canInjectFromSender(msg) {
+	if !e.canInjectInto(e.agent, interactiveKey) || !canInjectFromSender(e, msg) {
 		return false // no mid-turn input, or a stuck turn: queue it instead of pretending to deliver
 	}
 	content := msg.Content

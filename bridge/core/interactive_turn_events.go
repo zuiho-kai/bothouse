@@ -1357,7 +1357,7 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 			// #618 K4 S1 (after capacity / prompt-too-long): re-run on a fresh session by the caller.
 			slog.Warn("resumed turn failed at once; re-running on a fresh session", "session", turn.sessionKey, "error", errMsg)
 			turn.state.noteOutcome(outcomeBrokenBy(outcomeReasonResumeFailed, errClass, retryAt, retryHint))
-		} else if turn.input == nil && turn.toolCount == 0 && !turn.mediaAttempted && turn.session != nil && turn.session.GetAgentSessionID() != "" && e.takeMissingSessionError(turn.state, errMsg, turn.chainedQueued) {
+		} else if turn.input == nil && turn.toolCount == 0 && !turn.mediaAttempted && turn.session != nil && turn.session.GetAgentSessionID() != "" && takeMissingSessionError(e, turn.state, errMsg, turn.chainedQueued) {
 			// Generic missing/expired agent session recovery: drop the dead ID and re-run once on a fresh session.
 			slog.Warn("agent session not found; re-running on a fresh session", "session", turn.sessionKey, "error", errMsg)
 			turn.state.noteOutcome(outcomeBrokenBy(outcomeReasonResumeFailed, errClass, retryAt, retryHint))

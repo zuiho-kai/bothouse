@@ -50,7 +50,7 @@ func TestProgressTurnEndedKeepsToolOutcome(t *testing.T) {
 		title, tool, footer string
 		color               int
 	}{
-		{core.ProgressCardStateCompleted, "本轮结束", "❌ Bash · 失败", "完整答复", 0x95A5A6},
+		{core.ProgressCardStateCompleted, "本轮结束", "❌ Bash · 失败", "停止更新", 0x95A5A6},
 		{core.ProgressCardStateSilent, "本轮结束", "❌ Bash · 失败", "没有下一条消息", 0x95A5A6},
 		{core.ProgressCardStateFailed, "失败", "❌ Bash · 失败", "错误详情", 0xED4245},
 	} {
