@@ -2551,62 +2551,53 @@ func (e *Engine) ResetTeamWorkspaceSessions(key string) int {
 	if e == nil || e.sessions == nil {
 		return 0
 	}
+	// A persisted binding may outlive its loaded workspace after reaping or restart.
+	// Resolve it before taking the pool snapshot so its saved sessions are reset too.
+	e.sessionContextForKey(key)
 	n := 0
-	for _, k := range e.sessions.UserKeys() {
-		if normIsoChat(k) != key {
-			continue
-		}
-		isRelay := strings.HasPrefix(k, "relay:")
-		_, sessions := e.sessionContextForKey(k)
-		if sessions == nil {
-			continue
-		}
-		e.dropPendingReset(k)
-		old := sessions.GetOrCreateActive(k)
-		oldID := old.GetAgentSessionID()
-		if isRelay && relaySessionClean(old) {
-			continue
-		}
-		e.cleanupInteractiveState(e.interactiveKeyForSessionKey(k))
-		// #2851: the close above can wait two minutes; a new task claimed in that window may
-		// already run in this session. Clearing it now would cut that task off and start a
-		// second process for it, so leave a session that changed while the old one closed.
-		if cur := sessions.GetOrCreateActive(k); cur != old || cur.GetAgentSessionID() != oldID {
-			slog.Info("team workspace: session taken by a new turn while the old process closed, reset skipped",
-				"session_key", k, "old_agent_session", oldID, "agent_session", cur.GetAgentSessionID())
-			continue
-		}
-		old.SetAgentSessionID("", "")
-		old.ClearHistory()
-		old.TakeHandoffFrom()
-		fresh := sessions.NewSession(k, "")
-		sessions.Save()
-		n++
-		// Relay sessions do not backfill platform channel messages.
-		if isRelay {
-			continue
-		}
-		// #1705: the next turn here (a handoff or a timer) reads the channel only from now on,
-		// not the last 3 hours of the task that just ended. Off the reset path: one network read.
-		go func(sessions *SessionManager, fresh *Session) {
-			plat, _, _ := strings.Cut(key, ":")
-			p := e.platformForName(plat)
-			if id := newestChannelMsgID(p, teamChannelID(key)); id != "" {
-				markSeen(p, fresh, &Message{MessageID: id})
-				sessions.Save()
+	for _, sessions := range e.allSessionManagers() {
+		for _, k := range sessions.UserKeys() {
+			if normIsoChat(k) != key {
+				continue
 			}
-		}(sessions, fresh)
+			isRelay := strings.HasPrefix(k, "relay:")
+			e.dropPendingReset(k)
+			old := sessions.GetOrCreateActive(k)
+			oldID := old.GetAgentSessionID()
+			e.cleanupInteractiveState(e.interactiveKeyForSessionKey(k))
+			// The close above can wait two minutes; a new task claimed in that window may
+			// already run in this session. Clearing it now would cut that task off and start a
+			// second process for it, so leave a session that changed while the old one closed.
+			if cur := sessions.GetOrCreateActive(k); cur != old || cur.GetAgentSessionID() != oldID {
+				slog.Info("team workspace: session taken by a new turn while the old process closed, reset skipped",
+					"session_key", k, "old_agent_session", oldID, "agent_session", cur.GetAgentSessionID())
+				continue
+			}
+			old.SetAgentSessionID("", "")
+			old.ClearHistory()
+			old.TakeHandoffFrom()
+			// Even an empty relay can be waiting for StartSession to report its ID.
+			// Detach its mapping so that a late ID cannot reach the next task.
+			fresh := sessions.NewSession(k, "")
+			sessions.Save()
+			n++
+			// Relay sessions do not backfill platform channel messages.
+			if isRelay {
+				continue
+			}
+			// The next turn here (a handoff or a timer) reads the channel only from now on,
+			// not the last 3 hours of the task that just ended. Off the reset path: one network read.
+			go func(sessions *SessionManager, fresh *Session) {
+				plat, _, _ := strings.Cut(key, ":")
+				p := e.platformForName(plat)
+				if id := newestChannelMsgID(p, teamChannelID(key)); id != "" {
+					markSeen(p, fresh, &Message{MessageID: id})
+					sessions.Save()
+				}
+			}(sessions, fresh)
+		}
 	}
 	return n
-}
-
-func relaySessionClean(s *Session) bool {
-	if s == nil {
-		return true
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.AgentSessionID == "" && len(s.History) == 0 && s.HandoffFrom == "" && s.TurnCtx == nil
 }
 
 // retryTeamWorkspaceReleases (true when it released any) asks the platform of chat ("<platform>:<id>") to release every

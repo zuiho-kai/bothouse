@@ -617,18 +617,18 @@ func TestWorkspaceParkResetsPeerRelaySessions(t *testing.T) {
 		}
 	}
 
-	// Re-running reset does not churn already-clean relay sessions.
+	// Repeated resets detach empty mappings too: an in-flight relay startup can still fill one.
 	cleanIDs := map[string]string{
 		relayKey:    peer.sessions.GetOrCreateActive(relayKey).ID,
 		otherCaller: peer.sessions.GetOrCreateActive(otherCaller).ID,
 		taskRelay:   peer.sessions.GetOrCreateActive(taskRelay).ID,
 	}
-	if n := peer.ResetTeamWorkspaceSessions("discord:ws1"); n != 1 {
-		t.Fatalf("second reset count = %d, want 1 (direct session only)", n)
+	if n := peer.ResetTeamWorkspaceSessions("discord:ws1"); n != 4 {
+		t.Fatalf("second reset count = %d, want 4", n)
 	}
 	for key, wantID := range cleanIDs {
-		if got := peer.sessions.GetOrCreateActive(key).ID; got != wantID {
-			t.Fatalf("clean relay session %s rotated on second reset: %s -> %s", key, wantID, got)
+		if got := peer.sessions.GetOrCreateActive(key).ID; got == wantID {
+			t.Fatalf("relay session %s retained its mapping on second reset: %s", key, got)
 		}
 	}
 

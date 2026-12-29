@@ -80,19 +80,21 @@ func (e *Engine) CloseIdleTeamWorkspaceAgents(key string) int {
 		return 0
 	}
 	n := 0
-	for _, k := range e.sessions.UserKeys() {
-		if chatOf(k) != key {
-			continue
-		}
-		if s := e.sessions.GetOrCreateActive(k); s != nil && s.Busy() {
-			continue
-		}
-		iKey := e.interactiveKeyForSessionKey(k)
-		e.interactiveMu.Lock()
-		state := e.interactiveStates[iKey]
-		e.interactiveMu.Unlock()
-		if e.scheduleAgentSessionIdleClose(iKey, state) {
-			n++
+	for _, sessions := range e.allSessionManagers() {
+		for _, k := range sessions.UserKeys() {
+			if normIsoChat(k) != key {
+				continue
+			}
+			if s := sessions.GetOrCreateActive(k); s != nil && s.Busy() {
+				continue
+			}
+			iKey := e.interactiveKeyForSessionKey(k)
+			e.interactiveMu.Lock()
+			state := e.interactiveStates[iKey]
+			e.interactiveMu.Unlock()
+			if e.scheduleAgentSessionIdleClose(iKey, state) {
+				n++
+			}
 		}
 	}
 	return n
