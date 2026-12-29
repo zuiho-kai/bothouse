@@ -3373,7 +3373,8 @@ def _check_review_fix_pass_allowed(item, viewer=None, active_rows=None, done_row
     auth = resolve_review_fix_item(item, active_rows=active_rows, done_rows=done_rows)
     if _has_swap_guard(auth) and actor_matches(auth.get("fix_author"), who):
         fix_author = auth.get("fix_author") or who
-        verifier = auth.get("reviewer") or auth.get("original_author") or "原作者或非修复提交作者"
+        verifier = next((v for v in (auth.get("reviewer"), auth.get("original_author"))
+                         if v and not actor_matches(v, fix_author)), "主角色")
         commit = auth.get("fix_commit") or ""
         commit_part = f"（{commit}）" if commit else ""
         raise ValueError(
@@ -3532,7 +3533,7 @@ def review_fix(nid, by, commit=None, original_author=None, note=None, drift=Fals
         if auth_hit.get("swap_state") == "escalated":
             raise ValueError(
                 f"review-fix: #{target_id} 当前处于升级待拍板态（escalated），"
-                f"未经明确拍板解除（board review-resolve {target_id} --note \"<拍板结论>\" 或 rebind 重新派工）"
+                f"未经明确拍板解除（board review-resolve {target_id} --note \"<拍板结论>\"）"
                 f"不得继续登记复审修复或恢复互换"
             )
 
@@ -3757,6 +3758,8 @@ def _retire_prior_wait(item):
 
 def rebind(nid, ws, chat=None, step=None):
     """reoccupy 收回后，条目重新绑上工作区（之后 pause / 改走会再放回）。
+    复审互换记录（original_author、fix_*、swap_*、review_card）跟着条目的提交走，换绑和换执行人都不清：
+    升级态只由 review_resolve 解除，次数只由它的 reset_count 归零；要从零开始就另开新条目。
     chat：交活的聊天频道，同 add(ws=…, chat=…)；th give 先上板拿编号再 claim（#699）时由这里补上，pause 按它放工作区。"""
     with _locked():
         cur = _read_locked()
@@ -3788,12 +3791,6 @@ def rebind(nid, ws, chat=None, step=None):
             hit.pop("await_deploy", None)
             hit.pop("deployed", None)
             hit.pop("superseded_by", None)
-            for k in (
-                "original_author", "fix_author", "fix_commit", "fix_commits",
-                "swap_count", "swap_state", "swap_note", "swap_resolution",
-                "swap_resolved_by", "swap_resolved_at", "swap_target", "review_card",
-            ):
-                hit.pop(k, None)
             hit["bound"] = _bound_now()  # reoccupy 刚 claim 了一件新交接
             _retire_prior_wait(hit)
             hit.pop("ws_was", None)

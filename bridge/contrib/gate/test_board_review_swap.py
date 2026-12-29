@@ -305,7 +305,7 @@ class ReviewSwapUnitTest(unittest.TestCase):
         self.assertEqual(r_done_ok.returncode, 0, r_done_ok.stderr)
         self.assertEqual(self._rows(), [])
 
-    def test_rebind_clears_transient_swap_fields(self):
+    def test_rebind_keeps_swap_record_and_only_drops_the_previous_handback(self):
         self._seed({
             "id": 30,
             "what": "rework task",
@@ -314,10 +314,119 @@ class ReviewSwapUnitTest(unittest.TestCase):
             "chat": "room:chat",
         })
         self.board.review_fix(30, by="reviewer-b", commit="abc1234", note="small fix")
+        before = self._rows()[0]
         self.board.rebind(30, "room:ws2", chat="room:chat")
         row = self._rows()[0]
-        for key in ("original_author", "fix_author", "fix_commit", "fix_commits", "swap_count", "swap_state", "swap_note"):
-            self.assertNotIn(key, row)
+        for key in ("original_author", "fix_author", "fix_commit", "fix_commits",
+                    "swap_count", "swap_limit", "swap_state", "swap_note", "swap_updated_at"):
+            self.assertEqual(row[key], before[key], key)
+        self.assertEqual(row["ws"], "room:ws2")
+        self.assertNotIn("returned_at", row)
+        self.assertNotIn("reviewer", row)
+
+    def test_continued_card_registers_second_swap_then_hits_cap(self):
+        self._seed(
+            {"id": 31, "what": "impl", "who": "工作区1author-a", "executor": "author-a",
+             "dispatcher": "lead-c", "chat": "room:chat"},
+            {"id": 32, "what": "review", "who": "工作区2reviewer-b", "executor": "reviewer-b",
+             "dispatcher": "lead-c", "chat": "room:chat", "task_kind": "review", "review_target": 31},
+        )
+        self.board.review_fix(32, by="reviewer-b", commit="111aaaa")
+        self.board.rebind(31, "room:ws1")
+        # The registered fix author stays blocked while the card is being continued.
+        for card in ("31", "32"):
+            blocked = self._cli("accepted", card, project="reviewer-b")
+            self.assertNotEqual(blocked.returncode, 0, card)
+            self.assertIn("自审", blocked.stderr)
+
+        r2 = self.board.review_fix(31, by="author-a", commit="222bbbb")
+        self.assertEqual((r2["outcome"], r2["verifier"], r2["swap_count"]), ("swapped", "reviewer-b", 2))
+        target, review = self._rows()
+        self.assertEqual(target["fix_commits"], ["111aaaa", "222bbbb"])
+        for key in ("original_author", "fix_author", "fix_commit", "swap_count", "swap_limit", "swap_state", "reviewer"):
+            self.assertEqual(review[key], target[key], key)
+
+        self.board.rebind(31, "room:ws1")
+        for card in ("31", "32"):
+            blocked = self._cli("accepted", card, project="author-a")
+            self.assertNotEqual(blocked.returncode, 0, card)
+            self.assertIn("自审", blocked.stderr)
+        # The guard must not point the fix author back at themselves once the reviewer is unset.
+        self.assertNotIn("请由 author-a", self._cli("accepted", "31", project="author-a").stderr)
+
+        self.board.rebind(32, "room:ws2")
+        r3 = self.board.review_fix(32, by="reviewer-b", commit="333cccc")
+        self.assertEqual((r3["outcome"], r3["reason"]), ("escalated", "limit"))
+        for row in self._rows():
+            self.assertEqual((row["swap_state"], row["swap_count"], row["fix_author"]), ("escalated", 2, "author-a"))
+
+    def test_continuing_both_cards_in_either_order_keeps_records_aligned(self):
+        keys = ("original_author", "fix_author", "fix_commit", "swap_count", "swap_limit", "swap_state")
+        for base, order in ((40, (0, 1)), (50, (1, 0))):
+            with self.subTest(order=order):
+                target, review = base, base + 1
+                self._seed(
+                    {"id": target, "what": "impl", "who": "工作区1author-a", "executor": "author-a",
+                     "dispatcher": "lead-c", "chat": "room:chat"},
+                    {"id": review, "what": "review", "who": "工作区2reviewer-b", "executor": "reviewer-b",
+                     "dispatcher": "lead-c", "chat": "room:chat", "task_kind": "review", "review_target": target},
+                )
+
+                def continue_both(count, fix_author):
+                    for i in order:
+                        self.board.rebind((target, review)[i], f"room:ws{i}")
+                        rows = self._rows()
+                        self.assertEqual((rows[1].get("swap_count"), rows[1].get("fix_author"), rows[1].get("swap_target")),
+                                         (count, fix_author, target))
+                        self.assertEqual([rows[0].get(k) for k in keys], [rows[1].get(k) for k in keys])
+                    for card in (target, review):
+                        blocked = self._cli("accepted", str(card), project=fix_author)
+                        self.assertNotEqual(blocked.returncode, 0, card)
+                        self.assertIn("自审", blocked.stderr)
+
+                self.board.review_fix(review, by="reviewer-b", commit="111aaaa")
+                continue_both(1, "reviewer-b")
+                self.assertEqual(self.board.review_fix(target, by="author-a", commit="222bbbb")["swap_count"], 2)
+                continue_both(2, "author-a")
+                passed = self._cli("accepted", str(target), project="reviewer-b")
+                self.assertEqual(passed.returncode, 0, passed.stderr)
+
+    def test_rebind_does_not_lift_escalation(self):
+        self._seed({"id": 33, "what": "impl", "who": "工作区1author-a", "executor": "author-a",
+                    "dispatcher": "lead-c", "chat": "room:chat"})
+        self.board.review_fix(33, by="reviewer-b", commit="111aaaa")
+        self.board.review_fix(33, by="author-a", drift=True, note="scope mismatch")
+        self.board.rebind(33, "room:ws1")
+        with self.assertRaises(ValueError) as ctx:
+            self.board.review_fix(33, by="author-a", commit="222bbbb")
+        self.assertIn("review-resolve", str(ctx.exception))
+        self.assertNotIn("rebind", str(ctx.exception))
+        with self.assertRaises(ValueError):
+            self.board.review_resolve(33, note="self clear", by="reviewer-b")
+
+        self.board.review_resolve(33, note="keep original scope", by="lead-c")
+        self.board.rebind(33, "room:ws1")
+        self.assertEqual(self._rows()[0]["swap_resolution"], "keep original scope")
+        res = self.board.review_fix(33, by="author-a", commit="222bbbb")
+        self.assertEqual((res["outcome"], res["swap_count"]), ("swapped", 2))
+
+    def test_redispatch_as_new_card_starts_a_clean_swap_record(self):
+        self._seed({"id": 34, "what": "impl", "who": "工作区1author-a", "executor": "author-a",
+                    "dispatcher": "lead-c", "chat": "room:chat"})
+        self.board.review_fix(34, by="reviewer-b", commit="111aaaa")
+        # Another executor taking over the same card inherits its commits and swap record.
+        self.board.update(34, "已交接", who="工作区3worker-d", executor="worker-d")
+        self.board.rebind(34, "room:ws3")
+        res = self.board.review_fix(34, by="worker-d", commit="222bbbb")
+        self.assertEqual((res["verifier"], res["swap_count"]), ("reviewer-b", 2))
+
+        new_id = self.board.add("impl from scratch", "notes.md", "排队", "待接手", chat="room:chat")
+        self.board.update(new_id, "已交接", who="工作区3worker-d", executor="worker-d")
+        self.board.rebind(new_id, "room:ws3")
+        fresh = next(r for r in self._rows() if r["id"] == new_id)
+        self.assertFalse([k for k in fresh if k.startswith(("swap_", "fix_")) or k == "original_author"])
+        res = self.board.review_fix(new_id, by="reviewer-b", commit="333cccc")
+        self.assertEqual((res["verifier"], res["swap_count"]), ("worker-d", 1))
 
     def test_display_name_and_project_key_canonical_identity(self):
         setup_dir = self.root / "setup"
