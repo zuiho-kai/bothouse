@@ -11,7 +11,7 @@ export interface LiveVoiceStatus {
 
 function commandAvailable(command: string, args: readonly string[]): Promise<boolean> {
   return new Promise((resolve) => {
-    execFile(command, [...args], { timeout: 3000 }, (error) => resolve(!error));
+    execFile(command, [...args], { timeout: 3000, windowsHide: true }, (error) => resolve(!error));
   });
 }
 
@@ -39,7 +39,7 @@ function render(command: string, text: string, file: string, signal: AbortSignal
     ? ['-o', file, '--file-format=WAVE', '--data-format=LEI16@22050', ...(voice ? ['-v', voice] : [])]
     : ['-w', file, '-v', voice ?? 'en', '--stdin'];
   return new Promise((resolve, reject) => {
-    const child = execFile(command, args, { signal, timeout: 8000 }, (error) => {
+    const child = execFile(command, args, { signal, timeout: 8000, windowsHide: true }, (error) => {
       if (error) reject(error);
       else resolve();
     });

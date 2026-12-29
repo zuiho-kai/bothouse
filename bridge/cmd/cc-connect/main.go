@@ -593,7 +593,7 @@ func runMain() {
 
 	builtProjs := make([]config.ProjectConfig, 0, len(cfg.Projects))
 	rt := newProjectRuntime(configPath, rootOpts)
-	roomInputs := livestreamInputs(cfg)
+	roomInputs := livestreamInputs(cfg,configPath)
 
 	for _, proj := range cfg.Projects {
 		b, err := buildProject(cfg, configPath, rootOpts, proj)

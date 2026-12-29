@@ -33,6 +33,12 @@ func TestLivestreamStatusAndTargetedRefresh(t *testing.T) {
 	named := &testListener{id: "two"}
 	inputs := []RoomInput{{Type: "youtube", Kind: "youtube_video", ID: "two"}}
 	m.SetLivestreamRooms(RoomActions{
+		StageStatus: func(_ context.Context, room RoomView, solo bool) LiveStage {
+			if !solo || room.Name != "host" {
+				t.Fatal("wrong room")
+			}
+			return LiveStage{State: "waiting", Port: 31380}
+		},
 		List: func() ([]RoomView, error) { return []RoomView{{Name: "host", Inputs: inputs}}, nil },
 		Listeners: map[LivestreamTarget]LivestreamListener{
 			{Project: "host", Kind: "youtube_video", ID: "one"}: one,
@@ -76,6 +82,9 @@ func TestLivestreamStatusAndTargetedRefresh(t *testing.T) {
 		}
 		if err := json.Unmarshal(body, &result); err != nil || !result.OK || len(result.Data.Rooms) != 1 || len(result.Data.Rooms[0].Inputs) != 1 {
 			t.Fatalf("unexpected response: %s", body)
+		}
+		if stage := result.Data.Rooms[0].Stage; stage == nil || stage.Port != 31380 || stage.State != "waiting" {
+			t.Fatal("missing stage heartbeat")
 		}
 		if s := result.Data.Rooms[0].Inputs[0].Runtime; s == nil || s.Refreshes != roomWant || inputs[0].Runtime != nil {
 			t.Fatalf("named room status leaked or missing: %s", body)

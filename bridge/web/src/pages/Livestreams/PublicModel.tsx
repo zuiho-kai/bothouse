@@ -23,14 +23,11 @@ export default function PublicModel({ room, onSaved }: { room: Room; onSaved?: (
   const [url, setUrl] = useState(savedURL);
   const [name, setName] = useState(room.public_model);
   const [headers, setHeaders] = useState<Header[]>();
-  const [pet, setPet] = useState(room.public_pet || 'main');
-  const [stagePort, setStagePort] = useState(room.public_pet_port ? String(room.public_pet_port) : '');
   const [topic, setTopic] = useState(room.public_topic);
   const [busy, setBusy] = useState<'test' | 'save'>();
   const [error, setError] = useState('');
   const [reply, setReply] = useState('');
   const [restart, setRestart] = useState(false);
-  const stageValid = pet.trim() && /^\d+$/.test(stagePort) && Number(stagePort) > 0 && Number(stagePort) <= 65535;
   const endpoint = url.trim();
   const model = name.trim();
   const sameURL = endpoint === savedURL;
@@ -41,7 +38,7 @@ export default function PublicModel({ room, onSaved }: { room: Room; onSaved?: (
   const invalid = !validURL(endpoint) ? 'invalidURL' : invalidHeader ? 'invalidHeader'
     : model && /(:\/\/|\$\{|[-:]cloud$)/i.test(model) ? 'invalidName' : '';
   const changed = model !== room.public_model || !sameURL || headers !== undefined ||
-    pet !== room.public_pet || topic !== room.public_topic || Number(stagePort) !== room.public_pet_port;
+    topic !== room.public_topic;
 
   function edited() {
     setError('');
@@ -59,8 +56,7 @@ export default function PublicModel({ room, onSaved }: { room: Room; onSaved?: (
       if (action === 'test') {
         setReply((await testPublicModel(settings)).reply);
       } else {
-        const result = await savePublicSettings({ ...settings, public_pet: pet.trim(),
-          public_pet_port: Number(stagePort), public_topic: topic.trim() });
+        const result = await savePublicSettings({ ...settings, public_topic: topic.trim() });
         setHeaders(undefined);
         setRestart(result.restart_required);
         onSaved?.();
@@ -115,16 +111,10 @@ export default function PublicModel({ room, onSaved }: { room: Room; onSaved?: (
         </fieldset>
         {(invalid || error === 'testError') && <p role="alert" className="text-red-700 dark:text-red-400">{label(invalid || error)}</p>}
         {reply && <p role="status" className="break-words text-ink">{label('sample')} {reply}</p>}
-        <fieldset disabled={!!busy} className="grid gap-3 sm:grid-cols-2">
-          <Input label={t('livestreams.pet')} aria-label={t('livestreams.pet')} value={pet} maxLength={64} onChange={e => setPet(e.target.value)} />
-          <Input label={t('livestreams.stagePort')} aria-label={t('livestreams.stagePort')} value={stagePort} inputMode="numeric" onChange={e => setStagePort(e.target.value)} />
-          <div className="sm:col-span-2">
-            <Input label={t('livestreams.topic')} aria-label={t('livestreams.topic')} maxLength={72} value={topic} onChange={e => setTopic(e.target.value)} />
-            <p className="mt-2 text-xs text-ink-soft">{t('livestreams.stageHint')}</p>
-          </div>
-        </fieldset>
+        <Input disabled={!!busy} label={t('livestreams.topic')} aria-label={t('livestreams.topic')} value={topic}
+          maxLength={72} onChange={e => setTopic(e.target.value)} />
         <div className="flex justify-end">
-          <Button loading={busy === 'save'} disabled={!!busy || !!invalid || !model || !stageValid || !changed} onClick={() => run('save')}>{t('livestreams.savePublic')}</Button>
+          <Button loading={busy === 'save'} disabled={!!busy || !!invalid || !model || !changed} onClick={() => run('save')}>{t('livestreams.savePublic')}</Button>
         </div>
         {error === 'saveError' && <p role="alert" className="text-red-700 dark:text-red-400">{label(error)}</p>}
         {restart && <p role="status" className="font-medium text-ink">{t('livestreams.restartRoom')}</p>}

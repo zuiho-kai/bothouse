@@ -7,8 +7,12 @@
  * 必须始终成立：服务先监听再 apply，所有退出入口共用同一套收尾流程。
  * @module dsh-pet/src/standalone/cli
  */
+import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { animationAsset } from '../host/routes/assets.ts';
+import { sendFile, sendText } from '../host/http.ts';
+import { rehearsal, selection as liveSelection } from './rehearsal.ts';
 
 import { flattenPetList, readAllConfig, readUserConfig } from '../host/config.ts';
 import { dshHomeDir, packageRoot } from '../host/helper-process.ts';
@@ -28,7 +32,7 @@ import { createReplyPlaybackQueue } from './server/reply-playback.ts';
 import { liveVoice } from './server/live-voice.ts';
 
 /** 启动独立模式：先起服务拿到端口，再 apply。 */
-async function run(logger: StandaloneLogger, options: { port: number }): Promise<void> {
+async function run(logger: StandaloneLogger, options: { port: number; live?: boolean }): Promise<void> {
   const home = dshHomeDir();
   const paths = configPathsFor(packageRoot, home);
 
@@ -47,7 +51,14 @@ async function run(logger: StandaloneLogger, options: { port: number }): Promise
   // 用可替换的转发器解耦，让服务构造时只拿到「将来会是谁」。
   let forwardShutdown: (reason: string) => void = () => {};
   const portRef = { value: options.port };
-  const ai = createStandaloneAi(home, logger);
+  const ai = options.live ? undefined : createStandaloneAi(home, logger);
+  const live = rehearsal(home);
+  const selection = options.live ? live.read() : undefined;
+  const instance = randomUUID();
+  if (selection && process.env.BOTHOUSE_LIVE_PETS) {
+    const pets = process.env.BOTHOUSE_LIVE_PETS.split(',');
+    Object.assign(selection, liveSelection.parse({ pet: pets[0], pets }));
+  }
   const security = createRequestSecurity();
   const replyPlayback = createReplyPlaybackQueue(liveVoice);
   const context = createStandaloneContext({
@@ -62,7 +73,35 @@ async function run(logger: StandaloneLogger, options: { port: number }): Promise
     shutdown: (reason) => forwardShutdown(reason),
   });
   // 收尾函数要在服务之后定义（见 forwardShutdown 的说明）。
+  // Live-only mode registers just the selected animation roots. Never apply the desktop plugin.
+  const roots = new Set<string>();
+  if (selection) {
+    const path = ROUTE_SEGMENT + '/thumb';
+    routes.push({
+      kind: 'prefix',
+      path,
+      async handler(req, res) {
+        const parts = new URL(req.url!, 'http://localhost').pathname
+          .slice(path.length + 1)
+          .split('/')
+          .map(decodeURIComponent);
+        if (!roots.has(parts[0]!)) return sendText(res, 404, 'unknown-actor');
+        const asset = await animationAsset(
+          {
+            petConfigDir: paths.petDir,
+            assetRootFor: (ext) => join(packageRoot, 'assets', ext.slice(1)),
+            userRootFor: (ext) => join(home, 'dsh-pet', 'main-animation', ext.slice(1)),
+          },
+          parts,
+        );
+        if (asset.kind === 'file') return sendFile(req, res, asset.file, asset.contentType);
+        sendText(res, 404, 'unknown-animation');
+      },
+    });
+  }
   const server = await listenStandaloneServer({
+    liveOnly: options.live,
+    rehearsal: live,
     routes,
     logger,
     port: options.port,
@@ -73,6 +112,7 @@ async function run(logger: StandaloneLogger, options: { port: number }): Promise
     liveActor: (id) => {
       const pet = flattenConfigPets(readAllConfig(paths)).find((candidate) => candidate.id === id);
       if (!pet?.animations?.idle?.length || !pet.assetRoot) return undefined;
+      if (selection) roots.add(pet.assetRoot);
       const { idle, turn, events } = pet.animations;
       return {
         id,
@@ -88,25 +128,51 @@ async function run(logger: StandaloneLogger, options: { port: number }): Promise
         },
       };
     },
-    status: () => ({
-      name: 'dsh-pet-standalone',
-      pid: process.pid,
-      pluginRoot: packageRoot,
-      plugin: { root: packageRoot, version: packageVersion(packageRoot) },
-      port: portRef.value,
-      uptimeSec: Math.round(process.uptime()),
-    }),
+    status: () =>
+      options.live
+        ? {
+            name: 'dsh-pet-live',
+            pid: process.pid,
+            port: portRef.value,
+            instance,
+            live: live.active,
+            playing:
+              selection && (selection.pets.length ? selection.pets : [selection.pet]).every(replyPlayback.hasPlayer),
+          }
+        : {
+            name: 'dsh-pet-standalone',
+            live: live.active,
+            pid: process.pid,
+            pluginRoot: packageRoot,
+            plugin: { root: packageRoot, version: packageVersion(packageRoot) },
+            port: portRef.value,
+            uptimeSec: Math.round(process.uptime()),
+          },
     onShutdown: () => forwardShutdown('POST /shutdown'),
   });
   portRef.value = server.port;
   let releaseRuntime: () => void;
   try {
-    releaseRuntime = writeStandaloneRuntime(home, {
-      port: server.port,
-      token: security.token,
-      settingsUrl: security.authenticatedUrl(`http://127.0.0.1:${server.port}`),
-      pluginRoot: packageRoot,
-    });
+    const base = 'http://127.0.0.1:' + server.port;
+    const runtime = { port: server.port, token: security.token, pluginRoot: packageRoot };
+    if (selection) {
+      const { pet, pets } = selection;
+      const playerUrl =
+        base +
+        '/live?' +
+        (pets.length ? 'pets=' + encodeURIComponent(pets.join(',')) : 'pet=' + encodeURIComponent(pet));
+      const response = await fetch(base + '/live/cue', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-DSH-Pet-Token': security.token },
+        body: JSON.stringify({ type: 'start', pet, ...(pets.length ? { pets } : {}) }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error('Live start failed: ' + result.error);
+      releaseRuntime = writeStandaloneRuntime(home, { ...runtime, playerUrl, instance });
+      console.log(JSON.stringify({ ok: true, mode: 'live', port: server.port, playerUrl }));
+    } else {
+      releaseRuntime = writeStandaloneRuntime(home, { ...runtime, settingsUrl: security.authenticatedUrl(base) });
+    }
   } catch (error) {
     await context.dispose();
     await server.close();
@@ -140,6 +206,7 @@ async function run(logger: StandaloneLogger, options: { port: number }): Promise
   process.on('SIGTERM', () => requestShutdown('SIGTERM'));
 
   // 这一句里注册路由表、状态仓与桌面 Helper（含 bridge 管道）。
+  if (!ai) return;
   apply(context.ctx);
 
   let pets: Record<string, unknown>[] = [];
@@ -194,7 +261,9 @@ async function main(): Promise<number> {
     return 0;
   }
   // 独立模式常常没有终端，日志必须同时落盘；插件会复用同一个 logger。
-  const logger = createStandaloneLogger({ file: join(dshHomeDir(), 'dsh-pet', 'logs.txt') });
+  const logger: StandaloneLogger = options.live
+    ? { info: console.error, warn: console.warn, error: console.error, debug: () => {} }
+    : createStandaloneLogger({ file: join(dshHomeDir(), 'dsh-pet', 'logs.txt') });
   // 纯模块没有 ctx.logger，靠默认出口落盘。
   setDefaultLogger(logger);
   if (options.check) return runCheck(logger);

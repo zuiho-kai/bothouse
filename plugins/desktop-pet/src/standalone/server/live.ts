@@ -3,6 +3,7 @@ import { isValidPetId } from '../../host/config.ts';
 import { normalizeBroadcastText } from '../../host/broadcast.ts';
 import { readBody } from '../../host/http.ts';
 import type { LiveActor, LiveEvent } from '../../shared/live.ts';
+import { selection } from '../rehearsal.ts';
 import { liveVoice } from './live-voice.ts';
 import type { StandaloneServerOptions } from './options.ts';
 import { createReplyPlaybackQueue } from './reply-playback.ts';
@@ -11,6 +12,7 @@ import { sendJson } from './respond.ts';
 export function createReplyPlaybackRoutes(
   resolveActor: StandaloneServerOptions['liveActor'],
   queue = createReplyPlaybackQueue(liveVoice),
+  rehearsal?: StandaloneServerOptions['rehearsal'],
 ) {
   let actors = new Map<string, LiveActor>();
 
@@ -41,15 +43,27 @@ export function createReplyPlaybackRoutes(
       res.end(req.method === 'HEAD' ? undefined : wav);
       return;
     }
-    if (!['/live/cue', '/live/played', '/replies/queue', '/replies/played', '/replies/interrupt'].includes(path)) {
-      return fail(404, 'not-found');
+    if (path === '/live/selection') {
+      if (!rehearsal) return fail(404, 'not-found');
+      if (req.method === 'GET') return sendJson(res, 200, rehearsal.read());
+      if (req.method !== 'PUT') return fail(405, 'expected-put');
+    } else {
+      if (!['/live/cue', '/live/played', '/replies/queue', '/replies/played', '/replies/interrupt'].includes(path)) {
+        return fail(404, 'not-found');
+      }
+      if (req.method !== 'POST') return fail(405, 'expected-post');
     }
-    if (req.method !== 'POST') return fail(405, 'expected-post');
     let input: unknown;
     try {
       input = JSON.parse(await readBody(req));
     } catch {
       return fail(400, 'invalid-json');
+    }
+    if (path === '/live/selection' && rehearsal) {
+      const value = selection.safeParse(input);
+      if (!value.success) return fail(400, 'invalid-selection');
+      rehearsal.save(value.data);
+      return sendJson(res, 200, { ok: true });
     }
     if (!input || typeof input !== 'object') return fail(400, 'invalid-cue');
     if (path === '/live/played' || path === '/replies/played') {
@@ -99,13 +113,17 @@ export function createReplyPlaybackRoutes(
       actors = selected;
       let receivers = 0;
       for (const actor of actors.values()) receivers += queue.broadcast(actor.id, 'live', { type, actor });
+      if (rehearsal) rehearsal.active = true;
       return sendJson(res, 200, { ok: true, type, pet, receivers });
     }
     if (type === 'stop' || type === 'interrupt' || type === 'transition') {
       if (!actors.size) return fail(409, 'off-air');
       queue.cut(undefined, 'live', type);
       const actorIds = actors.keys();
-      if (type === 'stop') actors = new Map();
+      if (type === 'stop') {
+        actors = new Map();
+        if (rehearsal) rehearsal.active = false;
+      }
       return publish(type === 'transition' ? { type, text: text.trim() } : { type }, actorIds);
     }
     if (!actors.has(pet)) return fail(409, 'off-air');

@@ -109,9 +109,11 @@ func configuredLivestreamBroadcast(opts map[string]any) livestream.Broadcast {
 	}
 }
 
+var livePetTransport = &http.Transport{IdleConnTimeout: 10 * time.Second}
+
 func newLivePetClient(port int) *dshPetClient {
 	client := newDshPetClient(port)
-	client.http.Transport = &http.Transport{}
+	client.http.Transport = livePetTransport
 	client.http.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	client.http.Timeout = 20 * time.Second
 	return client
@@ -125,7 +127,11 @@ func (client *dshPetClient) sayLive(ctx context.Context, cue livestream.SayCue) 
 	if err != nil {
 		return fmt.Errorf("encode live cue: %w", err)
 	}
-	endpoint := fmt.Sprintf("http://127.0.0.1:%d/live/cue", client.port)
+	endpoint := client.liveBase
+	if endpoint == "" {
+		endpoint = fmt.Sprintf("http://127.0.0.1:%d", client.port)
+	}
+	endpoint += "/live/cue"
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(data))
 	if err != nil {
 		return fmt.Errorf("create live cue: %w", err)
@@ -138,10 +144,10 @@ func (client *dshPetClient) sayLive(ctx context.Context, cue livestream.SayCue) 
 		Receivers int    `json:"receivers"`
 	}
 	if err := client.sendJSON(request, &receipt); err != nil {
-		return errors.New("local live cue failed: check the active preview, pet and voice service")
+		return errors.New("live cue failed: check the pet server, token and voice service")
 	}
 	if !receipt.OK || receipt.Type != "say" || receipt.Pet != cue.Pet || receipt.Receivers < 1 {
-		return errors.New("local preview did not accept the reply for the selected pet")
+		return errors.New("pet server did not accept the reply for the selected pet")
 	}
 	return nil
 }

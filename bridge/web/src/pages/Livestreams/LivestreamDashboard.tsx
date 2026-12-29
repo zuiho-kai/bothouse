@@ -8,6 +8,7 @@ import { RoomMonitor } from './RoomMonitor';
 import { Button, Card, Input, LoadingState, PageHeader } from '@/components/ui';
 import TwitchSetup from '../Setup/TwitchSetup';
 import YouTubeSetup from '../Setup/YouTubeSetup';
+import PetStage from './PetStage';
 import PublicModel from './PublicModel';
 
 const platforms = [
@@ -15,13 +16,14 @@ const platforms = [
   { name: 'youtube', label: 'YouTube Live', icon: Youtube, color: 'text-red-600 dark:text-red-400' },
 ] as const;
 
-function RoomPanel({ room, reload, stale }: { room: Room; stale: boolean; reload: () => void }) {
+function RoomPanel({ room, reload, stale }: { room: Room; stale: boolean; reload: () => Promise<void> }) {
   const { t, i18n } = useTranslation();
   const [editing, setEditing] = useState<'youtube' | 'twitch'>();
   const props = { lang: i18n.language, room: room.name, onBack: () => { setEditing(undefined); reload(); } };
   const panel = (
     <Card className={editing ? 'hidden' : 'min-w-0 space-y-4'}>
       <h2 className="break-words text-lg font-semibold text-ink">{room.name}</h2>
+      <PetStage key={JSON.stringify([room.public_pet, room.public_pet_port, room.public_pet_url])} room={room} stale={stale} reload={reload} />
       <div className="divide-y divide-hairline">
         {platforms.map(({ name, label, color, icon: Icon }) => {
           const input = room.inputs.find(entry => entry.type === name);

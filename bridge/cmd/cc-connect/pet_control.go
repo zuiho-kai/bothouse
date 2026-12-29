@@ -286,8 +286,12 @@ func (c *dshPetClient) getJSON(path string, out any) error {
 }
 
 func (c *dshPetClient) sendJSON(req *http.Request, out any) error {
-	if t := dshPetToken(c.port); t != "" {
-		req.Header.Set("X-DSH-Pet-Token", t)
+	if c.liveToken != "" {
+		req.Header.Set("X-DSH-Pet-Token", c.liveToken)
+	} else if c.liveBase == "" {
+		if t := dshPetToken(c.port); t != "" {
+			req.Header.Set("X-DSH-Pet-Token", t)
+		}
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {

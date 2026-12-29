@@ -16,9 +16,10 @@ type roomInput struct {
 	room     string
 	legacy   bool
 	platform config.PlatformConfig
+	stage    livestream.Broadcast
 }
 
-func livestreamInputs(cfg *config.Config) []roomInput {
+func livestreamInputs(cfg *config.Config, path string) []roomInput {
 	var inputs []roomInput
 	for _, room := range cfg.LivestreamRooms {
 		for _, p := range room.Platforms {
@@ -32,13 +33,14 @@ func livestreamInputs(cfg *config.Config) []roomInput {
 			opts["public_pet"], opts["public_pet_port"] = room.Pet, room.PetPort
 			opts["public_topic"] = room.Topic
 			p.Options = opts
-			inputs = append(inputs, roomInput{room.Name, false, p})
+			target := roomBroadcast(path, cfg.DataDir, room.Name)
+			inputs = append(inputs, roomInput{room: room.Name, platform: p, stage: target})
 		}
 	}
 	for _, project := range cfg.Projects {
 		for _, p := range project.Platforms {
 			if config.IsLivestream(p.Type) && !p.Disabled {
-				inputs = append(inputs, roomInput{project.Name, true, p})
+				inputs = append(inputs, roomInput{room: project.Name, legacy: true, platform: p})
 			}
 		}
 	}
@@ -62,7 +64,11 @@ func startLivestreamInputs(inputs []roomInput, create func(string, map[string]an
 		pc := input.platform
 		opts := map[string]any{}
 		maps.Copy(opts, pc.Options)
-		opts["cc_livestream_broadcast"] = configuredLivestreamBroadcast(opts)
+		broadcast := input.stage
+		if broadcast == nil {
+			broadcast = configuredLivestreamBroadcast(opts)
+		}
+		opts["cc_livestream_broadcast"] = broadcast
 		if pc.Type == "twitch" {
 			opts["cc_save_twitch_refresh_token"] = func(previous, next string) error {
 				if input.legacy {
@@ -113,7 +119,7 @@ func listRooms(path string) ([]core.RoomView, error) {
 	for _, room := range cfg.LivestreamRooms {
 		row := core.RoomView{Name: room.Name, Model: room.Model, ModelPort: room.ModelPort,
 			ModelURL: room.ModelURL, HasModelHeaders: len(room.ModelHeaders) > 0,
-			Pet: room.Pet, PetPort: room.PetPort, Topic: room.Topic, Inputs: []core.RoomInput{}}
+			Pet: room.Pet, PetPort: room.PetPort, PetURL: room.PetURL, HasPetToken: room.PetToken != "", Topic: room.Topic, Inputs: []core.RoomInput{}}
 		for _, input := range room.Platforms {
 			kind, id := config.LivestreamRoomID(input)
 			row.Inputs = append(row.Inputs, core.RoomInput{Type: input.Type, ID: id, Kind: kind, Disabled: input.Disabled})
@@ -127,11 +133,14 @@ func wireLivestreamRooms(srv *core.ManagementServer, path, dataDir string, liste
 	srv.SetLivestreamModels(core.LivestreamModelActions{
 		Catalog: livestream.InstalledModels, Test: livestream.TestPublicModel, Save: config.SaveLivestreamModel,
 	})
+	launcher := &liveLauncher{path: path, dataDir: dataDir, state: make(map[string]string)}
 	srv.SetLivestreamRooms(core.RoomActions{
-		Listeners: listeners,
-		List:      func() ([]core.RoomView, error) { return listRooms(path) },
-		Store:     func(name string) core.WizardStore { return config.RoomStore{Name: name} },
-		Update:    func(change core.RoomEdit) error { return config.UpdateLivestreamRoom(change, dataDir) },
+		StageStatus:  launcher.status,
+		StageControl: launcher.control,
+		Listeners:    listeners,
+		List:         func() ([]core.RoomView, error) { return listRooms(path) },
+		Store:        func(name string) core.WizardStore { return config.RoomStore{Name: name} },
+		Update:       func(change core.RoomEdit) error { return config.UpdateLivestreamRoom(change, dataDir) },
 		Test: func(ctx context.Context, change core.RoomEdit) (string, error) {
 			return testRoomModel(ctx, path, change)
 		},

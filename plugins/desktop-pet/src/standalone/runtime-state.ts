@@ -11,16 +11,14 @@ import { join } from 'node:path';
 import { writePrivateJson } from './ai-storage.ts';
 
 /** 运行状态内容；token 只交给本机启动器。 */
-interface RuntimeDetails {
+type RuntimeDetails = {
   /** 实际监听端口。 */
   port: number;
   /** 本次运行的能力令牌。 */
   token: string;
-  /** 带令牌的设置页地址。 */
-  settingsUrl: string;
   /** 插件包根目录。 */
   pluginRoot: string;
-}
+} & ({ settingsUrl: string } | { playerUrl: string; instance?: string });
 
 /**
  * 写入运行状态并返回幂等的清理函数。
@@ -30,12 +28,13 @@ interface RuntimeDetails {
  * @throws 无法安全写入时抛出。
  */
 export function writeStandaloneRuntime(home: string, details: RuntimeDetails): () => void {
-  const directory = join(home, 'dsh-pet');
-  mkdirSync(directory, { recursive: true });
-  const file = join(directory, 'standalone-runtime.json');
+  const live = 'playerUrl' in details;
+  const directory = live && process.env.BOTHOUSE_LIVE_DIR ? process.env.BOTHOUSE_LIVE_DIR : join(home, 'dsh-pet');
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const file = join(directory, live ? 'live-runtime.json' : 'standalone-runtime.json');
   try {
     writePrivateJson(file, {
-      name: 'dsh-pet-standalone',
+      name: live ? 'dsh-pet-live' : 'dsh-pet-standalone',
       pid: process.pid,
       startedAt: new Date().toISOString(),
       ...details,

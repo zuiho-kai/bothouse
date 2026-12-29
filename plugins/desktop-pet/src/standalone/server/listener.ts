@@ -32,8 +32,27 @@ function dispatch(
   const tester = testHandler(options.ai, readLanguage);
   const models = modelsHandler(options.ai, readLanguage);
   const balance = balanceHandler(options.ai, readLanguage);
-  const replies = createReplyPlaybackRoutes(options.liveActor, options.replyPlayback);
+  const replies = createReplyPlaybackRoutes(options.liveActor, options.replyPlayback, options.rehearsal);
   return (req, res, pathname) => {
+    if (
+      options.liveOnly &&
+      ![
+        '/live',
+        '/overlay.js',
+        '/overlay.css',
+        '/health',
+        '/shutdown',
+        '/live/cue',
+        '/live/events',
+        '/live/audio',
+        '/live/played',
+        '/live/voice-status',
+      ].includes(pathname) &&
+      !options.routes.some((route) => matches(route, pathname))
+    ) {
+      rejectRequest(res, 404, 'not-found');
+      return;
+    }
     if (pathname === '/live') {
       serveOverlay(req, res, '/overlay');
       return;
@@ -49,7 +68,10 @@ function dispatch(
       return;
     }
     if (pathname.startsWith('/live/') || pathname.startsWith('/replies/')) {
-      if ((pathname === '/live/cue' || pathname.startsWith('/replies/')) && !shutdownSecurity) {
+      if (
+        (pathname === '/live/cue' || pathname === '/live/selection' || pathname.startsWith('/replies/')) &&
+        !shutdownSecurity
+      ) {
         rejectRequest(res, 403, '需要本机桌宠授权');
         return;
       }

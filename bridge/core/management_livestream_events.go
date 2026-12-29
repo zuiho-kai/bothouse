@@ -97,6 +97,12 @@ func (m *ManagementServer) handleLivestreamStatus(w http.ResponseWriter, r *http
 		return nil
 	})
 	if dashboard != nil {
+		if m.rooms.StageStatus != nil {
+			for i, room := range dashboard.Rooms {
+				stage := m.rooms.StageStatus(r.Context(), room, len(dashboard.Rooms) == 1)
+				dashboard.Rooms[i].Stage = &stage
+			}
+		}
 		w.Header().Set("Cache-Control", "no-store")
 		mgmtJSON(w, http.StatusOK, dashboard)
 	}

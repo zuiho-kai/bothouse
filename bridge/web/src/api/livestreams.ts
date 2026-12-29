@@ -14,7 +14,23 @@ export function getLivestreams() {
   return api.get<{ rooms: Room[]; legacy: LivestreamRoom[] }>('/livestreams/status');
 }
 
+export function controlStage(name: string, action: 'start-stage' | 'stop-stage') {
+  return api.post(roomsPath, { action, name });
+}
+
+export function saveStage(settings: Pick<Room, 'name' | 'public_pet' | 'public_pet_port'> & {
+  public_pet_url: string;
+  public_pet_token?: string;
+}) {
+  return api.post(roomsPath, { action: 'stage', ...settings });
+}
+
 export type Room = {
+  stage?: {
+    state: 'stopped' | 'starting' | 'waiting' | 'ready' | 'offline' | 'failed' | 'mismatch' | 'connected' | 'inactive';
+    port?: number;
+    player_url?: string;
+  };
   name: string;
   public_model: string;
   public_model_port: number;
@@ -22,6 +38,8 @@ export type Room = {
   has_model_headers?: boolean;
   public_pet: string;
   public_pet_port: number;
+  public_pet_url?: string;
+  has_pet_token?: boolean;
   public_topic: string;
   inputs: { type: 'twitch' | 'youtube'; kind: LivestreamRoom['kind']; id: string; disabled: boolean; runtime?: LivestreamStatus }[];
 };
@@ -43,6 +61,6 @@ export function testPublicModel(settings: ModelSettings) {
   return api.post<{ reply: string }>(roomsPath, { action: 'test', ...settings });
 }
 
-export function savePublicSettings(settings: ModelSettings & Pick<Room, 'public_pet' | 'public_pet_port' | 'public_topic'>) {
+export function savePublicSettings(settings: ModelSettings & Pick<Room, 'public_topic'>) {
   return api.post<{ restart_required: boolean }>(roomsPath, { action: 'public', ...settings });
 }

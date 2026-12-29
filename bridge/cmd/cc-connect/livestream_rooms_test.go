@@ -41,7 +41,7 @@ func TestLivestreamRoomInputsAreIndependent(t *testing.T) {
 		t.Fatal("project still starts a livestream")
 	}
 	var calls []*fakeRoomInput
-	listeners, stop := startLivestreamInputs(livestreamInputs(cfg), func(kind string, opts map[string]any) (core.Platform, error) {
+	listeners, stop := startLivestreamInputs(livestreamInputs(cfg, ""), func(kind string, opts map[string]any) (core.Platform, error) {
 		if opts["cc_project"] != nil || opts["cc_livestream_broadcast"] == nil {
 			t.Fatal("missing stage or leaked project")
 		}
@@ -185,7 +185,7 @@ video_id="fixture"
 	if err != nil {
 		t.Fatal(err)
 	}
-	opts, err := livestream.ParseOptions("youtube", livestreamInputs(cfg)[0].platform.Options, nil)
+	opts, err := livestream.ParseOptions("youtube", livestreamInputs(cfg, "")[0].platform.Options, nil)
 	if err != nil || opts.Model.URL != edit.ModelURL || opts.Model.Headers["Authorization"] != "Bearer fixture" {
 		t.Fatal("runtime lost settings", err)
 	}
