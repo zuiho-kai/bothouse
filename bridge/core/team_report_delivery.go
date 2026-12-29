@@ -118,9 +118,40 @@ func (e *Engine) reportsPath() string {
 	return filepath.Join(e.dataDir, teamReportDir, e.name+".json")
 }
 
+// isStageProofRecord reports whether rec is a delivered batch stage receipt
+// that split-step recovery (postedStepStage) may still verify against the live goal.
+func isStageProofRecord(rec *pendingReport) bool {
+	return rec != nil && rec.Batch && !rec.Failed && !rec.Whole &&
+		rec.Kind == team.ExitKindReport && rec.Closure != nil && rec.Closure.Result == "stage"
+}
+
+// openGoalBoardIDs returns the set of non-closed board item IDs currently on the
+// active task board. It returns nil if the board cannot be read, signaling
+// compactDeliveredReport to conservatively keep stage proof payloads intact.
+func (e *Engine) openGoalBoardIDs() map[int]bool {
+	dir := taskBoardDir(e)
+	if dir == "" {
+		return nil
+	}
+	snap, err := loadTeamTaskBoardSnapshot(dir, team.TaskBoardFile)
+	if err != nil || snap == nil {
+		return nil
+	}
+	open := make(map[int]bool, len(snap.items))
+	for _, it := range snap.items {
+		if it.DoneAt == "" {
+			open[it.ID] = true
+		}
+	}
+	return open
+}
+
 // compactDeliveredReport clears pre-delivery payload fields that are no longer
 // referenced once a report is delivered and its goal transition is finished.
-func compactDeliveredReport(rec *pendingReport) {
+// For batch stage proofs whose parent goal is still open (or when openBoards is
+// nil), Closure.Original is preserved because postedStepStage compares it against
+// the archived closure JSON during split-step recovery.
+func compactDeliveredReport(rec *pendingReport, openBoards map[int]bool) {
 	if rec == nil || !rec.delivered() || rec.GoalPending {
 		return
 	}
@@ -128,6 +159,9 @@ func compactDeliveredReport(rec *pendingReport) {
 	rec.Authorization = nil
 	rec.PendingDocument = ""
 	if rec.Closure != nil {
+		if isStageProofRecord(rec) && (openBoards == nil || openBoards[rec.Closure.Board]) {
+			return
+		}
 		rec.Closure.Original = ""
 	}
 }
@@ -149,12 +183,18 @@ func (e *Engine) loadReportsLocked() map[string]*pendingReport {
 	}
 	_ = json.Unmarshal(b, &e.teamExit.reports)
 	now := time.Now()
+	var openBoards map[int]bool
+	openBoardsLoaded := false
 	for k, rec := range e.teamExit.reports {
 		if rec == nil || (rec.delivered() && !rec.GoalPending && now.Sub(rec.DeliveredAt) > teamReportDedupe && !reportInboxResult(rec)) {
 			delete(e.teamExit.reports, k)
 			continue
 		}
-		compactDeliveredReport(rec)
+		if !openBoardsLoaded && rec.delivered() && !rec.GoalPending && isStageProofRecord(rec) {
+			openBoards = e.openGoalBoardIDs()
+			openBoardsLoaded = true
+		}
+		compactDeliveredReport(rec, openBoards)
 	}
 	return e.teamExit.reports
 }
@@ -167,12 +207,18 @@ func (e *Engine) saveReportsLocked() error {
 		return nil
 	}
 	now := time.Now()
+	var openBoards map[int]bool
+	openBoardsLoaded := false
 	for k, rec := range e.teamExit.reports {
 		if rec.delivered() && !rec.GoalPending && now.Sub(rec.DeliveredAt) > teamReportDedupe && !reportInboxResult(rec) {
 			delete(e.teamExit.reports, k)
 			continue
 		}
-		compactDeliveredReport(rec)
+		if !openBoardsLoaded && rec.delivered() && !rec.GoalPending && isStageProofRecord(rec) {
+			openBoards = e.openGoalBoardIDs()
+			openBoardsLoaded = true
+		}
+		compactDeliveredReport(rec, openBoards)
 	}
 	b, err := json.Marshal(e.teamExit.reports)
 	if err != nil {

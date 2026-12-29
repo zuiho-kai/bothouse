@@ -1,6 +1,7 @@
 package core
 
 import (
+	"crypto/subtle"
 	"net"
 	"net/http"
 	"net/http/pprof"
@@ -10,14 +11,26 @@ import (
 	"time"
 )
 
+var debugDisallowedProxyHeaders = []string{
+	"X-Forwarded-For",
+	"Forwarded",
+	"X-Real-Ip",
+	"X-Forwarded-Host",
+	"X-Forwarded-Proto",
+	"CF-Connecting-IP",
+	"True-Client-IP",
+}
+
 // isLoopbackRequest reports whether r arrived directly from a loopback peer
-// without proxy forwarding headers.
+// without any reverse-proxy forwarding header present.
 func isLoopbackRequest(r *http.Request) bool {
 	if r == nil {
 		return false
 	}
-	if r.Header.Get("X-Forwarded-For") != "" || r.Header.Get("Forwarded") != "" {
-		return false
+	for _, h := range debugDisallowedProxyHeaders {
+		if _, ok := r.Header[http.CanonicalHeaderKey(h)]; ok {
+			return false
+		}
 	}
 	host := strings.TrimSpace(r.RemoteAddr)
 	if h, _, err := net.SplitHostPort(host); err == nil {
@@ -27,16 +40,37 @@ func isLoopbackRequest(r *http.Request) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// wrapLoopback restricts a management endpoint to direct loopback callers in
-// addition to the standard token authentication.
+func (m *ManagementServer) authenticateDebugBearer(r *http.Request) bool {
+	token := strings.TrimSpace(m.token)
+	if token == "" {
+		return false
+	}
+	auth := r.Header.Get("Authorization")
+	if !strings.HasPrefix(auth, "Bearer ") {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(strings.TrimPrefix(auth, "Bearer ")), []byte(token)) == 1
+}
+
+// wrapLoopback restricts debug endpoints to direct loopback callers with a
+// configured non-empty management token sent strictly via Authorization: Bearer.
+// Query-string tokens and CORS headers are intentionally disallowed.
 func (m *ManagementServer) wrapLoopback(handler http.HandlerFunc) http.HandlerFunc {
-	authed := m.wrap(handler)
 	return func(w http.ResponseWriter, r *http.Request) {
+		defer drainRequestBody(r)
 		if !isLoopbackRequest(r) {
 			mgmtError(w, http.StatusForbidden, "debug endpoints are restricted to loopback (127.0.0.1 / ::1)")
 			return
 		}
-		authed(w, r)
+		if strings.TrimSpace(m.token) == "" {
+			mgmtError(w, http.StatusForbidden, "debug endpoints require a configured management token")
+			return
+		}
+		if !m.authenticateDebugBearer(r) {
+			mgmtError(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		handler(w, r)
 	}
 }
 

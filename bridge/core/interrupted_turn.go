@@ -33,6 +33,15 @@ func (s *Session) markInterrupted() {
 			break
 		}
 	}
+	if ask == "" && s.histDiskCount > 0 {
+		full := s.fullHistoryLocked()
+		for i := len(full) - 1; i >= 0; i-- {
+			if full[i].Role == "user" {
+				ask = full[i].Content
+				break
+			}
+		}
+	}
 	ask = strings.Join(strings.Fields(ask), " ")
 	if r := []rune(ask); len(r) > backfillMaxMsgRunes { // same cut as one backfilled post
 		ask = string(r[:backfillMaxMsgRunes]) + "…"

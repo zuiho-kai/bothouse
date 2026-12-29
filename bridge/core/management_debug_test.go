@@ -84,27 +84,79 @@ func TestDebugMemoryEndpointLoopbackAndAuth(t *testing.T) {
 		}
 	})
 
-	t.Run("forwarded header rejected with 403 even from loopback", func(t *testing.T) {
-		for _, hdr := range []string{"X-Forwarded-For", "Forwarded"} {
-			req := httptest.NewRequest(http.MethodGet, "/api/v1/debug/memory", nil)
-			req.RemoteAddr = "127.0.0.1:54321"
-			req.Header.Set("Authorization", "Bearer "+token)
-			req.Header.Set(hdr, "203.0.113.9")
-			rec := httptest.NewRecorder()
-			mux.ServeHTTP(rec, req)
-			if rec.Code != http.StatusForbidden {
-				t.Fatalf("expected 403 when %s set, got %d", hdr, rec.Code)
+	t.Run("proxy headers rejected with 403 even from loopback or with empty value", func(t *testing.T) {
+		for _, hdr := range []string{
+			"X-Forwarded-For",
+			"Forwarded",
+			"X-Real-Ip",
+			"X-Forwarded-Host",
+			"X-Forwarded-Proto",
+			"CF-Connecting-IP",
+			"True-Client-IP",
+		} {
+			for _, val := range []string{"203.0.113.9", ""} {
+				req := httptest.NewRequest(http.MethodGet, "/api/v1/debug/memory", nil)
+				req.RemoteAddr = "127.0.0.1:54321"
+				req.Header.Set("Authorization", "Bearer "+token)
+				req.Header.Set(hdr, val)
+				rec := httptest.NewRecorder()
+				mux.ServeHTTP(rec, req)
+				if rec.Code != http.StatusForbidden {
+					t.Fatalf("expected 403 when %s=%q set, got %d", hdr, val, rec.Code)
+				}
 			}
 		}
 	})
 
-	t.Run("missing or invalid token rejected with 401", func(t *testing.T) {
+	t.Run("missing, invalid, or query-param token rejected with 401", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/debug/memory", nil)
 		req.RemoteAddr = "127.0.0.1:54321"
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)
 		if rec.Code != http.StatusUnauthorized {
 			t.Fatalf("expected 401 without token, got %d", rec.Code)
+		}
+
+		// Query-string token must not be accepted on debug routes.
+		req = httptest.NewRequest(http.MethodGet, "/api/v1/debug/memory?token="+token, nil)
+		req.RemoteAddr = "127.0.0.1:54321"
+		rec = httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 for query token, got %d", rec.Code)
+		}
+	})
+
+	t.Run("empty server token rejected with 403", func(t *testing.T) {
+		for _, emptyTok := range []string{"", "   "} {
+			_, emptyMux := newTestDebugServer(emptyTok)
+			for _, path := range []string{"/api/v1/debug/memory", "/api/v1/debug/pprof/heap?debug=1"} {
+				req := httptest.NewRequest(http.MethodGet, path, nil)
+				req.RemoteAddr = "127.0.0.1:54321"
+				rec := httptest.NewRecorder()
+				emptyMux.ServeHTTP(rec, req)
+				if rec.Code != http.StatusForbidden {
+					t.Fatalf("expected 403 for empty token %q on %s, got %d", emptyTok, path, rec.Code)
+				}
+			}
+		}
+	})
+
+	t.Run("CORS headers are not emitted on debug endpoints", func(t *testing.T) {
+		corsSrv := NewManagementServer(0, token, []string{"*"})
+		corsMux := http.NewServeMux()
+		corsSrv.registerDebugRoutes(corsMux, "/api/v1")
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/debug/memory", nil)
+		req.RemoteAddr = "127.0.0.1:54321"
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Origin", "https://example.invalid")
+		rec := httptest.NewRecorder()
+		corsMux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "" {
+			t.Fatalf("expected no CORS header on debug route, got %q", got)
 		}
 	})
 

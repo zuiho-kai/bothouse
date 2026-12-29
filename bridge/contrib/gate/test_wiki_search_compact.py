@@ -5,6 +5,7 @@ import math
 import pathlib
 import tempfile
 import unittest
+from unittest import mock
 import weakref
 
 import vector_search
@@ -118,14 +119,37 @@ class TestCompactWikiIndex(unittest.TestCase):
     def test_vector_search_sent_uses_weakref_and_allows_gc(self):
         idx = wiki_search.Index(self.root)
         ref = weakref.ref(idx)
-        key = ("test_table_weakref", "test_key")
-        vector_search._sent[key] = (weakref.ref(idx), ["k1"])
+        name = vector_search.table(self.root)
+        posted = []
+
+        def fake_post(path, body, timeout):
+            posted.append((path, body["table"], len(body["rows"])))
+            return {"ok": True}
+
         try:
+            with mock.patch.object(vector_search, "_post", side_effect=fake_post):
+                vector_search._sync(idx, name)
+                self.assertEqual(len(posted), 1)
+                self.assertEqual(posted[0][0], "/sync")
+                self.assertEqual(posted[0][1], name)
+                self.assertGreater(posted[0][2], 0)
+
+                entry = vector_search._sent.get(name)
+                self.assertIsInstance(entry, weakref.ReferenceType)
+                self.assertIs(entry(), idx)
+
+                # Calling sync() again for the same live Index must deduplicate without spawning a thread.
+                with mock.patch.object(vector_search.threading, "Thread") as thread_cls:
+                    vector_search.sync(idx, self.root)
+                    thread_cls.assert_not_called()
+
             del idx
             gc.collect()
             self.assertIsNone(ref(), "old Index must be collectible when only referenced by vector_search._sent")
+            self.assertIsNone(vector_search._sent[name]())
         finally:
-            vector_search._sent.pop(key, None)
+            vector_search._sent.pop(name, None)
+            vector_search._busy.discard(name)
 
 
 if __name__ == "__main__":

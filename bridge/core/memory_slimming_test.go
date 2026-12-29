@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/chenhg5/cc-connect/core/team"
 	"github.com/klauspost/compress/zstd"
 )
 
@@ -326,6 +327,44 @@ func TestSessionHistoryDiskBackedAndMemoryCapped(t *testing.T) {
 	}
 }
 
+func TestMarkInterruptedReadsDiskFoldedHistory(t *testing.T) {
+	storePath := filepath.Join(t.TempDir(), "beta_deadbeef.json")
+	sm := NewSessionManager(storePath)
+	s := sm.GetOrCreateActive("chat:interrupted")
+
+	bigMsg := strings.Repeat("b", 24*1024)
+	for i := 0; i < 3; i++ {
+		s.AddHistory("user", fmt.Sprintf("user-ask-%d %s", i, bigMsg))
+		s.AddHistory("assistant", fmt.Sprintf("reply-%d", i))
+	}
+	sm.Save()
+
+	s.mu.Lock()
+	if len(s.History) != 0 || s.histDiskCount != 6 {
+		s.mu.Unlock()
+		t.Fatalf("expected folded history (inMem=0, disk=6), got inMem=%d disk=%d", len(s.History), s.histDiskCount)
+	}
+	s.mu.Unlock()
+
+	// Folding all entries to disk must not break markInterrupted().
+	s.markInterrupted()
+	if s.Interrupted == nil || !strings.HasPrefix(s.Interrupted.Ask, "user-ask-2 ") {
+		t.Fatalf("markInterrupted after folding = %+v, want prefix user-ask-2", s.Interrupted)
+	}
+
+	// Reload into a fresh SessionManager and append only an assistant message in RAM.
+	sm2 := NewSessionManager(storePath)
+	s2 := sm2.GetOrCreateActive("chat:interrupted")
+	s2.AddHistory("assistant", "tail-assistant-only")
+	if s2.HistoryLen() != 7 {
+		t.Fatalf("HistoryLen=%d, want 7", s2.HistoryLen())
+	}
+	s2.markInterrupted()
+	if s2.Interrupted == nil || !strings.HasPrefix(s2.Interrupted.Ask, "user-ask-2 ") {
+		t.Fatalf("markInterrupted with assistant-only RAM tail = %+v, want prefix user-ask-2", s2.Interrupted)
+	}
+}
+
 func TestCompactDeliveredReport(t *testing.T) {
 	largeOrig := strings.Repeat("O", 4096)
 
@@ -336,9 +375,9 @@ func TestCompactDeliveredReport(t *testing.T) {
 		Wake:            &TimerJob{ID: "w1", Prompt: "wake"},
 		Authorization:   &AuthorizationTurn{},
 		PendingDocument: "doc",
-		Closure:         &goalReceipt{Original: largeOrig, Report: "final report"},
+		Closure:         &goalReceipt{goalDecision: goalDecision{Result: "final"}, Board: 10, Original: largeOrig, Report: "final report"},
 	}
-	compactDeliveredReport(pending)
+	compactDeliveredReport(pending, map[int]bool{})
 	if pending.Wake == nil || pending.Authorization == nil || pending.PendingDocument == "" || pending.Closure.Original == "" {
 		t.Fatalf("undelivered report should not be compacted: %+v", pending)
 	}
@@ -351,14 +390,14 @@ func TestCompactDeliveredReport(t *testing.T) {
 		GoalPending:     true,
 		Wake:            &TimerJob{ID: "w2", Prompt: "wake"},
 		PendingDocument: "doc",
-		Closure:         &goalReceipt{Original: largeOrig, Report: "final report"},
+		Closure:         &goalReceipt{goalDecision: goalDecision{Result: "final"}, Board: 10, Original: largeOrig, Report: "final report"},
 	}
-	compactDeliveredReport(goalPending)
+	compactDeliveredReport(goalPending, map[int]bool{})
 	if goalPending.Closure.Original == "" || goalPending.Wake == nil {
 		t.Fatalf("GoalPending report should not be compacted: %+v", goalPending)
 	}
 
-	// Delivered report with GoalPending=false compacts heavy pre-delivery fields while keeping visible summary fields.
+	// Delivered final report compacts heavy pre-delivery fields while keeping visible summary fields.
 	done := &pendingReport{
 		Key:             "k-done",
 		Body:            "visible body",
@@ -369,13 +408,56 @@ func TestCompactDeliveredReport(t *testing.T) {
 		Wake:            &TimerJob{ID: "w3", Prompt: "wake"},
 		Authorization:   &AuthorizationTurn{},
 		PendingDocument: "doc",
-		Closure:         &goalReceipt{Original: largeOrig, Report: "final report"},
+		Closure:         &goalReceipt{goalDecision: goalDecision{Result: "final"}, Board: 10, Original: largeOrig, Report: "final report"},
 	}
-	compactDeliveredReport(done)
+	compactDeliveredReport(done, map[int]bool{10: true})
 	if done.Wake != nil || done.Authorization != nil || done.PendingDocument != "" || done.Closure.Original != "" {
-		t.Fatalf("delivered report was not compacted: %+v", done)
+		t.Fatalf("delivered final report was not compacted: %+v", done)
 	}
 	if done.Body != "visible body" || done.Headline != "visible headline" || done.Verdict != "ok" || done.Closure.Report != "final report" {
 		t.Fatalf("delivered report lost visible fields: %+v", done)
+	}
+
+	// Delivered batch stage proof keeps Closure.Original while parent goal is open (or when openBoards is nil).
+	stageOpen := &pendingReport{
+		Key:             "k-stage-open",
+		Kind:            team.ExitKindReport,
+		Batch:           true,
+		DeliveredAt:     time.Now(),
+		Wake:            &TimerJob{ID: "w4", Prompt: "wake"},
+		PendingDocument: "doc",
+		Closure:         &goalReceipt{goalDecision: goalDecision{Result: "stage"}, Board: 42, Original: largeOrig, Report: "k-stage-open"},
+	}
+	compactDeliveredReport(stageOpen, map[int]bool{42: true})
+	if stageOpen.Wake != nil || stageOpen.PendingDocument != "" {
+		t.Fatalf("stage proof should still clear Wake/PendingDocument: %+v", stageOpen)
+	}
+	if stageOpen.Closure.Original != largeOrig {
+		t.Fatalf("active stage proof must preserve Closure.Original for split-step recovery")
+	}
+
+	stageFailSafe := &pendingReport{
+		Key:         "k-stage-failsafe",
+		Kind:        team.ExitKindReport,
+		Batch:       true,
+		DeliveredAt: time.Now(),
+		Closure:     &goalReceipt{goalDecision: goalDecision{Result: "stage"}, Board: 42, Original: largeOrig, Report: "k-stage-failsafe"},
+	}
+	compactDeliveredReport(stageFailSafe, nil)
+	if stageFailSafe.Closure.Original != largeOrig {
+		t.Fatalf("stage proof must preserve Closure.Original when openBoards is nil")
+	}
+
+	// Once parent goal is closed (not in openBoards), stage proof Closure.Original is compacted.
+	stageClosed := &pendingReport{
+		Key:         "k-stage-closed",
+		Kind:        team.ExitKindReport,
+		Batch:       true,
+		DeliveredAt: time.Now(),
+		Closure:     &goalReceipt{goalDecision: goalDecision{Result: "stage"}, Board: 99, Original: largeOrig, Report: "k-stage-closed"},
+	}
+	compactDeliveredReport(stageClosed, map[int]bool{42: true})
+	if stageClosed.Closure.Original != "" {
+		t.Fatalf("closed-goal stage proof should compact Closure.Original, got len=%d", len(stageClosed.Closure.Original))
 	}
 }

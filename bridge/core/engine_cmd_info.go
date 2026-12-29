@@ -699,7 +699,7 @@ func (e *Engine) renderStatusCard(sessionKey string, userID string) *Card {
 	if sessionDisplayName == "" {
 		sessionDisplayName = s.GetName()
 	}
-	sessionStr := e.i18n.Tf(MsgStatusSession, sessionDisplayName, len(s.History))
+	sessionStr := e.i18n.Tf(MsgStatusSession, sessionDisplayName, s.HistoryLen())
 
 	var cronStr string
 	if e.cronScheduler != nil {
