@@ -2,7 +2,7 @@
   "package": "@deepseek-ai/dsh-acp",
   "file": "lib/index.js",
   "steer": {
-    "versions": ["0.2.1-rc.2", "0.2.1", "0.2.2-rc.5", "0.2.2"],
+    "versions": ["0.2.1-rc.2", "0.2.1", "0.2.2-rc.5", "0.2.2", "0.3.0-rc.3"],
     "patch": "dsh-acp-steer.patch",
     "patch_sha256": "81468177d494315eb24388b76baae42ad42ab2261b10a0f06d0bca2152f07424"
   },

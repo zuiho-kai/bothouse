@@ -33,23 +33,23 @@ const (
 var followNow = time.Now
 
 type followRecord struct {
-	StepKey, WorkKey                                            string
-	IdleRounds                                                  int
-	Snapshots                                                   map[int]string
-	Owner, Version, Snapshot, Pending, EscalationID, LastNotice string
-	Reason, Result, Failure, Risk, Decision                     string
-	Plan, Actor                                                 string
-	Due, Checked, LastProgress, Started, BusySince              time.Time
-	Attempts, Failures                                          int
-	Paused, Escalated                                                  bool
-	StageManaged, StageReview, StageReviewDone, StageFallbackNotified  bool
-	StageAuthor, StageRemaining, ReviewAssignee                        string
-	StageRequestedAt                                                   time.Time
-	ManualReviewID                                                     int
-	ManualReviewBound                                                  string
-	StageReviewJobs                                                    []string
-	Promises                                                           []followPromiseRecord
-	Seen                                                        []string
+	StepKey, WorkKey                                                  string
+	IdleRounds                                                        int
+	Snapshots                                                         map[int]string
+	Owner, Version, Snapshot, Pending, EscalationID, LastNotice       string
+	Reason, Result, Failure, Risk, Decision                           string
+	Plan, Actor                                                       string
+	Due, Checked, LastProgress, Started, BusySince                    time.Time
+	Attempts, Failures                                                int
+	Paused, Escalated                                                 bool
+	StageManaged, StageReview, StageReviewDone, StageFallbackNotified bool
+	StageAuthor, StageRemaining, ReviewAssignee                       string
+	StageRequestedAt                                                  time.Time
+	ManualReviewID                                                    int
+	ManualReviewBound                                                 string
+	StageReviewJobs                                                   []string
+	Promises                                                          []followPromiseRecord
+	Seen                                                              []string
 }
 
 type followPromiseRecord struct {
@@ -315,22 +315,22 @@ func findBoardItem(items []teamTaskBoardItem, id int) (teamTaskBoardItem, bool) 
 }
 
 var (
-	reviewActionLeadRe     = regexp.MustCompile(`^(?:修|修复|补修|返修|续修|处理|解决|排查|合入|合并|上线|部署|发布|等|等待|待|需要|需|落实|整改|返工|把|将|给|收口|优化|加固|补正)`)
-	reviewByFixHeadRe      = regexp.MustCompile(`^(?:按|按照|根据|依据|沿|照)\s*(?:(?:#[1-9][0-9]*\s*)?(?:原单|原任务)?|(?:[\p{L}\p{N}_-]{1,12}\s*)?(?:复审|审稿|终审|代码审查|独立审查|独立复核|交叉审查)(?:\s*#[1-9][0-9]*)?)\s*(?:的?(?:意见|问题|阻塞|缺陷))?\s*(?:返工|返修|续修|修复|修|整改|落实|处理)`)
-	reviewBadTailRe        = regexp.MustCompile(`^(?:返工|返修|意见|问题|阻塞|缺陷|修复|整改|加固|通过|不通过|后|完|人|单派发|派发|按钮|入口|弹窗|开关|图标|样式|组件|界面|面板|看板|表单|字段|接口|服务|工具|机器人|页面|系统|功能|脚本|流程|机制|规则|提示|模板|日志|指标|统计|配置|权限|策略|能力|支持|改造|优化)`)
-	reviewPostFixHeadRe    = regexp.MustCompile(`^(?:(?:#[1-9][0-9]*\s*)?(?:非作者|异模型|交叉|独立|只读|增量){0,3}(?:复审|审稿|代码审查|独立审查|独立复核|交叉审查|终审)\s*(?:#[1-9][0-9]*\s*)?(?:提出的?(?:问题|意见|阻塞|缺陷)|的?(?:问题|意见|阻塞|缺陷)(?:修|修复|处理|整改|清零|消))|(?:对|针对)\s*(?:非作者|异模型|交叉|独立|只读|增量){0,3}(?:复审|审稿|代码审查|独立审查|独立复核|交叉审查|终审)[^。；;\n]*(?:问题|意见|阻塞|缺陷|修复|返工|返修|整改)|[^，。,；;：:\n]{0,20}(?:复审|审稿|代码审查|独立审查|独立复核|交叉审查|终审)(?:通过后|通过|不通过|返工|返修|意见修复))`)
-	reviewCardPrefixRe     = regexp.MustCompile(`^(?:【(?:非作者|异模型|交叉|独立|只读|增量|终)?(?:复审|审稿|代码审查|独立审查|独立复核|交叉审查|终审)】|(?:第?[0-9一二三四五六七八九十百]+轮)?(?:非作者|异模型|交叉|独立|只读|增量){0,3}(?:复审|交叉审查|交叉复审|代码审查|独立审查|独立复核|审稿|终审))`)
-	reviewTargetFirstRe    = regexp.MustCompile(`^#([1-9][0-9]*)\s*(?:非作者|异模型|交叉|独立|只读|增量){0,3}(?:复审|交叉审查|交叉复审|代码审查|独立审查|独立复核|审稿|终审)(?:\s|：|:|$)`)
-	reviewActorQualRe      = regexp.MustCompile(`^[\p{L}\p{N}_-]{1,12}\s*(?:作为[^\s，。,；;]{1,12}|按[^\s，。,；;]{1,12})?\s*(?:非作者|异模型|交叉|独立|只读|增量){1,3}(?:复审|交叉审查|交叉复审|代码审查|独立审查|独立复核|审稿|终审)`)
-	reviewActorTargetRe    = regexp.MustCompile(`^[\p{L}\p{N}_-]{1,12}\s*(?:复审|交叉审查|交叉复审|代码审查|独立审查|独立复核|审稿|终审)\s*#[1-9][0-9]*`)
-	reviewForTargetRe      = regexp.MustCompile(`^(?:[\p{L}\p{N}_-]{1,12}\s*作为[^，。,；;\n]{1,16}[，,]\s*)?(?:对|针对)[^。；;\n]*(?:(?:做|进行)(?:第?[0-9一二三四五六七八九十百]+轮)?(?:非作者|异模型|交叉|独立|只读|增量){0,3}(?:复审|审稿|代码审查|独立审查|独立复核|交叉审查|终审)|(?:非作者|异模型|交叉|独立|只读|增量){1,3}(?:复审|审稿|代码审查|独立审查|独立复核|交叉审查|终审))`)
-	reviewContextLeadRe    = regexp.MustCompile(`^(?:按|按照|根据|依据|沿|照)`)
-	reviewQualWordRe       = regexp.MustCompile(`(?:非作者|异模型|交叉|独立|只读|增量){1,3}(?:复审|交叉审查|交叉复审|代码审查|独立审查|独立复核|审稿|终审|复核|审查)`)
-	reviewPriorMarkerRe    = regexp.MustCompile(`(?:待|准备|安排|完成|通过|已|根据|依据|按|针对|上次|此前|之前)$`)
-	reviewForHashRe        = regexp.MustCompile(`^(?:对|针对|沿(?:原单|原任务)?)\s*#([1-9][0-9]*)`)
-	reviewVerbLocRe        = regexp.MustCompile(`(?:复审|交叉审查|交叉复审|代码审查|独立审查|独立复核|审稿|终审)`)
-	reviewBareNumberRe     = regexp.MustCompile(`(?:复审|交叉审查|交叉复审|代码审查|独立审查|独立复核|审稿|终审)\s*([1-9][0-9]*)(?:[^0-9A-Za-z]|$)`)
-	reviewHashPrefixRe     = regexp.MustCompile(`(?i)(?:PR\s*|[A-Za-z0-9_/-])$`)
+	reviewActionLeadRe  = regexp.MustCompile(`^(?:修|修复|补修|返修|续修|处理|解决|排查|合入|合并|上线|部署|发布|等|等待|待|需要|需|落实|整改|返工|把|将|给|收口|优化|加固|补正)`)
+	reviewByFixHeadRe   = regexp.MustCompile(`^(?:按|按照|根据|依据|沿|照)\s*(?:(?:#[1-9][0-9]*\s*)?(?:原单|原任务)?|(?:[\p{L}\p{N}_-]{1,12}\s*)?(?:复审|审稿|终审|代码审查|独立审查|独立复核|交叉审查)(?:\s*#[1-9][0-9]*)?)\s*(?:的?(?:意见|问题|阻塞|缺陷))?\s*(?:返工|返修|续修|修复|修|整改|落实|处理)`)
+	reviewBadTailRe     = regexp.MustCompile(`^(?:返工|返修|意见|问题|阻塞|缺陷|修复|整改|加固|通过|不通过|后|完|人|单派发|派发|按钮|入口|弹窗|开关|图标|样式|组件|界面|面板|看板|表单|字段|接口|服务|工具|机器人|页面|系统|功能|脚本|流程|机制|规则|提示|模板|日志|指标|统计|配置|权限|策略|能力|支持|改造|优化)`)
+	reviewPostFixHeadRe = regexp.MustCompile(`^(?:(?:#[1-9][0-9]*\s*)?(?:非作者|异模型|交叉|独立|只读|增量){0,3}(?:复审|审稿|代码审查|独立审查|独立复核|交叉审查|终审)\s*(?:#[1-9][0-9]*\s*)?(?:提出的?(?:问题|意见|阻塞|缺陷)|的?(?:问题|意见|阻塞|缺陷)(?:修|修复|处理|整改|清零|消))|(?:对|针对)\s*(?:非作者|异模型|交叉|独立|只读|增量){0,3}(?:复审|审稿|代码审查|独立审查|独立复核|交叉审查|终审)[^。；;\n]*(?:问题|意见|阻塞|缺陷|修复|返工|返修|整改)|[^，。,；;：:\n]{0,20}(?:复审|审稿|代码审查|独立审查|独立复核|交叉审查|终审)(?:通过后|通过|不通过|返工|返修|意见修复))`)
+	reviewCardPrefixRe  = regexp.MustCompile(`^(?:【(?:非作者|异模型|交叉|独立|只读|增量|终)?(?:复审|审稿|代码审查|独立审查|独立复核|交叉审查|终审)】|(?:第?[0-9一二三四五六七八九十百]+轮)?(?:非作者|异模型|交叉|独立|只读|增量){0,3}(?:复审|交叉审查|交叉复审|代码审查|独立审查|独立复核|审稿|终审))`)
+	reviewTargetFirstRe = regexp.MustCompile(`^#([1-9][0-9]*)\s*(?:非作者|异模型|交叉|独立|只读|增量){0,3}(?:复审|交叉审查|交叉复审|代码审查|独立审查|独立复核|审稿|终审)(?:\s|：|:|$)`)
+	reviewActorQualRe   = regexp.MustCompile(`^[\p{L}\p{N}_-]{1,12}\s*(?:作为[^\s，。,；;]{1,12}|按[^\s，。,；;]{1,12})?\s*(?:非作者|异模型|交叉|独立|只读|增量){1,3}(?:复审|交叉审查|交叉复审|代码审查|独立审查|独立复核|审稿|终审)`)
+	reviewActorTargetRe = regexp.MustCompile(`^[\p{L}\p{N}_-]{1,12}\s*(?:复审|交叉审查|交叉复审|代码审查|独立审查|独立复核|审稿|终审)\s*#[1-9][0-9]*`)
+	reviewForTargetRe   = regexp.MustCompile(`^(?:[\p{L}\p{N}_-]{1,12}\s*作为[^，。,；;\n]{1,16}[，,]\s*)?(?:对|针对)[^。；;\n]*(?:(?:做|进行)(?:第?[0-9一二三四五六七八九十百]+轮)?(?:非作者|异模型|交叉|独立|只读|增量){0,3}(?:复审|审稿|代码审查|独立审查|独立复核|交叉审查|终审)|(?:非作者|异模型|交叉|独立|只读|增量){1,3}(?:复审|审稿|代码审查|独立审查|独立复核|交叉审查|终审))`)
+	reviewContextLeadRe = regexp.MustCompile(`^(?:按|按照|根据|依据|沿|照)`)
+	reviewQualWordRe    = regexp.MustCompile(`(?:非作者|异模型|交叉|独立|只读|增量){1,3}(?:复审|交叉审查|交叉复审|代码审查|独立审查|独立复核|审稿|终审|复核|审查)`)
+	reviewPriorMarkerRe = regexp.MustCompile(`(?:待|准备|安排|完成|通过|已|根据|依据|按|针对|上次|此前|之前)$`)
+	reviewForHashRe     = regexp.MustCompile(`^(?:对|针对|沿(?:原单|原任务)?)\s*#([1-9][0-9]*)`)
+	reviewVerbLocRe     = regexp.MustCompile(`(?:复审|交叉审查|交叉复审|代码审查|独立审查|独立复核|审稿|终审)`)
+	reviewBareNumberRe  = regexp.MustCompile(`(?:复审|交叉审查|交叉复审|代码审查|独立审查|独立复核|审稿|终审)\s*([1-9][0-9]*)(?:[^0-9A-Za-z]|$)`)
+	reviewHashPrefixRe  = regexp.MustCompile(`(?i)(?:PR\s*|[A-Za-z0-9_/-])$`)
 )
 
 func reviewTitleHead(s string) string {

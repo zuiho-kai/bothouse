@@ -1,4 +1,5 @@
 import type { Animations } from './types.ts';
+import type { ReplyPlaybackCue, ReplyPlaybackStatus } from './reply-playback.ts';
 
 export interface LiveActor {
   id: string;
@@ -8,6 +9,7 @@ export interface LiveActor {
 
 export type LiveEvent =
   | { type: 'start'; actor: LiveActor }
-  | { type: 'say'; text: string; audio: string }
+  | (ReplyPlaybackCue & { audio: string })
+  | ReplyPlaybackStatus
   | { type: 'transition'; text: string }
   | { type: 'interrupt' | 'stop' };

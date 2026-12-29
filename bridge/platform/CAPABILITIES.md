@@ -388,6 +388,14 @@ Maps a bridge session to its native DSH room so the management Activity page can
 - discord: 不支持：发不发卡片由平台是否实现 CardSender 固定决定，不随连接变化，不需要再问
 - feishu: 不支持：同 discord，飞书固定走卡片
 
+## anon:TaskPostLimit
+
+任务论坛现状卡和带论坛链接的交回摘要按平台单条消息上限控制长度（core/team_task_forum.go、core/team_report_accept.go）。只有产生任务论坛帖的平台用得到它；未接 TaskForumPoster 的平台不会进入这条路径。
+
+- discord: 已接
+- feishu: 不支持：飞书未接任务论坛（TaskForumPoster），不会产生任务帖现状卡或带论坛链接的交回摘要
+- cloud-web: 不支持：网页频道未接任务论坛（TaskForumPoster），不会产生任务帖现状卡或带论坛链接的交回摘要
+
 ## NextReplySource
 
 Next 在接单和回信前核对同一条真人消息、角色、频道、会话和当前来源权限。Discord 群内可单独点名，也可直接回复本人收到的任务回执。自建网页要求回复地址与房间一致。Discord 设为公开接收时，只有通过应用资料核实的所有者可从私聊发起任务。

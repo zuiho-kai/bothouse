@@ -1102,7 +1102,7 @@ func TestBuildPreviewCardJSON_TurnEndedKeepsToolOutcome(t *testing.T) {
 		state                core.ProgressCardState
 		title, color, footer string
 	}{
-		{core.ProgressCardStateCompleted, "本轮结束", "grey", "完整答复"},
+		{core.ProgressCardStateCompleted, "本轮结束", "grey", "停止更新"},
 		{core.ProgressCardStateSilent, "本轮结束", "grey", "没有下一条消息"},
 		{core.ProgressCardStateFailed, "失败", "red", "完整错误说明"},
 	} {

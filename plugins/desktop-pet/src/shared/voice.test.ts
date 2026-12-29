@@ -14,11 +14,13 @@ import assert from 'node:assert/strict';
 
 import {
   PLAYBACK_WAIT_MAX_MS,
+  beginVoiceInput,
   getVoiceState,
   playSayVoice,
   setSurface,
   setVoiceConfig,
   speakNotice,
+  speakText,
   subscribeVoiceUtterance,
   type VoiceUtteranceEvent,
 } from './voice.ts';
@@ -26,12 +28,14 @@ import {
 /** 假的合成端点：记录每次请求，响应默认是一个假音频；`ok: false` 模拟宿主返回失败。 */
 function stubFetch(options: { ok?: boolean; hold?: boolean } = {}): {
   calls: Array<{ text: string }>;
+  requests: Array<{ url: string; voice: string | undefined }>;
   pending: Array<{ resolve: () => void; reject: () => void }>;
   restore: () => void;
 } {
   const ok = options.ok ?? true;
   const hold = options.hold === true;
   const calls: Array<{ text: string }> = [];
+  const requests: Array<{ url: string; voice: string | undefined }> = [];
   const pending: Array<{ resolve: () => void; reject: () => void }> = [];
   const previous = globalThis.fetch;
   const respond = () => ({
@@ -39,8 +43,10 @@ function stubFetch(options: { ok?: boolean; hold?: boolean } = {}): {
     headers: { get: () => (ok ? 'audio/mpeg' : 'application/json') },
     blob: async () => ({ size: 1 }),
   });
-  (globalThis as { fetch: unknown }).fetch = (_url: string, init?: { body?: string }) => {
-    calls.push({ text: String((JSON.parse(init?.body ?? '{}') as { text?: unknown }).text ?? '') });
+  (globalThis as { fetch: unknown }).fetch = (url: string, init?: { body?: string }) => {
+    const body = JSON.parse(init?.body ?? '{}') as { text?: string; voice?: string };
+    calls.push({ text: body.text ?? '' });
+    requests.push({ url, voice: body.voice });
     if (!hold) return Promise.resolve(respond());
     return new Promise((resolve, reject) => {
       pending.push({ resolve: () => resolve(respond()), reject: () => reject(new Error('合成失败')) });
@@ -48,6 +54,7 @@ function stubFetch(options: { ok?: boolean; hold?: boolean } = {}): {
   };
   return {
     calls,
+    requests,
     pending,
     restore: () => {
       (globalThis as { fetch: unknown }).fetch = previous;
@@ -140,6 +147,125 @@ async function flush(): Promise<void> {
 async function microtasks(): Promise<void> {
   for (let round = 0; round < 20; round++) await Promise.resolve();
 }
+
+describe('按住说话', () => {
+  test('desktop replies use the configured voice endpoint and suspend playback during recording', async () => {
+    const fetchStub = stubFetch();
+    const browser = stubBrowser({ autoEnd: false });
+    try {
+      setSurface('desktop');
+      setVoiceConfig('zh-CN-XiaoxiaoNeural', 0.6);
+      const reply = (text: string) => {
+        const cue = { text, voiceTo: 'desktop' as const, chatReply: true };
+        playSayVoice(cue);
+      };
+
+      reply('First reply');
+      await microtasks();
+      assert.deepEqual(fetchStub.requests, [{ url: '/dsh-pet-7340/voice/speak', voice: 'zh-CN-XiaoxiaoNeural' }]);
+      assert.equal(browser.audios[0].volume, 0.6);
+      assert.equal(getVoiceState(), 'ready');
+
+      const release = beginVoiceInput();
+      assert.equal(browser.audios[0].paused, true);
+      reply('Reply during dictation');
+      release();
+      reply('Next reply');
+      await microtasks();
+      assert.deepEqual(fetchStub.calls, [{ text: 'First reply' }, { text: 'Next reply' }]);
+      browser.audios[1].fire('ended');
+    } finally {
+      beginVoiceInput()();
+      browser.restore();
+      fetchStub.restore();
+    }
+  });
+
+  test('long desktop replies speak a preview without truncating the bubble text', async () => {
+    const fetchStub = stubFetch();
+    const browser = stubBrowser();
+    const events: VoiceUtteranceEvent[] = [];
+    const unsubscribe = subscribeVoiceUtterance((event) => events.push(event));
+    try {
+      setSurface('desktop');
+      setVoiceConfig('', 1);
+      const prefix = 'a'.repeat(499);
+      const cue = { text: prefix + '🙂 Over the limit.', voiceTo: 'desktop' as const, chatReply: true };
+      playSayVoice(cue);
+      await flush();
+
+      assert.deepEqual(fetchStub.calls, [{ text: prefix }]);
+      assert.deepEqual(
+        events.map(({ kind, text }) => ({ kind, text })),
+        [
+          { kind: 'start', text: cue.text },
+          { kind: 'end', text: cue.text },
+        ],
+      );
+    } finally {
+      beginVoiceInput()();
+      unsubscribe();
+      browser.restore();
+      fetchStub.restore();
+    }
+  });
+
+  test('开录同时停掉点播和气泡，松手只播新回复', async () => {
+    const fetchStub = stubFetch();
+    const browser = stubBrowser({ autoEnd: false });
+    try {
+      setSurface('desktop');
+      setVoiceConfig('', 1);
+      playSayVoice({ text: '上一句', voiceTo: 'desktop' });
+      speakText('点播');
+      await microtasks();
+      const release = beginVoiceInput();
+      try {
+        assert.deepEqual(
+          browser.audios.map((audio) => audio.paused),
+          [true, true],
+        );
+        assert.equal(getVoiceState(), 'idle');
+        speakNotice('录音时到达');
+        speakText('录音时点播');
+      } finally {
+        release();
+      }
+      playSayVoice({ text: '新回复', voiceTo: 'desktop' });
+      await microtasks();
+      assert.deepEqual(
+        browser.audios.map((audio) => audio.paused),
+        [true, true, false],
+      );
+      browser.audios[2].fire('ended');
+    } finally {
+      browser.restore();
+      fetchStub.restore();
+    }
+  });
+
+  test('松手后才合成完的旧语音不能复播', async () => {
+    const fetchStub = stubFetch({ hold: true });
+    const browser = stubBrowser();
+    try {
+      setSurface('desktop');
+      setVoiceConfig('', 1);
+      playSayVoice({ text: '未完成', voiceTo: 'desktop' });
+      speakText('未完成的点播');
+      await microtasks();
+      const release = beginVoiceInput();
+      release();
+      assert.equal(fetchStub.pending.length, 2);
+      for (const request of fetchStub.pending) request.resolve();
+      await microtasks();
+      assert.equal(browser.audios.length, 0);
+      assert.equal(getVoiceState(), 'idle');
+    } finally {
+      browser.restore();
+      fetchStub.restore();
+    }
+  });
+});
 
 describe('playSayVoice —— 这一句该不该念', () => {
   test('叶子没点名（voiceTo 缺省）→ 不发请求，气泡照旧', async () => {
@@ -336,6 +462,42 @@ describe('播放事件 —— 气泡靠它决定何时收起', () => {
       );
     } finally {
       off();
+      browser.restore();
+      fetchStub.restore();
+    }
+  });
+
+  test('queued playback resolves only after audio ends and abort stops the active voice', async () => {
+    const fetchStub = stubFetch();
+    const browser = stubBrowser({ autoEnd: false });
+    try {
+      setSurface('desktop');
+      setVoiceConfig('', 1);
+      const first = new AbortController();
+      let complete = false;
+      const playback = playSayVoice(
+        { text: 'first queued reply', voiceTo: 'desktop', chatReply: true },
+        undefined,
+        first.signal,
+      ).then((played) => {
+        complete = true;
+        return played;
+      });
+      await flush();
+      assert.equal(complete, false);
+      browser.audios[0]!.fire('ended');
+      assert.equal(await playback, true);
+      const second = new AbortController();
+      const interrupted = playSayVoice(
+        { text: 'second queued reply', voiceTo: 'desktop', chatReply: true },
+        undefined,
+        second.signal,
+      );
+      await flush();
+      second.abort();
+      assert.equal(await interrupted, false);
+      assert.equal(browser.audios[1]!.paused, true);
+    } finally {
       browser.restore();
       fetchStub.restore();
     }

@@ -785,6 +785,10 @@ func TestNew_ProgressStyleSupportsCompactAndCard(t *testing.T) {
 			if got := sp.ProgressStyle(); got != tt.style {
 				t.Fatalf("ProgressStyle() = %q, want %q", got, tt.style)
 			}
+			explicit, ok := pAny.(interface{ ProgressStyleExplicit() bool })
+			if !ok || !explicit.ProgressStyleExplicit() {
+				t.Fatalf("configured %q should report explicit progress style", tt.style)
+			}
 
 			payloadCap, ok := pAny.(core.ProgressCardPayloadSupport)
 			if !ok {
@@ -842,6 +846,9 @@ func TestNew_DefaultProgressStyleIsCard(t *testing.T) {
 	}
 	if got := sp.ProgressStyle(); got != "card" {
 		t.Fatalf("default ProgressStyle() = %q, want %q", got, "card")
+	}
+	if explicit, ok := pAny.(interface{ ProgressStyleExplicit() bool }); !ok || explicit.ProgressStyleExplicit() {
+		t.Fatalf("default progress style should not report explicit configuration")
 	}
 	cp, ok := pAny.(core.ProgressCardPayloadSupport)
 	if !ok || !cp.SupportsProgressCardPayload() {
@@ -1089,7 +1096,7 @@ func TestUpdateMessage_ProgressPayloadUsesEmbed(t *testing.T) {
 	if !ok || footer["text"] == nil {
 		t.Fatalf("footer = %#v, want footer text", embed["footer"])
 	}
-	if !strings.Contains(footer["text"].(string), "Full response is in the next message.") {
+	if footer["text"].(string) != "This progress card is no longer updating." {
 		t.Fatalf("footer text = %q, want completion note", footer["text"].(string))
 	}
 }

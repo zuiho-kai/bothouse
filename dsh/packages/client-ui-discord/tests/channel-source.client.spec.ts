@@ -850,3 +850,18 @@ it('#2404 account, quota, join and inbox actions call the old page\'s endpoints'
   const { actions: down } = createChannelSource(fakeTransport(() => json(401, { error: 'no' })).transport)
   expect(await down.inboxCount!()).toBe(0)
 })
+
+it('inbox badge count comes from the server and never counts accepted results', async () => {
+  const { transport } = fakeTransport((url) => {
+    if (url === '/collab/panel/api/v1/team/inbox') return json(200, { data: { badge_count: 1, items: [{ kind: 'ask' }, { kind: 'result' }] } })
+    return json(200, {})
+  })
+  const { actions } = createChannelSource(transport)
+  expect(await actions.inboxCount!()).toBe(1)
+  const { transport: legacy } = fakeTransport((url) => {
+    if (url === '/collab/panel/api/v1/team/inbox') return json(200, { data: { items: [{ kind: 'result' }, { kind: 'exception' }] } })
+    return json(200, {})
+  })
+  const { actions: legacyActions } = createChannelSource(legacy)
+  expect(await legacyActions.inboxCount!()).toBe(1)
+})

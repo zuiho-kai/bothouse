@@ -12,6 +12,16 @@ import (
 // SaveTwitchRefreshToken replaces only the configured refresh token. Matching
 // the previous value prevents an in-flight refresh from undoing a user edit.
 func SaveTwitchRefreshToken(projectName, previous, next string) error {
+	return saveTwitchRefreshToken("projects", projectName, previous, next)
+}
+
+func SaveRoomRefreshToken(name, previous, next string) error {
+	return saveTwitchRefreshToken("livestream_rooms", name, previous, next)
+}
+
+// Both tables use the same platform layout. Rotate a token in place so a
+// background refresh never reformats the file or archives old credentials.
+func saveTwitchRefreshToken(table, owner, previous, next string) error {
 	configMu.Lock()
 	defer configMu.Unlock()
 
@@ -22,14 +32,28 @@ func SaveTwitchRefreshToken(projectName, previous, next string) error {
 	if err != nil {
 		return fmt.Errorf("read config: %w", err)
 	}
-	var cfg Config
+	type entry struct {
+		Name      string           `toml:"name"`
+		Platforms []PlatformConfig `toml:"platforms"`
+	}
+	type owners struct {
+		Projects []entry `toml:"projects"`
+		Rooms    []entry `toml:"livestream_rooms"`
+	}
+	entries := func(cfg owners) []entry {
+		if table == "projects" {
+			return cfg.Projects
+		}
+		return cfg.Rooms
+	}
+	var cfg owners
 	if err := toml.Unmarshal(raw, &cfg); err != nil {
 		return fmt.Errorf("config is not valid TOML")
 	}
 	projectIndex, platformIndex := -1, -1
 	alreadySaved := false
-	for i, project := range cfg.Projects {
-		if project.Name != projectName {
+	for i, project := range entries(cfg) {
+		if project.Name != owner {
 			continue
 		}
 		for j, platform := range project.Platforms {
@@ -38,20 +62,20 @@ func SaveTwitchRefreshToken(projectName, previous, next string) error {
 				continue
 			}
 			if platformIndex >= 0 {
-				return fmt.Errorf("multiple Twitch entries match the refresh token in project %q", projectName)
+				return fmt.Errorf("multiple Twitch entries match the refresh token in %s %q", table, owner)
 			}
 			projectIndex, platformIndex, alreadySaved = i, j, token == next
 		}
 	}
 	if platformIndex < 0 {
-		return fmt.Errorf("Twitch refresh_token in project %q changed on disk; restart bothouse to load the new setting", projectName)
+		return fmt.Errorf("Twitch refresh_token in %s %q changed on disk; restart bothouse to load the new setting", table, owner)
 	}
 	if alreadySaved {
 		return nil
 	}
 
 	lines, _ := splitConfigLines(string(raw))
-	spans := buildRawProjectSpans(lines)
+	spans := buildRawOwnerSpans(lines, table)
 	if projectIndex < len(spans) && platformIndex < len(spans[projectIndex].platforms) {
 		span := spans[projectIndex].platforms[platformIndex]
 		for i := span.optionsStart + 1; span.optionsStart >= 0 && i <= span.optionsEnd; i++ {
@@ -67,13 +91,13 @@ func SaveTwitchRefreshToken(projectName, previous, next string) error {
 			if strings.HasSuffix(string(raw), "\n") {
 				content += "\n"
 			}
-			var check Config
+			var check owners
 			if err := toml.Unmarshal([]byte(content), &check); err != nil ||
-				check.Projects[projectIndex].Platforms[platformIndex].Options["refresh_token"] != next {
+				len(entries(check)) <= projectIndex || len(entries(check)[projectIndex].Platforms) <= platformIndex || entries(check)[projectIndex].Platforms[platformIndex].Options["refresh_token"] != next {
 				return fmt.Errorf("could not safely replace the Twitch refresh_token field")
 			}
 			return core.AtomicWriteFile(ConfigPath, []byte(content), 0o600)
 		}
 	}
-	return fmt.Errorf("write refresh_token as a single line under [projects.platforms.options]")
+	return fmt.Errorf("write refresh_token as a single line under [%s.platforms.options]", table)
 }

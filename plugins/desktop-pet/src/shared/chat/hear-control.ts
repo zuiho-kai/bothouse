@@ -17,6 +17,7 @@ import {
   type HearOutcome,
   type HearRecorder,
 } from '../hear.ts';
+import { beginVoiceInput } from '../voice.ts';
 
 /** 录音阶段的四态：`starting` 是等麦克风授权的那一小段，`transcribing` 是等识别结果。 */
 type HearState = 'idle' | 'starting' | 'recording' | 'transcribing';
@@ -69,6 +70,8 @@ export function createHearControl(opts: HearControlOptions): HearControl {
   let hearTimer = 0;
   /** 还没拿到麦克风就松手了：等 startRecording 一返回立刻收尾，避免麦克风一直开着。 */
   let wasReleasedEarly = false;
+  let releaseInput: (() => void) | undefined;
+  let disposed = false;
 
   /** 按钮外观：录音阶段画红，识别阶段禁用（避免连点开两次）。 */
   const paint = (): void => {
@@ -114,6 +117,7 @@ export function createHearControl(opts: HearControlOptions): HearControl {
     // 报「没听到声音」只会把人引到错误的方向。
     if (current.elapsedMs() < MIN_RECORD_MS) {
       current.cancel();
+      releaseInput?.();
       hearState = 'idle';
       paint();
       hint.hide();
@@ -123,7 +127,8 @@ export function createHearControl(opts: HearControlOptions): HearControl {
     paint();
     hint.show('识别中…');
     try {
-      const clip = await current.stop();
+      const clip = await current.stop().finally(releaseInput);
+      if (disposed) return;
       if (clip === null) {
         hint.flash('没录到声音');
         return;
@@ -135,7 +140,7 @@ export function createHearControl(opts: HearControlOptions): HearControl {
       }
       if (!input.isConnected) return; // 等结果的这会儿弹窗被关了
       const outcome = await hearAudio(hearUrl, toBase64(clip.wave));
-      if (!input.isConnected) return;
+      if (disposed || !input.isConnected) return;
       if (!outcome.ok) {
         hint.flash(describeFailure(outcome));
         return;
@@ -162,7 +167,8 @@ export function createHearControl(opts: HearControlOptions): HearControl {
       hint.flash(blocked);
       return;
     }
-    if (hearState !== 'idle') return;
+    if (disposed || hearState !== 'idle') return;
+    releaseInput = beginVoiceInput();
     // 焦点交还出去：按住说话不看焦点，可输入框一旦吃着键盘，落进来的 v 就会变成字符。
     // 识别完由 insertText 重新聚焦，回车发送照旧。
     if (document.activeElement === input) input.blur();
@@ -172,7 +178,14 @@ export function createHearControl(opts: HearControlOptions): HearControl {
     hint.show('正在打开麦克风…');
     try {
       recorder = await startRecording();
+      if (disposed) {
+        recorder.cancel();
+        recorder = null;
+        return;
+      }
     } catch (e) {
+      releaseInput();
+      if (disposed) return;
       hearState = 'idle';
       paint();
       hint.flash('打不开麦克风：' + (e instanceof Error ? e.message : String(e)));
@@ -220,9 +233,11 @@ export function createHearControl(opts: HearControlOptions): HearControl {
 
   return {
     start: () => void start(),
-    stop: () => void stop(),
+    stop: onRelease,
     isHearing: () => hearState === 'recording',
     dispose: () => {
+      disposed = true;
+      releaseInput?.();
       window.clearInterval(hearTimer);
       // 关弹窗时麦克风必须立刻松手：录音中直接丢弃，不等识别
       if (recorder) {

@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"strings"
 	"time"
+
+	"github.com/chenhg5/cc-connect/core/team"
 )
 
 // turnFlow tells processInteractiveEvents what to do after a step that used
@@ -86,6 +88,13 @@ func (e *Engine) settleTurnResult(turn *interactiveTurn, r *interactiveResult) b
 	// 400 for a tool_use the cut-off turn left dangling) is re-run once
 	// on a fresh session by the caller (retryFreshOnResumeError).
 	if e.takeResumeFirstResultError(turn.state, turn.input, event, turn.chainedQueued) {
+		turn.state.noteOutcome(outcomeBrokenBy(outcomeReasonResumeFailed, classifyEventError(event), time.Time{}, ""))
+		turn.board.hold()
+		turn.sp.discard()
+		return false
+	}
+	if isErr, _ := event.Metadata[MetaResultIsError].(bool); isErr && turn.input == nil && turn.toolCount == 0 && !turn.mediaAttempted && turn.session != nil && turn.session.GetAgentSessionID() != "" && takeMissingSessionError(e, turn.state, event.Content, turn.chainedQueued) {
+		slog.Warn("agent session not found in result; re-running on a fresh session", "session", turn.sessionKey, "error", event.Content)
 		turn.state.noteOutcome(outcomeBrokenBy(outcomeReasonResumeFailed, classifyEventError(event), time.Time{}, ""))
 		turn.board.hold()
 		turn.sp.discard()
@@ -467,7 +476,13 @@ func (e *Engine) composeTurnResult(turn *interactiveTurn, r *interactiveResult) 
 	turnSentTexts := append([]string(nil), turn.state.turnSentTexts...)
 	turn.state.turnSentTexts = nil
 	turn.state.mu.Unlock()
-	r.fullResponse, r.baseResponse, r.isSilent = fullResponse, baseResponse, isSilent
+	// Team routing markers are useful between agents, but do not belong in the
+	// lead's chat. Keep baseResponse untouched for history, hooks and handoff.
+	displayResponse := fullResponse
+	if e.team != nil && !workspaceDisplay(e, turn.sessionKey) && !isSilent {
+		displayResponse = team.SanitizeUserVisibleText(displayResponse)
+	}
+	r.fullResponse, r.baseResponse, r.isSilent = displayResponse, baseResponse, isSilent
 	r.statusFooter, r.legacyStatusFooter = statusFooter, legacyStatusFooter
 	r.suppressDuplicate, r.turnSentTexts = suppressDuplicate, turnSentTexts
 }
@@ -629,6 +644,9 @@ func (e *Engine) deliverTurnResult(turn *interactiveTurn, r *interactiveResult) 
 		if turn.segmentStart < len(turn.textParts) {
 			unsent := joinReplyParts(turn.textParts[turn.segmentStart:])
 			unsent = finalReplyText(unsent)
+			if e.team != nil && !workspaceDisplay(e, turn.sessionKey) {
+				unsent = team.SanitizeUserVisibleText(unsent)
+			}
 			// The text before the tool call already went out, so the whole-reply
 			// NO_REPLY check above does not cover this remainder after a tool call.
 			unsent = stripSilentReply(unsent)
@@ -1027,11 +1045,16 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 		turn.lastRichCardUpdate = time.Time{}
 		turn.lastRichCardLen = 0
 		queuedRenderer := func(content string) string {
-			return e.renderOutgoingContentForWorkspace(queued.platform, content, turn.workspaceDir)
+			content = e.renderOutgoingContentForWorkspace(queued.platform, content, turn.workspaceDir)
+			if e.team != nil && !workspaceDisplay(e, turn.sessionKey) {
+				return team.SanitizeUserVisibleText(content)
+			}
+			return content
 		}
 		turn.quietNarration = scheduledTurnUser(queued.userID) && !e.isTeamWorkspaceChat(turn.sessionKey)
 		turn.sp = newStreamPreview(e.turnPreviewCfg(turn.quietNarration), queued.platform, markAgentReply(queued.platform, queued.replyCtx, turn.session), turn.outputCtx, queuedRenderer)
 		turn.cp = newCompactProgressWriter(turn.outputCtx, queued.platform, markAgentReply(queued.platform, queued.replyCtx, turn.session), progressAgentName(e.agent), e.i18n.CurrentLang(), queuedRenderer)
+		quietMainTeamProgress(e, turn.sessionKey, queued.platform, turn.cp)
 		turn.cp.mirrorFor = e.taskThreadProgressContext(turn.outputCtx, queued.platform, turn.sessionKey, queuedRenderer)
 		if workspaceDisplay(e, turn.sessionKey) {
 			startCardsDetailed(queued.platform, queued.replyCtx)

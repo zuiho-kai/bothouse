@@ -13,6 +13,8 @@ import { ChannelsPage, type ChannelsPageProps } from '../client/ChannelsPage.tsx
 import { withDesktopRail } from '../client/DesktopRailShell.tsx'
 import { injectedFor } from '../client/injected.ts'
 import { en, zh } from '../client/locales.ts'
+import { isDesktopEmbed } from '../client/scheme.ts'
+import { readInterfaceLanguage, subscribeInterfaceLanguage } from '../../../../../shared/interfaceLanguage.ts'
 
 type Dict = Readonly<Record<string, string>>
 
@@ -37,12 +39,22 @@ export function translator(dict: Dict): (key: string, values?: Record<string, un
 export function mount(root: Element, language = globalThis.navigator?.language): () => void {
   const channels = createChannelSource(browserTransport())
   const seats = injectedFor(channels)
-  const t = translator(pickDict(language))
   const { subscribe, getSnapshot } = channels.source
   const useChannels = (select: (s: ChannelSnapshot) => unknown) => select(useSyncExternalStore(subscribe, getSnapshot))
-  const props = { ...seats, useChannels, t } as unknown as ChannelsPageProps
   const BotHousePage = withDesktopRail(ChannelsPage)
   const app = createRoot(root)
-  app.render(createElement(BotHousePage, props))
-  return () => { app.unmount(); channels.dispose() }
+  const fallback = isDesktopEmbed() ? 'zh' : language
+  let renderedDict: Dict | undefined
+  const render = () => {
+    const dict = pickDict(readInterfaceLanguage() ?? fallback)
+    if (dict === renderedDict) return
+    renderedDict = dict
+    const t = translator(dict)
+    document.documentElement.lang = dict === zh ? 'zh' : 'en'
+    document.title = 'bothouse · ' + t('desktopChannels')
+    app.render(createElement(BotHousePage, { ...seats, useChannels, t } as unknown as ChannelsPageProps))
+  }
+  const unsubscribe = subscribeInterfaceLanguage(render)
+  render()
+  return () => { unsubscribe(); app.unmount(); channels.dispose() }
 }

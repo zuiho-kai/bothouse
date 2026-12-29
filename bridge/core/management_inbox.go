@@ -3,19 +3,24 @@ package core
 import (
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // The panel's inbox combines user decisions, permission prompts, verified results and unresolved
 // exceptions from existing task and report state. Results and exceptions link to the original task.
 // Answers use deliverAskAnswer for task questions and handlePendingPermission for prompts.
 //
-//	GET  /api/v1/team/inbox          → {"items": [inboxItem…]}
+//	GET  /api/v1/team/inbox          → {"items": [inboxItem…], "pending_count": N, "exception_count": N, "badge_count": N}
 //	POST /api/v1/team/inbox/answer   {"id": "ask:<board id>", "answer": "…"}
 //	POST /api/v1/team/inbox/answer   {"id": "perm:<approval id>", "decision": "allow"|"deny"} or {"answer": "…"} for a question card
+//	POST /api/v1/team/inbox/seen     mark the action-needed items on screen read (persisted for the rail badge)
 
 type inboxItem struct {
 	ID            string        `json:"id"`   // "ask:<board id>" or "perm:<approval id>"
@@ -295,11 +300,7 @@ func answerAskFromPanel(engines []*Engine, id int, answer string) error {
 	return errors.New("could not hand the answer to a workspace")
 }
 
-func (m *ManagementServer) handleInbox(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		mgmtError(w, http.StatusMethodNotAllowed, "GET only")
-		return
-	}
+func (m *ManagementServer) inboxItems() []inboxItem {
 	engines := m.inboxEngines()
 	items := []inboxItem{}
 	items = append(items, inboxAsks(engines)...)
@@ -313,7 +314,126 @@ func (m *ManagementServer) handleInbox(w http.ResponseWriter, r *http.Request) {
 			items[index].Metrics = metrics[items[index].BoardID]
 		}
 	}
-	mgmtJSON(w, http.StatusOK, map[string]any{"items": items})
+	return items
+}
+
+// inboxActionable: kinds that need the user to answer, approve, or look at an unrecovered failure.
+// Accepted results are history only: they never make the rail badge.
+func inboxActionable(item inboxItem) bool {
+	return item.Kind != "result"
+}
+
+// inboxSignature identifies the same inbox row across polls without counting an edited row as read.
+func inboxSignature(item inboxItem) string {
+	return strings.Join([]string{item.Kind, item.ID, item.At, strconv.Itoa(item.QuestionIndex), item.Title}, "|")
+}
+
+type inboxSeenState struct {
+	Seen map[string]string `json:"seen"`
+}
+
+// inboxSeenPath: the panel's read marks live beside the task board so refresh and app restart keep them.
+func inboxSeenPath(engines []*Engine) string {
+	lead := inboxLead(engines)
+	if lead == nil || lead.team == nil || lead.team.dir == "" {
+		return ""
+	}
+	return filepath.Join(lead.team.dir, "inbox-seen.json")
+}
+
+func readInboxSeen(path string) map[string]string {
+	if path == "" {
+		return map[string]string{}
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return map[string]string{}
+	}
+	var st inboxSeenState
+	if err := json.Unmarshal(b, &st); err != nil {
+		slog.Error("inbox: cannot read seen state", "path", path, "error", err)
+		return map[string]string{}
+	}
+	if st.Seen == nil {
+		return map[string]string{}
+	}
+	return st.Seen
+}
+
+func writeInboxSeen(path string, seen map[string]string) {
+	if path == "" {
+		return
+	}
+	b, err := json.Marshal(inboxSeenState{Seen: seen})
+	if err != nil {
+		slog.Error("inbox: cannot encode seen state", "path", path, "error", err)
+		return
+	}
+	if err := AtomicWriteFile(path, b, 0o600); err != nil {
+		slog.Error("inbox: cannot persist seen state", "path", path, "error", err)
+	}
+}
+
+func inboxCounts(items []inboxItem, seen map[string]string) (pending, exceptions, badge int) {
+	for _, item := range items {
+		if !inboxActionable(item) {
+			continue
+		}
+		switch item.Kind {
+		case "ask", "permission", "question":
+			pending++
+		case "exception":
+			exceptions++
+		}
+		if _, ok := seen[inboxSignature(item)]; !ok {
+			badge++
+		}
+	}
+	return pending, exceptions, badge
+}
+
+func (m *ManagementServer) handleInbox(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		mgmtError(w, http.StatusMethodNotAllowed, "GET only")
+		return
+	}
+	m.inboxMu.Lock()
+	defer m.inboxMu.Unlock()
+	items := m.inboxItems()
+	pending, exceptions, badge := inboxCounts(items, readInboxSeen(inboxSeenPath(m.inboxEngines())))
+	mgmtJSON(w, http.StatusOK, map[string]any{
+		"items":           items,
+		"pending_count":   pending,
+		"exception_count": exceptions,
+		"badge_count":     badge,
+	})
+}
+
+func (m *ManagementServer) handleInboxSeen(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		mgmtError(w, http.StatusMethodNotAllowed, "POST only")
+		return
+	}
+	m.inboxMu.Lock()
+	defer m.inboxMu.Unlock()
+	engines := m.inboxEngines()
+	path := inboxSeenPath(engines)
+	previous := readInboxSeen(path)
+	next := map[string]string{}
+	now := time.Now().Format(time.RFC3339Nano)
+	for _, item := range m.inboxItems() {
+		if !inboxActionable(item) {
+			continue
+		}
+		sig := inboxSignature(item)
+		if stamp, ok := previous[sig]; ok {
+			next[sig] = stamp
+		} else {
+			next[sig] = now
+		}
+	}
+	writeInboxSeen(path, next)
+	mgmtJSON(w, http.StatusOK, map[string]any{"badge_count": 0})
 }
 
 func (m *ManagementServer) handleInboxAnswer(w http.ResponseWriter, r *http.Request) {

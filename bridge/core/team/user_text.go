@@ -1,12 +1,77 @@
 package team
 
 import (
+	"regexp"
 	"strconv"
 	"strings"
 )
 
-// UserTextProblems and FoldUserText apply the same plain-language and sentence-limit rules used
-// for workspace reports to direct user-facing summaries written by a lead role.
+var (
+	userTextOpeningTagRe          = regexp.MustCompile(`^\s*(?:【[接问退升]】\s*[,，:：、-]*\s*)+`)
+	userTextTaskNumberRe          = regexp.MustCompile(`任务号\s*#\d+`)
+	userTextStandaloneNumberRe    = regexp.MustCompile(`(^|[^\w/])#\d+\b`)
+	userTextWorkspaceAssignmentRe = regexp.MustCompile(`已交给工作区\s*\d+\s*处理`)
+	userTextWorkspaceContinueRe   = regexp.MustCompile(`已续交工作区\s*\d+`)
+	userTextWorkspaceRe           = regexp.MustCompile(`工作区\s*\d+`)
+	userTextLeadingPunctuationRe  = regexp.MustCompile(`(?m)^[ \t]*[，。,。！？!?、]+[ \t]*`)
+	userTextEmptyParensRe         = regexp.MustCompile(`[（(][ \t]*[）)]`)
+	userTextPunctuationSpaceRe    = regexp.MustCompile(`([，,。！？!?])[ \t]+([，,。！？!?])`)
+	userTextFenceRe               = regexp.MustCompile("(?s)```.*?(?:```|$)")
+	userTextURLRe                 = regexp.MustCompile(`https?://[^\s<>()]+`)
+)
+
+// SanitizeUserVisibleText removes the small amount of team-routing metadata that can
+// accidentally reach the lead's chat. It deliberately handles only the visible surface.
+// Fenced code and URLs are kept byte-for-byte so examples and links remain usable.
+func SanitizeUserVisibleText(text string) string {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return ""
+	}
+
+	protected := make([]string, 0, 4)
+	protect := func(value string) string {
+		protected = append(protected, value)
+		return "\x00USER_TEXT_PROTECTED_" + strconv.Itoa(len(protected)-1) + "\x00"
+	}
+	// Protect fenced blocks first, including an unfinished fence from a partial reply.
+	text = userTextFenceRe.ReplaceAllStringFunc(text, protect)
+	text = userTextURLRe.ReplaceAllStringFunc(text, protect)
+
+	withoutTag := userTextOpeningTagRe.ReplaceAllString(text, "")
+	withoutTag = userTextTaskNumberRe.ReplaceAllString(withoutTag, "")
+	withoutTag = userTextWorkspaceAssignmentRe.ReplaceAllString(withoutTag, "已安排处理")
+	withoutTag = userTextWorkspaceContinueRe.ReplaceAllString(withoutTag, "已继续处理")
+	withoutTag = userTextWorkspaceRe.ReplaceAllString(withoutTag, "后台")
+	withoutTag = userTextStandaloneNumberRe.ReplaceAllString(withoutTag, "$1")
+	withoutTag = userTextEmptyParensRe.ReplaceAllString(withoutTag, "")
+	withoutTag = userTextPunctuationSpaceRe.ReplaceAllString(withoutTag, "$1$2")
+	withoutTag = strings.NewReplacer(
+		"，。", "。", "。，", "。", "，，", "，", "。。", "。", "！！", "！", "？？", "？",
+	).Replace(withoutTag)
+	withoutTag = userTextLeadingPunctuationRe.ReplaceAllString(withoutTag, "")
+	withoutTag = strings.TrimSpace(withoutTag)
+	for i, value := range protected {
+		withoutTag = strings.ReplaceAll(withoutTag, "\x00USER_TEXT_PROTECTED_"+strconv.Itoa(i)+"\x00", value)
+	}
+	if withoutTag != "" {
+		return withoutTag
+	}
+	// A metadata-only answer must not become an empty message. Keep the useful part of
+	// the opening-tag operation, or the original text if that was all the input contained.
+	if fallback := strings.TrimSpace(userTextOpeningTagRe.ReplaceAllString(trimmed, "")); fallback != "" {
+		return fallback
+	}
+	return trimmed
+}
+
+// The text a lead writes to the user with an attachment (th ok "<逐条>" <成品>) reaches the chat as
+// written; only a workspace [report] went through JudgeExit before (#2410: the user still got
+// reports he could not read, 「看不懂」). UserTextProblems and FoldUserText hold that text to the
+// same rules as the part of a report for the user: no board/PR number, path or English identifier
+// or table (JargonProblems), at most Length.MaxSentences sentences per paragraph (the rest moves
+// under 「细节：」 like FoldReportDraft does), the same sentence limit on 「要你做的」/「我加的」/
+// 「给你的」 lines, which are never moved out of sight.
 
 // userTextExempt: a line the sentence fold leaves alone: a decision/extra/give label, a list item,
 // a quote, a path or link line.

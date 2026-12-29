@@ -49,6 +49,10 @@ func trayEnabledForInstance(args []string, getenv func(string) string, home, acc
 }
 
 func desktopTrayEnabled(args []string) bool {
+	// Under launchd the worker owns the tray, even when explicitly enabled.
+	if keeperWanted() {
+		return false
+	}
 	home, _ := os.UserHomeDir()
 	account, err := user.Current()
 	accountHome := ""

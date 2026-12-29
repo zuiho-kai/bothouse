@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"github.com/chenhg5/cc-connect/core/team"
 )
@@ -416,5 +418,245 @@ func TestShowHeldWantedAlwaysFalse(t *testing.T) {
 				t.Fatal("unaccepted report requested pre-show")
 			}
 		})
+	}
+}
+
+func heldForumTestFixture(t *testing.T, id int, what string) (*Engine, *heldMediaPlatform, *teamTaskBoardItem) {
+	t.Helper()
+	p := &heldMediaPlatform{forumRoutingPlatform: &forumRoutingPlatform{stubForumPlatform: newStubForumPlatform()}}
+	e := NewEngine("lead", &stubAgent{}, []Platform{p}, "", LangChinese)
+	t.Cleanup(e.cancel)
+	e.dataDir = t.TempDir()
+	e.platformReady = map[Platform]bool{p: true}
+	dir := t.TempDir()
+	e.SetTeam(dir, "lead", true)
+	e.workspaceChatForTest = func(string) bool { return true }
+	store, err := NewTimerStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.timerScheduler = NewTimerScheduler(store)
+	t.Cleanup(e.timerScheduler.Stop)
+	writeTaskBoard(t, dir, team.TaskBoardFile, fmt.Sprintf(`{"id":%d,"what":%q,"status":"在做","chat":"discord:111","ws":"discord:222"}`+"\n", id, what))
+	return e, p, e.boardItemByID(id)
+}
+
+func deliveredChatTexts(p *heldMediaPlatform) []string {
+	var out []string
+	for _, ev := range p.sentEvents() {
+		if strings.HasPrefix(ev, "text:discord:111 ") {
+			out = append(out, strings.TrimPrefix(ev, "text:discord:111 "))
+		}
+	}
+	return out
+}
+
+func TestHeldReportForumSummaryPreservesMultiSentenceConclusion(t *testing.T) {
+	const pr = "https://github.com/example/bothouse-demo/pull/42"
+	e, p, item := heldForumTestFixture(t, 1150, "cache-refresh-worker")
+
+	conclusion := "已更新导出流水线并提交 PR " + pr + "：第一句说明了配置解析与缓存键生成的边界调整，第二句说明了并发请求合并与重试退避策略的修改细节，第三句说明了分页游标对齐与空结果集处理方式，并附带了完整的单元测试与本地回归记录。"
+	body := "[report] #1150 " + conclusion + "\n细节：已通过定向单元测试。"
+	if !e.holdReportForLead(e.ctx, p, "111", "222", "worker", body, "discord:222", 1150, conclusion, "", "", item) {
+		t.Fatal("report was not held")
+	}
+	rec := e.heldReportFor(1150)
+	if rec == nil {
+		t.Fatal("expected held report")
+	}
+	if err := e.deliverHeldReport(rec.Key, "逐条：已核根因与单测", false); err != nil {
+		t.Fatalf("deliverHeldReport: %v", err)
+	}
+
+	chatPosts := deliveredChatTexts(p)
+	if len(chatPosts) != 1 {
+		t.Fatalf("chatPosts count = %d (%q), want 1", len(chatPosts), chatPosts)
+	}
+	if !strings.Contains(chatPosts[0], conclusion) {
+		t.Fatalf("linked chat summary was truncated prematurely:\ngot:  %q\nwant substring: %q", chatPosts[0], conclusion)
+	}
+	if !strings.Contains(chatPosts[0], "📌 [") || !strings.Contains(chatPosts[0], "](https://") {
+		t.Fatalf("forum link missing from chat post: %q", chatPosts[0])
+	}
+}
+
+func TestTruncateLinkedSummary(t *testing.T) {
+	t.Run("under_limit_unchanged", func(t *testing.T) {
+		in := "📬「task」\n\n第一句结论。第二句根因。"
+		if got := truncateLinkedSummary(in, 100); got != in {
+			t.Fatalf("got %q, want unchanged %q", got, in)
+		}
+	})
+
+	t.Run("prefers_sentence_over_clause", func(t *testing.T) {
+		in := "📬「task」\n\n第一句完整结论。第二句还在铺垫，然后后面还有很多未完的解释内容。"
+		got := truncateLinkedSummary(in, 32)
+		want := "📬「task」\n\n第一句完整结论。…"
+		if got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	})
+
+	t.Run("prefers_newline_break", func(t *testing.T) {
+		in := "📬「task」\n\n第一行结论写得很清楚\n第二行很长很长需要被整行舍弃掉才不会截成半截"
+		got := truncateLinkedSummary(in, 30)
+		want := "📬「task」\n\n第一行结论写得很清楚…"
+		if got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	})
+
+	t.Run("never_breaks_markdown_link", func(t *testing.T) {
+		in := "📬「task」\n\n根因已定位，详见 [修复提交说明与回归验证日志](https://github.com/example/repo/pull/123) 后续跟进。"
+		got := truncateLinkedSummary(in, 45)
+		if utf16Len(got) > 45 {
+			t.Fatalf("utf16 len %d > 45: %q", utf16Len(got), got)
+		}
+		if strings.Contains(got, "[修复") || strings.Contains(got, "https://github.com/example/repo/pull/12") && !strings.Contains(got, "123)") {
+			t.Fatalf("markdown link was broken: %q", got)
+		}
+		if !strings.HasSuffix(got, "…") {
+			t.Fatalf("expected ellipsis suffix, got %q", got)
+		}
+	})
+
+	t.Run("never_breaks_span_at_index_zero", func(t *testing.T) {
+		for _, in := range []string{
+			"[超长的链接说明文本内容](https://github.com/example/repo/pull/123) 后续内容",
+			"https://github.com/example/very/long/repository/pull/123456789 后续内容",
+			"`veryLongIdentifierNameForBoundaryTesting` 后续内容",
+		} {
+			got := truncateLinkedSummary(in, 24)
+			if got != "…" {
+				t.Fatalf("got %q for %q, want %q", got, in, "…")
+			}
+		}
+	})
+
+	t.Run("never_breaks_bare_url_or_inline_code", func(t *testing.T) {
+		in := "📬「task」\n\n第一句完成。函数 `deliverHeldReportWithLongName` 和链接 https://github.com/example/repo/pull/999999 都不能断开。"
+		got := truncateLinkedSummary(in, 42)
+		if strings.Contains(got, "`deliverHeld") && strings.Count(got, "`")%2 != 0 {
+			t.Fatalf("inline code span left unclosed: %q", got)
+		}
+		gotURL := truncateLinkedSummary("📬「task」\n\n第一句完成。参见 https://github.com/example/very/long/repository/pull/123456789 更多内容", 55)
+		if strings.Contains(gotURL, "https://github.com/") && !strings.Contains(gotURL, "123456789") {
+			t.Fatalf("bare URL was cut mid-link: %q", gotURL)
+		}
+	})
+
+	t.Run("preserves_trailing_hyphen_in_bare_url", func(t *testing.T) {
+		in := "📬「task」\n\n参考 https://example.com/item-，后面还有很长很长的说明文本超出上限。"
+		got := truncateLinkedSummary(in, 40)
+		want := "📬「task」\n\n参考 https://example.com/item-…"
+		if got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	})
+
+	t.Run("does_not_split_version_or_file_line", func(t *testing.T) {
+		in := "📬「task」\n\n根因是 worker_pool.go:128 处阈值 v1.25 过低导致截断，继续补充详细说明超出长度上限。"
+		got := truncateLinkedSummary(in, 46)
+		if strings.HasSuffix(got, "worker_pool.go:…") || strings.HasSuffix(got, "v1.…") {
+			t.Fatalf("split inside file:line or version number: %q", got)
+		}
+		// Hard-fallback without spaces or punctuation must not split "1.25" into "1.…"
+		noSpace := "📬「task」\n\n当前阈值调整为1.25并继续"
+		for limit := 18; limit <= 22; limit++ {
+			out := truncateLinkedSummary(noSpace, limit)
+			if strings.Contains(out, "1.…") || strings.Contains(out, "1.2…") {
+				t.Fatalf("limit=%d split decimal into %q", limit, out)
+			}
+		}
+	})
+
+	t.Run("caps_by_utf16_for_surrogate_pairs", func(t *testing.T) {
+		in := "📬「task」\n\n" + strings.Repeat("😀", 100)
+		got := truncateLinkedSummary(in, 40)
+		if n := len(utf16.Encode([]rune(got))); n > 40 {
+			t.Fatalf("utf16 len %d > 40: %q", n, got)
+		}
+		if !strings.HasSuffix(got, "…") {
+			t.Fatalf("expected ellipsis suffix, got %q", got)
+		}
+	})
+
+	t.Run("giant_url_after_header_keeps_header", func(t *testing.T) {
+		in := "📬「task」\n\nhttps://example.com/" + strings.Repeat("a", 80)
+		got := truncateLinkedSummary(in, 30)
+		if got != "📬「task」…" {
+			t.Fatalf("got %q, want header preserved without partial URL", got)
+		}
+	})
+}
+
+func TestHeldReportForumSummaryTruncatesOverLimitGracefully(t *testing.T) {
+	e, p, item := heldForumTestFixture(t, 1151, "长总结优雅截断验证")
+
+	sentence := "已完成该模块逻辑更新并补充完整回归测试，修改位置在 `deliverHeldReport`（[查看 PR](https://github.com/example/repo/pull/888)）。"
+	conclusion := strings.Repeat(sentence, 22) // >1850 UTF-16 code units
+	body := "[report] #1151 " + conclusion + "\n细节：完整内容保留在帖子。"
+	if !e.holdReportForLead(e.ctx, p, "111", "222", "worker", body, "discord:222", 1151, conclusion, "", "", item) {
+		t.Fatal("report was not held")
+	}
+	rec := e.heldReportFor(1151)
+	if rec == nil {
+		t.Fatal("expected held report")
+	}
+	if err := e.deliverHeldReport(rec.Key, "逐条：已核超长截断边界", false); err != nil {
+		t.Fatalf("deliverHeldReport: %v", err)
+	}
+
+	chatPosts := deliveredChatTexts(p)
+	if len(chatPosts) != 1 {
+		t.Fatalf("chatPosts count = %d (%q), want 1", len(chatPosts), chatPosts)
+	}
+	post := chatPosts[0]
+	if !strings.Contains(post, "（验收通过）") || !strings.Contains(post, "📌 [") || !strings.Contains(post, "](https://") {
+		t.Fatalf("missing acceptance badge or forum link: %q", post)
+	}
+	if !strings.Contains(post, "…。\n") && !strings.Contains(post, "。…\n") && !strings.Contains(post, "…\n\n📌") {
+		t.Fatalf("expected graceful ellipsis before forum link: %q", post)
+	}
+	if strings.Count(post, "`")%2 != 0 {
+		t.Fatalf("unbalanced inline code in truncated post: %q", post)
+	}
+	if n := len(utf16.Encode([]rune(post))); n >= 1850 {
+		t.Fatalf("truncated post UTF-16 length %d approaches digest ceiling", n)
+	}
+}
+
+func TestHeldReportForumSummaryEmojiUTF16Budget(t *testing.T) {
+	e, p, _ := heldForumTestFixture(t, 1152, "代理对预算截断")
+	e.SetMentionAssigner(true)
+	writeTaskBoard(t, e.team.dir, team.TaskBoardFile, `{"id":1152,"what":"代理对预算截断","status":"在做","chat":"discord:111","ws":"discord:222","assigner":{"id":"123456789012345678","name":"owner","kind":"human"}}`+"\n")
+	item := e.boardItemByID(1152)
+
+	conclusion := strings.Repeat("😀", 1000) // 1000 runes, 2000 UTF-16 units
+	body := "[report] #1152 " + conclusion + "\n细节：完整内容保留在帖子。"
+	if !e.holdReportForLead(e.ctx, p, "111", "222", "worker", body, "discord:222", 1152, conclusion, "", "", item) {
+		t.Fatal("report was not held")
+	}
+	rec := e.heldReportFor(1152)
+	if rec == nil {
+		t.Fatal("expected held report")
+	}
+	if err := e.deliverHeldReport(rec.Key, "逐条：已核 UTF-16 预算", false); err != nil {
+		t.Fatalf("deliverHeldReport: %v", err)
+	}
+
+	chatPosts := deliveredChatTexts(p)
+	if len(chatPosts) != 1 {
+		t.Fatalf("chatPosts count = %d (%q), want 1", len(chatPosts), chatPosts)
+	}
+	post := chatPosts[0]
+	if !strings.HasPrefix(post, "<@123456789012345678> ") {
+		t.Fatalf("missing assigner mention: %q", post)
+	}
+	if !strings.Contains(post, "（验收通过）") || !strings.Contains(post, "📌 [") {
+		t.Fatalf("missing release label or forum link: %q", post)
+	}
+	if n := len(utf16.Encode([]rune(post))); n >= 1850 {
+		t.Fatalf("post UTF-16 length %d >= 1850 digest ceiling", n)
 	}
 }

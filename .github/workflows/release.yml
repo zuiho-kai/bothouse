@@ -75,8 +75,24 @@ jobs:
               core.info(`Preempted ${cancelled.length} PR runs`);
             }
 
+  local-capabilities:
+    # Maintainer-machine capabilities must be in the repo or registered as local-only before a release
+    # (.github/release-check/local_capabilities.py). The check itself runs on the maintainer machine
+    # (`attest`, which writes docs/release-notes/<tag>.local-check.json); here we only verify that record.
+    if: github.event.inputs.npm_dist_tag == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - run: python3 -I .github/release-check/local_capabilities.py verify --tag "${{ github.event.inputs.tag || github.ref_name }}"
+
   build:
-    needs: preempt
+    needs: [preempt, local-capabilities]
     strategy:
       matrix:
         include:
@@ -342,7 +358,7 @@ jobs:
   # The Windows app window (#2453): bridge/contrib/webview2-window built into one exe. bothouse.exe's tray
   # starts BothouseWindow.exe from its own folder; install.ps1 downloads this asset under that name.
   build-window:
-    needs: preempt
+    needs: [preempt, local-capabilities]
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -491,7 +507,7 @@ jobs:
   # The built outputs (plugin-pkg/collab, plugin-pkg/client) are gitignored on main, so each release force-pushes
   # a one-commit `dsh-plugin` branch holding only the packed files. Runs in parallel with the binary builds.
   dsh-plugin:
-    needs: preempt
+    needs: [preempt, local-capabilities]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

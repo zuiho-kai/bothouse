@@ -6,7 +6,8 @@ import { listRoles, type RoleInfo } from '@/api/roles';
 import { listDSHMembers, type DSHManagedMember } from '@/api/dsh';
 import { Button, Card, PageHeader } from '@/components/ui';
 import { DSHMemberEditor } from '@/components/dsh/DSHMemberEditor';
-import { ProjectModelPicker } from '@/components/ProjectModelPicker';
+import { ProjectModelControl } from '@/components/ProjectModelControl';
+import { useProjectModels } from '@/lib/useProjectModels';
 import { dshMemberId, dshOnlyRows } from '@/lib/dshMerge';
 
 export default function MemberModels() {
@@ -52,9 +53,14 @@ export default function MemberModels() {
           <Button size="sm" variant="secondary" disabled={role.source === 'dsh' && !member?.can_edit}
             onClick={() => setEditing(role)}>{t('projects.changeModel')}</Button>
         </div>
-        {editing?.name === role.name && role.source !== 'dsh' && <div className="mt-3"><ProjectModelPicker project={role.name} onSaved={finish} /></div>}
+        {editing?.name === role.name && role.source !== 'dsh' && <div className="mt-3"><ModelEditor role={role} onSaved={finish} /></div>}
         {editing?.name === role.name && member?.can_edit && <DSHMemberEditor member={member} onClose={() => setEditing(undefined)} onSaved={finish} />}
       </Card>;
     })}
   </div>;
+}
+
+function ModelEditor({ role, onSaved }: { role: RoleInfo; onSaved: () => void }) {
+  const controller = useProjectModels(role.name);
+  return <ProjectModelControl controller={controller} onSaved={onSaved} roleName={role.display_name || role.name} sessionModel={role.conversation_model} />;
 }

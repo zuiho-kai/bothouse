@@ -55,6 +55,7 @@ type ManagementServer struct {
 	startedAt      time.Time
 	roleEvents     *roleEventBroker
 	roleBindingsMu sync.Mutex
+	inboxMu        sync.Mutex
 
 	mu      sync.RWMutex
 	engines map[string]*Engine // project name → engine
@@ -124,7 +125,9 @@ type ManagementServer struct {
 
 	// 接入应用 (#150): config.toml module states, wired by cmd/cc-connect
 	// (management_modules.go). nil = no config read, every row shows not_configured.
-	platformModules func() map[string]PlatformModule
+	platformModules  func() map[string]PlatformModule
+	livestreamModels LivestreamModelActions
+	rooms            RoomActions
 	// 插件 (#150 第 b 项): what config.toml allows for installs, wired by cmd/cc-connect
 	// (plugin_spec.go). nil = registry-only, npm's own registry.
 	pluginInstallPolicy func() PluginInstallPolicy
@@ -452,6 +455,7 @@ func (m *ManagementServer) buildHandler(mux *http.ServeMux) http.Handler {
 	mux.HandleFunc(prefix+"/team/board", m.wrap(m.handleTeamBoard)) // desktop pet 待办 (management_team_board.go)
 	mux.HandleFunc(prefix+"/team/inbox", m.wrap(m.handleInbox))     // panel inbox: questions and permission prompts (management_inbox.go)
 	mux.HandleFunc(prefix+"/team/inbox/answer", m.wrap(m.handleInboxAnswer))
+	mux.HandleFunc(prefix+"/team/inbox/seen", m.wrap(m.handleInboxSeen))
 	mux.HandleFunc(prefix+"/key-requests", m.wrap(m.handleKeyRequests)) // provider ask-key (management_key_request.go)
 	mux.HandleFunc(prefix+"/key-requests/", m.wrap(m.handleKeyRequestAction))
 
@@ -478,6 +482,10 @@ func (m *ManagementServer) buildHandler(mux *http.ServeMux) http.Handler {
 
 	// 接入应用 (#150): which chat apps are wired, and where each one is added
 	mux.HandleFunc(prefix+"/modules", m.wrap(m.handleModules))
+	mux.HandleFunc(prefix+"/livestreams/status", m.wrap(m.handleLivestreamStatus))
+	mux.HandleFunc(prefix+"/livestreams/refresh", m.wrap(m.handleLivestreamRefresh))
+	mux.HandleFunc(prefix+"/livestreams/rooms", m.wrap(m.handleRooms))
+	mux.HandleFunc(prefix+"/livestreams/model", m.wrap(m.handleLivestreamModel))
 
 	// Projects
 	mux.HandleFunc(prefix+"/projects", m.wrap(m.handleProjects))
@@ -913,6 +921,9 @@ func (m *ManagementServer) handleStatus(w http.ResponseWriter, r *http.Request) 
 	}
 	if m.cronScheduler != nil {
 		resp["manual_cron_running"] = m.cronScheduler.manualRunning.Load()
+	}
+	if commit, built := buildInfoFields(); commit != "" || built != "" {
+		resp["commit"], resp["build_time"] = commit, built
 	}
 	if commit, built := buildInfoFields(); commit != "" || built != "" {
 		resp["commit"], resp["build_time"] = commit, built

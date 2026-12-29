@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Inbox, RotateCw } from 'lucide-react';
+import { ChevronDown, ChevronRight, Inbox, RotateCw } from 'lucide-react';
 import { Badge, Button, EmptyState, LoadingState, Modal, PageHeader, Textarea } from '@/components/ui';
-import { answerInbox, listInbox, type InboxItem } from '@/api/inbox';
+import { answerInbox, listInbox, markInboxSeen, type InboxItem } from '@/api/inbox';
 import { ApiError } from '@/api/client';
 import { OpenChannels } from '@/components/OpenChannels';
 import { isAbsoluteHttpUrl } from '@/lib/cloudWebFormValidation';
@@ -21,6 +21,16 @@ const kindLabel = (T: InboxTexts, kind: InboxItem['kind']) => ({
 })[kind];
 
 const isReadOnly = (item: InboxItem) => item.kind === 'result' || item.kind === 'exception';
+
+// The desktop rail keeps opened panels mounted but hidden; only mark items read while this page is on screen.
+function inboxVisible(): boolean {
+  try {
+    const frame = window.frameElement as HTMLElement | null;
+    return !frame || !frame.classList.contains('bhDesktopFrameHidden');
+  } catch {
+    return true;
+  }
+}
 
 const kindVariant = (kind: InboxItem['kind']) => kind === 'result' ? 'success' : kind === 'exception' ? 'danger' : kind === 'permission' ? 'warning' : 'info';
 
@@ -98,9 +108,12 @@ export default function InboxPage() {
   const [error, setError] = useState('');
   const [open, setOpen] = useState<InboxItem | null>(null);
   const [answered, setAnswered] = useState('');
+  const [showResults, setShowResults] = useState(false);
   const request = useRef(0);
   const pending = open && (items?.find(item => item.id === open.id) ?? (isReadOnly(open) ? open : null));
   const pendingCount = items?.filter(item => !isReadOnly(item)).length ?? 0;
+  const actionItems = items?.filter(item => item.kind !== 'result') ?? [];
+  const resultItems = items?.filter(item => item.kind === 'result') ?? [];
 
   const load = useCallback(async () => {
     const sequence = ++request.current;
@@ -111,6 +124,14 @@ export default function InboxPage() {
       setItems(next);
       setOpen(previous => previous && (next.find(item => item.id === previous.id) ?? previous));
       setError('');
+      if (typeof r.badge_count === 'number' && r.badge_count > 0 && inboxVisible() && typeof markInboxSeen === 'function') {
+        try {
+          await markInboxSeen();
+          window.parent?.postMessage({ type: 'bothouse:inbox-seen' }, window.location.origin);
+        } catch {
+          // next poll retries; the item stays in the list even when the mark could not be saved
+        }
+      }
     } catch (e) {
       if (sequence !== request.current) return;
       setError(e instanceof Error ? e.message : String(e));
@@ -121,7 +142,15 @@ export default function InboxPage() {
   useEffect(() => {
     load();
     const t = setInterval(load, 10_000);
-    return () => { clearInterval(t); request.current += 1; };
+    const onMessage = (e: MessageEvent) => {
+      if (e.origin === window.location.origin && e.data?.type === 'bothouse:page-active') load();
+    };
+    window.addEventListener('message', onMessage);
+    return () => {
+      clearInterval(t);
+      window.removeEventListener('message', onMessage);
+      request.current += 1;
+    };
   }, [load]);
 
   const done = (item: InboxItem, gone: boolean) => {
@@ -133,6 +162,28 @@ export default function InboxPage() {
     }
     load();
   };
+
+  const renderRow = (it: InboxItem) => (
+    <li key={it.id}>
+      <button
+        type="button"
+        onClick={() => { setAnswered(''); setOpen(it); }}
+        className="flex w-full items-start gap-3 rounded-card bg-surface-raised px-3 py-2.5 text-left ring-1 ring-hairline transition-colors hover:ring-accent-text/50"
+        data-testid="inbox-row"
+        data-id={it.id}
+      >
+        <span className="mt-0.5 shrink-0"><Badge variant={kindVariant(it.kind)}>{kindLabel(T, it.kind)}</Badge></span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-medium text-ink">{it.title}</span>
+          <span className="mt-0.5 block truncate text-xs text-ink-soft">
+            <span className="font-medium text-ink">{it.channel_name}</span>
+            {' · '}{it.project}{it.who ? ` · ${isReadOnly(it) ? T.owner(it.who) : T.from(it.who)}` : ''}
+            {it.at && <> · <time dateTime={it.at}>{formatTime(it.at)}</time></>}
+          </span>
+        </span>
+      </button>
+    </li>
+  );
 
   return (
     <div className="space-y-5">
@@ -152,29 +203,27 @@ export default function InboxPage() {
           <EmptyState icon={Inbox} message={T.empty} hint={T.subtitle} className="pb-0" />
         </div>
       ) : (
-        <ul className="space-y-2" data-testid="inbox-list">
-          {items.map((it) => (
-            <li key={it.id}>
+        <>
+          {actionItems.length > 0 && <ul className="space-y-2" data-testid="inbox-list">{actionItems.map(renderRow)}</ul>}
+          {resultItems.length > 0 && (
+            <section className="space-y-2" data-testid="inbox-results">
               <button
                 type="button"
-                onClick={() => { setAnswered(''); setOpen(it); }}
-                className="flex w-full items-start gap-3 rounded-card bg-surface-raised px-3 py-2.5 text-left ring-1 ring-hairline transition-colors hover:ring-accent-text/50"
-                data-testid="inbox-row"
-                data-id={it.id}
+                onClick={() => setShowResults(visible => !visible)}
+                aria-expanded={showResults}
+                className="flex w-full items-center justify-between rounded-card bg-surface-raised px-3 py-2.5 text-left text-sm font-medium text-ink ring-1 ring-hairline transition-colors hover:ring-accent-text/50"
+                data-testid="inbox-results-toggle"
               >
-                <span className="mt-0.5 shrink-0"><Badge variant={kindVariant(it.kind)}>{kindLabel(T, it.kind)}</Badge></span>
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-sm font-medium text-ink">{it.title}</span>
-                  <span className="mt-0.5 block truncate text-xs text-ink-soft">
-                    <span className="font-medium text-ink">{it.channel_name}</span>
-                    {' · '}{it.project}{it.who ? ` · ${isReadOnly(it) ? T.owner(it.who) : T.from(it.who)}` : ''}
-                    {it.at && <> · <time dateTime={it.at}>{formatTime(it.at)}</time></>}
-                  </span>
+                <span>{T.resultsGroup(resultItems.length)}</span>
+                <span className="flex items-center gap-1 text-xs text-ink-soft">
+                  {showResults ? T.hideResults : T.showResults}
+                  {showResults ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
                 </span>
               </button>
-            </li>
-          ))}
-        </ul>
+              {showResults && <ul className="space-y-2" data-testid="inbox-results-list">{resultItems.map(renderRow)}</ul>}
+            </section>
+          )}
+        </>
       )}
       <Modal open={!!open} onClose={() => setOpen(null)} title={open?.title ?? ''}>
         {pending ? <Detail key={JSON.stringify([pending.id, pending.kind, pending.question_index])} item={pending} T={T} onDone={gone => done(pending, gone)} /> : open && (

@@ -7,8 +7,9 @@ import ja from './locales/ja.json';
 import es from './locales/es.json';
 import ko from './locales/ko.json';
 import ru from './locales/ru.json';
+import { readInterfaceLanguage, subscribeInterfaceLanguage } from '../../../../shared/interfaceLanguage';
 
-const saved = localStorage.getItem('cc_lang') || 'zh';
+const defaultLanguage = 'zh';
 
 i18n.use(initReactI18next).init({
   resources: {
@@ -20,7 +21,7 @@ i18n.use(initReactI18next).init({
     ko: { translation: ko },
     ru: { translation: ru },
   },
-  lng: saved,
+  lng: readInterfaceLanguage() ?? defaultLanguage,
   fallbackLng: 'zh',
   interpolation: { escapeValue: false },
 });
@@ -29,5 +30,10 @@ i18n.use(initReactI18next).init({
 const syncLang = (lng: string) => { if (typeof document !== 'undefined') document.documentElement.lang = lng; };
 syncLang(i18n.language);
 i18n.on('languageChanged', syncLang);
+
+subscribeInterfaceLanguage(() => {
+  const language = readInterfaceLanguage() ?? defaultLanguage;
+  if (i18n.language !== language) void i18n.changeLanguage(language);
+});
 
 export default i18n;

@@ -68,7 +68,7 @@ func (a *Agent) StartSessionStrict(ctx context.Context, id string) (core.AgentSe
 	if err := a.checkResumePermission(ctx, id); err != nil {
 		return nil, err
 	}
-	a.args = prepareSteer(a.cmd, a.args, a.home)
+	a.prepareSteerNow()
 	a.refreshChannelFolderPersona()
 	return a.Agent.StartSessionStrict(ctx, id)
 }

@@ -128,7 +128,11 @@ flowchart TD
 
 依赖方向：cmd → core、config、agent、platform；agent 和 platform 只依赖 core（及 core/model），彼此不互相导入；core 不导入 agent 和 platform。Python、Node 部分和 Go 之间只走 HTTP、api.sock、文件和子进程。
 
-Livestream adapters depend on the shared `bridge/platform/livestream` room. Each source handles its platform protocol and emits normalized viewer events. The room owns viewer admission, the priority queue, readiness and reconnects. Core exposes idle session status and routes queued guest messages to the project agent. The role event stream delivers the reply to the bound pet. See [livestream chat](platforms/livestream.md).
+Each `[[livestream_rooms]]` entry owns its inputs, model endpoint, optional topic and stage target. The bridge starts each enabled input independently of project engines. Legacy project entries use the same startup path until explicitly moved. Each source uses `bridge/platform/livestream` for admission, queueing, reconnects and isolated public model turns. A room shares settings across sources while each keeps a separate queue. The authenticated `/livestreams/rooms` endpoint returns a credential-free view and handles creation, migration and public settings. The setup wizard checks credentials against a store scoped to one room. Room tests and live turns POST to the configured HTTP(S) Chat Completions URL without following redirects. Legacy port-only rooms and the older catalog action use loopback. The room editor stores header values in the secret store and exposes only a presence flag. Saved headers apply to the exact room and URL. The selected server receives the public topic and admitted chat during live turns. See [livestream chat](platforms/livestream.md).
+
+The visible dashboard polls the authenticated `GET /api/v1/livestreams/status` endpoint every two seconds. The management server matches saved inputs to running listeners by room or legacy project, input kind and ID. Each listener snapshots its status and pending queue separately. A refresh restarts one input attempt while dispatch continues. The panel receives fixed error categories and admitted messages only.
+
+A configured multi-character room selects a public pet using viewer mentions. The pet host has one playback FIFO shared by all participating pets across public-stage and private desktop replies. Each enqueue event's pet and destination select a playback consumer, event stream, playback receipt and audio handling. Private replies require an authenticated desktop stream. The queue advances after the active playback completes or its receivers disconnect. See the [reply playback API](platforms/livestream.md#reply-playback-queue-api).
 
 单文件最大（不含测试）：`platform/feishu/feishu.go` 6704 行、`contrib/wiki/llmwiki/ingest.py` 6274、`core/i18n.go` 5164、`config/config.go` 4400、`core/setup_wizard.go` 3068、`contrib/gate/board.py` 2830、`core/team_workspace.go` 2586、`cmd/cc-connect/main.go` 2504。
 
@@ -148,7 +152,7 @@ DSH Channels discovery first reads the channel data directory's private `collab.
 
 桌宠对话按绑定的 bridge 角色在项目会话存储里使用独立键。桌宠宿主通过带令牌的本机接口转接到 bridge socket，桌面适配器把消息交给普通聊天入口，沿用命令、审批、排队、空闲重置和上下文续接。适配器将普通文本输出通过本机事件流送回桌宠，角色事件流保留工作状态。历史由 bridge 会话提供，桌宠设置中的删除只隐藏显示记录。
 
-Each desktop chat turn carries the original message in its reply context. The private desktop reply stream and the pet's `/broadcast` route carry it separately from the answer. The host bounds the preview before publishing pet state, and the desktop renderer uses the per-pet preview setting.
+Each desktop chat turn carries the original message in its reply context. The private desktop reply stream and the pet's `/broadcast` route carry it separately from the answer. The host bounds the preview and submits the user reply with its target pet to the shared playback queue when a standalone desktop player is connected. The desktop renderer uses the per-pet preview setting and reports completion after speech or the text-only bubble interval. With no desktop player, the existing pet-state reply delivery is used.
 
 管理 API [`GET /api/v1/activity`](../bridge/docs/management-api.md#get-apiv1activity) 为任务追踪插件提供当前运行状态的快照。桥接项目汇总主会话、工作区会话和正在执行的转交任务；DSH 按频道列出正在工作的成员。接口返回活动元数据，DSH 读取失败时仍返回桥接项目的状态。
 管理面板的任务追踪页轮询该接口，按不透明频道标识汇总会话，并用桥接转交的来源与执行频道绘制方向。
@@ -174,6 +178,8 @@ Engine 在普通启动、严格恢复、恢复失败后的启动及 relay 启动
 适配器通过 `QuotaScopeProvider` 提供已知额度组；Antigravity 沿用既有 native/cloud quota 解码器的 Gemini 与第三方组，只有提供方报告独立 Argon bucket 时才分离。Codex 使用既有 OAuth account_id 与账号级额度。没有共享组证据的后端按凭据来源保守共用，模型名不同不构成独立额度证据。第三方 API provider 按端点和凭据身份隔离，同一凭据的模型不擅自拆池。
 
 `UsageWindow.QuotaGroup` 保留提供方窗口的机器可读归属；空值继承本次目标额度组，`account` 是约束所有模型的账号父额度。Claude 订阅模型 ID 与提供方模型周窗口归一到同一族键，核心不解析显示名称。结果观察、恢复探测和旧记录准入只消费目标模型及账号通用窗口；目标模型无法归属时保守保留全部约束。账号通用冷却对各模型生效，目标模型的成功终态可清除其模型域及账号父域，其他模型独立冷却保留。
+
+Claude 的团队心跳复用上次确认的账号，不启动 `claude auth status` 或钥匙串查询。在向导登录成功、切换桥内账号、实际额度异常和到期恢复探测时刷新；向导只刷新本次登录的凭据目录。实际使用前仍验证凭据。已知凭据文件变化时丢弃缓存，只读取文件元数据，不解析凭据。外部改动只有钥匙串可见且桥收不到通知时，空闲显示是上次观测，下一次实际使用先重查；查不到账号按未知处理，不把旧会话的额度结果转记给新账号。
 
 旧角色级记录无可靠来源，保留为未知归属限制。只有目标模型的成功额度测量才豁免该目标，探测失败或空报告不豁免，也不宣称有额度。豁免与原期限同时保存，切回未经验证的旧目标仍受限。team heartbeat 分开保存容量冷却、旧额度限制与已归属额度，避免重启重新扩散到整个角色。会话和异步页脚探测固定发起时归属，避免迟到结果污染新目标。
 
@@ -226,6 +232,8 @@ core 通过接口使用后端能力；agent 与 platform 适配器不互相导�
 工作区编号全局唯一（整个池子里不重号），但复用只在本频道内：空闲的工作区仍属于它的聊天频道（DSH 按 `rooms.parent_id`，Discord/飞书按最近一次交接的频道），只有这个频道能再认领；别的频道派活时新建或排队，不改挂（#762）。
 
 ## 团队与记忆
+
+长程目标与独立难档交接在任务板保留初始要求和经核实的用户补充。`team_goal_closure.go` 在交回时绑定目标版本、交接和执行模型，异模型验收逐项填明证据。投递成功后将结果写入团队目录的 `closures`，阶段结果通过现有目标跟进机制续办，终验凭据由 `board.py` 在关单锁内核对。已送达但尚未完成状态变更的记录在重启时继续收尾，避免重发。
 
 工作区的 `relay discuss` 按当前交接核实归属，从原事项读取用户原话，调用已有成员可用性与转话机制。意见保存在数据目录的 `team-discussions`，按事项编号和原话摘要复用。公开试播只订阅独立的舞台事件。设备控制单独读取当前聊天身份，经本机套接字送到绑定的设备服务。见[操作与边界](secretary.md)。
 

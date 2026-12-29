@@ -459,6 +459,10 @@ func (e *Engine) handoffBlock(session *Session, sessionKey string, current ...st
 	return handoffWithBudget(e, session, sessionKey, false, true, handoffDialogueTokens, current...)
 }
 
+func handoffForTurn(e *Engine, session *Session, sessionKey string, checkpoint bool, current ...string) string {
+	return handoffWithBudget(e, session, sessionKey, checkpoint, true, handoffDialogueTokens, current...)
+}
+
 func handoffWithBudget(e *Engine, session *Session, sessionKey string, checkpoint, taskTurn bool, budget int, current ...string) string {
 	id, reason := session.TakeHandoffFrom()
 	if id == "" {

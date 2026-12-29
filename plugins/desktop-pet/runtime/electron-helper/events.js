@@ -335,12 +335,75 @@ function applyBalanceLeaf(leaf) {
   }
 }
 
+/** Begin or release the talking loop as an audible chat reply progresses. */
+function replySpeechAnimation(sprite) {
+  const pool = sprite.animations.events?.whisper;
+  if (!pool?.length) return undefined;
+  let clip;
+  return (speaking) => {
+    if (sprite.sleeping || sprite.frozen || sprite.dragState.active || sprite.playback) return;
+    if (speaking) {
+      clip = S.pickSlot(S.pick(pool, sprite.anim), sprite.anim);
+      if (!clip) return;
+      sprite.stopMove();
+      sprite.switchTo(clip, false);
+    } else if (clip && sprite.anim === clip) {
+      clip = undefined;
+      if (!sprite.resumeWorkStatusAnim()) sprite.playOnce(S.pick(sprite.animations.idle, sprite.anim));
+    }
+  };
+}
+
 /** 说话叶子 → 对应宠物播说话动画 + 气泡。`kind: 'clear'` = 收起气泡，其余 = 弹一个气泡。 */
+let queuedReplySignal;
+
+async function playDesktopQueuedReply(cue, signal) {
+  const s = sprites[0];
+  if (!s || signal.aborted) return false;
+  const presentation = cue.presentation || {};
+  const duration = presentation.duration ?? BUBBLE_DURATION_MS;
+  const began = Date.now();
+  queuedReplySignal = signal;
+  const clear = () => {
+    if (queuedReplySignal === signal) s.clearWhisper();
+  };
+  signal.addEventListener('abort', clear, { once: true });
+  try {
+    s.showWhisper(
+      cue.text,
+      presentation.image,
+      presentation.url,
+      duration,
+      presentation.anim ?? false,
+      true,
+      presentation.replyDetails,
+      presentation.replyTo,
+    );
+    if (S.isVoiceInputActive()) return true;
+    if (presentation.voiceTo === 'desktop') {
+      const played = await S.playSayVoice(
+        { text: cue.text, voiceTo: 'desktop', chatReply: true },
+        replySpeechAnimation(s),
+        signal,
+      );
+      if (played || signal.aborted) return played;
+      const remaining = Math.max(0, duration - (Date.now() - began));
+      if (remaining) s.applyWhisperHold({ kind: 'show', durationMs: remaining });
+    }
+    await S.waitForReplyDisplay(Math.max(0, duration - (Date.now() - began)), signal);
+    return presentation.voiceTo !== 'desktop' && !signal.aborted;
+  } finally {
+    signal.removeEventListener('abort', clear);
+    if (queuedReplySignal === signal) queuedReplySignal = undefined;
+  }
+}
+
 function applySayLeaf(petId, leaf) {
   const said = S.readSay(leaf);
   if (!said) return;
   for (const s of sprites) {
     if (s.pet.id !== petId) continue;
+    if (queuedReplySignal && !queuedReplySignal.aborted && said.kind === 'say') continue;
     if (said.kind === 'clear') {
       s.clearWhisper();
       continue;
@@ -358,7 +421,8 @@ function applySayLeaf(petId, leaf) {
     // 两端各判各的：叶子点名 desktop 才念，没点名或点了网页端就只弹气泡。
     // 必须留在按 petId 过滤的循环里：每个窗口都收到全部叶子（全局计数器唤醒所有窗口），
     // 放到循环外会让没装这只宠物的窗口跟着一起念，N 只桌面宠物就是 N 份语音。
-    S.playSayVoice(said);
+    const onSpeech = said.chatReply && said.voiceTo === 'desktop' ? replySpeechAnimation(s) : undefined;
+    S.playSayVoice(said, onSpeech);
   }
 }
 
@@ -523,6 +587,23 @@ async function pollStateOnce() {
 function startLoops() {
   if (loopsStarted) return;
   loopsStarted = true;
+
+  if (OPEN_TARGET === 'standalone' && BASE.startsWith('dsh-pet-bridge://')) {
+    const replies = S.startDesktopReplyPlayback({
+      base: 'dsh-pet-bridge://dsh-pet/replies',
+      pet: sprites[0].pet.id,
+      play: playDesktopQueuedReply,
+    });
+    const unsubscribe = S.subscribeVoiceInput(() => replies.interrupt());
+    window.addEventListener(
+      'pagehide',
+      () => {
+        unsubscribe();
+        replies.close();
+      },
+      { once: true },
+    );
+  }
 
   // 语音状态一变就重绘气泡：转圈 → 喇叭（或退回无角标）要立刻反映出来，
   // 不能等到下一条消息把气泡重画。桌面端没有 react，只能靠订阅手动重绘。

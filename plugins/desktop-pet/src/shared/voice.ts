@@ -7,8 +7,9 @@
  * 不负责合成与缓存：那些在宿主侧（`/voice/speak`）。
  * @module dsh-pet/src/shared/voice
  */
-import { ROUTE_PATH } from './constants.ts';
+import { MAX_VOICE_TEXT_CHARS, ROUTE_PATH } from './constants.ts';
 import type { VoiceTarget } from './state.ts';
+import { monitorSpeechAudio } from './speech-activity.ts';
 
 /** 当前音色；空串 = 不指定，由宿主用默认音色。 */
 let voiceName = '';
@@ -62,7 +63,34 @@ export const PLAYBACK_WAIT_MAX_MS = 60_000;
 
 /** 合成请求的超时信号；自动播报与手动点播共用同一份口径。 */
 function speakSignal(): AbortSignal {
-  return AbortSignal.timeout(SPEAK_TIMEOUT_MS);
+  return AbortSignal.any([playback.signal, AbortSignal.timeout(SPEAK_TIMEOUT_MS)]);
+}
+
+let playback = new AbortController();
+const microphones = new Set<symbol>();
+const voiceInputListeners = new Set<() => void>();
+
+export function subscribeVoiceInput(listener: () => void): () => void {
+  voiceInputListeners.add(listener);
+  return () => voiceInputListeners.delete(listener);
+}
+
+export function isVoiceInputActive(): boolean {
+  return microphones.size > 0;
+}
+
+export function beginVoiceInput(): () => void {
+  const session = Symbol();
+  microphones.add(session);
+  ++autoSeq;
+  ++manualSeq;
+  playback.abort();
+  playback = new AbortController();
+  stopAutoAudio();
+  stopManualAudio();
+  setVoiceState('idle');
+  for (const listener of voiceInputListeners) listener();
+  return () => microphones.delete(session);
 }
 
 /** 切换状态并通知订阅者；同值不重复通知。 */
@@ -186,18 +214,28 @@ async function loadConfigOnce(): Promise<void> {
  * 两道门：叶子有没有点名本端 → 网页端页面是否可见。念不念由宿主在写叶子时决定。
  *
  * @param say - 要念的那一句：`text` 正文，`voiceTo` 该由哪一端念。
+ * @param onSpeech - 音频检测到开口或停顿时通知动画播放器。
+ * @param signal - Cancels the queued reply during synthesis or playback.
  */
-export function playSayVoice(say: { readonly text: string; readonly voiceTo?: VoiceTarget }): void {
+export function playSayVoice(
+  say: { readonly text: string; readonly voiceTo?: VoiceTarget; readonly chatReply?: boolean },
+  onSpeech?: (speaking: boolean) => void,
+  signal?: AbortSignal,
+): Promise<boolean> {
   const isMine = say.voiceTo !== undefined && say.voiceTo === surface;
   if (!say.text || !isMine) {
     setVoiceState('idle');
-    return;
+    return Promise.resolve(false);
   }
   if (surface === 'web' && typeof document !== 'undefined' && document.hidden) {
     setVoiceState('idle');
-    return;
+    return Promise.resolve(false);
   }
-  void speakWhenReady(say.text); // 不 await：播放是旁路，不能挡住气泡与动画
+  const speechText =
+    surface === 'desktop' && say.chatReply === true && say.text.length > MAX_VOICE_TEXT_CHARS
+      ? say.text.slice(0, MAX_VOICE_TEXT_CHARS).replace(/\p{Surrogate}$/u, '')
+      : say.text;
+  return speakWhenReady(say.text, false, speechText, onSpeech, signal);
 }
 
 /**
@@ -205,18 +243,39 @@ export function playSayVoice(say: { readonly text: string; readonly voiceTo?: Vo
  *
  * @param text - 要念的整句。
  * @param canPlayHidden - 页面隐藏时是否继续播；缺省 `false`（藏起来就静音）。
+ * @param speechText - 送给合成端点的文字；气泡事件仍使用原文。
+ * @param onSpeech - 音频检测到开口或停顿时通知动画播放器。
+ * @param signal - Cancels the queued reply during synthesis or playback.
  */
-async function speakWhenReady(text: string, canPlayHidden = false): Promise<void> {
-  await loadConfigOnce();
-  const seq = ++utteranceSeq;
-  // 先报开始再置 loading：气泡要靠这条事件挂起收起计时，晚一步它就可能已经收了。
-  emitUtterance({ kind: 'start', seq, text });
-  setVoiceState('loading');
+async function speakWhenReady(
+  text: string,
+  canPlayHidden = false,
+  speechText = text,
+  onSpeech?: (speaking: boolean) => void,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (microphones.size || signal?.aborted) return false;
+  const session = playback;
+  const cancel = () => {
+    ++autoSeq;
+    stopAutoAudio();
+    setVoiceState('idle');
+  };
+  signal?.addEventListener('abort', cancel, { once: true });
   try {
-    await speak(text, canPlayHidden);
+    await loadConfigOnce();
+    if (session.signal.aborted || signal?.aborted) return false;
+    const seq = ++utteranceSeq;
+    emitUtterance({ kind: 'start', seq, text });
+    setVoiceState('loading');
+    try {
+      const played = await speak(speechText, canPlayHidden, onSpeech, signal);
+      return played && !session.signal.aborted && !signal?.aborted;
+    } finally {
+      emitUtterance({ kind: 'end', seq, text });
+    }
   } finally {
-    // 成功、失败、超时都走这里：气泡在等这个收尾，漏一次就永远挂着。
-    emitUtterance({ kind: 'end', seq, text });
+    signal?.removeEventListener('abort', cancel);
   }
 }
 
@@ -242,22 +301,24 @@ export function speakNotice(text: string): void {
  * @param audio - 正在播的元素。
  * @param objectUrl - 收尾时要释放的 blob 地址。
  */
-function waitForPlaybackEnd(audio: HTMLAudioElement, objectUrl: string): Promise<void> {
-  return new Promise<void>((resolve) => {
+function waitForPlaybackEnd(audio: HTMLAudioElement, objectUrl: string): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
     let settled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
-    const finish = (): void => {
+    const finish = (played: boolean): void => {
       if (settled) return; // ended 与 pause 会先后到达，只收一次尾
       settled = true;
       if (timer !== null) clearTimeout(timer);
       URL.revokeObjectURL(objectUrl);
-      resolve();
+      resolve(played);
     };
-    timer = setTimeout(finish, PLAYBACK_WAIT_MAX_MS);
+    timer = setTimeout(() => {
+      finish(false);
+      if (autoAudio === audio) stopAutoAudio();
+    }, PLAYBACK_WAIT_MAX_MS);
     timer.unref?.(); // 与宿主侧定时器同一策略：别把这个等待钉进事件循环
-    audio.onended = finish;
-    audio.onerror = finish;
-    audio.onpause = finish; // 被下一句顶掉或用户暂停：同样算收尾，气泡不该再等一个不会响的音频
+    audio.onended = () => finish(true);
+    audio.onerror = audio.onpause = () => finish(false);
   });
 }
 
@@ -300,8 +361,15 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
  *
  * @param text - 要念的整句。
  * @param canPlayHidden - 页面隐藏时是否继续播；缺省 `false`。
+ * @param onSpeech - 音频检测到开口或停顿时通知动画播放器。
+ * @param signal - Cancels the queued reply during synthesis or playback.
  */
-async function speak(text: string, canPlayHidden = false): Promise<void> {
+async function speak(
+  text: string,
+  canPlayHidden = false,
+  onSpeech?: (speaking: boolean) => void,
+  signal?: AbortSignal,
+): Promise<boolean> {
   const token = ++autoSeq;
   stopAutoAudio();
   try {
@@ -309,17 +377,17 @@ async function speak(text: string, canPlayHidden = false): Promise<void> {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ text, ...(voiceName ? { voice: voiceName } : {}) }),
-      signal: speakSignal(),
+      signal: signal ? AbortSignal.any([speakSignal(), signal]) : speakSignal(),
     });
-    if (token !== autoSeq) return;
+    if (token !== autoSeq) return false;
     if (!response.ok || !(response.headers.get('content-type') ?? '').includes('audio')) {
       setVoiceState('failed');
-      return;
+      return false;
     }
     const objectUrl = URL.createObjectURL(await response.blob());
     if (token !== autoSeq) {
       URL.revokeObjectURL(objectUrl);
-      return;
+      return false;
     }
     const audio = new Audio(objectUrl);
     audio.volume = voiceVolume;
@@ -327,7 +395,7 @@ async function speak(text: string, canPlayHidden = false): Promise<void> {
     if (!canPlayHidden && typeof document !== 'undefined' && document.hidden) {
       URL.revokeObjectURL(objectUrl);
       setVoiceState('idle');
-      return;
+      return false;
     }
     // 音频就绪即置 ready：喇叭表示「这句有语音」，不跟播放进度绑定
     setVoiceState('ready');
@@ -341,16 +409,35 @@ async function speak(text: string, canPlayHidden = false): Promise<void> {
         autoAudio = null;
         autoAudioCanPlayHidden = false;
       }
-      setVoiceState('failed');
-      return;
+      if (token === autoSeq) setVoiceState('failed');
+      return false;
+    }
+    if (token !== autoSeq && autoAudio !== audio) {
+      URL.revokeObjectURL(objectUrl);
+      return false;
     }
     // 气泡靠 end 事件收起，所以必须等播完：停在「已经开播」会让气泡提早 1.5 秒消失
-    await waitForPlaybackEnd(audio, objectUrl);
-    if (autoAudio === audio) autoAudio = null;
+    const ended = waitForPlaybackEnd(audio, objectUrl);
+    let stopMonitoring: (() => void) | undefined;
+    if (onSpeech) {
+      try {
+        stopMonitoring = monitorSpeechAudio(audio, onSpeech);
+      } catch (error) {
+        // 即使这段音频无法接到分析器，也继续播放已经开始的语音。
+        console.warn('[dsh-pet] Unable to analyse desktop reply audio', error);
+      }
+    }
+    try {
+      return await ended;
+    } finally {
+      stopMonitoring?.();
+      if (autoAudio === audio) autoAudio = null;
+    }
   } catch {
     /* 含超时：气泡已经显示，失败也不能反过来打断渲染，只把图标换成静音喇叭 */
     // 旧请求的失败晚到不能覆盖新句状态：世代号已变就说明这句已经被顶掉。
     if (token === autoSeq) setVoiceState('failed');
+    return false;
   }
 }
 
@@ -362,6 +449,20 @@ export type SpeakPhase = 'idle' | 'loading' | 'playing' | 'failed';
 
 /** 手动点播的世代号：新的点播会作废旧请求的阶段回调，避免旧回调清掉新状态。 */
 let manualSeq = 0;
+let manualPhase: ((phase: SpeakPhase) => void) | undefined;
+
+function stopManualAudio(): void {
+  const audio = manualAudio;
+  manualAudio = null;
+  if (audio) {
+    audio.onended = audio.onerror = null;
+    audio.pause();
+    URL.revokeObjectURL(audio.src);
+  }
+  const notify = manualPhase;
+  manualPhase = undefined;
+  notify?.('idle');
+}
 
 /**
  * 手动播报一句（对话面板的喇叭按钮用）。
@@ -372,19 +473,17 @@ let manualSeq = 0;
  * @param onPhase - 阶段回调：请求合成时 `loading`、音频就绪开始播时 `playing`、播完 `idle`、失败或超时 `failed`。
  */
 export function speakText(text: string, onPhase?: (phase: SpeakPhase) => void): void {
-  if (!text) return;
+  if (!text || microphones.size) return;
   void playManual(text, onPhase);
 }
 
 /** 请求合成并播放手动点播；失败静默，不打断面板交互。 */
 async function playManual(text: string, onPhase?: (phase: SpeakPhase) => void): Promise<void> {
   const token = ++manualSeq;
+  stopManualAudio();
   await loadConfigOnce();
-  if (manualAudio) {
-    manualAudio.pause();
-    manualAudio = null;
-  }
   if (token !== manualSeq) return; // 等配置期间又被点了一次：这次直接让位
+  manualPhase = onPhase;
   onPhase?.('loading');
   try {
     const response = await fetch(voiceBase + '/voice/speak', {
@@ -395,26 +494,33 @@ async function playManual(text: string, onPhase?: (phase: SpeakPhase) => void): 
     });
     if (token !== manualSeq) return;
     if (!response.ok || !(response.headers.get('content-type') ?? '').includes('audio')) {
+      manualPhase = undefined;
       onPhase?.('failed');
       return;
     }
-    const objectUrl = URL.createObjectURL(await response.blob());
+    const blob = await response.blob();
     if (token !== manualSeq) return;
+    const objectUrl = URL.createObjectURL(blob);
     const audio = new Audio(objectUrl);
     audio.volume = voiceVolume;
     audio.onended = () => {
-      URL.revokeObjectURL(objectUrl);
-      if (manualAudio === audio) {
-        manualAudio = null;
-        onPhase?.('idle');
-      }
+      if (manualAudio === audio) stopManualAudio();
     };
-    audio.onerror = () => URL.revokeObjectURL(objectUrl);
+    audio.onerror = () => {
+      if (manualAudio !== audio) return;
+      manualPhase = undefined;
+      stopManualAudio();
+      onPhase?.('failed');
+    };
     manualAudio = audio;
     onPhase?.('playing');
     await audio.play();
   } catch {
     /* 含超时：面板里还有文字，不弹错误打断阅读，只把按钮换成失败态 */
-    if (token === manualSeq) onPhase?.('failed');
+    if (token === manualSeq) {
+      manualPhase = undefined;
+      stopManualAudio();
+      onPhase?.('failed');
+    }
   }
 }

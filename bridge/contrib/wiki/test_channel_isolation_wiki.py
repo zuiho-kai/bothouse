@@ -3,6 +3,7 @@
 import json
 import os
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -62,7 +63,9 @@ class ChannelIsolationWikiTests(unittest.TestCase):
         os.environ["BOTHOUSE_TEST"] = "1"
         os.environ["BOTHOUSE_DATA_DIR"] = str(self.data)
         os.environ["CC_DATA_DIR"] = str(self.data)
+        os.environ["GATE_SETUP_DIR"] = str(self.data)
         os.environ["GATE_DIR"] = str(self.gate_dir)
+        os.environ.pop("BOARD_DIR", None)
         os.environ.pop("CC_CHANNEL_ISOLATION", None)
 
     def tearDown(self):
@@ -116,6 +119,39 @@ class ChannelIsolationWikiTests(unittest.TestCase):
         self.assertTrue(export._is_isolated_source(dd, f_iso.stem, f_iso))
         self.assertTrue(export._is_isolated_source(dd, f_text.stem, f_text))
         self.assertFalse(export._is_isolated_source(dd, f_ok.stem, f_ok))
+
+    def test_ingest_status_skips_isolated_sessions(self):
+        wiki_dir = self.root / "status-wiki"
+        tr_dir = self.root / "status-tr" / "proj"
+        wiki_dir.mkdir(parents=True, exist_ok=True)
+        tr_dir.mkdir(parents=True, exist_ok=True)
+        (wiki_dir / "config.json").write_text(json.dumps({"transcripts": str(tr_dir.parent)}), encoding="utf-8")
+
+        (tr_dir / "abcd1234-iso-sess-1234.jsonl").write_text('{"type":"user","message":{"content":"hi"}}\n', encoding="utf-8")
+        (tr_dir / "other-sess.jsonl").write_text('{"type":"user","message":{"content":"[bothouse chat_id=9001] secret"}}\n', encoding="utf-8")
+        f_active = tr_dir / "pub-active.jsonl"
+        f_active.write_text('{"type":"user","message":{"content":"[bothouse chat_id=8001] active"}}\n', encoding="utf-8")
+        f_ready = tr_dir / "pub-ready.jsonl"
+        f_ready.write_text('{"type":"user","message":{"content":"[bothouse chat_id=8001] ready"}}\n', encoding="utf-8")
+        old_ts = datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc).timestamp()
+        os.utime(f_ready, (old_ts, old_ts))
+
+        env = {
+            **os.environ,
+            "HOME": str(self.root),
+            "WIKI_DIR": str(wiki_dir),
+            "BOTHOUSE_TEST": "1",
+            "BOTHOUSE_DATA_DIR": str(self.data),
+            "CC_DATA_DIR": str(self.data),
+            "GATE_SETUP_DIR": str(self.data),
+            "GATE_DIR": str(self.gate_dir),
+        }
+        r = subprocess.run(
+            [sys.executable, "-X", "utf8", "-I", str(LLMWIKI_DIR / "ingest.py"), "--status"],
+            env=env, capture_output=True, text=True, check=True,
+        )
+        lines = sorted(l.strip() for l in r.stdout.splitlines() if l.strip())
+        self.assertEqual(lines, ["active  pub-active", "ready   pub-ready"])
 
     def test_profiles_people_words_skips_isolated_channels(self):
         sess_root = self.root / "agent-sessions"

@@ -62,6 +62,12 @@
 `bothouse-pet.tgz` 挂到发布页。`bothouse pet start` 用 npm 装本版本的这个包（开发版装最新发布的）；
 本地调试设 `BOTHOUSE_PET_DIR=<本目录>`（先 `npx pnpm@10 install && npx tsdown && node scripts/build-desktop-core.mjs`）。
 
+## 桌面语音对话
+
+在对话框按住话筒说话，松开后核对文字，回车发送。独立版在 macOS 上复用会议转写环境 `~/ai-voice/voice-train/.venv-asr/bin/python`，需要已缓存的 `mlx-community/whisper-large-v3-turbo` 和 `zhconv`。录音通过标准输入传给本机进程，不自动下载模型。已注册的识别插件仍然优先。
+
+开启「朗读回复」后，桌面聊天回复与喇叭按钮采用同一个语音服务，默认通过网络将播报文字发送给 Microsoft Edge TTS，音色取桌宠设置。自动播报超长回复时只读前 500 个 UTF-16 码元，气泡保留全文。重新按住话筒会停止当前朗读和点播，录音中到达的声音不会补播。
+
 ## 本地试播与公开输出
 
 独立桌宠的设置页中，展开「本地试播」，填入绑定的桌宠 ID，点「打开 OBS 画面」后开播。OBS 浏览器源使用 `http://127.0.0.1:3080/live?pet=main`，端口以 `bothouse pet status` 为准。只采集这个浏览器源的画面和音频，避免采集整台电脑的声音。普通浏览器禁止自动播放时，在画面内点击「点击播放声音」。本地开播不会连接推流平台。
@@ -71,14 +77,19 @@
 | 请求体示例 | 作用 |
 | --- | --- |
 | `{"type":"start","pet":"main"}` | 开启一个本地舞台，换角色时关闭旧画面 |
-| `{"type":"say","pet":"main","text":"欢迎来聊天！"}` | 中断上一句，合成并播放新台词，按播放时间切字幕和动作 |
+| `{"type":"start","pets":["main","other"]}` | 多角色同台，OBS 地址使用 `/live?pets=main,other` |
+| `{"type":"say","pet":"main","text":"Welcome!"}` | Queue the next line for speech, subtitles and animation after the current line completes |
 | `{"type":"interrupt"}` | 取消合成，立即停音、清字幕，回到待机 |
 | `{"type":"transition","text":"观众提问"}` | 打断并转场，可选公开标题 |
 | `{"type":"stop"}` | 取消合成、停音、清空画面，关闭本地舞台 |
 
-`pet` 默认 `main`，非默认角色的每条指令都需带上同一个 ID。`text` 最多 240 个 UTF-16 码元。成功回 `200 {"ok":true,"type":"say","pet":"main","receivers":1}`。`receivers` 是已写入事件的画面连接数，不能证明扬声器已出声。`409` 表示未开播、没有画面接收或该句被打断，`503 local-voice-unavailable` 表示本机语音合成失败。macOS 使用系统 `say`，其他平台需安装可从 PATH 调用的 `espeak`。不会自动切换到联网语音服务。
+`pet` defaults to `main`. Each cue for another actor must specify its ID. `text` is limited to 240 UTF-16 code units. A successful `say` returns HTTP 200 with the reply ID, `status: "queued"` and the number of playback screens. See the [reply playback queue API](../../docs/platforms/livestream.md#reply-playback-queue-api) for limits and completion events.
 
-公开画面只订阅 `/live/events?pet=main`，使用现有角色动画素材和短期有效的 `/live/audio` 音频。断线立即清屏停音，重连只恢复待机。`/overlay` 会显示桌宠广播和工作信息，请保留给私人用途。
+macOS uses the system `say` command. On Windows and Linux, install eSpeak NG or classic eSpeak. The pet tries `espeak` first and falls back to `espeak-ng` on PATH only if the command is missing. Restart the pet after installation. Speech stays local.
+
+The public playback screen subscribes to `/live/events?pet=main&playback=1`, uses the existing character animations, and acknowledges completion of each `/live/audio` clip. On disconnection it clears the current playback and reconnects in the idle state. Keep `/overlay`, which displays ordinary desktop broadcasts and work information, for private use.
+
+Direct user replies in the Bothouse-managed desktop pet enter the shared reply FIFO through the existing private chat broadcast route. Each enqueue event carries the target pet. The helper receives each reply on its authenticated playback stream, displays its full text and configured preview, and acknowledges completion after speech or the text-only display interval. Starting voice input interrupts waiting and active private replies for that pet. See the [shared queue API](../../docs/platforms/livestream.md#reply-playback-queue-api).
 
 ## OBS overlay
 

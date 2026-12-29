@@ -718,6 +718,7 @@ export default function SetupWizard() {
         )}
         {platformCards.filter(([k]) => k !== 'qq' && (k !== 'youtube' || platformParam === 'youtube' ||
           (state?.youtube_setup && !!state.projects?.length))).map(platformCard)}
+        <Link className="text-sm text-accent-text underline" to="/livestreams">Twitch / YouTube Live</Link>
       </div>
       {!picked && <p role="status" className="text-xs text-amber-700 dark:text-amber-400" data-testid="platform-required">{T.platformRequired}</p>}
       {/* NapCat is no longer maintained: QQ stays folded under Advanced across initial and revisit flows (#3092). */}

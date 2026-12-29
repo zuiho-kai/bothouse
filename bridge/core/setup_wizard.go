@@ -35,6 +35,7 @@ import (
 // ── request / result ───────────────────────────────────────────
 
 type WizardRequest struct {
+	Room        string `json:"room,omitempty"`
 	libraryHost string // host of the management page (handleSetupApply): cloud_web loads library pictures from it
 	Platform    string `json:"platform"` // "discord" (default) | "feishu" | "lark" | "cloud_web" (自建平台) | "qq"
 	Language    string `json:"language,omitempty"`
@@ -2849,16 +2850,26 @@ func (m *ManagementServer) handleSetupApply(w http.ResponseWriter, r *http.Reque
 	if m.cronScheduler != nil { // a running service: the wiki's jobs start without a restart
 		env.Cron = CronOfScheduler(m.cronScheduler)
 	}
+	if req.Room != "" {
+		if m.token == "" || m.rooms.Store == nil || !ValidRoomName(req.Room) || (req.Platform != "twitch" && req.Platform != "youtube") || len(req.Roles) != 0 {
+			mgmtError(w, http.StatusBadRequest, "invalid room setup")
+			return
+		}
+		env.Store = m.rooms.Store(req.Room)
+		req.Roles = []WizardRole{{ReuseProject: RoomScope(req.Room)}}
+	}
 	req.libraryHost = r.Host
 	// the projects config.toml had before this save: only the ones it adds may be rolled back
 	before := map[string]bool{}
-	if snap, err := m.wizardStore.Snapshot(); err == nil {
-		for _, p := range snap.Projects {
-			before[p.Name] = true
+	if req.Room == "" {
+		if snap, err := m.wizardStore.Snapshot(); err == nil {
+			for _, p := range snap.Projects {
+				before[p.Name] = true
+			}
 		}
 	}
 	res := ApplyWizard(r.Context(), env, req)
-	if res.Saved && !res.DryRun && m.hotLoad != nil {
+	if req.Room == "" && res.Saved && !res.DryRun && m.hotLoad != nil {
 		// adding a role also rewrites the running roles' allow_bots / team_lead_bot / gate: reload
 		// them first (outside m.mu before hotLoad, which registers new engines under it)
 		pending, reloadErr := m.reloadRunning()

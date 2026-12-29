@@ -148,6 +148,7 @@ type Platform struct {
 	appID                      string
 	appSecret                  string
 	progressStyle              string
+	progressStyleExplicit      bool
 	useInteractiveCard         bool
 	cardEntries                int  // progress_card_entries (progress_size.go)
 	cardLineLen                int  // progress_line_len
@@ -395,9 +396,12 @@ func newPlatform(name, domain string, opts map[string]any) (core.Platform, error
 		}
 	}
 
-	// Unset progress_style means "card" on every platform (core normalizeProgressStyle).
+	// Unset progress_style keeps the platform's detailed card capability. Core
+	// uses compact progress in a team's main chat unless the style is explicit.
 	progressStyle := "card"
+	progressStyleExplicit := false
 	if v, ok := opts["progress_style"].(string); ok {
+		progressStyleExplicit = strings.TrimSpace(v) != ""
 		switch strings.ToLower(strings.TrimSpace(v)) {
 		case "":
 			// keep default
@@ -448,6 +452,7 @@ func newPlatform(name, domain string, opts map[string]any) (core.Platform, error
 		appID:                      appID,
 		appSecret:                  appSecret,
 		progressStyle:              progressStyle,
+		progressStyleExplicit:      progressStyleExplicit,
 		useInteractiveCard:         useInteractiveCard,
 		cardEntries:                cardEntries,
 		cardLineLen:                cardLineLen,
@@ -493,6 +498,8 @@ func (p *Platform) Name() string { return p.platformName }
 func (p *Platform) StartOptions() map[string]any { return maps.Clone(p.startOpts) }
 
 func (p *Platform) ProgressStyle() string { return p.progressStyle }
+
+func (p *Platform) ProgressStyleExplicit() bool { return p != nil && p.progressStyleExplicit }
 
 func (p *Platform) SupportsProgressCardPayload() bool { return true }
 
@@ -3909,9 +3916,9 @@ func progressStateMeta(state core.ProgressCardState, lang string, agent string) 
 		return fmt.Sprintf("%s · Completed", agent), "green", ""
 	case core.ProgressCardStateCompleted:
 		if zh {
-			return fmt.Sprintf("%s · 本轮结束", agent), "grey", "本过程卡片已停止更新，完整答复见下一条消息。"
+			return fmt.Sprintf("%s · 本轮结束", agent), "grey", "本过程卡片已停止更新。"
 		}
-		return fmt.Sprintf("%s · Turn ended", agent), "grey", "This progress card is no longer updating. Full response is in the next message."
+		return fmt.Sprintf("%s · Turn ended", agent), "grey", "This progress card is no longer updating."
 	case core.ProgressCardStateSilent:
 		if zh {
 			return fmt.Sprintf("%s · 本轮结束", agent), "grey", "本轮不需要回复，没有下一条消息。"

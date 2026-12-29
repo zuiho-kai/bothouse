@@ -8,7 +8,6 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -76,7 +75,7 @@ type acpSessionListEntry struct {
 // func and must invoke it to reap the child process.
 func (a *Agent) probeSpawn(ctx context.Context, cwd string) (*transport, *bytes.Buffer, func(), error) {
 	allArgs := append(append([]string{}, a.cliExtraArgs...), a.args...)
-	cmd := exec.CommandContext(ctx, a.cmd, allArgs...)
+	cmd := newACPExecCommand(ctx, a.cmd, allArgs...)
 	cmd.Dir = cwd
 	cmd.Env = core.MergeEnv(os.Environ(), a.extraEnv)
 

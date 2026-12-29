@@ -14,6 +14,7 @@ func main() {
 	var options livestream.PreviewOptions
 	flag.StringVar(&options.AllowFrom, "allow-from", "", "comma-separated viewer IDs or all")
 	flag.StringVar(&options.Pet, "pet", "main", "preview pet ID")
+	flag.StringVar(&options.Pets, "pets", "", "comma-separated public stage pet IDs")
 	flag.StringVar(&options.Model.Topic, "topic", "", "current public topic to return to after an answer")
 	flag.StringVar(&options.Model.Name, "model", "", "local chat model name")
 	flag.IntVar(&options.Model.Port, "model-port", 0, "loopback chat model port")

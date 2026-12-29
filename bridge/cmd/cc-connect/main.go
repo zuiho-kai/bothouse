@@ -479,7 +479,7 @@ func runMain() {
 	}
 	slog.Info("config loaded", "path", configPath)
 
-	if len(cfg.Projects) == 0 {
+	if len(cfg.Projects) == 0 && len(cfg.LivestreamRooms) == 0 {
 		fmt.Fprintf(os.Stderr, "Error: no projects configured in %s\n", configPath)
 		fmt.Fprintln(os.Stderr, "Add at least one [[project]] section to your config.toml, or run:")
 		fmt.Fprintln(os.Stderr, "  bothouse init")
@@ -604,6 +604,7 @@ func runMain() {
 
 	builtProjs := make([]config.ProjectConfig, 0, len(cfg.Projects))
 	rt := newProjectRuntime(configPath, rootOpts)
+	roomInputs := livestreamInputs(cfg)
 	if next != nil {
 		rt.next = next
 	}
@@ -614,6 +615,10 @@ func runMain() {
 			continue
 		}
 		if err != nil {
+			if len(roomInputs) > 0 {
+				slog.Warn("skipping unavailable project while livestreams run", "project", proj.Name)
+				continue
+			}
 			os.Exit(1)
 		}
 		core.BindNextRuntime(b.engine, rt.next)
@@ -700,6 +705,7 @@ func runMain() {
 	// CONEST_MEDIA_NAS_ROOT: the NAS share it lives on (unset = no NAS).
 	core.EnableMediaLibrary(os.Getenv("CONEST_MEDIA_BIN_DIR"), os.Getenv("CONEST_MEDIA_NAS_ROOT"))
 
+	roomListeners, stopRooms := startLivestreamInputs(roomInputs, core.CreatePlatform)
 	var startErrors []error
 	for _, e := range engines {
 		if err := e.Start(); err != nil {
@@ -708,7 +714,7 @@ func runMain() {
 		}
 	}
 	// Only exit if ALL engines failed to start
-	if len(startErrors) > 0 && len(startErrors) == len(engines) {
+	if len(startErrors) > 0 && len(startErrors) == len(engines) && len(roomInputs) == 0 {
 		slog.Error("all engines failed to start, exiting")
 		os.Exit(1)
 	}
@@ -900,18 +906,20 @@ func runMain() {
 			mgmtSrv.SetBridgeServer(bridgeSrv)
 		}
 		mgmtSrv.SetSetupFeishuSave(saveFeishuSetup)
+		wireLivestreamRooms(mgmtSrv, configPath, cfg.DataDir, roomListeners)
 		// 接入应用 (#150): read config.toml per request so a `module add|disable` run outside
 		// the service shows up without a restart; a read error keeps the last good rows.
 		mgmtSrv.SetPlatformModules(func() map[string]core.PlatformModule {
 			fresh, err := config.LoadForSetup(configPath)
 			if err != nil {
 				slog.Warn("modules: reload config", "error", err)
-				return nil
+				fresh = cfg
 			}
 			rows := map[string]core.PlatformModule{}
 			for name, st := range config.ModuleStates(fresh) {
 				rows[name] = core.PlatformModule{Enabled: st.Enabled, Disabled: st.Disabled}
 			}
+			addLivestreamModuleRooms(rows, fresh.Projects)
 			return rows
 		})
 		// 插件 (#150 第 b 项): what config.toml allows for installs. Read from the startup config
@@ -1147,6 +1155,7 @@ func runMain() {
 		slog.Info("restart requested via /restart command", "session", req.SessionKey, "platform", req.Platform)
 	}
 
+	stopRooms()
 	if retire {
 		// #2481 overlapped restart: give the bridge to the next worker now, finish this one's turns.
 		watchCancel()
