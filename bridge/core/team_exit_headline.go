@@ -30,18 +30,7 @@ const (
 
 // boardItemByID: board item id, on the open board first, then among finished items.
 func (e *Engine) boardItemByID(id int) *teamTaskBoardItem {
-	dir := taskBoardDir(e)
-	if dir == "" || id <= 0 {
-		return nil
-	}
-	for _, items := range [][]teamTaskBoardItem{readTeamTaskBoard(dir), readTeamTaskBoardFile(dir, team.TaskBoardDoneFile)} {
-		for i := len(items) - 1; i >= 0; i-- {
-			if items[i].ID == id {
-				return &items[i]
-			}
-		}
-	}
-	return nil
+	return boardItemByIDInDir(taskBoardDir(e), id)
 }
 
 // exitHeadlineText is the chat channel post for the part for the user; name is the board's short

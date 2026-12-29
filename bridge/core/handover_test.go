@@ -36,6 +36,35 @@ func writePeerJournal(t *testing.T, dataDir string, pid int, entries ...TurnJour
 	}
 }
 
+func TestHandoverReleasesBeforeScheduledShellFinishes(t *testing.T) {
+	e := NewEngine("role", &stubAgent{}, nil, "", LangEnglish)
+	defer e.Stop()
+	// The outgoing worker closes Next before it releases its instance lock.
+	q := &nativeTurnQueue{fail: "finish"}
+	e.next = q
+	dir := t.TempDir()
+	defer processRetiring.Store(false)
+	var r *Retirement
+	err := nextShell(e, "test", "timer:one", func() error {
+		r = BeginRetire(dir, []*Engine{e})
+		state, ok := ReadHandoverState(dir, os.Getpid())
+		if !ok || !state.Released || len(state.Busy) != 0 {
+			t.Fatal("a shell must not delay takeover or reserve a chat")
+		}
+		if !r.workerBusy() {
+			t.Fatal("retiring worker would stop the running shell")
+		}
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "completion unconfirmed") {
+		t.Fatalf("closed scheduler must not confirm completion: %v", err)
+	}
+	q.check(t, "shell/done")
+	if r.workerBusy() {
+		t.Fatal("missing receipt kept the old worker alive after the shell finished")
+	}
+}
+
 // #2481: while a retiring process runs a chat's turn, the new process leaves the turn to it and
 // holds new messages; when it lets go, the held messages (its own and the ones the retiring
 // process held) run as one turn and the finished turn's entry is gone.

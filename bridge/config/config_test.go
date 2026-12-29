@@ -11,6 +11,31 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
+func TestProjectSecretaryDecode(t *testing.T) {
+	var cfg Config
+	_, err := toml.Decode(`
+[[projects]]
+name = "default"
+[[projects]]
+name = "enabled"
+secretary = true
+[[projects]]
+name = "disabled"
+secretary = false
+`, &cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enabled, disabled := cfg.Projects[1].Secretary, cfg.Projects[2].Secretary
+	if cfg.Projects[0].Secretary != nil || enabled == nil || !*enabled || disabled == nil || *disabled {
+		t.Fatal("secretary must preserve unset, true and false for each project")
+	}
+	switches := FeatureValues(&cfg)
+	if !switches["default/secretary"] || !switches["enabled/secretary"] || switches["disabled/secretary"] {
+		t.Fatal("the secretary switch should be on unless explicitly disabled")
+	}
+}
+
 func TestProjectGateBurstWindowDecode(t *testing.T) {
 	var cfg Config
 	_, err := toml.Decode(`

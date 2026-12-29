@@ -83,11 +83,13 @@ def dsh_home(opts):
     if env.get("DSH_HOME"):
         return os.path.expanduser(env["DSH_HOME"])
     cmd = opts.get("cmd") or ""
-    if cmd and os.path.isfile(cmd) and os.path.getsize(cmd) < 65536:  # 来源：只读 shell 包装脚本，不读二进制（助手自定，64 KiB）
+    if cmd and os.path.isfile(cmd):
         try:
-            m = re.search(r"^\s*(?:export\s+)?DSH_HOME=[\"']?([^\"'\s]+)", open(cmd, errors="ignore").read(), re.M)
-            if m:
-                return os.path.expanduser(m.group(1))
+            if os.path.getsize(cmd) < 65536:  # 来源：只读 shell 包装脚本，不读二进制（助手自定，64 KiB）
+                with open(cmd, errors="ignore") as f:
+                    m = re.search(r"^\s*(?:export\s+)?DSH_HOME=[\"']?([^\"'\s]+)", f.read(), re.M)
+                if m:
+                    return os.path.expanduser(m.group(1))
         except OSError:
             pass
     return os.environ.get("DSH_HOME") or os.path.join(HOME, ".dsh")
@@ -128,9 +130,27 @@ def find_bot(bots, who):
 
 # ---- helpers ----
 
+def safe_mtime(path):
+    try:
+        return os.path.getmtime(path)
+    except OSError:
+        return None
+
+
+def by_newest(paths):
+    """Paths that can be stat'd, newest mtime first (skips broken symlinks and vanished/unreadable files)."""
+    dated = []
+    for p in paths:
+        m = safe_mtime(p)
+        if m is not None:
+            dated.append((m, p))
+    dated.sort(key=lambda x: x[0], reverse=True)
+    return [p for _, p in dated]
+
+
 def newest(paths):
-    paths = [p for p in paths if os.path.exists(p)]
-    return max(paths, key=os.path.getmtime) if paths else None
+    ranked = by_newest(paths)
+    return ranked[0] if ranked else None
 
 
 def hm(ts):
@@ -349,13 +369,13 @@ def session_for(bot):
     if k == "codex":
         base = bot["env"].get("CODEX_HOME") or os.environ.get("CODEX_HOME") or os.path.join(HOME, ".codex")
         fs = glob.glob(os.path.join(os.path.expanduser(base), "sessions", "**", "rollout-*.jsonl"), recursive=True)
-        for p in sorted(fs, key=os.path.getmtime, reverse=True):  # newest first; the first one started in this work_dir
+        for p in by_newest(fs):  # newest first; the first one started in this work_dir
             if (first_row(p).get("payload") or {}).get("cwd") == wd:
                 return p
         return None
     if k == "dsh":
-        fs = [p for p in dshlog().session_logs(dsh_home(bot["opts"])) if os.path.exists(p)]
-        for p in sorted(fs, key=os.path.getmtime, reverse=True):  # newest first: a .zstd head may cost a node run
+        fs = dshlog().session_logs(dsh_home(bot["opts"]))
+        for p in by_newest(fs):  # newest first: a .zstd head may cost a node run
             if dsh_first_row(p).get("cwd") == wd:
                 return p
         return None
@@ -429,10 +449,14 @@ def summarize(bot, cfg_file=None):
     if _iso_check(cfg_file, bot, p):
         return f"[{name}] (isolated channel)"
     if k == "antigravity":
-        return f"[{name}] conversation file written {ago(os.path.getmtime(p))} (no step details for {k})"
+        m = safe_mtime(p)
+        when = ago(m) if m is not None else "?"
+        return f"[{name}] conversation file written {when} (no step details for {k})"
     steps = STEPS[k](p)
     if not steps:
-        return f"[{name}] no tool calls in the newest session yet (written {ago(os.path.getmtime(p))})"
+        m = safe_mtime(p)
+        when = ago(m) if m is not None else "?"
+        return f"[{name}] no tool calls in the newest session yet (written {when})"
     state = ""
     if k == "dsh":
         open_, last, _ = dsh_turn(p)
@@ -454,7 +478,8 @@ def detail(bot, n, cfg_file=None):
         return
     print(f"== {name} ({k}) {p}")
     if k not in STEPS:
-        print(f"last written {ago(os.path.getmtime(p))} (no step details for {k})")
+        m = safe_mtime(p)
+        print(f"last written {ago(m) if m is not None else '?'} (no step details for {k})")
         return
     if k == "dsh":
         open_, last, started = dsh_turn(p)

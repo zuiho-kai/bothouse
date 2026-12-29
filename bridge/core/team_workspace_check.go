@@ -1,17 +1,13 @@
 package core
 
 import (
-	"bufio"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
-
-	"github.com/chenhg5/cc-connect/core/team"
 )
 
 type TeamWorkspaceCheckRequest struct {
@@ -42,42 +38,16 @@ func (e workspaceStateChecker) taskBoardSnapshot(id int) (map[string]any, error)
 	if dir == "" {
 		return nil, fmt.Errorf("任务板来源未知")
 	}
-	for _, name := range []string{team.TaskBoardFile, team.TaskBoardDoneFile} {
-		file, err := os.Open(filepath.Join(dir, name))
-		if os.IsNotExist(err) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		scanner := bufio.NewScanner(file)
-		scanner.Buffer(nil, teamBoardMaxRowBytes)
-		var found map[string]any
-		for scanner.Scan() {
-			var row map[string]any
-			if err = json.Unmarshal(scanner.Bytes(), &row); err != nil {
-				break
-			}
-			if number, ok := row["id"].(float64); ok && int(number) == id {
-				found = row
-			}
-		}
-		if err == nil {
-			err = scanner.Err()
-		}
-		file.Close()
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", name, err)
-		}
-		if found != nil {
-			delete(found, "closure_original")
-			delete(found, "closure_changes")
-			found["source"] = filepath.Join(dir, name)
-			found["active"] = name == team.TaskBoardFile
-			return found, nil
-		}
+	found, source, active, err := readRawBoardRowByID(dir, id)
+	if err != nil || found == nil {
+		return nil, err
 	}
-	return nil, nil
+	delete(found, "closure_original")
+	delete(found, "closure_original_file")
+	delete(found, "closure_changes")
+	found["source"] = source
+	found["active"] = active
+	return found, nil
 }
 
 func (e workspaceStateChecker) CheckTeamWorkspace(req TeamWorkspaceCheckRequest) TeamWorkspaceCheckResult {

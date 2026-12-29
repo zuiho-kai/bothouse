@@ -53,4 +53,37 @@ func TestFreshForNewTask(t *testing.T) {
 	if freshForNewTask(e, s, key) {
 		t.Fatal("no task in work")
 	}
+
+	for _, tc := range []struct {
+		name       string
+		old, next  int
+		chat, from string
+		closed     bool
+		resume     bool
+	}{
+		{"same parked task", 46, 46, "chat", "chat", false, true},
+		{"different task", 46, 47, "chat", "chat", false, false},
+		{"different chat", 46, 46, "chat", "other", false, false},
+		{"unknown chat", 46, 46, "", "", false, false},
+		{"unnumbered", 0, 0, "chat", "chat", false, false},
+		{"already closed", 46, 46, "chat", "chat", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			old := TeamHandoff{At: t1, Chat: tc.from, Board: tc.old, Parked: t1.Add(time.Minute)}
+			if tc.closed {
+				old = closed(old)
+			}
+			next := TeamHandoff{At: t2, Chat: tc.chat, Board: tc.next}
+			set(old, next)
+			session := &Session{TaskHandoff: teamHandoffID(old)}
+			session.SetAgentSessionID("prior", "x")
+			reset := freshForNewTask(e, session, key)
+			if reset == tc.resume || (session.GetAgentSessionID() == "prior") != tc.resume {
+				t.Fatalf("resume=%v, got reset=%v session=%q", tc.resume, reset, session.GetAgentSessionID())
+			}
+			if session.TaskHandoff != teamHandoffID(next) || !e.staleHandoffEnv(key, teamHandoffID(old)) {
+				t.Fatal("the new claim must replace the old CC_HANDOFF")
+			}
+		})
+	}
 }

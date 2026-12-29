@@ -34,10 +34,9 @@ func (e *Engine) bounceWorkspaceExit(ctx context.Context, sessionKey, kind strin
 	e.teamExit.mu.Unlock()
 	// A bounce only helps when a repair turn follows. A timer turn carries task authority that
 	// ExecuteHeartbeat cannot preserve, and past wake_limit no turn is woken: in both cases the
-	// caller forwards the answer with the check note instead of dropping it (user 11-02
-	// 「为什么老是没发回来」: first-turn reports bounced with no repair turn and were lost).
+	// caller forwards the answer with the check note instead of dropping it.
 	_, bound := ctx.Value(proactiveExecutionKey{}).(proactiveExecution)
-	if bound || n > team.ExitRules.Bounce.WakeLimit {
+	if bound || n > team.ActiveExitRules().Bounce.WakeLimit {
 		slog.Warn("team exit: bounced but no repair turn can follow; forwarding with the check note",
 			"kind", kind, "session", sessionKey, "timer_turn", bound, "bounces", n, "problems", strings.Join(problems, " / "))
 		return false
@@ -56,8 +55,7 @@ func (e *Engine) bounceWorkspaceExit(ctx context.Context, sessionKey, kind strin
 		if ctx.Err() != nil {
 			return
 		}
-		// The reason goes to the bot only, not into the channel: people read workspace channels
-		// too (agentm #1347: 「📬 这条 … 没有转给用户」 showed up where the users talk).
+		// The bounce notice goes to the bot only, not into the channel, so workspace channel readers do not see internal bounces.
 		if err := e.ExecuteHeartbeat(sessionKey, "【系统退回了你的 ["+kind+"]】"+text, true); err != nil {
 			slog.Warn("team exit: ask bounce turn failed", "session", sessionKey, "error", err)
 		}

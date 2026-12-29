@@ -516,6 +516,12 @@ export default function SessionChat() {
     if (!readingEarlier.current) messagesEnd.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, typing, readingEarlier]);
 
+  useEffect(() => {
+    if (!sending) return;
+    const timer = setTimeout(() => setSending(false), 300);
+    return () => clearTimeout(timer);
+  }, [sending]);
+
   const handleSend = useCallback(() => {
     if (target.readOnly || !input.trim() || bridgeStatus !== 'connected') return;
     const content = input.trim();
@@ -533,7 +539,6 @@ export default function SessionChat() {
         content,
       }]);
     }
-    setTimeout(() => setSending(false), 300);
   }, [input, bridgeStatus, bridgeSend, target.readOnly]);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {

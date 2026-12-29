@@ -295,7 +295,7 @@ func moduleAddRequest(mod string, f moduleFlags, dataDir string) (core.WizardReq
 	}
 	if config.IsLivestream(mod) {
 		req.AppendOnly = false
-		if f.project != "" { // Retain old scripts that explicitly request a legacy project.
+		if f.room == "" && f.project != "" { // Retain old scripts that explicitly request a legacy project.
 			req.Roles = []core.WizardRole{{ReuseProject: f.project}}
 		} else {
 			need(f.room, "room", "--room", "existing livestream room")

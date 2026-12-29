@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,7 +10,104 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
+
+type writerConflictAgent struct {
+	stubAgent
+	starts []string
+}
+
+type forkedSession struct {
+	*cujAgentSession
+	id, source string
+}
+
+func (s *forkedSession) CurrentSessionID() string { return s.id }
+func (s *forkedSession) ForkedFrom() string       { return s.source }
+
+func (a *writerConflictAgent) StartSession(ctx context.Context, id string) (AgentSession, error) {
+	a.starts = append(a.starts, id)
+	settings, _ := SessionSettingsFromContext(ctx)
+	s := &forkedSession{cujAgentSession: newCUJAgentSession(), id: id}
+	switch id {
+	case "":
+		s.id, s.reply = "original", "first answer"
+	case "original":
+		if !settings.RetryWriterConflict {
+			return nil, errors.New("thread already has an active writer")
+		}
+		s.source, s.id, s.reply = id, "branch", "continued answer"
+	case "branch":
+		s.reply = "resumed answer"
+	}
+	return s, nil
+}
+
+func TestCUJ_WriterConflict_ResumeBranchAfterRestart(t *testing.T) {
+	store := t.TempDir() + "/sessions.json"
+	agent := &writerConflictAgent{}
+	// Restart between messages so neither the live adapter nor in-memory
+	// session state can supply the thread ID for the next turn.
+	turn := func(question, answer string) {
+		t.Helper()
+		p := &stubPlatformEngine{n: "test"}
+		e := NewEngine("test", agent, []Platform{p}, store, LangChinese)
+		defer e.Stop()
+		env := &cujEnv{t: t, engine: e, plat: p}
+		key := env.userSends("alice", question)
+		env.waitFor(answer, 4*time.Second, func() bool {
+			return env.sentContains(answer) && !env.activeSession(key).Busy()
+		})
+		if env.sentContains("旧会话恢复失败") {
+			t.Fatalf("unexpected blank conversation notice: %v", p.getSent())
+		}
+	}
+	turn("first question", "first answer")
+	turn("continue please", "continued answer")
+	turn("next question", "resumed answer")
+	if got := strings.Join(agent.starts, ","); got != ",original,original,branch" {
+		t.Fatalf("want one new thread, original attempt and retry, then branch resume, got %q", got)
+	}
+	history := NewSessionManager(store).GetOrCreateActive("test:alice").GetHistory(0)
+	want := []string{"first question", "first answer", "continue please", "continued answer", "next question", "resumed answer"}
+	if len(history) != len(want) {
+		t.Fatalf("missing or duplicate turns: %+v", history)
+	}
+	for i, message := range history {
+		if !strings.HasSuffix(message.Content, want[i]) {
+			t.Fatalf("history[%d] = %q, want %q", i, message.Content, want[i])
+		}
+	}
+}
+
+func TestWriterConflictForkMaintainsHistoryWithoutGrants(t *testing.T) {
+	const key = "test:room"
+	agent := &writerConflictAgent{}
+	p := &stubPlatformEngine{n: "test"}
+	e := NewEngine("test", agent, []Platform{p}, "", LangChinese)
+	t.Cleanup(func() { e.Stop() })
+	session := e.sessions.GetOrCreateActive(key)
+	session.SetAgentSessionID("original", agent.Name())
+	old := &inputTestSession{id: "original"}
+	state := &interactiveState{agentSession: old}
+	beginContextDelivery(e, session, state, agent, key, "a", "a", "work")
+	session.takeOnce("rules", "already sent")
+	session.confirmContextDelivery(state, old)
+	session.setApproveAll(effectiveApproveAllMode(agent, ""), "")
+
+	state = e.getOrCreateInteractiveStateWith(key, p, "ctx", session, e.sessions, nil, "")
+	if strings.Join(agent.starts, ",") != "original,original" || session.GetAgentSessionID() != "branch" {
+		t.Fatalf("starts=%v bound=%s", agent.starts, session.GetAgentSessionID())
+	}
+	if state.modelSettings.RetryWriterConflict || state.approveAll || session.approveAll || state.resumeStartFailed || session.HandoffFrom != "" {
+		t.Fatal("fork retained retry or permission state, or triggered a fresh handoff")
+	}
+	beginContextDelivery(e, session, state, agent, key, "a", "a", "work")
+	if !session.TurnCtx.delivery.continuous || session.takeOnce("rules", "already sent") {
+		t.Fatal("native fork replayed standing instructions")
+	}
+}
 
 func TestSessionStartReportsActualResume(t *testing.T) {
 	for _, tc := range []struct {

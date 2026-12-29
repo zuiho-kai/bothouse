@@ -44,6 +44,12 @@ const USAGE_KEYS = [
 const PLUGIN_KEYS = ['plugins.stateClientUi', 'plugins.clientUiNote', 'plugins.petDownloadNote'];
 
 describe('locale files stay in step', () => {
+  it.each(Object.keys(dicts))('%s covers the task board and retry action', lang => {
+    const keys = new Set(flatten(dicts[lang]));
+    const required = ['common.retry', ...flatten(en.globalTasks, 'globalTasks')];
+    expect(required.filter(key => !keys.has(key))).toEqual([]);
+  });
+
   it.each(Object.keys(dicts))('%s has every usage quick-filter key', lang => {
     const keys = new Set(flatten(dicts[lang]));
     expect(USAGE_KEYS.filter(k => !keys.has(k))).toEqual([]);

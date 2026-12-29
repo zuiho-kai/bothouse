@@ -396,6 +396,16 @@ func (e *Engine) fireTurnSpendCap(w *turnSpendWatch, spent float64) bool {
 	if w.kind == turnSpendCron || w.kind == turnSpendTimer {
 		scheduledTurnsMu.Lock()
 		direct = w.id != "" && e.scheduledTurns[w.id] == w.iKey
+		// Each Next cron invocation has its own deadline key (job ID + ":" +
+		// nonce). Match both the job and the session, including concurrent runs.
+		if !direct && e.next != nil && w.kind == turnSpendCron && w.id != "" {
+			for runID, key := range e.scheduledTurns {
+				if i := strings.LastIndexByte(runID, ':'); key == w.iKey && i > 0 && runID[:i] == w.id {
+					direct = true
+					break
+				}
+			}
+		}
 		scheduledTurnsMu.Unlock()
 	}
 	if direct {

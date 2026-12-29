@@ -1096,6 +1096,10 @@ func (w *handoffWatch) sendOwner(p Platform, h TeamHandoff, text string) error {
 }
 
 func (w *handoffWatch) send(p Platform, key, text string) error {
+	return w.sendCtx(w.e.ctx, p, key, text)
+}
+
+func (w *handoffWatch) sendCtx(ctx context.Context, p Platform, key, text string) error {
 	rec, ok := p.(ReplyContextReconstructor)
 	if !ok {
 		return fmt.Errorf("platform %s cannot send to a channel by id", p.Name())
@@ -1104,7 +1108,7 @@ func (w *handoffWatch) send(p Platform, key, text string) error {
 	if err != nil {
 		return err
 	}
-	return p.Send(w.e.ctx, rc, text)
+	return p.Send(ctx, rc, text)
 }
 
 // sendNotice is send for a bridge notice (⏳ progress, 🔁 restart): marked for SystemNoticeMarker,

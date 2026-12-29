@@ -55,6 +55,7 @@ func (e *Engine) withCallContext(p Platform, msg *Message, session *Session, con
 			content = withLatestMark(content)
 		}
 		// The images of those posts go first, in channel order, before this message's own.
+		msg.historyImages += len(images)
 		msg.Images = append(images, msg.Images...)
 	} else if len(buffered) > 0 {
 		back := bufferedBacklogNote + "\n" + strings.Join(buffered, "\n")

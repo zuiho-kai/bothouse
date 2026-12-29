@@ -399,10 +399,13 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 				e.cancelAgentSessionIdleClose(state)
 				continue
 			}
+			// Defer idle close when native auto-compact is pending so the close
+			// goroutine cannot delete state before applyPendingAutoCompact reads it.
+			autoCompactDue := state.autoCompactDue
 			state.processClaimed = false
 			session.Unlock()
 			state.mu.Unlock()
-			if alive || closeAfterFailure {
+			if (alive || closeAfterFailure) && !autoCompactDue {
 				e.scheduleAgentSessionIdleClose(sessionKey, state)
 			}
 			startRetiredQueue(e, session, sessions, sessionKey, agent, workspaceDir)
@@ -429,7 +432,11 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 				continue
 			}
 		}
-		queued := takeQueuedBatchLocked(state) // a burst from one sender runs as one turn
+		queued, accepted := takeQueuedTurnLocked(e, state)
+		if !accepted {
+			state.mu.Unlock()
+			continue
+		}
 		state.authorization = queued.authorization
 		state.platform = queued.platform
 		state.replyCtx = queued.replyCtx
@@ -465,6 +472,7 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 		as := state.agentSession // capture under lock to avoid race with cleanup (mirrors #1436)
 		state.mu.Unlock()
 		if as == nil || !as.Alive() {
+			cancelNextReservation(e, queued.nextTicket)
 			session.SettleHandoff(false)
 			session.rollbackLeadHandoff()
 			e.send(queued.platform, queued.replyCtx, fmt.Sprintf(e.i18n.T(MsgError), "agent session ended"))
@@ -497,6 +505,10 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 		e.armTurnSpendCap(state, session, sessionKey, queued.turnTrigger, queued.timerJobID, queued.cronJobID, queued.msgSessionKey)
 		var attemptPrompt string
 		usageMessage := queuedToMessage(queued)
+		original := queuedToMessage(rawQueued)
+		original.historyImages = rawQueued.historyImages
+		original.nativeOrigin, original.ChannelID = rawQueued.nativeOrigin, rawQueued.channelID
+		intake, ticket := beginNextIntake(e, queued.platform, &original, queuedAgent, sessions, sessionKey)
 		e.runTurnWithCapacityRetry(state, session, sessions, sessionKey, queued.messageID, time.Now(), stopTyping, queued.replyCtx, nil, &usageMessage,
 			func() { // per attempt, like the direct turn: a capacity retry needs a live run
 				state.mu.Lock()
@@ -516,6 +528,9 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 				}
 				err := e.recordTurnAgent(queued.authorization, queuedAgent)
 				if err == nil {
+					if intake != nil {
+						attemptPrompt = intake.instruction(ticket) + attemptPrompt
+					}
 					err = as.Send(attemptPrompt, queued.messageID, sniffImageMimes(queued.images), queued.files)
 				}
 				session.SettleHandoff(err == nil) // maomao fork: put an undelivered handoff back
@@ -529,8 +544,11 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 			},
 			false, // a message drained from the queue was already offered its probe
 			func(wait time.Duration) {
-				e.deferForCapacity(queued.platform, queuedToMessage(rawQueued), state.agent, sessions, sessionKey, state.workspaceDir, wait, false)
+				e.deferForCapacity(queued.platform, nextRetryMessage(queuedToMessage(rawQueued), state.nextRun), state.agent, sessions, sessionKey, state.workspaceDir, wait, false)
 			})
+		if intake != nil {
+			endNextIntake(e, ticket)
+		}
 		if journalOwned {
 			e.journalTurnEnd(journalID, state.endedOutcome())
 		}

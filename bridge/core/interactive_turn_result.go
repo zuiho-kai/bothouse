@@ -34,6 +34,7 @@ type interactiveResult struct {
 	buildResolvedRichCard   func(status CardStatus, title string, steps []ToolStep, markdown string, streaming bool, statusFooter string) string
 
 	fullResponse    string           // settle: the turn's answer; compose: the same with the ctx marker and silent marker removed
+	failed          bool             // terminal result carries an adapter or quota error
 	terminalReply   bool             // settle: the result event itself carried the answer (not the stream ledger)
 	injectedReplies []*injectedReply // settle: mid-turn inputs detached when the turn completed
 
@@ -51,7 +52,6 @@ type interactiveResult struct {
 // It returns false when processInteractiveEvents must return.
 func (e *Engine) settleTurnResult(turn *interactiveTurn, r *interactiveResult) bool {
 	event, p := r.event, r.p
-	turn.cp.Finalize(ProgressCardStateCompleted)
 	if turn.input == nil {
 		e.emitStreamEvent(StreamEventReply, turn.sessionKey, event.Content, nil)
 	}
@@ -72,7 +72,7 @@ func (e *Engine) settleTurnResult(turn *interactiveTurn, r *interactiveResult) b
 			e.journalSessionID(turn.sessionKey, currentID) // #618 K4
 			wasEmpty := turn.session.GetAgentSessionID() == ""
 			if turn.session.GetAgentSessionID() != currentID {
-				turn.session.SetAgentSessionID(currentID, e.agent.Name())
+				turn.session.SetAgentSessionID(currentID, turn.replyAgent.Name())
 				if wasEmpty {
 					pendingName := turn.session.GetName()
 					if pendingName != "" && pendingName != "session" && pendingName != "default" {
@@ -117,7 +117,13 @@ func (e *Engine) settleTurnResult(turn *interactiveTurn, r *interactiveResult) b
 		return false
 	}
 	// A terminal result that no retry claimed: the agent finished this turn.
-	turn.state.noteOutcome(outcomeDone())
+	// A terminal error also ends the turn. Preserve that distinction for
+	// previous cards without changing the journal's retry policy.
+	out := outcomeDone()
+	_, exhausted := QuotaExhaustedReset(event)
+	out.resultFailed = event.Error != nil || event.Metadata[MetaResultIsError] == true || exhausted
+	turn.state.noteOutcome(out)
+	r.failed = out.resultFailed
 
 	// Count the turn for the bot-loop pause before its reply goes out, so the teammate's answer
 	// to it is judged on the new count (bot_loop_pause.go).
@@ -215,6 +221,9 @@ func (e *Engine) settleTurnResult(turn *interactiveTurn, r *interactiveResult) b
 			fullResponse = e.i18n.T(MsgEmptyResponse)
 		}
 	}
+	if preview := nextPreview(e, turn, event); preview != "" {
+		fullResponse, terminalReply = preview, true
+	}
 	r.fullResponse, r.terminalReply = fullResponse, terminalReply
 	return true
 }
@@ -245,9 +254,9 @@ func (e *Engine) composeTurnResult(turn *interactiveTurn, r *interactiveResult) 
 			estimate = u.UsedTokens
 		}
 		now := time.Now()
-		turn.state.mu.Lock()
-		last := turn.state.lastAutoCompressAt
-		turn.state.mu.Unlock()
+		e.interactiveMu.Lock()
+		last := e.autoCompressAt[turn.sessionKey]
+		e.interactiveMu.Unlock()
 		if estimate >= e.autoCompressMaxTokens && (last.IsZero() || now.Sub(last) >= e.autoCompressMinGap) {
 			turn.triggerAutoCompress = true
 			turn.state.mu.Lock()
@@ -337,7 +346,17 @@ func (e *Engine) composeTurnResult(turn *interactiveTurn, r *interactiveResult) 
 			}
 		}
 	}
-	if isSilent {
+	// A terminal result can still be an adapter error. Decide only after
+	// retry and silence handling, so neither path flashes a completed card.
+	turn.state.mu.Lock()
+	cancelled := turn.state.turnCancelled
+	turn.state.mu.Unlock()
+	switch {
+	case cancelled:
+		turn.failCard(ProgressCardStateAborted)
+	case r.failed:
+		turn.failCard(ProgressCardStateFailed)
+	case isSilent:
 		// A turn that says nothing leaves nothing: take its progress card (and the thread copy) down.
 		// A workspace keeps it: the user watches the work there (workspace_display.go).
 		if workspaceDisplay(e, turn.sessionKey) {
@@ -345,9 +364,12 @@ func (e *Engine) composeTurnResult(turn *interactiveTurn, r *interactiveResult) 
 		} else {
 			turn.cp.Retract()
 		}
-	} else if meta := turn.sessions.GetUserMeta(turn.sessionKey); meta != nil && meta.Direct {
-		// A DM turn that used no tool: the reply is the only message (#1656).
-		turn.cp.DropEmpty()
+	default:
+		if meta := turn.sessions.GetUserMeta(turn.sessionKey); meta != nil && meta.Direct {
+			// A DM turn that used no tool: the reply is the only message (#1656).
+			turn.cp.DropEmpty()
+		}
+		turn.cp.Finalize(ProgressCardStateCompleted)
 	}
 
 	// #699 C: a reply is not a handback (WorkspaceExit is), nothing is forwarded from it.
@@ -764,6 +786,9 @@ func (e *Engine) finishTurnResult(turn *interactiveTurn, r *interactiveResult) b
 		e.watchTurnEnded(p, turn.sessionKey, baseResponse, turn.toolCount > 0, false, false, e.watchCardResult(turn.state), turn.turnStart)
 	}
 	e.finishPublicProgress(turn.state, progressOutcome)
+	if e.next != nil {
+		finishNextTurn(e, turn.state, &event)
+	}
 
 	// Auto-compress after finishing a turn, before sending any queued messages.
 	if turn.triggerAutoCompress {
@@ -782,14 +807,19 @@ func (e *Engine) finishTurnResult(turn *interactiveTurn, r *interactiveResult) b
 		turn.state.mu.Unlock()
 		if native {
 			slog.Info("auto-compress: native compaction queued for after the turn", "session", turn.sessionKey)
-		} else if compressor, ok := e.agent.(ContextCompressor); ok && compressor.CompressCommand() != "" {
+		} else if compressor, ok := autoAgent.(ContextCompressor); ok && compressor.CompressCommand() != "" {
 			if turn.pendingSend != nil {
 				if err := <-turn.pendingSend; err != nil {
 					slog.Debug("async send error before compress", "error", err)
 				}
 			}
+			e.interactiveMu.Lock()
+			if e.autoCompressAt == nil {
+				e.autoCompressAt = make(map[string]time.Time)
+			}
+			e.autoCompressAt[turn.sessionKey] = time.Now()
+			e.interactiveMu.Unlock()
 			turn.state.mu.Lock()
-			turn.state.lastAutoCompressAt = time.Now()
 			tokenEst := turn.state.lastAutoCompressTokens
 			turn.state.mu.Unlock()
 			slog.Info("auto-compress: triggering", "session", turn.sessionKey)
@@ -845,13 +875,23 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 			"dropped", droppedStale,
 		)
 	}
+	// A queued human turn needs its own short-lived Next ticket. End this
+	// event loop first and let the normal drain open the next turn.
+	if e.next != nil && len(turn.state.pendingMessages) > 0 && turn.state.pendingMessages[0].nativeOrigin {
+		turn.state.mu.Unlock()
+		return turnFlowNext
+	}
 	// maomao fork: during a capacity cooldown or a session recycle, leave the
 	// queue to the drain loop, which defers it or restarts the process cleanly.
 	// #2481: while draining for a restart the drain loop holds the queue for the next process.
 	// Also hold the queue when the running turn uses a temporary review model that restores at turn end.
 	if len(turn.state.pendingMessages) > 0 && e.capacityWait() == 0 && !needsRecycle && !restartHolding(e) && !turn.state.retireAfterTurn {
-		queued := takeQueuedBatchLocked(turn.state) // a burst from one sender runs as one turn
-		raw := queued                               // maomao fork: raw copy (content not yet expanded), put back if this turn hits capacity
+		queued, accepted := takeQueuedTurnLocked(e, turn.state)
+		if !accepted {
+			turn.state.mu.Unlock()
+			return turnFlowReturn
+		}
+		raw := queued // maomao fork: raw copy (content not yet expanded), put back if this turn hits capacity
 		turn.chainedQueued = &raw
 		remainingQueue := len(turn.state.pendingMessages)
 		turn.state.authorization = queued.authorization
@@ -888,6 +928,12 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 			return turnFlowReturn
 		}
 
+		if e.next != nil {
+			msg := queuedToMessage(queued)
+			if !startNextTurn(e, turn.state, &msg) {
+				return turnFlowReturn
+			}
+		}
 		// Stop the previous turn's typing indicator
 		if turn.stopTyping != nil {
 			turn.stopTyping()

@@ -40,6 +40,10 @@ func noteAnswered(e *Engine, interactiveKey, msgID string) {
 		ids = append(append(ids, en.CarriedIDs...), en.MessageID)
 	}
 	ids = append(ids, msgID)
+	appendAnswered(e, interactiveKey, ids)
+}
+
+func appendAnswered(e *Engine, interactiveKey string, ids []string) {
 	var b strings.Builder
 	for _, id := range ids {
 		if id != "" {

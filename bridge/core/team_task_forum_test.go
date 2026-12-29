@@ -896,3 +896,122 @@ func TestTaskForumArchivedRowDistinguishedFromCompleted(t *testing.T) {
 		t.Fatalf("archived item card should distinguish archived from completed: %q", fp.card)
 	}
 }
+
+func TestTaskForumRefreshesArchiveDetailsOnAlreadyDonePost(t *testing.T) {
+	e, p, dir := forumTestEngine(t)
+	writeTaskBoard(t, dir, team.TaskBoardFile, `{"id":12,"what":"legacy task","status":"在做","who":"dev","at":"11-14 10:00","sk":"discord:111","chat":"discord:111"}`+"\n")
+	e.syncTaskForum()
+
+	// Complete and archive the post first.
+	writeTaskBoard(t, dir, team.TaskBoardFile, "")
+	writeTaskBoard(t, dir, team.TaskBoardDoneFile, `{"id":12,"what":"legacy task","status":"已完成","who":"dev","at":"11-14 10:00","sk":"discord:111","chat":"discord:111","done_at":"11-14 10:05"}`+"\n")
+	e.syncTaskForum()
+	fp := p.post("th1")
+	if !fp.archived || fp.tag != TaskForumTagDone || !strings.Contains(fp.card, "**✅ 完成**") {
+		t.Fatalf("initial completed post = %+v", fp)
+	}
+	updatesAfterDone := p.updates
+	// Unchanged done post must be skipped with no extra edits.
+	e.syncTaskForum()
+	if p.updates != updatesAfterDone {
+		t.Fatalf("unchanged completed post edited again: updates %d -> %d", updatesAfterDone, p.updates)
+	}
+
+	// Reopened and archived before the next forum sync: already-Done/Archived post must refresh to archived card.
+	writeTaskBoard(t, dir, team.TaskBoardDoneFile, `{"id":12,"what":"legacy task","status":"已归档","who":"dev","at":"11-14 10:00","sk":"discord:111","chat":"discord:111","done_at":"11-14 10:10","archived":true,"archive_why":"superseded by new work"}`+"\n")
+	e.syncTaskForum()
+	fp = p.post("th1")
+	if !fp.archived || fp.tag != TaskForumTagDone {
+		t.Fatalf("refreshed archived post = %+v, want archived with done tag", fp)
+	}
+	if !strings.Contains(fp.card, "**📦 已归档**") || !strings.Contains(fp.card, "归档：superseded by new work") || strings.Contains(fp.card, "**✅ 完成**") {
+		t.Fatalf("refreshed archived card = %q, want archived label and reason", fp.card)
+	}
+	updatesAfterArchive := p.updates
+	e.syncTaskForum()
+	if p.updates != updatesAfterArchive {
+		t.Fatalf("unchanged archived post edited again: updates %d -> %d", updatesAfterArchive, p.updates)
+	}
+
+	// Re-archived with a shorter prefix reason must still refresh the card.
+	writeTaskBoard(t, dir, team.TaskBoardDoneFile, `{"id":12,"what":"legacy task","status":"已归档","who":"dev","at":"11-14 10:00","sk":"discord:111","chat":"discord:111","done_at":"11-14 10:15","archived":true,"archive_why":"superseded"}`+"\n")
+	e.syncTaskForum()
+	fp = p.post("th1")
+	if !fp.archived || !strings.Contains(fp.card, "归档：superseded\n") || strings.Contains(fp.card, "superseded by new work") {
+		t.Fatalf("updated archive reason card = %q, want shortened reason", fp.card)
+	}
+
+	// When previous thread archive failed (tag=Done, archived=false persisted on disk) and reason changed before retry,
+	// the retry must refresh the card instead of reusing the stale card.
+	e.taskForumRT().mu.Lock()
+	s := e.taskForumLoadLocked()
+	s.Posts["12"].Archived = false
+	e.taskForumSaveLocked()
+	e.taskForumRT().mu.Unlock()
+	p.mu.Lock()
+	p.posts["th1"].archived = false
+	p.mu.Unlock()
+
+	e.taskForumRT().mu.Lock()
+	reloaded := e.taskForumLoadLocked()
+	reloadedArchived := reloaded.Posts["12"].Archived
+	e.taskForumRT().mu.Unlock()
+	if reloadedArchived {
+		t.Fatal("failed-archive test setup did not persist Archived=false")
+	}
+
+	writeTaskBoard(t, dir, team.TaskBoardDoneFile, `{"id":12,"what":"legacy task","status":"已归档","who":"dev","at":"11-14 10:00","sk":"discord:111","chat":"discord:111","done_at":"11-14 10:20","archived":true,"archive_why":"dropped"}`+"\n")
+	e.syncTaskForum()
+	fp = p.post("th1")
+	if !fp.archived || !strings.Contains(fp.card, "归档：dropped") || strings.Contains(fp.card, "归档：superseded") {
+		t.Fatalf("archive retry card = %q, want updated reason dropped", fp.card)
+	}
+}
+
+func TestTaskForumLegacyArchivedWithoutReasonSkipsRedundantEdit(t *testing.T) {
+	e, p, dir := forumTestEngine(t)
+	writeTaskBoard(t, dir, team.TaskBoardFile, `{"id":13,"what":"reasonless archive","status":"在做","who":"dev","at":"11-14 10:00","sk":"discord:111","chat":"discord:111"}`+"\n")
+	e.syncTaskForum()
+
+	// Archive without a reason; simulate pre-upgrade persisted post state where ps.ArchiveWhy is empty.
+	writeTaskBoard(t, dir, team.TaskBoardFile, "")
+	writeTaskBoard(t, dir, team.TaskBoardDoneFile, `{"id":13,"what":"reasonless archive","status":"已归档","who":"dev","at":"11-14 10:00","sk":"discord:111","chat":"discord:111","done_at":"11-14 10:05","archived":true}`+"\n")
+	e.syncTaskForum()
+
+	e.taskForumRT().mu.Lock()
+	ps := e.taskForumRT().state.Posts["13"]
+	if ps == nil {
+		e.taskForumRT().mu.Unlock()
+		t.Fatalf("missing forum post state for item 13")
+	}
+	if ps.ArchiveWhy != "" {
+		got := ps.ArchiveWhy
+		e.taskForumRT().mu.Unlock()
+		t.Fatalf("ps.ArchiveWhy = %q, want empty string for reasonless archive", got)
+	}
+	ps.ArchiveWhy = ""
+	e.taskForumRT().mu.Unlock()
+
+	updatesBefore := p.updates
+	e.syncTaskForum()
+	if p.updates != updatesBefore {
+		t.Fatalf("reasonless archived post edited redundantly: updates %d -> %d", updatesBefore, p.updates)
+	}
+
+	// Adding a reason and later clearing it back to empty should update once each and then settle.
+	writeTaskBoard(t, dir, team.TaskBoardDoneFile, `{"id":13,"what":"reasonless archive","status":"已归档","who":"dev","at":"11-14 10:00","sk":"discord:111","chat":"discord:111","done_at":"11-14 10:06","archived":true,"archive_why":"obsolete"}`+"\n")
+	e.syncTaskForum()
+	if fp := p.post("th1"); !strings.Contains(fp.card, "归档：obsolete") {
+		t.Fatalf("card = %q, want archive reason obsolete", fp.card)
+	}
+	writeTaskBoard(t, dir, team.TaskBoardDoneFile, `{"id":13,"what":"reasonless archive","status":"已归档","who":"dev","at":"11-14 10:00","sk":"discord:111","chat":"discord:111","done_at":"11-14 10:07","archived":true,"archive_why":""}`+"\n")
+	e.syncTaskForum()
+	if fp := p.post("th1"); strings.Contains(fp.card, "归档：") {
+		t.Fatalf("card = %q, expected cleared archive reason", fp.card)
+	}
+	updatesSettled := p.updates
+	e.syncTaskForum()
+	if p.updates != updatesSettled {
+		t.Fatalf("settled empty-reason archived post edited again: updates %d -> %d", updatesSettled, p.updates)
+	}
+}

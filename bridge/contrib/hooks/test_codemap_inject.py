@@ -19,7 +19,7 @@ class T(unittest.TestCase):
         return sorted(os.path.basename(p) for p in ci.pick(prompt))
 
     def test_path_words_ignored(self):
-        p = "先读交接 /Users/zuiho/.bothouse/roles/maomao/notes/jlc-1101.md，在嘉立创里画丝印"
+        p = "先读交接 /Users/alice/.bothouse/roles/agent/notes/doc-1101.md，在嘉立创里画丝印"
         self.assertEqual(self.names(p), ["hw.md"])
 
     def test_need_two_words(self):

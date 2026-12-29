@@ -1,0 +1,15 @@
+@echo off
+setlocal
+chcp 65001 >nul
+node -e "const [major,minor]=process.versions.node.split('.').map(Number);process.exit(major>24||major===24&&minor>=5?0:1)" >nul 2>&1
+if errorlevel 1 (
+  echo BotHouse requires Node.js 24.5 or newer.
+  echo https://nodejs.org/zh-cn/download/
+  pause
+  exit /b 1
+)
+node --disable-warning=ExperimentalWarning "%~dp0start.mjs" --open
+if errorlevel 1 (
+  pause
+  exit /b 1
+)

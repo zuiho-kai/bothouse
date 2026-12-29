@@ -12,9 +12,8 @@ import (
 )
 
 // personNames: a person's username, global name and server nickname → their user id, learned
-// from the messages they post (any bot of this process). linkTeamMentions turns "@zzzx0757" in a
-// bot's reply into <@id> with it; without it the person saw plain text and got no ping
-// (2026-11-25, user: 「没@对 很奇怪」).
+// from the messages they post (any bot of this process). linkTeamMentions turns "@alice" in a
+// bot's reply into <@id> with it so mentions ping instead of rendering as plain text.
 var personNames sync.Map
 
 // notePersonNames records the author of a person's message. Bots and webhooks are skipped:

@@ -81,6 +81,8 @@ type turnOutcome struct {
 	CallerTold bool `json:"caller_told,omitempty"`
 	// card: the turn's progress card it closed as failed (not stored; turn_break_cards.go).
 	card *compactProgressWriter
+	// A terminal error ends the turn but cannot clear a prior failed card.
+	resultFailed bool
 }
 
 func outcomeDone() turnOutcome { return turnOutcome{Kind: turnOutcomeDone} }

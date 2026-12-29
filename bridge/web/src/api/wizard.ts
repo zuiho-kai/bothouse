@@ -100,8 +100,11 @@ export interface TwitchSetupStatus {
   code: string; message: string; fix?: string; account?: string; channel?: string;
   oauth_id?: string; authorize_url?: string;
 }
-export const beginTwitchSignIn = (clientID: string, room: string, clientSecret?: string) =>
-  api.post<TwitchSetupStatus>('/setup/twitch/begin', { client_id: clientID, room, client_secret: clientSecret });
+/** `targetKind` picks the room-scoped (Livestreams) or role-scoped (SetupWizard) begin request. */
+export const beginTwitchSignIn = (clientID: string, target: string, clientSecret?: string, targetKind: 'room' | 'role' = 'room') =>
+  api.post<TwitchSetupStatus>('/setup/twitch/begin', targetKind === 'role'
+    ? { client_id: clientID, role: target, client_secret: clientSecret }
+    : { client_id: clientID, room: target, client_secret: clientSecret });
 export const getTwitchSignIn = (oauthID: string) =>
   api.post<TwitchSetupStatus>('/setup/twitch/status', { oauth_id: oauthID });
 

@@ -168,7 +168,11 @@ func (pending *pendingPermission) answer(e *Engine, p Platform, msg *Message, st
 	if isApproveAllResponse(lower) {
 		state.mu.Lock()
 		state.approveAll = true
+		sess, agent, mode, home := state.session, state.agent, state.modelSettings.Mode, state.accountHome
 		state.mu.Unlock()
+		if sess != nil {
+			sess.setApproveAll(effectiveApproveAllMode(agent, mode), home)
+		}
 
 		if err := e.respondTurnPermission(state, as, pending.RequestID, PermissionResult{
 			Behavior:     "allow",

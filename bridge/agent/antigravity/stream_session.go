@@ -28,19 +28,36 @@ type streamSession struct {
 	turnTimer     *time.Timer
 	turn          streamTurnEvidence
 	// The stall watchdog stops a turn whose agy process writes nothing for
-	// stallTimeout while no tool or permission prompt is outstanding (e.g. a
-	// model request hung on the network). It never fires mid-tool.
+	// stallTimeout without an active foreground tool or pending approval.
+	// When an active tool goes silent for stallTimeout, checkStall queries the
+	// native trajectory to distinguish a foreground tool from a stream blocked
+	// behind a backgrounded step.
 	stallTimeout time.Duration
 	stallTimer   *time.Timer
 	lastProgress time.Time
 	stalled      bool
+	stalledTraj  trajStallState
 	activeTools  map[int]bool
 	tempFiles    []string
 	quota        *nativeQuota
 	// processCredentialIdentity is the file-backed login this process started with.
 	// Immutable after construction so NeedsRecycle never needs s.mu.
 	processCredentialIdentity string
+	readyOnce                 sync.Once
+	readyCh                   chan struct{}
+	startupErr                error
+	unsolicitedErr            error
 }
+
+// streamInitTimeout bounds waiting for agy's startup init event when resuming
+// a conversation; measured silent-auth + init takes ~4s locally and
+// antigravity/models.go uses 15s for CLI metadata, so 30s gives 2x headroom
+// for slow auth without hanging engine startup.
+const streamInitTimeout = 30 * time.Second
+
+// stallTrajectoryProbeTimeout bounds checkStall's localhost GetCascadeTrajectory
+// check; set below verifyFailedTurn's 10s native trajectory timeout.
+const stallTrajectoryProbeTimeout = 5 * time.Second
 
 var _ core.SessionRecycleChecker = (*streamSession)(nil)
 
@@ -72,7 +89,12 @@ func newStreamSession(ctx context.Context, cmd string, extraArgs []string, workD
 		return nil, err
 	}
 	processCtx, cancel := context.WithCancel(base.ctx)
-	s := &streamSession{antigravitySession: base, cancelProcess: cancel, stallTimeout: stallTimeout}
+	s := &streamSession{
+		antigravitySession: base,
+		cancelProcess:      cancel,
+		stallTimeout:       stallTimeout,
+		readyCh:            make(chan struct{}),
+	}
 	s.processCredentialIdentity = quotaTokenFileIdentity("")
 	s.quota, err = newNativeQuota()
 	if err != nil {
@@ -84,7 +106,8 @@ func newStreamSession(ctx context.Context, cmd string, extraArgs []string, workD
 	if base.permissionBridge != nil {
 		configDir = base.permissionBridge.AgyConfigDir()
 	}
-	args := base.buildAntigravityArgs(base.CurrentSessionID(), base.CurrentSessionID() != "", mode, configDir, "")
+	isResume := base.CurrentSessionID() != ""
+	args := base.buildAntigravityArgs(base.CurrentSessionID(), isResume, mode, configDir, "")
 	// Stream input supplies each prompt; no -p argument and no EOF between turns.
 	// buildAntigravityArgs already asks for stream-json output (classic transport reads it too).
 	args = append(args[:len(args)-2], "--input-format", "stream-json")
@@ -120,7 +143,45 @@ func newStreamSession(ctx context.Context, cmd string, extraArgs []string, workD
 	s.quota.pid = proc.Process.Pid
 	base.wg.Add(1)
 	go s.readStream(proc, stdout)
+	if isResume {
+		timer := time.NewTimer(streamInitTimeout)
+		defer timer.Stop()
+		var startErr error
+		select {
+		case <-s.readyCh:
+			startErr = s.startupErr
+		case <-ctx.Done():
+			startErr = fmt.Errorf("antigravity: wait for stream init: %w", ctx.Err())
+		case <-timer.C:
+			startErr = fmt.Errorf("antigravity: timed out waiting for stream init after %s", streamInitTimeout)
+		}
+		if startErr != nil {
+			_ = s.Close()
+			return nil, startErr
+		}
+	}
 	return s, nil
+}
+
+func (s *streamSession) resolveStartup(err error) {
+	s.readyOnce.Do(func() {
+		s.startupErr = err
+		if s.readyCh != nil {
+			close(s.readyCh)
+		}
+	})
+}
+
+func streamIdleResultError(status, detail string) error {
+	if strings.Contains(strings.ToLower(detail), "not found") {
+		return fmt.Errorf("antigravity: stream session failed (conversation not found)")
+	}
+	switch status {
+	case "ERROR", "CANCELLED", "CANCELED":
+	default:
+		status = "UNKNOWN"
+	}
+	return fmt.Errorf("antigravity: stream session failed (%s)", status)
 }
 
 // CancelTurn: the stream transport keeps one agy process for the whole
@@ -161,7 +222,7 @@ func (s *streamSession) Send(prompt, _ string, images []core.ImageAttachment, fi
 	s.tempFiles = tempFiles
 	s.busy, s.streamed = true, false
 	s.turn = streamTurnEvidence{}
-	s.activeTools, s.stalled = nil, false
+	s.activeTools, s.stalled, s.stalledTraj = nil, false, trajStallState{}
 	input := struct {
 		Event   string            `json:"event"`
 		Message map[string]string `json:"message"`
@@ -184,6 +245,7 @@ func (s *streamSession) Send(prompt, _ string, images []core.ImageAttachment, fi
 // touchLocked records stream progress and arms the stall watchdog for a busy turn.
 func (s *streamSession) touchLocked() {
 	s.lastProgress = time.Now()
+	s.stalledTraj = trajStallState{}
 	if s.stallTimeout > 0 && s.busy && s.stallTimer == nil {
 		s.stallTimer = time.AfterFunc(s.stallTimeout, s.checkStall)
 	}
@@ -191,24 +253,83 @@ func (s *streamSession) touchLocked() {
 
 func (s *streamSession) checkStall() {
 	s.mu.Lock()
-	if !s.busy || s.stallTimer == nil {
+	timer := s.stallTimer
+	if !s.busy || timer == nil {
 		s.mu.Unlock()
 		return
 	}
-	idle := time.Since(s.lastProgress)
-	waiting := len(s.activeTools) > 0 || (s.permissionBridge != nil && s.permissionBridge.HasPending())
-	if waiting || idle < s.stallTimeout {
-		// A running tool or a pending human decision is legitimate silence;
-		// the engine's idle and turn limits still bound those.
+	rearmIfWaiting := func() bool {
+		idle := time.Since(s.lastProgress)
+		pendingPerm := s.permissionBridge != nil && s.permissionBridge.HasPending()
+		if !pendingPerm && idle >= s.stallTimeout {
+			return false
+		}
 		wait := s.stallTimeout - idle
-		if waiting || wait <= 0 {
+		if pendingPerm || wait <= 0 {
 			wait = s.stallTimeout
 		}
-		s.stallTimer.Reset(wait)
+		timer.Reset(wait)
 		s.mu.Unlock()
+		return true
+	}
+	if rearmIfWaiting() {
 		return
 	}
+	if len(s.activeTools) > 0 {
+		quota := s.quota
+		convID := s.turn.conversationID
+		if convID == "" {
+			convID = s.CurrentSessionID()
+		}
+		turnStart := 0
+		if s.turn.seen {
+			turnStart = s.turn.start
+		}
+		maxToolIdx := -1
+		for idx := range s.activeTools {
+			if idx > maxToolIdx {
+				maxToolIdx = idx
+			}
+		}
+		prevTraj := s.stalledTraj
+		var traj *nativeTrajectory
+		var logSig string
+		var err error
+		if quota != nil && convID != "" {
+			s.mu.Unlock()
+			probeCtx, cancel := context.WithTimeout(s.ctx, stallTrajectoryProbeTimeout)
+			traj, err = quota.trajectory(probeCtx, convID)
+			cancel()
+			if err == nil && traj != nil {
+				logSig = traj.runningTaskLogSignature(turnStart)
+			}
+			s.mu.Lock()
+			if !s.busy || s.stallTimer != timer {
+				s.mu.Unlock()
+				return
+			}
+			if rearmIfWaiting() {
+				return
+			}
+		}
+		if len(s.activeTools) > 0 {
+			stalled := false
+			var nextTraj trajStallState
+			if err != nil {
+				slog.Warn("antigravity: stall trajectory probe failed", "error", err)
+			} else if traj != nil {
+				stalled, nextTraj = traj.stalledBehindTool(convID, turnStart, maxToolIdx, prevTraj, logSig, time.Now())
+			}
+			if !stalled {
+				s.stalledTraj = nextTraj
+				timer.Reset(s.stallTimeout)
+				s.mu.Unlock()
+				return
+			}
+		}
+	}
 	s.stalled = true
+	s.alive.Store(false)
 	s.mu.Unlock()
 	slog.Warn("antigravity: no stream progress, stopping stalled turn", "timeout", s.stallTimeout)
 	s.cancelProcess()
@@ -231,6 +352,7 @@ func (s *streamSession) finishTurnLocked() {
 		s.stallTimer = nil
 	}
 	s.activeTools = nil
+	s.stalledTraj = trajStallState{}
 	for _, path := range s.tempFiles {
 		_ = os.Remove(path)
 	}
@@ -261,16 +383,26 @@ func (s *streamSession) readStream(proc *exec.Cmd, stdout io.ReadCloser) {
 	}
 	err := proc.Wait()
 	s.mu.Lock()
-	busy, stalled := s.busy, s.stalled
+	busy, stalled, unsolicitedErr := s.busy, s.stalled, s.unsolicitedErr
 	s.alive.Store(false)
 	s.finishTurnLocked()
 	s.mu.Unlock()
-	if protocolErr != nil {
-		s.emit(core.Event{Type: core.EventError, Error: protocolErr})
-	} else if stalled {
-		s.emit(core.Event{Type: core.EventError, Error: fmt.Errorf("antigravity: no progress for %s, stopped the stuck turn; the next message resumes this conversation", s.stallTimeout)})
-	} else if err != nil || busy {
-		s.emit(core.Event{Type: core.EventError, Error: fmt.Errorf("antigravity: stream process stopped before conversation ended (pending=%t, exit=%v)", busy, err)})
+	var exitErr error
+	switch {
+	case protocolErr != nil:
+		exitErr = protocolErr
+	case stalled:
+		exitErr = fmt.Errorf("antigravity: no progress for %s, stopped the stuck turn; the next message resumes this conversation", s.stallTimeout)
+	case unsolicitedErr != nil:
+		exitErr = unsolicitedErr
+	case err != nil || busy:
+		exitErr = fmt.Errorf("antigravity: stream process stopped before conversation ended (pending=%t, exit=%v)", busy, err)
+	}
+	if exitErr != nil {
+		s.resolveStartup(exitErr)
+		s.emit(core.Event{Type: core.EventError, Error: exitErr})
+	} else {
+		s.resolveStartup(fmt.Errorf("antigravity: stream process exited before init"))
 	}
 }
 
@@ -319,12 +451,15 @@ func (s *streamSession) handleStreamEvent(ev agyStreamEvent) {
 	}
 	var outgoing [2]core.Event
 	n := 0
+	sawInit := false
+	var startupFailure error
 	s.mu.Lock()
 	s.touchLocked()
 	switch ev.Event {
 	case "init":
 		outgoing[n] = core.Event{Type: core.EventText, SessionID: s.CurrentSessionID()}
 		n++
+		sawInit = true
 	case "step_update":
 		if s.busy {
 			s.turn.observe(ev)
@@ -341,7 +476,12 @@ func (s *streamSession) handleStreamEvent(ev agyStreamEvent) {
 			n++
 		}
 	case "result":
-		if s.busy {
+		if !s.busy {
+			if ev.Result.Status != "SUCCESS" {
+				startupFailure = streamIdleResultError(ev.Result.Status, ev.Result.Error)
+				s.unsolicitedErr = startupFailure
+			}
+		} else {
 			if ev.Result.ConversationID != "" {
 				s.chatID.Store(ev.Result.ConversationID)
 			}
@@ -384,5 +524,10 @@ func (s *streamSession) handleStreamEvent(ev agyStreamEvent) {
 	s.mu.Unlock()
 	for i := 0; i < n; i++ {
 		s.emit(outgoing[i])
+	}
+	if sawInit {
+		s.resolveStartup(nil)
+	} else if startupFailure != nil {
+		s.resolveStartup(startupFailure)
 	}
 }

@@ -756,6 +756,8 @@ Editable Fields (string):
   description   Short description
   session_mode  reuse or new_per_run
   model         Model each new_per_run run starts on ("" in the job = the chat's model)
+  executor      CLI:model in a fresh session as the original role, or default to undo
+                Overrides model and session_mode without changing their saved values
 
 Editable Fields (bool: true/false):
   enabled       Enable or disable the task

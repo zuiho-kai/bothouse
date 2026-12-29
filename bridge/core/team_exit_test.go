@@ -120,10 +120,11 @@ func exitSay(e *Engine, p Platform, key, channel, content string) {
 	e.ReceiveMessage(p, &Message{SessionKey: key, Platform: "discord", ChannelID: channel, MessageID: content, UserID: "human", UserName: "瑞凤", Content: content, Mentioned: true, ReplyCtx: key})
 }
 
-func TestTeamModeRulesInEveryPrompt(t *testing.T) {
+func TestTeamModeRulesOnTaskTurn(t *testing.T) {
 	e, a, p := exitFixture(t, nil)
 	addTeamPeer(t, e, "橘", false)
-	exitSay(e, p, exitWSKey, "ws1", "开始")
+	exitBoardItemChat(t, e, 42, "本频道任务", teamChatKey(exitWSKey))
+	exitSay(e, p, exitWSKey, "ws1", "开始 #42")
 	prompt := inputPrompt(t, a)
 	for _, want := range []string{"[团队模式规矩", "聊天频道要保持畅通", "预计超过 10 分钟", "谁接活谁这一轮写任务文件", "问话小活直接答，不表态", "跑 `th give --notes <文件> --short 活名 \"<一句话任务>\"`", "不算开子 agent", "叫你派活给队友：最终回复里 @ 她，首行不写【接】", "只做一件活，没空的就新开", "多步骤自己做的活先开公开任务卡", "同团队同平台成员", "在新频道默认可派", "团队外成员才请用户发", "`/bind <队友项目名>`", "机器人自己发的 /bind 不生效", "拿不准的设定", "主角色拿不准也一样", "写的人不验收自己的活", "派活方式：混合", "th ask --id <编号> --file", "th back --id", "参照实现、底分支写在交活的地方", "「无（新建）」", "填 ref、base", "改公共接口的那份先合", "每 10 分钟前推一次半成品分支", "th ask）先到主角色", "th say <编号>", "方向、花钱、需要用户看的成品、权限确认", "在发布包上验", "审稿分大小", "小修自动检查过就合", "留一名非作者只读审再合", "先跑 core 测试", "在用户实际入口走一遍", "整点只做发版、重启和真实入口验证", "真实配置的副本（去掉密钥）", "回到改前配置"} {
 		if !strings.Contains(prompt, want) {
@@ -248,7 +249,8 @@ func TestParseExitKind(t *testing.T) {
 func TestTeamModeRulesOnlyCurrentMode(t *testing.T) {
 	e, a, p := exitFixture(t, nil)
 	e.SetDispatchMode(DispatchSolo)
-	exitSay(e, p, exitWSKey, "ws1", "开始")
+	exitBoardItemChat(t, e, 42, "本频道任务", teamChatKey(exitWSKey))
+	exitSay(e, p, exitWSKey, "ws1", "开始 #42")
 	prompt := inputPrompt(t, a)
 	inputDone(a, "ok")
 	if !strings.Contains(prompt, "单模型多进程") || strings.Contains(prompt, "先当面派给成员") || strings.Contains(strings.Split(prompt, bridgeInstructionsHead)[0], "## ") { // the shared bridge instructions have their own headings (#1994)

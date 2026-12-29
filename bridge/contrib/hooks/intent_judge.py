@@ -18,7 +18,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 CARDS = HERE / "intent-cards.txt"
 LOG = Path.home() / ".bothouse" / "logs" / "intent-judge.tsv"
-MODEL = os.environ.get("INTENT_JUDGE_MODEL", "haiku")
+MODEL = os.environ.get("INTENT_JUDGE_MODEL", "").strip()
 TIMEOUT = 20  # 秒；Stop hook 总超时 30 秒（settings.json 现值），留余量
 # wiki 定案：判断前用草稿里的问题去搜 wiki，命中行一起喂给模型。
 # 来源：2026-11-02 判断器只看最近 10 条用户话，漏了 work-process.md:27（10-29「你先给我方案，你先别做」），
@@ -235,10 +235,14 @@ def judge(draft, user_msgs=()):
               f"\n\n## 用户最近的话（旧→新）\n" + ("\n".join(f"- {user_words(message)}" for message in user_msgs if user_words(message)) or "（没有）") + check +
               f"\n\n## 草稿（要发给用户的回复）\n{draft}")
     try:
+        cmd = ["claude", "-p"]
+        if MODEL:
+            cmd += ["--model", MODEL]
+        cmd += ["--tools", "", "--setting-sources", "", "--strict-mcp-config",
+                "--no-session-persistence", "--system-prompt", SYSTEM,
+                "--output-format", "json"]
         p = subprocess.run(
-            ["claude", "-p", "--model", MODEL, "--tools", "", "--setting-sources", "", "--strict-mcp-config",
-             "--no-session-persistence", "--system-prompt", SYSTEM,
-             "--output-format", "json"],
+            cmd,
             input=prompt, capture_output=True, text=True, timeout=TIMEOUT, cwd=tempfile.gettempdir())
         d = json.loads(p.stdout)
         res["cost"] = round(d.get("total_cost_usd") or 0, 5)

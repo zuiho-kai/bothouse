@@ -83,7 +83,7 @@ func takeBrokenCards(e *Engine, turnID string) []*compactProgressWriter {
 // settleBrokenCards: the entry turnID ended. Done: its chain's failed cards read completed.
 func settleBrokenCards(e *Engine, turnID string, out turnOutcome) {
 	cards := takeBrokenCards(e, turnID)
-	if out.Kind != turnOutcomeDone {
+	if out.Kind != turnOutcomeDone || out.resultFailed {
 		return
 	}
 	for _, c := range cards {

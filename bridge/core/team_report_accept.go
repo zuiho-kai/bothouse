@@ -618,6 +618,7 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 		sendCtx = WithAllowHumanMentions(ctx, mentionUser)
 	}
 	if cardOnly {
+		mentionUser = ""
 	} else if linked && cp.Authorization == nil && !cp.Waiting && !cp.Batch && refNote == "" && len(carried) == 0 {
 		err = acceptedResults.post(sendCtx, p, rc, resultDestination{e, chatKey, mentionUser}, cp.Board, chatText)
 	} else {

@@ -44,6 +44,13 @@ func (e *Engine) taskOfTimer(job *TimerJob) (TeamTask, bool) {
 // back), so the job stays pending until the task's next turn starts (releaseTaskTimers); a
 // closed task's job is dropped.
 func (ts *TimerScheduler) deliverToTask(engine *Engine, job *TimerJob) bool {
+	if job.SupplementBoard != 0 {
+		if !currentSupplement(engine, job) {
+			ts.store.markFired(job.ID, job, fmt.Errorf("task #%d handoff changed", job.SupplementBoard))
+			return false
+		}
+		return true
+	}
 	t, ok := engine.taskOfTimer(job)
 	if !ok {
 		return true

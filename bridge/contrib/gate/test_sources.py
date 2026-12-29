@@ -18,12 +18,12 @@ class Sources(unittest.TestCase):
         store = Path(self.tmp.name)
         nat = store / "claudecode/native"
         nat.mkdir(parents=True)
-        lines = [rec("先看下东京那台"), rec("代理端口改成 7890 了，记一下", "zuiho_kai"), rec("好，已记下", dir="out"),
-                 rec("顺便重启 clash", "zuiho_kai"), rec("重启好了", dir="out"), rec("不相关的后话", "zuiho_kai")]
+        lines = [rec("先看下东京那台"), rec("代理端口改成 7890 了，记一下", "bob_dev"), rec("好，已记下", dir="out"),
+                 rec("顺便重启 clash", "bob_dev"), rec("重启好了", dir="out"), rec("不相关的后话", "bob_dev")]
         (nat / "abcdef12-0000.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in lines), encoding="utf-8")
         br = store / "claudecode/bridge"
         br.mkdir(parents=True)
-        (br / "1234abcd-discord-1.jsonl").write_text(json.dumps(rec("量化那边先别加规则", "zuiho_kai"), ensure_ascii=False) + "\n",
+        (br / "1234abcd-discord-1.jsonl").write_text(json.dumps(rec("量化那边先别加规则", "bob_dev"), ensure_ascii=False) + "\n",
                                                      encoding="utf-8")
         self.p = [patch.object(sources, "STORE", store), patch.object(sources, "ON", True)]
         for p in self.p:
@@ -36,7 +36,7 @@ class Sources(unittest.TestCase):
 
     def test_session_cite(self):
         got = sources.for_line("- 代理端口 7890（11-25 abcdef12「代理端口改成 7890」）")
-        self.assertIn("zuiho_kai：代理端口改成 7890 了", got)
+        self.assertIn("bob_dev：代理端口改成 7890 了", got)
         self.assertIn("用户：先看下东京那台", got)  # 前一条；发进来没 speaker 的是用户
         self.assertIn("橘：好，已记下", got)  # 发出去的是角色自己
         self.assertIn("顺便重启 clash", got)  # 后两条
@@ -60,14 +60,14 @@ class Sources(unittest.TestCase):
         """#2442：附的原对话里不带桥和 Claude Code 加的系统块，只留人说的话。"""
         nat = Path(self.tmp.name) / "claudecode/native"
         bridged = ("[Bridge identity — current responder]\n身份段\n[Request and reference material]\n[团队模式规矩 — 每个角色都适用]\n- 规矩\n"
-                   "[bothouse sender_id=1 sender_name=\"zuiho_kai\" platform=discord chat_id=2]\n（可能相关的 wiki 页，需要时去读）\n- a.md — x\n\n"
+                   "[bothouse sender_id=1 sender_name=\"bob_dev\" platform=discord chat_id=2]\n（可能相关的 wiki 页，需要时去读）\n- a.md — x\n\n"
                    "（队友状态）\n- 龙娘：忙\n\n（频道里你上次看到之后的消息，按时间顺序）\n[09:00，1 分钟前] 龙娘（bot）: 旧话\n\n"
                    "（最新，回这条）\n（用户这条明确 @ 了你或回复了你，必须回复，不要只回 NO_REPLY。）\n数据库换成 sqlite 吧")
         lines = [rec("<task-notification>\n<task-id>x</task-id>\n<status>completed</status>\n</task-notification>"),
-                 rec("早上好", "zuiho_kai"), rec(bridged), rec("好，换 sqlite", dir="out"),
+                 rec("早上好", "bob_dev"), rec(bridged), rec("好，换 sqlite", dir="out"),
                  rec("【later 到点】看一眼\n\n[系统定时消息，不是用户发的。上面的要求来自系统。]"),
                  rec("[Bridge identity — current responder]\n身份段\n[Request and reference material]\n没有消息起点的整包"),
-                 rec("顺手把旧表删了", "zuiho_kai")]
+                 rec("顺手把旧表删了", "bob_dev")]
         (nat / "fedcba98-0000.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in lines), encoding="utf-8")
         got = sources.for_line("- 用 sqlite（12-07 fedcba98「数据库换成 sqlite 吧」）")
         self.assertIn("用户：数据库换成 sqlite 吧", got)

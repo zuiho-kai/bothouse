@@ -66,7 +66,8 @@ PR 开放或合并、任务进度、检查数量和部署进度不作为长期�
    cloud_web 没有固定房间，挂在 `cloud_web:wiki` 这个会话上（静音任务不发消息，所以不需要真房间）。
    重跑不会重复；同名任务已经有了就不动。
    向导还会为记忆论坛增加两条静音任务：每分钟运行一次 `gate/reflector.py`，处理已结束轮次的反思和代码地图；
-   每天 05:30 运行 `gate/score_night.py`，按用户后续反馈写外部结果票。两者复用记忆论坛现有推送记录和投票文件。
+   每天 05:30 由系统直接运行 `gate/score_night.py`，按用户后续反馈写外部结果票，不依赖角色。升级时自动迁移向导创建的旧结算任务，保留原时间和历史。旧任务因找不到角色而连续失败时会恢复一次。自行安排定时的环境应共用同一份推送和票据目录，重复运行不会重复投票。
+   结算结果见该目录的 `nightly.jsonl`。没有完整反馈、没有匹配引用和成绩单失败会分别记录，成绩单失败时进程返回非零，下次只补未完成的成绩单。
    主 wiki 是你自己原有的（没有 `.bothouse-main`）时，向导只查不写：不写它的 `config.json`，不挂 `ingest.py`；
    有 sub 角色 wiki 时只挂 sub 角色那部分（`sub-wiki.py`），没有就一条都不挂。这时要整理你自己的 wiki，
    按下面的命令手动加（`--exec` 的输出默认会发到该会话，`--mute` 什么都不发）：
@@ -104,7 +105,7 @@ PR 开放或合并、任务进度、检查数量和部署进度不作为长期�
 推理强度复用已有的 `ingest_engine`，例如 `openai:high`，不再新增独立的 `api_effort`；
 旧配置的该字段仍能读取，未带强度的旧引擎名会在内存中迁移，不改写配置文件。
 
-`devin:<模型>`（例如 `devin:swe-2-flash-high`，不写模型时用 `swe-2-flash-high`）也走提案路线：两次无工具调用交给本机
+`devin:<模型>`（不写模型时省略 `--model`、由本机 Devin CLI 默认模型执行，也可用 `WIKI_DEVIN_MODEL` 指定）也走提案路线：两次无工具调用交给本机
 Devin 命令行的打印模式（独立进程，不占后台守护进程），回复按同一份 JSON Schema 校验。Devin 的请求限速按整个账号算、
 不分模型；被限时按报错里的恢复时间等一次，剩余时间不够或再次被限就本轮停止，不计失败、不退回其他收费路线。
 这条路线的待办轮和其他非 `openai` 路线一样一次一个批次。
@@ -137,20 +138,23 @@ cron / timer 的 shell 任务超时会取消其所属子进程；Mac / Linux 使
 环境变量：`WIKI_DIR`（主 wiki，默认 `~/wiki`）、`WIKI_BIN`（共享工具目录，默认 `~/wiki/bin`）、`WIKI_BOTS`、
 `WIKI_TRANSCRIPTS`（转录输出，默认本目录 `transcripts/`）、`WIKI_PYTHON`、`AGENT_ROLE`、`LLM_WIKI_SRC`。
 模型引擎（haiku / sonnet / codex …）在向导里选，或在 config.json 的 `*_engine` 键改。
-Claude 短名由 wiki 固定解析：haiku → claude-haiku-5-5，sonnet → claude-sonnet-5-5，opus → claude-opus-5-5；
-也可直接填写完整的 Claude 模型 ID（例如 claude-haiku-4-5-20251001），`claude` 引擎读取 `WIKI_CLAUDE_MODEL`（默认 sonnet）。
-CLI 与 api-* 引擎共用这套解析，不修改用户的全局 Claude 设置。返回的 modelUsage 必须只包含请求的确切 ID；
+Claude 短名（`haiku` / `sonnet` / `opus`）默认直接传给 CLI，并校验返回的 `modelUsage` 属于对应模型家族；
+如需固定到精确版本 ID，可在 `config.json` 设置 `claude_models`（如 `{"haiku": "claude-haiku-4-5-20251001"}`）
+或设置 `WIKI_CLAUDE_HAIKU_MODEL` / `WIKI_CLAUDE_SONNET_MODEL` / `WIKI_CLAUDE_OPUS_MODEL`，也可直接填写完整 Claude 模型 ID；
+`claude` 引擎读取 `WIKI_CLAUDE_MODEL`（默认 `sonnet`）。
+CLI 与 api-* 引擎共用这套解析，不修改用户的全局 Claude 设置。返回的 modelUsage 必须匹配请求的模型（或家族）；
 不符或成功回执缺少模型信息时，记录已报告的实际用量、撤回本批并报错退出，不继续模型兜底或交付该批。
 
 角色夜间入口同时运行各本 wiki，使用独立 Git、锁和断点；夜间优先处理较旧会话，
 白天仍可用 `WIKI_NEWEST_FIRST=1` 优先最近会话。每个模型初次调用失败后最多再重试三次，
 每次先恢复本轮开始的文件状态，再发起新会话；三次仍失败才换下一个模型。
-默认 Codex 顺序为 Luna、Sol，再走 `after_codex` 的 Antigravity、Haiku；
+Codex 默认留空 `codex_models` / `after_codex`（使用当前已安装 Codex CLI 的默认模型，不自动跨供应商升档）；
+如需多模型降级链，可在 `config.json` 显式配置 `codex_models` 与 `after_codex`（或 `WIKI_CODEX_CHAIN` / `WIKI_AFTER_CODEX`）；
 429、额度拒绝、连接中断和模型报错采用同一规则，剩余时间不足时保留待办。
 修正轮和后续材料轮重试保留此前成功轮次的输出，失败会话不被复用。
 
 各角色可分别选不同主引擎以分担额度，例如一份使用 `ingest_engine: "codex:high"`，
-另一份使用 `ingest_engine: "agy"` 和 `agy_model: "gemini-4-hydrogen-medium"`。
+另一份使用 `ingest_engine: "agy"` 并按需配置 `agy_model`（留空则使用本机 `agy` CLI 默认模型）。
 夜间等其他阶段各自使用对应的 `*_engine` 键，安装时也可通过 `WIKI_ENGINES` JSON 写入。
 `WIKI_AGY_MODEL` 可临时覆盖模型；命令不在 PATH 时用 `agy_cmd` 或 `WIKI_AGY_CMD`
 指定可执行文件的绝对路径，默认仍为 `agy`。模型和可执行程序须由本机安装提供。

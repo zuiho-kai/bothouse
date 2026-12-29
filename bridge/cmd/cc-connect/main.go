@@ -24,6 +24,7 @@ import (
 	ccconnect "github.com/chenhg5/cc-connect"
 	"github.com/chenhg5/cc-connect/config"
 	"github.com/chenhg5/cc-connect/core"
+	"github.com/chenhg5/cc-connect/core/team"
 	"github.com/chenhg5/cc-connect/daemon"
 	"github.com/chenhg5/cc-connect/scope"
 	// Agent and platform imports are in separate plugin_*.go files
@@ -262,6 +263,9 @@ var topLevelCommandHandlers = map[string]func([]string){
 }
 
 func main() {
+	if runNextSelfCheck() {
+		return
+	}
 	if startDesktopTray() {
 		return
 	}
@@ -483,6 +487,7 @@ func runMain() {
 	}
 
 	setupLogger(cfg.Log.Level, logWriter)
+	applyGlobalRuntimeSettings(cfg)
 
 	// Restore missing stores before any scheduler or usage ledger can load or
 	// create empty files in the newly selected default data directory.
@@ -535,6 +540,12 @@ func runMain() {
 	// core/runas_audit.go for the checks themselves.
 	if err := runRunAsUserStartupChecks(context.Background(), cfg); err != nil {
 		slog.Error("run_as_user: startup checks failed, refusing to start", "error", err)
+		os.Exit(1)
+	}
+
+	next, clock, nextErr := bundledNext(cfg.DataDir)
+	if nextErr != nil {
+		slog.Error("Next failed to start", "error", nextErr)
 		os.Exit(1)
 	}
 
@@ -594,6 +605,9 @@ func runMain() {
 	builtProjs := make([]config.ProjectConfig, 0, len(cfg.Projects))
 	rt := newProjectRuntime(configPath, rootOpts)
 	roomInputs := livestreamInputs(cfg)
+	if next != nil {
+		rt.next = next
+	}
 
 	for _, proj := range cfg.Projects {
 		b, err := buildProject(cfg, configPath, rootOpts, proj)
@@ -607,6 +621,7 @@ func runMain() {
 			}
 			os.Exit(1)
 		}
+		core.BindNextRuntime(b.engine, rt.next)
 		engines = append(engines, b.engine)
 		effectiveWorkDirs = append(effectiveWorkDirs, b.workDir)
 		builtProjs = append(builtProjs, proj)
@@ -624,11 +639,18 @@ func runMain() {
 	// Start cron scheduler
 	cronStore, err := core.NewCronStore(cfg.DataDir)
 	if err != nil {
+		if next != nil {
+			slog.Error("Next requires the cron store", "error", err)
+			os.Exit(1)
+		}
 		slog.Warn("cron store unavailable", "error", err)
 	}
 	var cronSched *core.CronScheduler
 	if cronStore != nil {
 		cronSched = core.NewCronScheduler(cronStore)
+		if clock != nil {
+			cronSched.UseNextClock(clock)
+		}
 		if cfg.Cron.Silent != nil && *cfg.Cron.Silent {
 			cronSched.SetDefaultSilent(true)
 		}
@@ -644,11 +666,18 @@ func runMain() {
 	// Start timer scheduler
 	timerStore, err := core.NewTimerStore(cfg.DataDir)
 	if err != nil {
+		if next != nil {
+			slog.Error("Next requires the timer store", "error", err)
+			os.Exit(1)
+		}
 		slog.Warn("timer store unavailable", "error", err)
 	}
 	var timerSched *core.TimerScheduler
 	if timerStore != nil {
 		timerSched = core.NewTimerScheduler(timerStore)
+		if clock != nil {
+			timerSched.UseNextClock(clock)
+		}
 		if cfg.Cron.Silent != nil && *cfg.Cron.Silent {
 			timerSched.SetDefaultSilent(true)
 		}
@@ -663,12 +692,15 @@ func runMain() {
 
 	// Start heartbeat scheduler
 	heartbeatSched := core.NewHeartbeatScheduler(cfg.DataDir)
+	if clock != nil {
+		heartbeatSched.UseNextClock(clock)
+	}
 	rt.hbSched = heartbeatSched
 	for i, proj := range builtProjs {
 		rt.registerHeartbeat(proj, engines[i], effectiveWorkDirs[i], false)
 	}
 
-	// maomao fork: video links → watchvid once, attachments → NAS media library. Only when
+	// Optional media helper: video links → watchvid once, attachments → media archive. Only when
 	// CONEST_MEDIA_BIN_DIR names the directory with watchvid and mediaarchive; off otherwise.
 	// CONEST_MEDIA_NAS_ROOT: the NAS share it lives on (unset = no NAS).
 	core.EnableMediaLibrary(os.Getenv("CONEST_MEDIA_BIN_DIR"), os.Getenv("CONEST_MEDIA_NAS_ROOT"))
@@ -711,16 +743,27 @@ func runMain() {
 	if cronSched != nil {
 		if err := cronSched.Start(); err != nil {
 			slog.Error("cron scheduler start failed", "error", err)
+			if next != nil {
+				os.Exit(1)
+			}
 		}
 	}
 
 	if timerSched != nil {
 		if err := timerSched.Start(); err != nil {
 			slog.Error("timer scheduler start failed", "error", err)
+			if next != nil {
+				os.Exit(1)
+			}
 		}
 	}
 
-	heartbeatSched.Start()
+	if err := heartbeatSched.Start(); err != nil {
+		slog.Error("heartbeat scheduler start failed", "error", err)
+		if next != nil {
+			os.Exit(1)
+		}
+	}
 
 	// #2353: what may wait on a download (uv for the agent tools, the product Python for the wiki jobs) runs
 	// off the start path: on a fresh install the Python download took ~95 s, and the management API, cron and
@@ -844,11 +887,8 @@ func runMain() {
 		mgmtSrv.SetUsageLedger(usageLedger)
 		mgmtSrv.SetUsageImporter(core.NewUsageImporter(cfg.DataDir, usageLedger, usageSources...))
 		rt.mgmtSrv = mgmtSrv
-		for i, e := range engines {
-			rt.registerManagement(builtProjs[i].Name, e)
-		}
-		mgmtSrv.SetHotLoadFunc(rt.HotLoad)
-		mgmtSrv.SetHotRemoveFunc(rt.HotRemove)
+		// The setup wizard may already be serving /status. Publish the
+		// shared clock bindings before RegisterEngine exposes the first role.
 		if cronSched != nil {
 			mgmtSrv.SetCronScheduler(cronSched)
 		}
@@ -856,6 +896,11 @@ func runMain() {
 			mgmtSrv.SetTimerScheduler(timerSched)
 		}
 		mgmtSrv.SetHeartbeatScheduler(heartbeatSched)
+		for i, e := range engines {
+			rt.registerManagement(builtProjs[i].Name, e)
+		}
+		mgmtSrv.SetHotLoadFunc(rt.HotLoad)
+		mgmtSrv.SetHotRemoveFunc(rt.HotRemove)
 		mgmtSrv.SetImageGenerator(buildImageGenerator(cfg))
 		if bridgeSrv != nil {
 			mgmtSrv.SetBridgeServer(bridgeSrv)
@@ -1088,7 +1133,7 @@ func runMain() {
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(sigCh)
 
-	handleDumpSignal() // maomao fork: `kill -USR1 <pid>` logs goroutine stacks (unix only)
+	handleDumpSignal() // `kill -USR1 <pid>` logs goroutine stacks (unix only)
 
 	var restartReq *core.RestartRequest
 	retire := false
@@ -1137,7 +1182,16 @@ func runMain() {
 		if cuaHost != nil {
 			cuaHost.Stop()
 		}
+		// Allow accepted orders to return before the new worker takes over
+		// the database. Leave room in the keeper's 30s handover budget.
+		if next != nil {
+			core.DrainNextOrders(runningEngines, 15*time.Second)
+		}
 		gateSup.Stop()
+		if next != nil {
+			clock.Close()
+			next.Close()
+		}
 		instanceLock.Release()
 		dataDirLock.Release()
 		r := core.BeginRetire(cfg.DataDir, runningEngines)
@@ -1190,6 +1244,10 @@ func runMain() {
 	if cuaHost != nil {
 		cuaHost.Stop()
 	}
+	if next != nil {
+		// A regular launchd shutdown has only 4.5s total.
+		core.DrainNextOrders(runningEngines, time.Second)
+	}
 	for _, e := range runningEngines {
 		if err := e.Stop(); err != nil {
 			slog.Error("shutdown error", "error", err)
@@ -1198,6 +1256,10 @@ func runMain() {
 	gateSup.Stop()
 	if logCloser != nil {
 		logCloser.Close()
+	}
+	if next != nil {
+		clock.Close()
+		next.Close()
 	}
 	instanceLock.Release()
 
@@ -1284,6 +1346,14 @@ func buildProject(cfg *config.Config, configPath string, rootOpts rootCLIOptions
 		}
 		opts["cc_data_dir"] = cfg.DataDir
 		opts["cc_project"] = proj.Name
+		if pc.Type == "twitch" || pc.Type == "youtube" {
+			opts["cc_livestream_broadcast"] = configuredLivestreamBroadcast(opts)
+		}
+		if pc.Type == "twitch" {
+			opts["cc_save_twitch_refresh_token"] = func(previous, next string) error {
+				return config.SaveTwitchRefreshToken(proj.Name, previous, next)
+			}
+		}
 		if pc.Type == "cloud_web" {
 			opts["cc_agent_type"] = proj.Agent.Type
 			model, _ := proj.Agent.Options["model"].(string)
@@ -2231,6 +2301,18 @@ func configuredLeadCandidates(dataDir string, projs []config.ProjectConfig) []co
 	return out
 }
 
+// applyGlobalRuntimeSettings applies process-global hot-reloadable settings once at startup
+// and once per config reload (not per project).
+func applyGlobalRuntimeSettings(cfg *config.Config) {
+	core.SetAuxDigestEndpoint(cfg.AuxModels.Resolve("digest"))
+	if err := team.LoadExitRulesFile(cfg.Team.ExitRulesFile); err != nil {
+		slog.Warn("config: failed to load [team] exit_rules_file; keeping previous rules", "path", cfg.Team.ExitRulesFile, "error", err)
+	}
+	if err := core.SetSealDigestPromptFile(cfg.SessionSeal.PromptFile); err != nil {
+		slog.Warn("config: failed to load [session_seal] prompt_file; keeping previous prompt", "path", cfg.SessionSeal.PromptFile, "error", err)
+	}
+}
+
 // applyProjectSettings applies every setting that may change while the bridge runs. buildProject
 // calls it once at startup and reloadConfigEntries calls it on every reload, so a setting cannot be
 // wired in one path and forgotten in the other. Each value is set unconditionally (an option
@@ -2377,12 +2459,12 @@ func applyProjectSettings(engine *core.Engine, cfg *config.Config, proj config.P
 	// Models, gate and routing.
 	engine.SetSessionModels(proj.SessionModels)
 	engine.SetSessionInstructions(proj.SessionInstructions)
-	engine.SetWorkspaceExec(proj.WorkspaceProvider, proj.WorkspaceModel)
-	engine.SetWorkspaceExecDS(proj.WorkspaceDSProvider, proj.WorkspaceDSModel)
+	engine.SetWorkspaceRouting(proj.ResolveWorkspaceRouting(cfg.WorkspaceRouting))
 	engine.SetGate(proj.GateURL, proj.GateTimeoutMs, proj.GateFallback)
 	engine.SetGateLocal(proj.GateLocalEnabled())
 	engine.SetGateBurstWindow(proj.GateBurstWindowMs)
 	engine.SetGateSenderSilence(proj.GateSenderSilenceEnabled(), proj.GateSenderSilenceMs, proj.GateSenderSilenceMax)
+	core.SetSecretary(engine, proj.Secretary)
 	engine.SetModelTiers(proj.ChatModel, proj.TaskModel, proj.ChatEffort, proj.TaskEffort, proj.ModelTierStickyMins)
 	core.SetDispatchTiers(engine, proj.ChatModel, proj.WorkModel, proj.TaskModel, proj.HardModel)
 	engine.SetFallbackModels(proj.FallbackModels)
@@ -2416,6 +2498,7 @@ func reloadConfigEntries(configPath, projName string, engine *core.Engine, start
 	result := &core.ConfigReloadResult{}
 
 	// Re-apply process-global hot-reloadable settings.
+	applyGlobalRuntimeSettings(cfg)
 	core.SetLocalGatePort(cfg.Gate.Port)
 	if err := syncConfiguredGateTeam(cfg); err != nil {
 		return nil, fmt.Errorf("reload gate team: %w", err)
@@ -2686,7 +2769,7 @@ func derefInt(v *int) int {
 	return *v
 }
 
-// wireImageFresh applies [projects.image_fresh] (maomao fork).
+// wireImageFresh applies [projects.image_fresh].
 func wireImageFresh(engine *core.Engine, proj config.ProjectConfig) {
 	c := proj.ImageFresh
 	if c.Enabled == nil || !*c.Enabled {
@@ -2700,16 +2783,17 @@ func wireImageFresh(engine *core.Engine, proj config.ProjectConfig) {
 	engine.SetImageFresh(true, int(mb*1e6))
 }
 
-// coldCacheFreshSettings resolves [projects.cold_cache_fresh] (maomao fork).
-// On unless enabled = false; defaults 60 min idle / 80000 tokens come from the
-// maomao fork settings the user chose on 2026-10-14 (~/.cc-connect/config.toml
-// [projects.cold_cache_fresh]: enabled=true, idle_mins=60, min_tokens=80000).
-// max_context_tokens defaults to 300000 (user 2026-10-29: fresh session at 300k).
-func coldCacheFreshSettings(c config.ColdCacheFreshConfig) (enabled bool, idleMins, minTokens, maxTokens int) {
+// coldCacheFreshSettings resolves [projects.cold_cache_fresh].
+// Codex resumes across idle periods by default. The size limit applies independently.
+func coldCacheFreshSettings(proj config.ProjectConfig) (enabled bool, idleMins, minTokens, maxTokens int) {
+	c := proj.ColdCacheFresh
 	if c.Enabled != nil && !*c.Enabled {
 		return false, 0, 0, 0
 	}
-	idleMins, minTokens, maxTokens = 60, 80000, 300000 // source: see comment above
+	idleMins, minTokens, maxTokens = 60, 80000, 300000
+	if c.Enabled == nil && !proj.ColdCacheIdleDefault() {
+		idleMins = 0
+	}
 	if c.IdleMins != nil && *c.IdleMins > 0 {
 		idleMins = *c.IdleMins
 	}
@@ -2722,14 +2806,14 @@ func coldCacheFreshSettings(c config.ColdCacheFreshConfig) (enabled bool, idleMi
 	return true, idleMins, minTokens, maxTokens
 }
 
-// wireColdCacheFresh applies [projects.cold_cache_fresh] (maomao fork).
+// wireColdCacheFresh applies [projects.cold_cache_fresh].
 func wireColdCacheFresh(engine *core.Engine, proj config.ProjectConfig) {
-	enabled, idle, minTokens, maxTokens := coldCacheFreshSettings(proj.ColdCacheFresh)
+	enabled, idle, minTokens, maxTokens := coldCacheFreshSettings(proj)
 	if !enabled {
 		engine.SetColdCacheFresh(false, 0, 0, 0)
 		return
 	}
-	if t := proj.AgentSessionIdleTimeoutMins; t != nil && *t > idle {
+	if t := proj.AgentSessionIdleTimeoutMins; idle > 0 && t != nil && *t > idle {
 		slog.Warn("cold_cache_fresh: idle_mins is below agent_session_idle_timeout_mins; a still-running process is reused without the check",
 			"project", proj.Name, "idle_mins", idle, "agent_session_idle_timeout_mins", *t)
 	}

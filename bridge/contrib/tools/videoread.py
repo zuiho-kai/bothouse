@@ -3,10 +3,10 @@
 # requires-python = ">=3.11"
 # dependencies = ["requests"]
 # ///
-"""videoread <video_path> [--prompt TEXT] [--model MODEL] [--base-url URL] [--mode MODE] [--json]
+"""videoread <video_path> --model MODEL [--prompt TEXT] [--base-url URL] [--mode MODE] [--json]
 
 Analyze a local video via OpenAI Responses API:
-  - server mode (default for non-Gemini models, e.g. gpt-6.3-astra):
+  - server mode (default for non-Gemini models):
       1. Upload via Files API (purpose=user_data)
       2. Call Responses API with `{"type": "video_read", "execution": "server"}`
       3. Delete the uploaded file in `finally` (logging sanitized cleanup failures)
@@ -14,8 +14,9 @@ Analyze a local video via OpenAI Responses API:
       Send base64 data URI via `{"type": "input_video", "video_url": "data:..."}`
       in a single Responses API request (for gateways without /v1/files).
 
-Credentials (never passed on CLI): $VIDEOREAD_API_KEY, $OPENAI_API_KEY, or
-~/.config/bothouse/videoread.env (mode 0600, optional API_KEY / BASE_URL / MODEL / MODE).
+Credentials and defaults (never pass secrets on CLI): $VIDEOREAD_API_KEY,
+$OPENAI_API_KEY, $VIDEOREAD_MODEL, or ~/.config/bothouse/videoread.env
+(mode 0600, optional API_KEY / BASE_URL / MODEL / MODE).
 """
 import argparse
 import base64
@@ -31,7 +32,6 @@ from urllib.parse import urlsplit, urlunsplit
 import requests
 
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
-DEFAULT_MODEL = "gpt-6.3-astra"
 DEFAULT_MODE = "auto"
 DEFAULT_PROMPT = (
     "Analyze this video thoroughly, including visual scenes, camera movement, "
@@ -229,7 +229,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Analyze a local video via Responses API (server video_read or inline input_video).")
     ap.add_argument("video", help="path to local video file")
     ap.add_argument("--prompt", default=DEFAULT_PROMPT, help="question or analysis prompt")
-    ap.add_argument("--model", default="", help=f"model name (default: {DEFAULT_MODEL})")
+    ap.add_argument("--model", default="", help="model name (or set VIDEOREAD_MODEL / MODEL in videoread.env)")
     ap.add_argument("--base-url", default="", help=f"OpenAI-compatible base URL (default: {DEFAULT_BASE_URL})")
     ap.add_argument("--mode", default="", help=f"video input mode: auto, server, or inline (default: {DEFAULT_MODE})")
     ap.add_argument("--json", action="store_true", dest="json_out", help="emit JSON output")
@@ -241,8 +241,10 @@ def main(argv: list[str] | None = None) -> int:
         api_key = (os.environ.get("VIDEOREAD_API_KEY") or os.environ.get("OPENAI_API_KEY") or file_cfg.get("API_KEY", "")).strip()
         if not api_key:
             raise ValueError("missing API key: set VIDEOREAD_API_KEY, OPENAI_API_KEY, or ~/.config/bothouse/videoread.env")
+        model = (args.model or os.environ.get("VIDEOREAD_MODEL") or file_cfg.get("MODEL", "")).strip()
+        if not model:
+            raise ValueError("missing model: pass --model, set VIDEOREAD_MODEL, or set MODEL in ~/.config/bothouse/videoread.env")
         base_url = args.base_url or os.environ.get("VIDEOREAD_BASE_URL") or os.environ.get("OPENAI_BASE_URL") or file_cfg.get("BASE_URL") or DEFAULT_BASE_URL
-        model = args.model or os.environ.get("VIDEOREAD_MODEL") or file_cfg.get("MODEL") or DEFAULT_MODEL
         mode = args.mode or os.environ.get("VIDEOREAD_MODE") or file_cfg.get("MODE") or DEFAULT_MODE
         result = read_video(args.video, args.prompt, model, base_url, api_key, mode=mode)
     except Exception as exc:

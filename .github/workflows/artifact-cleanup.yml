@@ -1,6 +1,6 @@
 name: Artifact cleanup
 
-# 用户 2026-10-22「留1小时」：每小时删 zuiho-kai 名下私有仓库里超过 1 小时的 artifact。
+# Prune expired GitHub Actions artifacts older than 1 hour.
 # artifact 存储额度按账号算，run 39784879535 (v0.1.1) 因额度满上传失败。
 # 默认的 github.token 只能管本仓库；要覆盖名下其它私有仓库，需要配 secret ARTIFACT_CLEANUP_TOKEN
 # （对这些仓库有 Actions 读写权限的 token）。没配时只清本仓库，其它仓库读不到就跳过。

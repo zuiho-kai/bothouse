@@ -52,7 +52,7 @@ func watchFixtureBoard(t *testing.T, owner, title string, board int) (*Engine, *
 }
 
 func TestWatchNoProgressNudgesAndParks(t *testing.T) {
-	e, p, w, h := watchFixture(t, "1472561359660253256", "B9a 看门")
+	e, p, w, h := watchFixture(t, "1000000000000000102", "B9a 看门")
 	if next := w.tick(h.Due.Add(-time.Second)); !next.Equal(h.Due) || len(p.sentTo("discord:ws1")) != 0 {
 		t.Fatalf("before the check time nothing happens; next %v, sent %v", next, p.out)
 	}
@@ -60,7 +60,7 @@ func TestWatchNoProgressNudgesAndParks(t *testing.T) {
 		t.Fatalf("parked handoff must not be checked again, next %v", next)
 	}
 	sent := p.sentTo("discord:ws1")
-	if len(sent) != 1 || !strings.HasPrefix(sent[0], "<@1472561359660253256> 到了检查时间还没交回") || !strings.Contains(sent[0], "（B9a 看门）") {
+	if len(sent) != 1 || !strings.HasPrefix(sent[0], "<@1000000000000000102> 到了检查时间还没交回") || !strings.Contains(sent[0], "（B9a 看门）") {
 		t.Fatalf("one nudge mentioning the owner, got %q", sent)
 	}
 	got := handoffsOf(e, "discord:ws1")[0]
@@ -500,7 +500,7 @@ func progressFixtureBoard(t *testing.T, owner string, board int) (*Engine, *hist
 	return e, hp, newHandoffWatch(e), handoffsOf(e, "discord:ws1")[0]
 }
 
-const k5aOwner = "1472561359660253256"
+const k5aOwner = "1000000000000000102"
 
 // Posts that are not progress: stance lines (also after a mention or a reply quote), gate status
 // lines, empty posts, someone else's posts, and the owner's posts before the window.

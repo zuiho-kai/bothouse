@@ -69,3 +69,43 @@ func TestWorkspaceFlagsTerminatorAndUnknown(t *testing.T) {
 		t.Fatal("unknown trailing option must be rejected")
 	}
 }
+
+func TestWorkspaceCheck(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "run"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("unix", resolveSocketPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests := make(chan map[string]any, 2)
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/team/workspace/check" {
+			t.Errorf("unexpected route %s", r.URL.Path)
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		requests <- body
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"allowed":true}`))
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	t.Setenv("CC_SESSION_KEY", "")
+	t.Setenv("CC_SESSION", "")
+	t.Setenv("CC_TEAM_RUNTIME", `{"version":1,"project":"worker","session_key":"discord:100","channel":"discord:100"}`)
+
+	runWorkspace([]string{"check", "--data-dir", dir, "--board", "42", "--action", "take", "--json"})
+	if got := (<-requests)["session_key"]; got != "discord:100" {
+		t.Fatalf("runtime fallback session_key: got %v, want discord:100", got)
+	}
+
+	runWorkspace([]string{"check", "--data-dir", dir, "--board", "42", "--action", "take", "--session-key", "discord:200", "--json"})
+	if got := (<-requests)["session_key"]; got != "discord:200" {
+		t.Fatalf("explicit --session-key should override CC_TEAM_RUNTIME: got %v, want discord:200", got)
+	}
+}

@@ -37,7 +37,9 @@ board.add = _add_with_owner
 
 
 def cli(*args):
-    env = {**os.environ, "BOARD_DIR": TMP}
+    # GATE_DIR 钉到本仓这份 board.py：外面 shell 若设了 GATE_DIR（指向部署中的运行时），
+    # lead/board 会绕过测试目标，跑到线上那份去（会拿真板数据、也验不到这里的改动）。
+    env = {**os.environ, "BOARD_DIR": TMP, "GATE_DIR": str(HERE)}
     if args[:1] == ("add",):
         if len(args) >= 5 and "--short" not in args:
             args = (*args, "--short", "测试")  # board add 要短名（10-30）
@@ -454,6 +456,207 @@ class AppendForward(unittest.TestCase):
         got = self.read(p)
         self.assertIn("- 11:20 第一行\n第二行\n第三行\n\n## 检查点", got)
 
+    def test_non_handoff_file_is_left_byte_identical(self):
+        """where 可以是代码、配置、成品或普通文档路径：往里追加「## 转交结果」会把文件写坏。
+        不是交接文件的一个字节都不碰，也不抛异常——暂停/挪待办/提问照常完成。"""
+        bodies = {
+            "ingest.py": "import json\n\n\ndef main():\n    print(json.dumps({'ok': True}))\n",
+            "config.json": '{"name": "wiki", "watch": true}\n',
+            "README.md": "# Project\n\nRegular docs, not a handoff.\n",
+        }
+        for name, body in bodies.items():
+            with self.subTest(name=name):
+                p = self.dir / name
+                p.write_text(body, encoding="utf-8")
+                original = p.read_bytes()
+                self.assertFalse(board.is_handoff_file(str(p)))
+                with contextlib.redirect_stderr(io.StringIO()) as err:
+                    self.assertFalse(board.append_forward(str(p), "11:20 新结果"))
+                self.assertEqual(p.read_bytes(), original)
+                self.assertIn("不是交接文件", err.getvalue())
+                self.assertEqual([f.name for f in self.dir.glob(".forward-*")], [])  # 没留下临时文件
+
+    def test_handoff_suffixes_still_append(self):
+        """带交接节的 .md/.markdown、.prompt 和无后缀的老交接照旧写进「## 转交结果」。"""
+        for name in ("a.md", "b.markdown", "c.prompt"):
+            with self.subTest(name=name):
+                p = self.dir / name
+                p.write_text("# 交接\n\n## 交给工作区\n做 A。\n", encoding="utf-8")
+                self.assertTrue(board.append_forward(str(p), "11:20 新结果"))
+                self.assertIn("## 转交结果\n- 11:20 新结果", self.read(p))
+        for idx, body in enumerate((
+            "# 任务\n\n# 用户原话\n内容\n\n### 验收标准\n1. 通过\n",
+            "# 任务\n\n## 用户原话\n内容\n\n##  验收标准\n1. 通过\n\n##  停止条件\n交回即可\n",
+        )):
+            with self.subTest(case=idx):
+                p = self.dir / f"task-level-{idx}.md"
+                p.write_text(body, encoding="utf-8")
+                self.assertTrue(board.append_forward(str(p), "11:20 新结果"))
+                self.assertIn("## 转交结果\n- 11:20 新结果", self.read(p))
+        p = self.dir / "legacy-handoff"
+        p.write_text("# 交接\n\n## 转交结果\n- 早期一条\n", encoding="utf-8")
+        board.append_forward(str(p), "11:20 新结果")
+        self.assertIn("- 早期一条\n- 11:20 新结果", self.read(p))
+
+    def test_non_handoff_markdown_with_single_section_is_rejected(self):
+        """只含单个「## 验收标准」「## 用户原话」「## 停止条件」的报告/说明文档或代码块示例不算交接文件。"""
+        cases = {
+            "report-acceptance-only.md": "# 验收报告\n\n## 验收标准\n- 第 1 条通过\n\n## 结论\n已完成\n",
+            "notes-quote-only.md": "# 讨论摘录\n\n## 用户原话\n> 记一笔\n",
+            "doc-stop-only.md": "# 规范\n\n## 停止条件\n超时即停\n",
+            "doc-fenced-example.md": "# 模板说明\n\n```markdown\n## 用户原话\n示例\n\n## 验收标准\n示例\n```\n",
+        }
+        for name, body in cases.items():
+            with self.subTest(name=name):
+                p = self.dir / name
+                p.write_text(body, encoding="utf-8")
+                original = p.read_bytes()
+                self.assertFalse(board.is_handoff_file(str(p)))
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.assertFalse(board.append_forward(str(p), "11:20 不应写入"))
+                self.assertEqual(p.read_bytes(), original)
+
+    def test_forward_reuses_existing_non_h2_heading_without_duplicate(self):
+        """已有非二级「转交结果」标题（如 ### 转交结果）时直接追加到该节，不重复建「## 转交结果」。"""
+        p = self.dir / "h3-forward.md"
+        p.write_text("# 交接\n\n### 转交结果\n- 早期一条\n\n### 检查点\n- 保留\n", encoding="utf-8")
+        self.assertTrue(board.is_handoff_file(str(p)))
+        self.assertTrue(board.append_forward(str(p), "11:20 新结果"))
+        got = self.read(p)
+        self.assertIn("### 转交结果\n- 早期一条\n- 11:20 新结果\n\n### 检查点\n- 保留\n", got)
+        self.assertEqual(got.count("转交结果"), 1)
+
+        p_eof = self.dir / "h3-eof.md"
+        p_eof.write_text("# 交接\n\n### 转交结果\n- 早期一条\n", encoding="utf-8")
+        self.assertTrue(board.append_forward(str(p_eof), "11:21 末尾追加"))
+        got_eof = self.read(p_eof)
+        self.assertIn("### 转交结果\n- 早期一条\n- 11:21 末尾追加\n", got_eof)
+        self.assertEqual(got_eof.count("转交结果"), 1)
+
+        # Subheading inside ## 转交结果 or issue-number line (#123) must not split the section prematurely.
+        p_sub = self.dir / "h2-sub.md"
+        p_sub.write_text("# 交接\n\n## 转交结果\n- 早期一条\n#1234 说明\n### 补充\n- 细项\n\n## 检查点\n- 保留\n", encoding="utf-8")
+        self.assertTrue(board.append_forward(str(p_sub), "11:22 追加在二级节尾"))
+        got_sub = self.read(p_sub)
+        self.assertIn("### 补充\n- 细项\n- 11:22 追加在二级节尾\n\n## 检查点", got_sub)
+        self.assertEqual(got_sub.count("转交结果"), 1)
+
+    def test_inline_triple_backticks_do_not_open_code_fence(self):
+        """行首含行内反引号代码（如 ```inline``` text）不是围栏代码块开头，后续合法标题仍应识别。"""
+        p = self.dir / "inline-code-handoff.md"
+        p.write_text(
+            "# 任务说明\n\n```inline``` text\n\n## 用户原话\n内容\n\n## 验收标准\n1. 通过\n",
+            encoding="utf-8",
+        )
+        self.assertTrue(board.is_handoff_file(str(p)))
+        self.assertTrue(board.append_forward(str(p), "11:25 新结果"))
+        self.assertIn("## 转交结果\n- 11:25 新结果", self.read(p))
+
+        # Tilde fences still allow tildes inside the info string and ignore headings inside the block.
+        p_tilde = self.dir / "tilde-fence-doc.md"
+        p_tilde.write_text(
+            "# 文档\n\n~~~md~example\n## 用户原话\n示例\n\n## 验收标准\n示例\n~~~\n",
+            encoding="utf-8",
+        )
+        self.assertFalse(board.is_handoff_file(str(p_tilde)))
+
+    def test_indented_code_fence_follows_commonmark_three_space_limit(self):
+        """四空格或 Tab 缩进的反引号是缩进代码块，不是围栏开闭标记；0-3 空格缩进仍按围栏处理。"""
+        # 4-space indented backtick marker must not open a fence that hides subsequent headings.
+        p_four = self.dir / "four-space-opener.md"
+        p_four.write_text(
+            "# 任务说明\n\n    ```\n\n## 用户原话\n内容\n\n## 验收标准\n1. 通过\n",
+            encoding="utf-8",
+        )
+        self.assertTrue(board.is_handoff_file(str(p_four)))
+        self.assertTrue(board.append_forward(str(p_four), "11:26 新结果"))
+        self.assertIn("## 转交结果\n- 11:26 新结果", self.read(p_four))
+
+        # Tab-indented backtick marker must also not open a fence.
+        p_tab = self.dir / "tab-opener.md"
+        p_tab.write_text(
+            "# 任务说明\n\n\t```\n\n## 用户原话\n内容\n\n## 验收标准\n1. 通过\n",
+            encoding="utf-8",
+        )
+        self.assertTrue(board.is_handoff_file(str(p_tab)))
+
+        # 4-space indented backticks inside a valid 3-space fence must not prematurely close it.
+        p_unclosed = self.dir / "four-space-non-closer.md"
+        p_unclosed.write_text(
+            "# 示例文档\n\n   ```markdown\n    ```\n## 用户原话\n示例\n\n## 验收标准\n示例\n",
+            encoding="utf-8",
+        )
+        self.assertFalse(board.is_handoff_file(str(p_unclosed)))
+
+        # 3-space indented opening and closing fences work normally.
+        p_three = self.dir / "three-space-fence.md"
+        p_three.write_text(
+            "# 任务说明\n\n   ```markdown\n示例\n   ```\n\n## 用户原话\n内容\n\n## 验收标准\n1. 通过\n",
+            encoding="utf-8",
+        )
+        self.assertTrue(board.is_handoff_file(str(p_three)))
+
+    def test_missing_path_and_url_are_not_handoff(self):
+        self.assertFalse(board.is_handoff_file(""))
+        self.assertFalse(board.is_handoff_file("   "))
+        self.assertFalse(board.is_handoff_file(str(self.dir / "nope.md")))
+        self.assertFalse(board.is_handoff_file("https://github.com/zuiho-kai/bothouse/pull/1"))
+        self.assertFalse(board.append_forward("https://example.com/x.md", "11:20 新结果"))
+
+    def test_leading_space_filename_matches_writer_path(self):
+        """检查和写入必须使用同一原始路径：前导空格相对路径存在时不能因 strip() 错检另一个名字。"""
+        old_cwd = os.getcwd()
+        os.chdir(self.dir)
+        try:
+            spaced = Path(" handoff.md")
+            spaced.write_text("# 交接\n\n## 交给工作区\n做 A。\n", encoding="utf-8")
+            self.assertFalse(Path("handoff.md").exists())
+            self.assertTrue(board.is_handoff_file(" handoff.md"))
+            self.assertTrue(board.append_forward(" handoff.md", "11:20 新结果"))
+            self.assertIn("## 转交结果\n- 11:20 新结果", spaced.read_text(encoding="utf-8"))
+            self.assertFalse(Path("handoff.md").exists())
+
+            existing = Path("real.md")
+            existing.write_text("# 交接\n\n## 交给工作区\n做 B。\n", encoding="utf-8")
+            self.assertFalse(board.is_handoff_file(" real.md"))
+            self.assertFalse(board.append_forward(" real.md", "11:21 不应写入"))
+            self.assertEqual(existing.read_text(encoding="utf-8"), "# 交接\n\n## 交给工作区\n做 B。\n")
+        finally:
+            os.chdir(old_cwd)
+
+
+class AppendForwardNotAHandoff(unittest.TestCase):
+    """暂停/挪待办/提问命中非交接文件：条目状态照常变，文件字节不变。"""
+
+    def setUp(self):
+        for f in Path(TMP).glob("board*"):
+            f.unlink()
+        self.dir = Path(tempfile.mkdtemp())  # 夹具不落 TMP 根：那里别的用例会数文件
+
+    def test_pause_and_backlog_leave_code_files_untouched(self):
+        py, cfg = self.dir / "ingest.py", self.dir / "config.json"
+        py.write_text("import json\n\n\ndef main():\n    print(json.dumps({'ok': True}))\n", encoding="utf-8")
+        cfg.write_text('{"name": "wiki", "watch": true}\n', encoding="utf-8")
+        before = (py.read_bytes(), cfg.read_bytes())
+        board.set_prune_conf(on=False)  # 这里只看写文件；暂停挂的自动收起定时见 test_board_prune.py
+        try:
+            self.assertEqual(cli("add", "改 ingest", str(py), "在做", "工作区1", "--short", "改 ingest"), (0, "#1"))
+            self.assertEqual(cli("add", "改配置", str(cfg), "在做", "工作区1", "--short", "改配置"), (0, "#2"))
+            self.assertEqual(cli("pause", "1", "能定：先停；还缺：无；下一棒：龙娘")[0], 0)
+            self.assertEqual(cli("backlog", "2", "--why", "排在后面")[0], 0)
+            self.assertTrue(board.items()[0].get("paused"))
+            self.assertTrue(board.items()[1].get("backlog"))
+            self.assertEqual((py.read_bytes(), cfg.read_bytes()), before)
+            # 提问同样只记「等你」，文件不动；命令本身不失败
+            self.assertEqual(cli("add", "改脚本第三件", str(py), "在做", "工作区1", "--short", "第三件"), (0, "#3"))
+            code, out = cli("ask", "3")
+            self.assertEqual(code, 0, out)  # 跳过不影响命令成功
+            self.assertIn("已记等你", out)
+            self.assertIn("不是交接文件", out)  # 可解释地跳过：留一行说明
+            self.assertEqual((py.read_bytes(), cfg.read_bytes()), before)
+        finally:
+            board.set_prune_conf(on=True)
+
 
 class Increments(unittest.TestCase):
     """暂停/恢复、挂卡、返工汇总、开着的 PR 提示。"""
@@ -852,19 +1055,19 @@ esac
         def live_ws():  # 和 core reconcileTeamWorkspaces 同一判据：ws 非空、没暂停、没结束
             return {i["ws"] for i in board.items() if i.get("ws") and not i.get("paused") and not i.get("done_at")}
         try:
-            board.add("修 QQ 重复回复", "notes/a.md", "已交接", "工作区1肥鱼", ws="discord:201", chat="discord:100")
+            board.add("修重复回复", "notes/a.md", "已交接", "工作区1角色A", ws="discord:201", chat="discord:100")
             with contextlib.redirect_stdout(io.StringIO()):
-                # 15:0x 的写法：「谁」从「工作区N肥鱼」改成「肥鱼 <频道id>」
-                board.main(["update", "1", "在修", "", "肥鱼 1560000000000000201"])
+                # 「谁」从「工作区N角色A」改成「角色A <频道id>」
+                board.main(["update", "1", "在修", "", "角色A 1000000000000000113"])
                 self.assertEqual(live_ws(), {"discord:201"})
                 self.assertNotIn("ws_was", board.items()[0])
                 # 同一工作区换个写法（名字指回眼下这个工作区）：不收回、不解绑、不问 claim/park
-                board.main(["update", "1", "在修", "", "工作区1肥鱼"])
+                board.main(["update", "1", "在修", "", "工作区1角色A"])
                 self.assertEqual(live_ws(), {"discord:201"})
                 self.assertNotIn("claim", log.read_text())
                 self.assertNotIn("park", log.read_text())
                 # 明确改派到工作区2：解绑工作区1、绑工作区2
-                board.main(["update", "1", "改派", "", "工作区2肥鱼"])
+                board.main(["update", "1", "改派", "", "工作区2角色A"])
                 self.assertEqual(live_ws(), {"discord:202"})
                 self.assertIn("workspace park --session-key discord:201", log.read_text())
                 # 待接手：离开工作区

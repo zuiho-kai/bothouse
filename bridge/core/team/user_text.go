@@ -75,16 +75,16 @@ func SanitizeUserVisibleText(text string) string {
 
 // userTextExempt: a line the sentence fold leaves alone: a decision/extra/give label, a list item,
 // a quote, a path or link line.
-func userTextExempt(l string) bool {
+func (r *teamExitRules) userTextExempt(l string) bool {
 	t := strings.TrimSpace(l)
-	return ExitRules.todo.MatchString(l) || ExitRules.added.MatchString(l) || ExitRules.give.MatchString(l) ||
-		strings.HasPrefix(t, ">") || giveListPrefixRe.MatchString(t) || isGiveItemLine(t)
+	return r.todo.MatchString(l) || r.added.MatchString(l) || r.give.MatchString(l) ||
+		strings.HasPrefix(t, ">") || giveListPrefixRe.MatchString(t) || r.isGiveItemLine(t)
 }
 
 // cutSentences splits text after its first max sentences: kept, rest.
-func cutSentences(text string, max int) (kept, rest string) {
+func (r *teamExitRules) cutSentences(text string, max int) (kept, rest string) {
 	n, start := 0, 0
-	for _, loc := range ExitRules.sentenceEnd.FindAllStringIndex(text, -1) {
+	for _, loc := range r.sentenceEnd.FindAllStringIndex(text, -1) {
 		if n++; n == max {
 			start = loc[1]
 			return text[:start], text[start:]
@@ -97,7 +97,8 @@ func cutSentences(text string, max int) (kept, rest string) {
 // tail and returns one note per fold. Fenced code, quotes, list items, label lines and an existing
 // 「细节」 part are left as they are.
 func FoldUserText(text string) (string, []string) {
-	max := ExitRules.Length.MaxSentences
+	r := ActiveExitRules()
+	max := r.Length.MaxSentences
 	if max <= 0 {
 		return text, nil
 	}
@@ -110,11 +111,11 @@ func FoldUserText(text string) (string, []string) {
 			return
 		}
 		joined := strings.Join(para, "\n")
-		if sentenceCount(joined) > max {
-			kept, rest := cutSentences(joined, max)
+		if r.sentenceCount(joined) > max {
+			kept, rest := r.cutSentences(joined, max)
 			out = append(out, strings.TrimRight(kept, " \t\n"))
-			if r := strings.TrimSpace(rest); r != "" {
-				moved = append(moved, r)
+			if restTrim := strings.TrimSpace(rest); restTrim != "" {
+				moved = append(moved, restTrim)
 			}
 		} else {
 			out = append(out, para...)
@@ -133,12 +134,12 @@ func FoldUserText(text string) (string, []string) {
 			out = append(out, l)
 			continue
 		}
-		if isDetailStart(l) {
+		if r.isDetailStart(l) {
 			flush()
 			tail = lines[i:]
 			break
 		}
-		if t == "" || userTextExempt(l) {
+		if t == "" || r.userTextExempt(l) {
 			flush()
 			out = append(out, l)
 			continue
@@ -160,6 +161,7 @@ func FoldUserText(text string) (string, []string) {
 // UserTextProblems: why text for the user goes back to its writer; nil: it may go. Run it on the
 // text FoldUserText returned.
 func UserTextProblems(text string) []string {
+	r := ActiveExitRules()
 	visible := text
 	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
 	var shown []string
@@ -174,17 +176,17 @@ func UserTextProblems(text string) []string {
 		if fence {
 			continue
 		}
-		if isDetailStart(l) {
+		if r.isDetailStart(l) {
 			break
 		}
 		shown = append(shown, l)
-		if ExitRules.todo.MatchString(l) || ExitRules.added.MatchString(l) || ExitRules.give.MatchString(l) {
-			if n := sentenceCount(l); ExitRules.Length.MaxSentences > 0 && n > ExitRules.Length.MaxSentences {
+		if r.todo.MatchString(l) || r.added.MatchString(l) || r.give.MatchString(l) {
+			if n := r.sentenceCount(l); r.Length.MaxSentences > 0 && n > r.Length.MaxSentences {
 				problems = append(problems, strings.NewReplacer("{part}", strings.SplitN(t, "：", 2)[0], "{n}", strconv.Itoa(n),
-					"{max}", strconv.Itoa(ExitRules.Length.MaxSentences)).Replace(ExitRules.Length.Msg))
+					"{max}", strconv.Itoa(r.Length.MaxSentences)).Replace(r.Length.Msg))
 			}
 		}
 	}
 	visible = strings.Join(shown, "\n")
-	return append(JargonProblems(visible), problems...)
+	return append(r.jargonProblems(visible), problems...)
 }

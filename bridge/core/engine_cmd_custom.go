@@ -162,8 +162,8 @@ func (e *Engine) cmdCommandsAdd(p Platform, msg *Message, args []string) {
 
 	e.commands.Add(name, "", prompt, "", "", "config")
 
-	if e.commandSaveAddFunc != nil {
-		if err := e.commandSaveAddFunc(name, "", prompt, "", ""); err != nil {
+	if e.save.CommandAdd != nil {
+		if err := e.save.CommandAdd(name, "", prompt, "", ""); err != nil {
 			slog.Error("failed to persist command", "error", err)
 		}
 	}
@@ -214,8 +214,8 @@ func (e *Engine) cmdCommandsAddExec(p Platform, msg *Message, args []string) {
 
 	e.commands.Add(name, "", "", execCmd, workDir, "config")
 
-	if e.commandSaveAddFunc != nil {
-		if err := e.commandSaveAddFunc(name, "", "", execCmd, workDir); err != nil {
+	if e.save.CommandAdd != nil {
+		if err := e.save.CommandAdd(name, "", "", execCmd, workDir); err != nil {
 			slog.Error("failed to persist command", "error", err)
 		}
 	}
@@ -235,8 +235,8 @@ func (e *Engine) cmdCommandsDel(p Platform, msg *Message, args []string) {
 		return
 	}
 
-	if e.commandSaveDelFunc != nil {
-		if err := e.commandSaveDelFunc(name); err != nil {
+	if e.save.CommandDel != nil {
+		if err := e.save.CommandDel(name); err != nil {
 			slog.Error("failed to persist command removal", "error", err)
 		}
 	}

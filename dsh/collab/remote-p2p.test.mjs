@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import nodeDataChannel from 'node-datachannel';
 import { RTCPeerConnection } from 'node-datachannel/polyfill';
 import { PairHost, hostHandler, inviteId, inviteKey } from './pairing.mjs';
-import { PhoneRemote, answerText, joinText, joinedText, offerText, outsideURL } from './remote-p2p.mjs';
+import { DEFAULT_RELAY, PhoneRemote, answerText, joinText, joinedText, offerText, outsideURL } from './remote-p2p.mjs';
 
 // libdatachannel keeps native threads until told to stop.
 after(() => nodeDataChannel.cleanup());
@@ -244,4 +244,28 @@ test('relay link gone: every waiting relayed ask is aborted', async () => {
   await remote.stop();
   assert.equal(a.signal.aborted && b.signal.aborted, true);
   assert.equal(remote.signals.size, 0);
+});
+
+test('default relay is empty and disables remote dialing cleanly', async () => {
+  assert.equal(DEFAULT_RELAY, '');
+  const dir = mkdtempSync(join(tmpdir(), 'p2p-norelay-'));
+  const host = new PairHost({ file: join(dir, 'd.json') });
+  const { code } = host.newCode();
+  host.claim({ code, mode: 'remember', name: 'phone', kind: 'browser' });
+  const remote = new PhoneRemote({ host, identityFile: join(dir, 'id.json'), handler: () => {} });
+  assert.equal(remote.relay, '');
+  remote.check();
+  assert.equal(remote.ws, undefined);
+  assert.equal(remote.timer, undefined);
+  assert.equal(await remote.whenReady(200), false);
+  const st0 = await remote.inviteStatus();
+  assert.equal(st0.available, false);
+  assert.equal(st0.code, 'relay-unconfigured');
+  const st1 = await remote.inviteStatus({ install: true });
+  assert.equal(st1.available, false);
+  assert.equal(st1.code, 'relay-unconfigured');
+  const inv = await remote.invite();
+  assert.equal(inv.code, 'relay-unconfigured');
+  assert.equal(host.invitesLive(), false);
+  await remote.stop();
 });

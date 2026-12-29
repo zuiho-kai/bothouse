@@ -105,7 +105,7 @@ func namedVideoPaths(text string) []string {
 
 // pathStartsHere: the byte at start opens a path, not the tail of a URL or a longer word. The
 // character before it is a rune, not a byte: 「给你的：/tmp/x.mp4」 puts a three-byte Chinese colon
-// right before the path, and a byte check read only its last byte and dropped the path (#2157).
+// right before the path, so a byte check would read only its last byte and drop the path.
 func pathStartsHere(text string, start int) bool {
 	if start <= 0 {
 		return true
@@ -115,7 +115,7 @@ func pathStartsHere(text string, start int) bool {
 }
 
 // isReferenceVideoName: a clip the report cites (the original, a source material) rather than the
-// one this task made. The handoff's own reference is /Users/zuiho/work/ref/... (#2157).
+// one this task made (for example, /Users/alice/work/ref/...).
 func isReferenceVideoName(base string) bool {
 	base = strings.ToLower(base)
 	for _, w := range []string{"ref", "reference", "参考", "原片", "素材", "source"} {

@@ -74,9 +74,9 @@ func TestMentionsMatchRemovedPluginRule(t *testing.T) {
 	}
 }
 
-// #271: the parse stays linear on the plugin's largest texts.
+// The parse stays linear on large inputs.
 func TestMentionsLinear(t *testing.T) {
-	members := []hubMember{{ID: "dsh", Name: "肥鱼"}, {ID: "gge", Name: "G哥"}}
+	members := []hubMember{{ID: "dsh", Name: "星河"}, {ID: "alin", Name: "阿林"}}
 	onePerLine := strings.Repeat("`\n", 65536)[:131071]
 	started := time.Now()
 	if got := mentionedIDs(onePerLine, members); len(got) != 0 {
@@ -85,7 +85,7 @@ func TestMentionsLinear(t *testing.T) {
 	if d := time.Since(started); d > 2*time.Second {
 		t.Fatalf("one backtick per line took %s", d)
 	}
-	named := strings.Repeat("`@肥鱼\n", 32767)
+	named := strings.Repeat("`@星河\n", 32767)
 	if got := mentionedIDs(named, members); !got["dsh"] || len(got) != 1 {
 		t.Fatalf("named lines: %v", got)
 	}
@@ -93,7 +93,7 @@ func TestMentionsLinear(t *testing.T) {
 	for i := 1; i < 4759; i++ {
 		parts = append(parts, "[^"+strconv.Itoa(i)+"]: 注注释说明补充\n见 [^"+strconv.Itoa(i+1)+"]")
 	}
-	parts = append(parts, "[^4759]: 注 @肥鱼", "见 [^0]")
+	parts = append(parts, "[^4759]: 注 @星河", "见 [^0]")
 	started = time.Now()
 	if got := mentionedIDs(strings.Join(parts, "\n\n"), members); !got["dsh"] || len(got) != 1 {
 		t.Fatalf("footnote chain: %v", got)
@@ -138,12 +138,12 @@ func TestPageParityFixtureMatchesBridge(t *testing.T) {
 // Moved from dsh/collab/collab.test.mjs "mentions: own mention removed, others rewritten" (#1662);
 // its name-call half is core.NameCalled (platform/discord/mentions_test.go TestNameCalled).
 func TestMentionsForMemberAndDisplay(t *testing.T) {
-	members := []hubMember{{ID: "ju", Name: "橘", MentionID: "111"}, {ID: "ds", Name: "DeepSeek"}}
-	ju, ds := members[0], members[1]
-	if got := mentionedIDs("@橘 看下 @DeepSeek", members); !got["ju"] || !got["ds"] || len(got) != 2 {
+	members := []hubMember{{ID: "blue", Name: "小蓝", MentionID: "111"}, {ID: "ds", Name: "DeepSeek"}}
+	blue, ds := members[0], members[1]
+	if got := mentionedIDs("@小蓝 看下 @DeepSeek", members); !got["blue"] || !got["ds"] || len(got) != 2 {
 		t.Fatalf("mentions: %v", got)
 	}
-	if got := mentionedIDs("```\n@橘\n```", members); len(got) != 0 {
+	if got := mentionedIDs("```\n@小蓝\n```", members); len(got) != 0 {
 		t.Fatalf("fenced: %v", got)
 	}
 	for _, c := range []struct {
@@ -151,8 +151,8 @@ func TestMentionsForMemberAndDisplay(t *testing.T) {
 		to   hubMember
 		want string
 	}{
-		{"@橘 看下这个", ju, "看下这个"},
-		{"@橘 和 @DeepSeek 一起看", ju, "@橘(你) 和 @DeepSeek 一起看"},
+		{"@小蓝 看下这个", blue, "看下这个"},
+		{"@小蓝 和 @DeepSeek 一起看", blue, "@小蓝(你) 和 @DeepSeek 一起看"},
 		{"@DeepSeek 叫 <@111>", ds, "@DeepSeek(你) 叫 <@111>"},
 		{"@DeepSeek 你好", ds, "你好"},
 	} {
@@ -160,7 +160,7 @@ func TestMentionsForMemberAndDisplay(t *testing.T) {
 			t.Errorf("forMember(%q, %s) = %q, want %q", c.text, c.to.ID, got, c.want)
 		}
 	}
-	if got := mentionsForDisplay("<@111> 你好", members); got != "@橘 你好" {
+	if got := mentionsForDisplay("<@111> 你好", members); got != "@小蓝 你好" {
 		t.Fatalf("display: %q", got)
 	}
 }

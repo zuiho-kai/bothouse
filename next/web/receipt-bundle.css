@@ -1,0 +1,7 @@
+.receipt-bundle{margin-bottom:24px}
+.receipt-bundle>summary{width:fit-content;max-width:100%;padding:10px 14px;line-height:1.6;overflow-wrap:anywhere;cursor:pointer;border-radius:10px;background:var(--soft);color:var(--ink);font-size:14px;font-weight:550}
+.receipt-bundle>summary::marker{color:var(--accent)}
+.receipt-bundle>summary:hover{color:var(--accent)}
+.receipt-bundle>summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.receipt-bundle[open]>summary{margin-bottom:16px}
+.receipt-bundle>.bubble:last-child{margin-bottom:0}

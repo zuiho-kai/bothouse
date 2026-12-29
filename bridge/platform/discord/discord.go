@@ -31,6 +31,8 @@ func init() {
 const maxDiscordLen = 1900
 
 type replyContext struct {
+	next             *nextOrigin
+	nextKey          string // set only for this Next delivery, not other slash commands
 	recordAgentReply func(string)
 	recordSent       func(string) // maomao fork: every message id this context posts (core.SentMessageRecorder)
 	channelID        string
@@ -78,6 +80,7 @@ type progressPlatform struct {
 }
 
 type Platform struct {
+	nextReceipts               nextReceiptStore
 	workspaceShelves           *workspaceShelfStore
 	legacyGathered             sync.Map                          // guild ID → its 「空闲工作区」 channels were moved once this run (workspaces.go)
 	turnSent                   turnSentLog                       // maomao fork: see turn_sent.go
@@ -122,7 +125,8 @@ type Platform struct {
 	proxyURL                   *url.URL
 	restTransport              *http.Transport // this bot's own REST connection (rest_transport.go)
 	handler                    core.MessageHandler
-	identityMu                 sync.RWMutex // guards botID/appID (identity.go)
+	identityMu                 sync.RWMutex // guards botID, appID and applicationOwner
+	applicationOwner           struct{ app, user string }
 	botID                      string
 	appID                      string
 	channelNameCache           sync.Map // channelID -> name
@@ -296,6 +300,8 @@ func New(opts map[string]any) (core.Platform, error) {
 		base.meetingDataDir = dir
 		base.workspaceShelves = workspaceShelfStoreFor(dir)
 		project, _ := opts["cc_project"].(string)
+		base.nextReceipts.dir = filepath.Join(dir, "discord_next_receipts")
+		base.nextReceipts.project = project
 		base.turnSent.load(filepath.Join(dir, "discord_turn_sent_"+project+".json"))
 		base.cardViews.prefs = cardViewPrefsFor(dir) // shared by the bots of this data dir
 		base.cardViews.store = cardSourceStoreFor(dir)
@@ -998,6 +1004,7 @@ func (p *Platform) processIncomingMessage(s *discordgo.Session, m *discordgo.Mes
 	if mentioned && cu == nil && p.handleMeetingCommand(s, m, botRoleID) {
 		return
 	}
+	rawContent := m.Content
 	approvalContent := strings.TrimSpace(stripDiscordMention(m.Content, p.selfID()))
 	humanReply := !fromBot && m.GuildID != "" && m.Type == discordgo.MessageTypeReply
 	m.Content = teamRoleMentions(m.Content, m.GuildID, p.selfID()) // maomao fork: <@&teammate role> → <@teammate>
@@ -1096,11 +1103,29 @@ func (p *Platform) processIncomingMessage(s *discordgo.Session, m *discordgo.Mes
 	otherCalled := !fromBot && callsOther(m, p.selfID(), botRoleID)
 	selfCalledByName := !fromBot && nameCalled(m.Content, p.botName, teamBotNames(p.selfID())...)
 
+	// Keep the receipt's prose and attachments out of the new instruction.
+	if cu == nil && !fromBot {
+		rctx.next = p.nextCommandOrigin(m, rawContent, botRoleID, files, images)
+		if src := rctx.next; src != nil && src.followup != "" {
+			label := fmt.Sprintf("#%.8s", src.receipt.id)
+			if src.receipt.revision > 0 {
+				label += fmt.Sprintf(" v%d", src.receipt.revision)
+			}
+			m.ReferencedMessage = &discordgo.Message{
+				ID: src.receipt.message, ChannelID: m.ChannelID, Author: m.ReferencedMessage.Author, Content: label,
+			}
+			m.Content = src.followup
+		}
+	}
+
 	// Prepend the replied-to message's content and images so the agent has context.
 	if m.ReferencedMessage != nil {
 		m.Content, images = applyReferencedMessage(m.ReferencedMessage, m.Content, images, downloadURL)
 	}
 
+	if rctx.next != nil {
+		rctx.next.text = strings.TrimSpace(m.Content)
+	}
 	msg := &core.Message{
 		SessionKey: sessionKey, ChannelKey: channelKey, Platform: "discord",
 		Reference: p.messageReference(m.ReferencedMessage),
@@ -1457,13 +1482,54 @@ func (p *Platform) Reply(ctx context.Context, rctx any, content string) error {
 	if p.session == nil {
 		return fmt.Errorf("discord session is not ready")
 	}
+	var event, stage string
+	if ctx != nil {
+		event, stage = core.NextDelivery(ctx)
+	}
 	// maomao fork: drop a /permit for a request another approver already decided; no error,
 	// since an error here could surface as one more message (permit_dedupe.go).
 	if p.decidedPermitIn(content) != "" {
 		content = p.dropDecidedPermits(content)
-		if strings.TrimSpace(content) == "" {
+		if event == "" && strings.TrimSpace(content) == "" {
 			return nil
 		}
+	}
+	if event != "" {
+		rc, ok := rctx.(replyContext)
+		if !ok || rc.next == nil || rc.next.platform != p || rc.notice || rc.messageID != event ||
+			rc.msgChannelID == "" || rc.msgChannelID != rc.channelID || rc.targetChannelID() != rc.msgChannelID || strings.TrimSpace(content) == "" {
+			return errors.New("discord: invalid Next reply")
+		}
+		if file := core.NextAttachment(ctx); file != nil {
+			if stage != "final" {
+				return errors.New("discord: attachment requires original final delivery")
+			}
+			// Keep the verified bytes and the verdict in a single send. Never
+			// reconstruct an attachment from a path in model-generated text.
+			parts := core.SplitMessageCodeFenceAware(content, maxDiscordLen-40)
+			if len(parts) > 1 {
+				content = parts[0] + "…（可直接问我完整结果）"
+			}
+			sent, err := p.session.ChannelMessageSendComplex(rc.channelID, &discordgo.MessageSend{
+				Content: content, Reference: &discordgo.MessageReference{MessageID: event},
+				AllowedMentions: &discordgo.MessageAllowedMentions{Parse: []discordgo.AllowedMentionType{}},
+				Files:           []*discordgo.File{{Name: file.FileName, Reader: bytes.NewReader(file.Data)}},
+			}, taskMessageOptions(ctx, rc.channelID, "next:"+event+":final")...)
+			if err != nil {
+				return err
+			}
+			if err := checkTaskReceipt(sent, rc.channelID); err != nil {
+				return err
+			}
+			if len(sent.Attachments) != 1 || sent.Attachments[0] == nil || sent.Attachments[0].Size != len(file.Data) {
+				return errors.New("discord: final attachment not confirmed")
+			}
+			p.rememberNextReceipt(ctx, rc, sent.ID)
+			p.noteTurnSent(rc, sent)
+			return nil
+		}
+		rc.nextKey = "next:" + event + "\x00" + stage + "\x00"
+		return p.sendChannelReply(ctx, rc, content)
 	}
 	switch rc := rctx.(type) {
 	case *interactionReplyCtx:
@@ -1542,6 +1608,9 @@ func (p *Platform) sendChannelReply(ctx context.Context, rc replyContext, conten
 	chunks := core.SplitMessageCodeFenceAware(wrapTablesInCodeBlocks(content), maxDiscordLen)
 	opts := discordReqOptions(ctx)
 	for i, chunk := range chunks {
+		if rc.nextKey != "" {
+			opts = taskMessageOptions(ctx, rc.msgChannelID, fmt.Sprintf("%s%d\x00%s", rc.nextKey, i, chunk))
+		}
 		var sent *discordgo.Message
 		var err error
 		if rc.useThreadChannel() || rc.messageID == "" {
@@ -1560,6 +1629,12 @@ func (p *Platform) sendChannelReply(ctx context.Context, rc replyContext, conten
 		}
 		if err != nil {
 			return fmt.Errorf("discord: send: %w", err)
+		}
+		if rc.nextKey != "" {
+			if err := checkTaskReceipt(sent, rc.msgChannelID); err != nil {
+				return err
+			}
+			p.rememberNextReceipt(ctx, rc, sent.ID)
 		}
 		p.noteTurnSent(rc, sent)
 	}

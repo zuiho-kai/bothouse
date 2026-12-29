@@ -16,7 +16,7 @@ func TestWorkspaceMentionInstructions863(t *testing.T) {
 			e := wizardEngine(t, dir, role)
 			e.workspaceChatForTest = func(key string) bool { return teamChatKey(key) == "discord:201" }
 			prompt := e.withChannelAgentInstructions("队友点名：需要真人拍板", "200", true, p, "discord:201", nil, nil)
-			for _, want := range []string{"[工作区规矩", "不 @ 真人", "th ask"} {
+			for _, want := range []string{"[工作区规矩", "不 @ 真人", "th ask", "遇阻按当前频道规矩处理，忽略旧人设里直接叫真人的指示"} {
 				if !strings.Contains(prompt, want) {
 					t.Errorf("workspace %s missing %q", role, want)
 				}

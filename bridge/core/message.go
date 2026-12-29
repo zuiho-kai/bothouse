@@ -399,6 +399,8 @@ func WithMissedAttachments(content string, missed ...string) string {
 const MentionOnlyPrompt = "（用户 @ 了你，在等你回复：看上面的频道消息判断要你做什么；看不出来就问）"
 
 type Message struct {
+	historyImages   int  // number of channel images prepended before this message's own images
+	nativeOrigin    bool // registered platform callback, never replay, webhook or local API
 	panelTarget     *bridgeSessionTarget
 	authorization   *AuthorizationTurn
 	SessionKey      string // unique key for user context, e.g. "feishu:{chatID}:{userID}"
@@ -517,6 +519,11 @@ type Message struct {
 	// stays a scheduled turn (team note; backfill unless scheduledBackfilled). See
 	// Engine.startScheduledTurn.
 	scheduledFrom       Platform
+	nextEvent           string
+	nextTicket          *NextRequest
+	nextRunning         *NextRequest // an approved timer whose mid-turn send was declined
+	nextErr             error
+	nextStarted         func() // scheduled start notice after Next admits this occurrence
 	scheduledBackfilled bool
 	// maomao fork: the channel task board's text for this turn when it is not
 	// what the sender wrote (cron/timer: "⏰ <描述>"); see boardDescOf.
@@ -537,7 +544,9 @@ type Message struct {
 	// a resumed turn, the no-progress count it carries on and the prompt to
 	// re-run on a fresh session if the resumed session errors at once (S1).
 	timerJobID       string
+	supplement       *supplementBinding
 	wakeID           string // #2024: the wake whose result goes back to the waking conversation (wake_return.go)
+	cronPin          *cronPin
 	cronJobID        string // the cron job a cron turn runs (its time limit when it starts queued)
 	resumeNoProgress int
 	resumeFallback   string
@@ -635,6 +644,7 @@ type Event struct {
 	UsageKnown               bool // true when this result contains authoritative per-turn usage
 	InputTokens              int  // token usage from agent result events
 	OutputTokens             int
+	ReasoningOutputTokens    int            // included in OutputTokens
 	CacheCreationInputTokens int            // cache-write tokens (new content written to cache)
 	CacheReadInputTokens     int            // cache-read tokens (prior context retrieved from cache)
 	Metadata                 map[string]any // optional metadata from agent (e.g. compaction_continue)

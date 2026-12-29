@@ -70,8 +70,7 @@ func (s preTurnACPSession) SendMidTurn(string, string, []ImageAttachment, []File
 
 // #2711 (彩虹猫 2026-12-10): a context swap held the turn for 62 s before anything reached the backend; two
 // messages the gate put into that turn queued behind it. Now they go out with the turn's first prompt, for an ACP
-// backend and for Claude Code; the minutes that do not come in time do not hold the turn past sealDigestTimeout,
-// and the turn that answers them at once is the only one (nothing is queued again).
+// backend and for Claude Code, and the turn that answers them at once is the only one (nothing is queued again).
 func TestPreTurnMessagesJoinFirstPromptDuringSessionSwap(t *testing.T) {
 	for _, acp := range []bool{true, false} {
 		name := "claudecode"
@@ -87,25 +86,13 @@ func TestPreTurnMessagesJoinFirstPromptDuringSessionSwap(t *testing.T) {
 				sess = preTurnACPSession{ps}
 			}
 			p := &stubPlatformEngine{n: "test"}
-			e := NewEngine("p", &preTurnAgent{sess: sess}, []Platform{p}, dir+"/sessions.json", LangChinese)
+			agent := &preTurnAgent{sess: sess, calls: make(chan struct{}, 1), started: make(chan struct{})}
+			e := NewEngine("p", agent, []Platform{p}, dir+"/sessions.json", LangChinese)
 			t.Cleanup(func() { _ = e.Stop() })
 			e.SetDataDir(dir)
-			writeSealEvents(t, dir, key, time.Now().Add(-time.Hour), 3)
-
-			oldFn, oldT := sealDigestFn, sealDigestTimeout
-			t.Cleanup(func() { sealDigestFn, sealDigestTimeout = oldFn, oldT })
-			sealDigestTimeout = 300 * time.Millisecond
-			sealing := make(chan struct{}, 1)
-			release := make(chan struct{})
-			t.Cleanup(func() { close(release) })
-			sealDigestFn = func(ctx context.Context, _ string) (string, error) {
-				sealing <- struct{}{}
-				select { // the cheap model hangs (magpie: context deadline exceeded after 5 min)
-				case <-release:
-				case <-ctx.Done():
-				}
-				return "", ctx.Err()
-			}
+			// Hold the actual startup boundary. The digest now runs in the background.
+			release := sync.OnceFunc(func() { close(agent.started) })
+			t.Cleanup(release)
 
 			s := e.sessions.GetOrCreateActive(key)
 			s.SetHandoffFrom("old-session", "上下文约 33.8 万 token")
@@ -113,15 +100,14 @@ func TestPreTurnMessagesJoinFirstPromptDuringSessionSwap(t *testing.T) {
 				t.Fatal("busy")
 			}
 			done := make(chan struct{})
-			start := time.Now()
 			go func() {
 				defer close(done)
 				e.processInteractiveMessage(p, &Message{SessionKey: key, Platform: "test", UserID: "u", UserName: "zuiho", Content: "可以", ReplyCtx: "rc0"}, s)
 			}()
 			select {
-			case <-sealing:
+			case <-agent.calls:
 			case <-time.After(5 * time.Second):
-				t.Fatal("the turn never sealed the old context")
+				t.Fatal("the CLI did not start")
 			}
 			for i, text := range []string{"你再派工作区思考一下，再去真的做", "我怕像你之前虚假优化计划"} {
 				msg := &Message{SessionKey: key, Platform: "test", UserID: "u", UserName: "zuiho", Content: text, ReplyCtx: i}
@@ -132,13 +118,11 @@ func TestPreTurnMessagesJoinFirstPromptDuringSessionSwap(t *testing.T) {
 					t.Fatalf("receipt = %q", got)
 				}
 			}
+			release()
 			select {
 			case <-done:
 			case <-time.After(5 * time.Second):
-				t.Fatal("the turn waited for the minutes")
-			}
-			if took := time.Since(start); took > 3*time.Second {
-				t.Fatalf("first turn held %s by the minutes, bound is %s", took, sealDigestTimeout)
+				t.Fatal("first turn did not finish")
 			}
 			sent := ps.sent()
 			if len(sent) != 1 {

@@ -21,13 +21,13 @@ const AVATAR_DIR = join(DIR, '..', 'avatars');
 const AVATARS = new Set(['orange', 'dragon', 'rainbow', 'whale', 'lanxi']);
 const TYPES = { '.html': 'text/html; charset=utf-8', '.json': 'application/json; charset=utf-8', '.jsonl': 'application/x-ndjson; charset=utf-8', '.png': 'image/png', '.md': 'text/markdown; charset=utf-8' };
 
-/** The five demo roles used by ?fixture=1 (kept in sync with index.html DEMO_MEMBERS). */
+/** The five demo roles used by ?fixture=1 (kept in sync with index.html fixtureData). */
 export const DEMO_MEMBERS = [
-  { id: "ju", name: "橘", kind: "dsh", avatar: "orange", online: true },
-  { id: "longniang", name: "龙娘", kind: "dsh", avatar: "dragon", online: true },
-  { id: "jingyu", name: "鲸鱼娘", kind: "bot", avatar: "whale", online: true },
-  { id: "caihongmao", name: "彩虹猫", kind: "bot", avatar: "rainbow", online: true },
-  { id: "grok", name: "grok娘", kind: "dsh", avatar: "grok", online: true },
+  { id: "claude", name: "Claude", kind: "dsh", avatar: "orange", online: true },
+  { id: "gpt", name: "GPT", kind: "dsh", avatar: "dragon", online: true },
+  { id: "deepseek", name: "DeepSeek", kind: "bot", avatar: "whale", online: true },
+  { id: "gemini", name: "Gemini", kind: "bot", avatar: "rainbow", online: true },
+  { id: "grok", name: "Grok", kind: "dsh", avatar: "grok", online: true },
 ];
 
 /** Fixture rows (task-shaped, no `type`), oldest first. Bad lines are skipped. */
@@ -82,7 +82,7 @@ export function createPreviewServer() {
 
     if (path === '/collab/api/state') {
       return json(res, 200, {
-        me: 'owner', lead_id: 'ju', effective_lead_id: 'ju',
+        me: 'owner', lead_id: 'claude', effective_lead_id: 'claude',
         rooms: [{ id: 1, name: 'general' }], members: DEMO_MEMBERS, thinking: {},
       });
     }

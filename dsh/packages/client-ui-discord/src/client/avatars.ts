@@ -6,9 +6,8 @@
 export const AVATARS = ['orange', 'whale', 'dragon', 'rainbow', 'lanxi', 'grok'] as const
 
 /**
- * Two built-in sets for members without their own avatar (user 2026-11-10
- * 「默认是各家原本的图标，内置另一套娘化图标」): `brand`, each vendor's own icon (default), and
- * `chibi`, the character set above. The choice lives in the bothouse config
+ * Two built-in sets for members without their own avatar: `brand`, each vendor's own icon (default),
+ * and `chibi`, the character set above. The choice lives in the bothouse config
  * ([display] avatar_style), the same value the web panel reads and switches.
  */
 export type AvatarStyle = 'brand' | 'chibi'
@@ -108,13 +107,13 @@ function matchFamily(opts: AvatarOptions): Family | undefined {
   const fromModel = matchFamilyFromModel(model)
   if (fromModel !== undefined) return fromModel
 
-  // Role name / identity
+  // Neutral vendor / CLI name fallback
   if (name) {
-    if (name === '橘' || name === 'c酱' || name === 'cjiang' || name === 'claude') return 'claude'
-    if (name === '龙娘' || name === 'g哥' || name === 'gge' || name === 'codex' || name === 'gpt') return 'gpt'
-    if (name === '鲸鱼娘' || name === '肥鱼' || name === 'deep' || name === 'deepseek' || name === 'dsh') return 'deepseek'
-    if (name === '彩虹猫' || name === '大豆包' || name === 'gjiang' || name === 'gemini') return 'gemini'
-    if (name === '岚汐' || name === 'lanxi' || name === 'minimax') return 'minimax'
+    if (name === 'claude') return 'claude'
+    if (name === 'codex' || name === 'gpt') return 'gpt'
+    if (name === 'deepseek' || name === 'dsh') return 'deepseek'
+    if (name === 'gemini') return 'gemini'
+    if (name === 'minimax') return 'minimax'
     if (name === 'grok' || name.includes('grok')) return 'grok'
   }
 

@@ -91,22 +91,20 @@ func TestHandoffBlockListsOwedFromRecords(t *testing.T) {
 	}
 }
 
-// The minutes model is no longer asked for open work or next steps (#758).
+// Open work and next steps are listed from records, not by the digest model.
 func TestSealDigestPromptLeavesOpenWorkToRecords(t *testing.T) {
 	for _, col := range []string{"没做完/卡住的：", "下一步："} {
 		if strings.Contains(sealDigestPrompt, col) {
 			t.Fatalf("prompt still asks for %q", col)
 		}
 	}
-	// #1902: the user's corrections are asked for in the user's own words
 	if !strings.Contains(sealDigestPrompt, "七栏") || !strings.Contains(sealDigestPrompt, sealColCorrected+"：用户纠正、否定助手的话，每条照抄原话并带时间，不准改写。") {
 		t.Fatalf("prompt lacks the corrections section:\n%s", sealDigestPrompt)
 	}
 }
 
-// #758 review: an item's state is its current round's. The open board copy wins over an older
-// board-done copy of the same id, and a post or hold of an earlier round (before the item's Bound)
-// does not count for the round now on.
+// An item's state reflects its current round only: the open board entry wins over an older done
+// entry with the same id, and earlier-round posts/holds before Bound are ignored.
 func TestHandoffReturnedLinesUseCurrentRound(t *testing.T) {
 	dir := t.TempDir()
 	since := time.Date(2026, 11, 14, 0, 0, 0, 0, time.Local)

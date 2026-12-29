@@ -43,3 +43,49 @@ func TestProgressSteps_EmptyToolInputAcrossCardViews(t *testing.T) {
 		}
 	}
 }
+
+func TestProgressTurnEndedKeepsToolOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		state               core.ProgressCardState
+		title, tool, footer string
+		color               int
+	}{
+		{core.ProgressCardStateCompleted, "本轮结束", "❌ Bash · 失败", "完整答复", 0x95A5A6},
+		{core.ProgressCardStateSilent, "本轮结束", "❌ Bash · 失败", "没有下一条消息", 0x95A5A6},
+		{core.ProgressCardStateFailed, "失败", "❌ Bash · 失败", "错误详情", 0xED4245},
+	} {
+		payload := &core.ProgressCardPayload{Agent: "Codex", Lang: "zh", State: tc.state, Steps: 1,
+			Items: []model.ProgressCardEntry{{Kind: model.ProgressEntryToolResult, Tool: "Bash", Status: "failed"}},
+		}
+		card := buildDiscordProgressEmbedView(payload, cardViewBrief)
+		if card.Title != "Codex · "+tc.title || card.Color != tc.color || !strings.Contains(card.Description, tc.tool) ||
+			card.Footer == nil || !strings.Contains(card.Footer.Text, tc.footer) {
+			t.Errorf("%s: title=%q color=%#x description=%q footer=%v", tc.state, card.Title, card.Color, card.Description, card.Footer)
+		}
+	}
+}
+
+func TestProgressToolOutcomeAcrossViews(t *testing.T) {
+	ok, bad, zero, nonzero := true, false, 0, 1
+	for _, tc := range []struct {
+		item          model.ProgressCardEntry
+		brief, detail string
+	}{
+		{model.ProgressCardEntry{}, "⚪ Bash · 结果未知", "结果未知"},
+		{model.ProgressCardEntry{Status: "completed"}, "⚪ Bash · 结果未知", "结果未知"},
+		{model.ProgressCardEntry{Status: "success"}, "✅ Bash · 成功", "成功"},
+		{model.ProgressCardEntry{Success: &ok}, "✅ Bash · 成功", "成功"},
+		{model.ProgressCardEntry{ExitCode: &zero}, "✅ Bash · 成功", "成功 · exit 0"},
+		{model.ProgressCardEntry{Success: &bad, Status: "completed"}, "❌ Bash · 失败", "失败"},
+		{model.ProgressCardEntry{Success: &ok, ExitCode: &nonzero}, "❌ Bash · 失败", "失败 · exit 1"},
+		{model.ProgressCardEntry{ExitCode: &zero, Status: "error"}, "❌ Bash · 失败", "失败 · exit 0"},
+	} {
+		tc.item.Kind, tc.item.Tool = model.ProgressEntryToolResult, "Bash"
+		payload := &core.ProgressCardPayload{Agent: "Codex", Lang: "zh", State: core.ProgressCardStateRunning, Steps: 1, Items: []model.ProgressCardEntry{tc.item}}
+		brief := buildDiscordProgressEmbedView(payload, cardViewBrief).Description
+		detail := buildDiscordProgressEmbedView(payload, cardViewDetail).Description
+		if !strings.Contains(brief, tc.brief) || !strings.Contains(detail, "Bash — "+tc.detail) {
+			t.Errorf("want %q, %q, got %q, %q", tc.brief, tc.detail, brief, detail)
+		}
+	}
+}
