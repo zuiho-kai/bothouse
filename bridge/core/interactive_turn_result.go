@@ -288,7 +288,7 @@ func (e *Engine) composeTurnResult(turn *interactiveTurn, r *interactiveResult) 
 
 	isSilent := isSilentReply(baseResponse)
 	humanInjected := hasHumanInjectedReply(r.injectedReplies)
-	if !humanInjected && turn.input == nil && e.team != nil && event.Error == nil {
+	if turn.input == nil && e.team != nil && event.Error == nil {
 		turn.state.mu.Lock()
 		jobID := turn.state.currentJobID
 		turn.state.mu.Unlock()
@@ -296,7 +296,7 @@ func (e *Engine) composeTurnResult(turn *interactiveTurn, r *interactiveResult) 
 		if jobID != "" && e.timerScheduler != nil && e.timerScheduler.store != nil {
 			job = e.timerScheduler.store.Get(jobID)
 		}
-		if followEvent(e, turn.sessionKey, firstNonEmpty(jobID, turn.msgID), baseResponse, e.replyTaskBoard(turn.msgID), false, job) {
+		if followEvent(e, turn.sessionKey, firstNonEmpty(jobID, turn.msgID), baseResponse, e.replyTaskBoard(turn.msgID), false, job) && !humanInjected {
 			isSilent = true
 		}
 	}

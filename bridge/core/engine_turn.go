@@ -965,7 +965,8 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		} else {
 			e.closeAgentSessionWithTimeout(sessionKey, state.agentSession)
 		}
-		notifyUndeliveredMidTurnMessages(e, state, state.agentSession)
+		// interactiveMu is held here; the notice is platform I/O.
+		go notifyUndeliveredMidTurnMessages(e, state, state.agentSession)
 		recycledState = state
 		delete(e.interactiveStates, sessionKey)
 		ok = false // prevent reading stale settings below

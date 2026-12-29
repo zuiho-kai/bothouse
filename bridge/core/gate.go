@@ -1033,9 +1033,13 @@ func injectWithReceipt(e *Engine, s *Session, interactiveKey string, in preTurnI
 		platform:      platform,
 		authorization: auth,
 		human:         isHumanMidTurnInput(in.msg),
+		internal:      in.msg == nil,
 	}
 	state.mu.Lock()
 	state.injectedReplyCtxs = append(state.injectedReplyCtxs, rec)
+	if token != "" {
+		state.midTurnSent = append(state.midTurnSent, rec)
+	}
 	state.mu.Unlock()
 	send := as.Send
 	if m, ok := as.(MidTurnSender); ok {
@@ -1045,12 +1049,8 @@ func injectWithReceipt(e *Engine, s *Session, interactiveKey string, in preTurnI
 	if err := send(content, token, images, files); err != nil {
 		slog.Warn("gate: mid-turn inject failed", "error", err)
 		state.mu.Lock()
-		for i, r := range state.injectedReplyCtxs {
-			if r == rec {
-				state.injectedReplyCtxs = append(state.injectedReplyCtxs[:i:i], state.injectedReplyCtxs[i+1:]...)
-				break
-			}
-		}
+		state.injectedReplyCtxs = withoutInjectedReply(state.injectedReplyCtxs, rec)
+		state.midTurnSent = withoutInjectedReply(state.midTurnSent, rec)
 		state.mu.Unlock()
 		return injectFailed, err
 	}
@@ -1139,6 +1139,18 @@ type injectedReply struct {
 	platform         Platform
 	authorization    *AuthorizationTurn
 	human            bool
+	internal         bool // a timer or bridge note: nobody was told 「已插入」, nobody can resend it
+}
+
+// withoutInjectedReply returns replies without rec, in a new array: a settled turn may still
+// read the old one.
+func withoutInjectedReply(replies []*injectedReply, rec *injectedReply) []*injectedReply {
+	for i, r := range replies {
+		if r == rec {
+			return append(replies[:i:i], replies[i+1:]...)
+		}
+	}
+	return replies
 }
 
 func isHumanMidTurnInput(msg *Message) bool {
@@ -1173,45 +1185,23 @@ func notifyUndeliveredMidTurnMessages(e *Engine, state *interactiveState, as Age
 		slog.Info("mid-turn undelivered notice skipped during shutdown", "count", len(ids))
 		return
 	}
-	want := make(map[string]struct{}, len(ids))
-	for _, id := range ids {
-		if id != "" {
-			want[id] = struct{}{}
-		}
-	}
-	if len(want) == 0 {
-		return
-	}
-	var matched []*injectedReply
 	state.mu.Lock()
-	byToken := make(map[string]*injectedReply, len(want))
-	kept := state.injectedReplyCtxs[:0]
-	for _, r := range state.injectedReplyCtxs {
-		if r != nil && r.token != "" {
-			if _, hit := want[r.token]; hit {
-				byToken[r.token] = r
-				continue
-			}
-		}
-		kept = append(kept, r)
+	byToken := make(map[string]*injectedReply, len(state.midTurnSent))
+	for _, r := range state.midTurnSent {
+		byToken[r.token] = r
 	}
-	state.injectedReplyCtxs = kept
+	state.midTurnSent = nil // the process is closed: everything else was read
 	state.mu.Unlock()
-	for _, id := range ids {
-		if r := byToken[id]; r != nil {
-			matched = append(matched, r)
-		}
-	}
-	if len(matched) == 0 {
-		return
-	}
 	text := e.i18n.T(MsgMidTurnUndelivered)
-	for _, r := range matched {
-		if r.platform == nil {
+	for _, id := range ids {
+		r := byToken[id]
+		if r == nil || r.internal || r.platform == nil {
+			slog.Warn("mid-turn input undelivered, no sender to notify", "token", id)
 			continue
 		}
 		ctx, err := e.turnOutputContext(r.authorization)
 		if err != nil {
+			slog.Warn("mid-turn undelivered notice not sent", "token", id, "error", err)
 			continue
 		}
 		if !e.errorKeptOutOfChat(r.platform, r.ctx, text) {

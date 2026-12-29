@@ -56,6 +56,10 @@ func TestInboxHookFlow(t *testing.T) {
 	if !strings.Contains(m["reason"].(string), "前面只回了 NO_REPLY") {
 		t.Fatalf("stop reason must clarify NO_REPLY only works when a real reply was written earlier: %v", m["reason"])
 	}
+	// A scheduled or teammate message may need no answer: only one that does must be answered.
+	if !strings.Contains(m["reason"].(string), "新消息需要答复的，必须在这里写出答复") {
+		t.Fatalf("stop reason must not demand an answer to every message: %v", m["reason"])
+	}
 	// Empty at Stop: the turn ends and later messages are refused (queued by core).
 	if m := run("Stop"); m["decision"] != "allow" {
 		t.Fatalf("stop %v", m)

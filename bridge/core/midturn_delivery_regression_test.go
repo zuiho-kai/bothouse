@@ -25,9 +25,9 @@ type stubUndeliveredMidTurnSession struct {
 func newStubUndeliveredMidTurnSession(id string) *stubUndeliveredMidTurnSession {
 	return &stubUndeliveredMidTurnSession{
 		controllableAgentSession: newControllableSession(id),
-		delivered:           map[string]bool{},
-		cancelErr:           errors.New("stream transport cannot cancel a single turn"),
-		closeCalled:         make(chan struct{}),
+		delivered:                map[string]bool{},
+		cancelErr:                errors.New("stream transport cannot cancel a single turn"),
+		closeCalled:              make(chan struct{}),
 	}
 }
 

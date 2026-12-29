@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -47,8 +48,15 @@ var errLockUnsupported = errors.New("agy inbox: file lock not supported on this 
 // InboxSupported reports whether mid-turn input works on this platform.
 func InboxSupported() bool { return lockSupported }
 
-// Inbox is one session's inbox directory.
-type Inbox struct{ Dir string }
+// Inbox is one session's inbox directory. The directory lock orders the bridge against the hook
+// process; mu orders the bridge's own Put against CloseAndDrain, whose directory removal runs
+// after the file lock is released (Windows cannot delete the lock file while it is open).
+type Inbox struct {
+	Dir string
+
+	mu      sync.Mutex
+	drained bool // CloseAndDrain ran: the directory is being, or has been, removed
+}
 
 var inboxSeq atomic.Int64
 
@@ -89,6 +97,11 @@ func (b *Inbox) Put(text string) error {
 // tracking on session close. The ID is hex-encoded in the filename so message contents stay
 // plain UTF-8 text and remain backwards-compatible with existing hook readers.
 func (b *Inbox) PutWithID(id, text string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.drained {
+		return ErrTurnEnding
+	}
 	unlock, err := lockDir(b.Dir)
 	if err != nil {
 		return err
@@ -139,6 +152,9 @@ func (b *Inbox) Pending() int {
 // unread message files, and deletes the inbox directory. Because Put/PutWithID and take
 // share the same lock, every accepted message is either consumed by take or returned here.
 func (b *Inbox) CloseAndDrain() (ids []string, count int, err error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.drained = true
 	unlock, lockErr := lockDir(b.Dir)
 	if lockErr != nil {
 		if os.IsNotExist(lockErr) {
@@ -207,7 +223,7 @@ const stopReasonHead = "（你这一轮写完、正要结束时，聊天里又�
 	"你这一轮前面写的回复还没发出去，会和你接下来写的拼成同一条消息发出。" +
 	"所以先对照前面已经写的：新消息问的已经答到了，就不要再写一遍，换个说法重写也算重复；只补前面没答到、或要按新消息改的部分。" +
 	"前面已经全部答到，就只回 NO_REPLY 结束这一轮，前面写的照常发出。" +
-	"注意：如果前面只回了 NO_REPLY、并没有写出可发送的正文，此时再回 NO_REPLY 就什么都不会发，必须在这里写出答复。" +
+	"注意：如果前面只回了 NO_REPLY、并没有写出可发送的正文，此时再回 NO_REPLY 就什么都不会发；新消息需要答复的，必须在这里写出答复。" +
 	"转来的消息里「必须回复」的要求，由这一条消息满足。）"
 
 // RunInboxHook is the "_agy-inbox-hook <event>" command: it answers agy's PreInvocation or Stop
