@@ -1756,3 +1756,21 @@ func TestBotBurst_QueuedUpdateAppliedOnFirstFetch500Fallback(t *testing.T) {
 		}
 	})
 }
+
+func TestBotBurst_LeadingSelfMentionKeepsRecipientMarker(t *testing.T) {
+	withFastBotBurstTimings(t, 40*time.Millisecond, 90*time.Millisecond)
+
+	var mu sync.Mutex
+	var delivered []*core.Message
+	receiver := newTestBotReceiver(t, nil, &delivered, &mu)
+	mentionSelf := &discordgo.User{ID: "200", Bot: true}
+	ev := botMessageEvent("self-mention", "<@200> ，刚才你忙 NAS 把任务漏掉了。", mentionSelf)
+	receiver.handleMessageCreate(nil, ev)
+
+	waitDeliveredCount(t, &mu, &delivered, 1, time.Second)
+	mu.Lock()
+	defer mu.Unlock()
+	if got := delivered[0].Content; got != "【sender】@你 ，刚才你忙 NAS 把任务漏掉了。" {
+		t.Fatalf("Content = %q, want explicit recipient marker", got)
+	}
+}

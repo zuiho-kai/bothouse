@@ -87,3 +87,38 @@ func TestGate_InjectUsesSendMidTurn(t *testing.T) {
 		})
 	}
 }
+
+func TestGate_MidTurnInjectionOnlySameSender(t *testing.T) {
+	e, _, _ := newMidTurnEngine(t)
+	e.noteCallerTurn("discord:c1", "discord", "alice", "Alice", "c1", false, false, false, false)
+	if !e.canInjectFromSender(&Message{SessionKey: "discord:c1", UserID: "alice"}) {
+		t.Fatal("same sender must retain mid-turn steer")
+	}
+	if e.canInjectFromSender(&Message{SessionKey: "discord:c1", UserID: "bob"}) {
+		t.Fatal("different human sender must queue instead of steer")
+	}
+	if e.canInjectFromSender(&Message{SessionKey: "discord:c1", UserID: "alice", FromBot: true}) {
+		t.Fatal("different sender kind must queue instead of steer")
+	}
+}
+
+func TestGate_DifferentSenderDoesNotInjectRunningTurn(t *testing.T) {
+	e, a, p := newMidTurnEngine(t)
+	a.can.Store(true)
+	running := &midTurnSession{imgCaptureSession: newImgCaptureSession()}
+	e.interactiveMu.Lock()
+	e.interactiveStates["k"] = &interactiveState{agentSession: running}
+	e.interactiveMu.Unlock()
+	s := e.sessions.GetOrCreateActive("discord:c1")
+	s.TryLock()
+	e.noteCallerTurn("discord:c1", "discord", "alice", "Alice", "c1", false, false, false, false)
+	msg := &Message{SessionKey: "discord:c1", ChannelID: "c1", MessageID: "103", UserID: "bob", UserName: "Bob", Content: "新任务", Mentioned: true, burstDone: true}
+	if handled := e.applyGate(p, msg, s, "k"); handled {
+		t.Fatal("different sender should continue to normal queue path")
+	}
+	running.mu.Lock()
+	defer running.mu.Unlock()
+	if len(running.mid) != 0 {
+		t.Fatalf("different sender was steered mid-turn: %q", running.mid)
+	}
+}

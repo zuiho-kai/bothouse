@@ -1141,6 +1141,7 @@ func (p *Platform) processIncomingMessage(s *discordgo.Session, m *discordgo.Mes
 	msg.ChatName, _ = p.ResolveChannelName(m.ChannelID)
 	if fromBot {
 		text := cleanBotText(m.Content, m.Mentions)
+		text = preserveBotSelfMention(text, rawBotContent, mentioned, p.selfID(), botRoleID)
 		if text == "" && len(images) == 0 && len(files) == 0 {
 			return // e.g. a footer-only chunk of a long reply
 		}
@@ -2614,11 +2615,41 @@ func (p *Platform) normalizeBotContent(rawContent string, mentions []*discordgo.
 		content = markSelfMention(content, p.selfID(), botRoleID, p.botName)
 	}
 	text = cleanBotText(content, mentions)
+	text = preserveBotSelfMention(text, rawContent, explicitMention, p.selfID(), botRoleID)
 	mentioned = explicitMention
 	if replyAll || guildID == "" {
 		mentioned = mentioned || nameCalled(text, p.botName, teamBotNames(p.selfID())...)
 	}
 	return text, explicitMention, mentioned
+}
+
+// preserveBotSelfMention keeps an explicit leading mention readable after the
+// platform strips it. Without this marker, a sender label makes the following
+// text look like it is addressed to the sender.
+func preserveBotSelfMention(text, rawContent string, explicitMention bool, botID, botRoleID string) string {
+	if !explicitMention {
+		return text
+	}
+	content := strings.TrimSpace(core.StripCode(rawContent))
+	mention := ""
+	for _, candidate := range []string{"<@" + botID + ">", "<@!" + botID + ">", "<@&" + botRoleID + ">"} {
+		if candidate != "<@&>" && strings.HasPrefix(content, candidate) {
+			mention = candidate
+			break
+		}
+	}
+	// Preserve the marker for the conversational form that otherwise reads as
+	// a sender-directed sentence: the mention is followed immediately by a
+	// separator such as the Chinese comma in "<@bot> ，刚才...".
+	remainder := strings.TrimSpace(strings.TrimPrefix(content, mention))
+	leading := mention != "" && remainder != "" && (strings.HasPrefix(remainder, "，") || strings.HasPrefix(remainder, ",") || strings.HasPrefix(remainder, "：") || strings.HasPrefix(remainder, ":"))
+	if !leading || strings.Contains(text, "(你)") {
+		return text
+	}
+	if text == "" {
+		return "@你"
+	}
+	return "@你 " + text
 }
 
 type botBurstMeta struct {
