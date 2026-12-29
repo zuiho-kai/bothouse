@@ -965,6 +965,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		} else {
 			e.closeAgentSessionWithTimeout(sessionKey, state.agentSession)
 		}
+		notifyUndeliveredMidTurnMessages(e, state, state.agentSession)
 		recycledState = state
 		delete(e.interactiveStates, sessionKey)
 		ok = false // prevent reading stale settings below
@@ -1394,6 +1395,7 @@ func (e *Engine) cleanupInteractiveState(sessionKey string, expected ...*interac
 	// the agent session Close() is still blocking (up to 130s).
 	if agentSession != nil {
 		e.closeAgentSessionWithTimeout(sessionKey, agentSession)
+		notifyUndeliveredMidTurnMessages(e, state, agentSession)
 	}
 
 	// Now delete the state from the map after the session is closed.

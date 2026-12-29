@@ -32,6 +32,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -1002,6 +1003,7 @@ func injectWithReceipt(e *Engine, s *Session, interactiveKey string, in preTurnI
 	as := state.agentSession
 	localInput := state.localInputOnly != nil
 	cancelled := state.turnCancelled
+	statePlatform := state.platform
 	state.mu.Unlock()
 	// A local voice turn answers only its own input; queue the message instead.
 	// maomao fork: a cancelled turn that has not ended yet (gate abort waited recalledStopLockWait
@@ -1010,10 +1012,28 @@ func injectWithReceipt(e *Engine, s *Session, interactiveKey string, in preTurnI
 	if as == nil || !as.Alive() || localInput || cancelled {
 		return injectFailed, nil
 	}
+	platform := in.platform
+	if platform == nil {
+		platform = statePlatform
+	}
+	var auth *AuthorizationTurn
+	if in.msg != nil {
+		auth = in.msg.authorization
+	}
+	var token string
+	if _, ok := as.(MidTurnUndeliveredDrainer); ok {
+		token = fmt.Sprintf("mt-%d", midTurnTokenSeq.Add(1))
+	}
 	// The injected message becomes part of this turn's input, so the turn's final answer must also
 	// carry what its reply context says about the trigger (InjectedReplyMerger, e.g. the lead
 	// dispatched it). Recorded before Send: the agent may finish the turn as soon as it reads it.
-	rec := &injectedReply{ctx: replyCtx}
+	rec := &injectedReply{
+		ctx:           replyCtx,
+		token:         token,
+		platform:      platform,
+		authorization: auth,
+		human:         isHumanMidTurnInput(in.msg),
+	}
 	state.mu.Lock()
 	state.injectedReplyCtxs = append(state.injectedReplyCtxs, rec)
 	state.mu.Unlock()
@@ -1022,7 +1042,7 @@ func injectWithReceipt(e *Engine, s *Session, interactiveKey string, in preTurnI
 		send = m.SendMidTurn // never starts a turn of its own (a blocking Send would)
 	}
 	// The running turn's context already has the standing blocks (inject.go).
-	if err := send(content, "", images, files); err != nil {
+	if err := send(content, token, images, files); err != nil {
 		slog.Warn("gate: mid-turn inject failed", "error", err)
 		state.mu.Lock()
 		for i, r := range state.injectedReplyCtxs {
@@ -1108,11 +1128,96 @@ func canInjectFromSender(e *Engine, msg *Message) bool {
 	return current.userID == msg.UserID && (current.kind == CallerBot) == msg.FromBot
 }
 
+var midTurnTokenSeq atomic.Uint64
+
 // injectedReply is one message injected into the running turn (interactiveState.injectedReplyCtxs);
 // a pointer so a failed Send removes exactly its own entry.
 type injectedReply struct {
 	ctx              any
 	cardBoundaryRead bool // guarded by interactiveState.mu
+	token            string
+	platform         Platform
+	authorization    *AuthorizationTurn
+	human            bool
+}
+
+func isHumanMidTurnInput(msg *Message) bool {
+	return msg != nil && !msg.FromBot && !scheduledTurnUser(msg.UserID)
+}
+
+func hasHumanInjectedReply(replies []*injectedReply) bool {
+	for _, r := range replies {
+		if r != nil && r.human {
+			return true
+		}
+	}
+	return false
+}
+
+// notifyUndeliveredMidTurnMessages checks whether a closed agent session left any
+// accepted mid-turn messages unread and notifies each sender on their original reply
+// context so an acknowledged mid-turn insert never vanishes silently.
+func notifyUndeliveredMidTurnMessages(e *Engine, state *interactiveState, as AgentSession) {
+	if e == nil || state == nil || as == nil {
+		return
+	}
+	drainer, ok := as.(MidTurnUndeliveredDrainer)
+	if !ok {
+		return
+	}
+	ids := drainer.DrainUndeliveredMidTurn()
+	if len(ids) == 0 {
+		return
+	}
+	if e.isStoppingForJournal() {
+		slog.Info("mid-turn undelivered notice skipped during shutdown", "count", len(ids))
+		return
+	}
+	want := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		if id != "" {
+			want[id] = struct{}{}
+		}
+	}
+	if len(want) == 0 {
+		return
+	}
+	var matched []*injectedReply
+	state.mu.Lock()
+	byToken := make(map[string]*injectedReply, len(want))
+	kept := state.injectedReplyCtxs[:0]
+	for _, r := range state.injectedReplyCtxs {
+		if r != nil && r.token != "" {
+			if _, hit := want[r.token]; hit {
+				byToken[r.token] = r
+				continue
+			}
+		}
+		kept = append(kept, r)
+	}
+	state.injectedReplyCtxs = kept
+	state.mu.Unlock()
+	for _, id := range ids {
+		if r := byToken[id]; r != nil {
+			matched = append(matched, r)
+		}
+	}
+	if len(matched) == 0 {
+		return
+	}
+	text := e.i18n.T(MsgMidTurnUndelivered)
+	for _, r := range matched {
+		if r.platform == nil {
+			continue
+		}
+		ctx, err := e.turnOutputContext(r.authorization)
+		if err != nil {
+			continue
+		}
+		if !e.errorKeptOutOfChat(r.platform, r.ctx, text) {
+			_ = e.sendWithErrorContext(ctx, r.platform, r.ctx, text)
+		}
+	}
 }
 
 // deadTurnAfter is how long a running turn may go without agent events before

@@ -965,6 +965,13 @@ type QueuedInputReporter interface {
 	QueuedInputs() int
 }
 
+// MidTurnUndeliveredDrainer is an optional interface for agent sessions that buffer
+// mid-turn input outside the model loop (e.g. a hook inbox) and can report which
+// caller-assigned message IDs accepted by SendMidTurn remained unread when Close ran.
+type MidTurnUndeliveredDrainer interface {
+	DrainUndeliveredMidTurn() []string
+}
+
 // AgentSessionRestartCloser is an optional interface for agent sessions that
 // are closed only to start the same agent session again right away (maomao
 // fork #1773). CloseForRestart skips Close's wait for a process that is known

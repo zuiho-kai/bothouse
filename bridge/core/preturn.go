@@ -88,7 +88,10 @@ func mergePreTurn(s *Session, state *interactiveState, interactiveKey, prompt st
 	if state != nil {
 		state.mu.Lock()
 		for _, in := range items {
-			state.injectedReplyCtxs = append(state.injectedReplyCtxs, &injectedReply{ctx: in.replyCtx})
+			state.injectedReplyCtxs = append(state.injectedReplyCtxs, &injectedReply{
+				ctx:   in.replyCtx,
+				human: isHumanMidTurnInput(in.msg),
+			})
 		}
 		state.mu.Unlock()
 	}

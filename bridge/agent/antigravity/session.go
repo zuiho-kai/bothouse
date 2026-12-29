@@ -40,6 +40,9 @@ type antigravitySession struct {
 	cachedUsage      func() *core.UsageReport // account quota view from the Agent (maomao fork)
 	inbox            *antigravityhook.Inbox   // mid-turn input (#1317, midturn.go); nil = off
 
+	undeliveredMu      sync.Mutex
+	undeliveredMidTurn []string
+
 	// maomao fork: the agy process of the running turn, so CancelTurn can stop
 	// just that turn (one process per turn) and keep the conversation.
 	runMu sync.Mutex
@@ -541,10 +544,18 @@ func (as *antigravitySession) Close() error {
 	as.alive.Store(false)
 	as.cancel()
 	if as.inbox != nil {
-		if n := as.inbox.Pending(); n > 0 {
-			slog.Warn("antigravity: session closed with undelivered mid-turn messages", "count", n)
+		ids, count, err := as.inbox.CloseAndDrain()
+		if err != nil {
+			slog.Warn("antigravity: drain mid-turn inbox on close", "error", err)
 		}
-		_ = as.inbox.Remove()
+		if count > 0 {
+			slog.Warn("antigravity: session closed with undelivered mid-turn messages", "count", count)
+		}
+		if len(ids) > 0 {
+			as.undeliveredMu.Lock()
+			as.undeliveredMidTurn = append(as.undeliveredMidTurn, ids...)
+			as.undeliveredMu.Unlock()
+		}
 	}
 	if as.permissionBridge != nil {
 		as.permissionBridge.Close()

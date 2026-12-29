@@ -178,6 +178,7 @@ const (
 	MsgQueueFull                 MsgKey = "queue_full"
 	MsgMessageQueued             MsgKey = "message_queued"
 	MsgInsertedIntoFreshSession  MsgKey = "inserted_into_fresh_session"
+	MsgMidTurnUndelivered        MsgKey = "mid_turn_undelivered"
 	MsgSessionPermissionChanged  MsgKey = "session_permission_changed"
 	MsgSessionResumeFailed       MsgKey = "session_resume_failed"
 	MsgSessionFallbackHandoff    MsgKey = "session_fallback_handoff"
@@ -1830,6 +1831,13 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "↪ 她正在開新會話，你的話會併進這一輪",
 		LangJapanese:           "↪ 新しいセッションを開始中です。メッセージはこのターンに含めます。",
 		LangSpanish:            "↪ Abriendo una sesión nueva; tu mensaje entra en este turno.",
+	},
+	MsgMidTurnUndelivered: {
+		LangEnglish:            "⚠️ The inserted message was not delivered before the session ended. Please resend if still needed.",
+		LangChinese:            "⚠️ 上条已插入的消息在会话结束前未能送达，如仍需要请重新发送。",
+		LangTraditionalChinese: "⚠️ 上則已插入的訊息在會話結束前未能送達，如仍需要請重新傳送。",
+		LangJapanese:           "⚠️ 挿入されたメッセージはセッション終了前に届けられませんでした。必要であれば再送してください。",
+		LangSpanish:            "⚠️ El mensaje insertado no se entregó antes de cerrar la sesión. Reenvíalo si aún lo necesitas.",
 	},
 	MsgSessionPermissionChanged: {
 		LangEnglish:            "ℹ️ Permission settings changed; started a new session.",

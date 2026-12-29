@@ -218,7 +218,10 @@ normalCleanup:
 		state.mu.Unlock()
 	}
 	if !closing {
-		go e.closeAgentSessionAndSignal(sessionKey, agentSession, closed)
+		go func() {
+			e.closeAgentSessionAndSignal(sessionKey, agentSession, closed)
+			notifyUndeliveredMidTurnMessages(e, state, agentSession)
+		}()
 	}
 
 	e.emitEvent(HookEvent{
