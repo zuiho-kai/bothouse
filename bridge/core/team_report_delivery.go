@@ -118,6 +118,20 @@ func (e *Engine) reportsPath() string {
 	return filepath.Join(e.dataDir, teamReportDir, e.name+".json")
 }
 
+// compactDeliveredReport clears pre-delivery payload fields that are no longer
+// referenced once a report is delivered and its goal transition is finished.
+func compactDeliveredReport(rec *pendingReport) {
+	if rec == nil || !rec.delivered() || rec.GoalPending {
+		return
+	}
+	rec.Wake = nil
+	rec.Authorization = nil
+	rec.PendingDocument = ""
+	if rec.Closure != nil {
+		rec.Closure.Original = ""
+	}
+}
+
 // loadReportsLocked reads the engine's pending/delivered records once. Callers hold teamExit.mu.
 func (e *Engine) loadReportsLocked() map[string]*pendingReport {
 	if e.teamExit.reportsLoaded {
@@ -138,7 +152,9 @@ func (e *Engine) loadReportsLocked() map[string]*pendingReport {
 	for k, rec := range e.teamExit.reports {
 		if rec == nil || (rec.delivered() && !rec.GoalPending && now.Sub(rec.DeliveredAt) > teamReportDedupe && !reportInboxResult(rec)) {
 			delete(e.teamExit.reports, k)
+			continue
 		}
+		compactDeliveredReport(rec)
 	}
 	return e.teamExit.reports
 }
@@ -154,7 +170,9 @@ func (e *Engine) saveReportsLocked() error {
 	for k, rec := range e.teamExit.reports {
 		if rec.delivered() && !rec.GoalPending && now.Sub(rec.DeliveredAt) > teamReportDedupe && !reportInboxResult(rec) {
 			delete(e.teamExit.reports, k)
+			continue
 		}
+		compactDeliveredReport(rec)
 	}
 	b, err := json.Marshal(e.teamExit.reports)
 	if err != nil {

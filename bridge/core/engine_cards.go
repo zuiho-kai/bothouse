@@ -410,7 +410,7 @@ func (e *Engine) renderCurrentCard(sessionKey string) *Card {
 		agentID = e.i18n.T(MsgSessionNotStarted)
 	}
 	displayName := e.currentSessionDisplayName(agent, sessions, agentID)
-	content := fmt.Sprintf(e.i18n.T(MsgCurrentSession), displayName, agentID, len(s.History))
+	content := fmt.Sprintf(e.i18n.T(MsgCurrentSession), displayName, agentID, s.HistoryLen())
 	return NewCard().
 		Title(e.i18n.T(MsgCardTitleCurrentSession), "turquoise").
 		Markdown(content).

@@ -63,6 +63,32 @@ type UsageImporter struct {
 	dataDir string
 	ledger  *UsageLedger
 	sources []UsageLogSource
+
+	rolesCache  map[string]cachedSessionRoles // session store path -> cached roles
+	rolesMerged map[string]string             // merged agent_session_id -> project
+
+	stateLoaded bool
+	stateStamp  fileStampKey
+	state       usageImportState
+}
+
+type fileStampKey struct {
+	exists  bool
+	size    int64
+	modNano int64
+}
+
+type cachedSessionRoles struct {
+	stamp fileStampKey
+	roles map[string]string
+}
+
+func statStamp(path string) fileStampKey {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return fileStampKey{}
+	}
+	return fileStampKey{exists: true, size: fi.Size(), modNano: fi.ModTime().UnixNano()}
 }
 
 func NewUsageImporter(dataDir string, ledger *UsageLedger, sources ...UsageLogSource) *UsageImporter {
@@ -74,6 +100,10 @@ func (im *UsageImporter) statePath() string {
 }
 
 func (im *UsageImporter) loadState() usageImportState {
+	stamp := statStamp(im.statePath())
+	if im.stateLoaded && stamp == im.stateStamp && im.state.Files != nil {
+		return im.state
+	}
 	st := usageImportState{Files: map[string]*UsageFileState{}}
 	b, err := os.ReadFile(im.statePath())
 	if err == nil {
@@ -82,6 +112,9 @@ func (im *UsageImporter) loadState() usageImportState {
 	if st.Files == nil {
 		st.Files = map[string]*UsageFileState{}
 	}
+	im.state = st
+	im.stateStamp = stamp
+	im.stateLoaded = true
 	return st
 }
 
@@ -97,7 +130,52 @@ func (im *UsageImporter) saveState(st usageImportState) error {
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, im.statePath())
+	if err := os.Rename(tmp, im.statePath()); err != nil {
+		return err
+	}
+	im.state = st
+	im.stateStamp = statStamp(im.statePath())
+	im.stateLoaded = true
+	return nil
+}
+
+func readSessionFileRoles(path string) (map[string]string, bool) {
+	base := strings.TrimSuffix(filepath.Base(path), ".json")
+	project := base
+	if i := strings.LastIndex(base, "_"); i > 0 {
+		project = base[:i]
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, false
+	}
+	var snap struct {
+		Sessions map[string]struct {
+			AgentSessionID      string   `json:"agent_session_id"`
+			PastAgentSessionIDs []string `json:"past_agent_session_ids"`
+		} `json:"sessions"`
+		PastAgentSessionIDs []string `json:"past_agent_session_ids"`
+	}
+	if json.Unmarshal(b, &snap) != nil {
+		return nil, false
+	}
+	roles := make(map[string]string, len(snap.Sessions)+len(snap.PastAgentSessionIDs))
+	for _, id := range snap.PastAgentSessionIDs {
+		if id != "" {
+			roles[id] = project
+		}
+	}
+	for _, s := range snap.Sessions {
+		if s.AgentSessionID != "" {
+			roles[s.AgentSessionID] = project
+		}
+		for _, id := range s.PastAgentSessionIDs {
+			if id != "" {
+				roles[id] = project
+			}
+		}
+	}
+	return roles, true
 }
 
 // SessionRoles maps agent session ids to bridge project names.
@@ -105,37 +183,60 @@ func SessionRoles(dataDir string) map[string]string {
 	roles := map[string]string{}
 	files, _ := filepath.Glob(filepath.Join(dataDir, "sessions", "*.json"))
 	for _, f := range files {
-		base := strings.TrimSuffix(filepath.Base(f), ".json")
-		project := base
-		if i := strings.LastIndex(base, "_"); i > 0 {
-			project = base[:i]
-		}
-		b, err := os.ReadFile(f)
-		if err != nil {
+		fileRoles, ok := readSessionFileRoles(f)
+		if !ok {
 			continue
 		}
-		var snap struct {
-			Sessions map[string]struct {
-				AgentSessionID      string   `json:"agent_session_id"`
-				PastAgentSessionIDs []string `json:"past_agent_session_ids"`
-			} `json:"sessions"`
-			PastAgentSessionIDs []string `json:"past_agent_session_ids"`
-		}
-		if json.Unmarshal(b, &snap) != nil {
-			continue
-		}
-		for _, id := range snap.PastAgentSessionIDs {
+		for id, project := range fileRoles {
 			roles[id] = project
-		}
-		for _, s := range snap.Sessions {
-			for _, id := range append([]string{s.AgentSessionID}, s.PastAgentSessionIDs...) {
-				if id != "" {
-					roles[id] = project
-				}
-			}
 		}
 	}
 	return roles
+}
+
+// sessionRolesCached returns SessionRoles while re-reading only session store
+// files whose size or modification time changed since the previous Sync.
+func (im *UsageImporter) sessionRolesCached() map[string]string {
+	files, _ := filepath.Glob(filepath.Join(im.dataDir, "sessions", "*.json"))
+	if im.rolesCache == nil {
+		im.rolesCache = make(map[string]cachedSessionRoles, len(files))
+	}
+	present := make(map[string]bool, len(files))
+	changed := im.rolesMerged == nil
+	for _, f := range files {
+		present[f] = true
+		stamp := statStamp(f)
+		if prev, ok := im.rolesCache[f]; ok && prev.stamp == stamp {
+			continue
+		}
+		fileRoles, ok := readSessionFileRoles(f)
+		if !ok {
+			if _, had := im.rolesCache[f]; had {
+				delete(im.rolesCache, f)
+				changed = true
+			}
+			continue
+		}
+		im.rolesCache[f] = cachedSessionRoles{stamp: stamp, roles: fileRoles}
+		changed = true
+	}
+	for f := range im.rolesCache {
+		if !present[f] {
+			delete(im.rolesCache, f)
+			changed = true
+		}
+	}
+	if !changed {
+		return im.rolesMerged
+	}
+	merged := map[string]string{}
+	for _, f := range files {
+		for id, project := range im.rolesCache[f].roles {
+			merged[id] = project
+		}
+	}
+	im.rolesMerged = merged
+	return merged
 }
 
 // Sync imports everything appended since the last call.
@@ -145,8 +246,9 @@ func (im *UsageImporter) Sync() error {
 	}
 	im.mu.Lock()
 	defer im.mu.Unlock()
-	roles := SessionRoles(im.dataDir)
+	roles := im.sessionRolesCached()
 	st := im.loadState()
+	stateDirty := false
 	var firstErr error
 	for _, src := range im.sources {
 		files, err := src.Files()
@@ -162,10 +264,12 @@ func (im *UsageImporter) Sync() error {
 			}
 			key := src.Name() + ":" + path
 			fs := st.Files[key]
+			existed := fs != nil
 			if fs == nil {
 				fs = &UsageFileState{}
 			}
-			next := *fs
+			prev := *fs
+			next := prev
 			var records []UsageRecord
 			if fr, ok := src.(UsageFileReader); ok {
 				records, err = fr.ReadUsage(path, sid, &next)
@@ -190,11 +294,16 @@ func (im *UsageImporter) Sync() error {
 					continue
 				}
 			}
-			st.Files[key] = &next
+			if !existed || next != prev {
+				st.Files[key] = &next
+				stateDirty = true
+			}
 		}
 	}
-	if err := im.saveState(st); err != nil && firstErr == nil {
-		firstErr = err
+	if stateDirty {
+		if err := im.saveState(st); err != nil && firstErr == nil {
+			firstErr = err
+		}
 	}
 	return firstErr
 }

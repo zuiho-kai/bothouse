@@ -103,6 +103,8 @@ func (s *UsageLogSource) ParseLine(line []byte, sid string, _ *core.UsageFileSta
 		Key: "agy:" + sid + ":" + strconv.FormatInt(*l.StepIndex, 10)}, true
 }
 
+const maxCachedConvModels = 256
+
 // model finds the gen_metadata row with the same input/output tokens; rows
 // are reloaded when the db or its WAL changes.
 func (s *UsageLogSource) model(sid string, input, output int64) string {
@@ -115,6 +117,9 @@ func (s *UsageLogSource) model(sid string, input, output int64) string {
 	c := s.models[sid]
 	if c == nil || c.byTokens[[2]int64{input, output}] == "" {
 		if st := fileStamp(db) + fileStamp(db+"-wal"); c == nil || c.stamp != st {
+			if c == nil && len(s.models) >= maxCachedConvModels {
+				clear(s.models)
+			}
 			c = loadConvModels(db)
 			c.stamp = st
 			s.models[sid] = c

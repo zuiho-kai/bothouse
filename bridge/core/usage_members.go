@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"time"
 )
 
@@ -60,24 +62,80 @@ func writeUsageTurn(dir string, turn usageTurn) error {
 	return os.Rename(f.Name(), f.Name()+".json")
 }
 
-func readUsageTurns(dir string) (map[string][]usageTurn, error) {
-	paths, err := filepath.Glob(filepath.Join(dir, "*.json"))
+type usageTurnsCache struct {
+	mu        sync.Mutex
+	byFile    map[string]usageTurn
+	bySession map[string][]usageTurn
+}
+
+func (c *usageTurnsCache) load(dir string) (map[string][]usageTurn, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entries, err := os.ReadDir(dir)
 	if err != nil {
+		if os.IsNotExist(err) {
+			if len(c.byFile) > 0 {
+				c.byFile = nil
+				c.bySession = nil
+			}
+			return nil, nil
+		}
 		return nil, err
 	}
-	turns := map[string][]usageTurn{}
-	for _, path := range paths {
-		b, err := os.ReadFile(path)
+	if c.byFile == nil {
+		c.byFile = make(map[string]usageTurn, len(entries))
+		c.bySession = map[string][]usageTurn{}
+	}
+	present := make(map[string]struct{}, len(entries))
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		present[name] = struct{}{}
+		if _, ok := c.byFile[name]; ok {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
 			return nil, err
 		}
 		var turn usageTurn
 		if err := json.Unmarshal(b, &turn); err != nil {
 			return nil, fmt.Errorf("read usage attribution: %w", err)
 		}
-		turns[turn.SessionID] = append(turns[turn.SessionID], turn)
+		c.byFile[name] = turn
+		c.bySession[turn.SessionID] = append(c.bySession[turn.SessionID], turn)
 	}
-	return turns, nil
+	removed := false
+	for name := range c.byFile {
+		if _, ok := present[name]; !ok {
+			delete(c.byFile, name)
+			removed = true
+		}
+	}
+	if removed {
+		rebuilt := make(map[string][]usageTurn, len(c.bySession))
+		for _, turn := range c.byFile {
+			rebuilt[turn.SessionID] = append(rebuilt[turn.SessionID], turn)
+		}
+		c.bySession = rebuilt
+	}
+	// Return a shallow snapshot of the session map so concurrent readers cannot
+	// race with future cache updates.
+	snap := make(map[string][]usageTurn, len(c.bySession))
+	for sid, list := range c.bySession {
+		snap[sid] = list[:len(list):len(list)]
+	}
+	return snap, nil
+}
+
+func readUsageTurns(dir string) (map[string][]usageTurn, error) {
+	var c usageTurnsCache
+	return c.load(dir)
 }
 
 func usageMember(record UsageRecord, turns map[string][]usageTurn) string {

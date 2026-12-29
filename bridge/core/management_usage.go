@@ -65,8 +65,8 @@ func (m *ManagementServer) handleUsage(w http.ResponseWriter, r *http.Request) {
 }
 
 // replyTimes lists, per project, when the role posted a reply: the assistant
-// turns in the bridge's stored session history (Session.History). A role is
-// a project name, the same key the usage ledger uses.
+// turns in the bridge's stored session history. A role is a project name, the
+// same key the usage ledger uses.
 func (m *ManagementServer) replyTimes(role string) map[string][]time.Time {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -76,10 +76,8 @@ func (m *ManagementServer) replyTimes(role string) map[string][]time.Time {
 			continue
 		}
 		for _, s := range e.sessions.AllSessions() {
-			for _, h := range s.GetHistory(0) {
-				if h.Role == "assistant" {
-					out[name] = append(out[name], h.Timestamp.In(time.Local))
-				}
+			if times := s.AssistantReplyTimes(); len(times) > 0 {
+				out[name] = append(out[name], times...)
 			}
 		}
 	}

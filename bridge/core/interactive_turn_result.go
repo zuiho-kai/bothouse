@@ -243,7 +243,7 @@ func (e *Engine) composeTurnResult(turn *interactiveTurn, r *interactiveResult) 
 	cleanResponse = strings.TrimRight(cleanResponse, "\n ")
 	baseResponse := cleanResponse
 
-	contextEstimate := estimateTokensWithPendingAssistant(turn.session.GetHistory(0), baseResponse)
+	contextEstimate := turn.session.EstimateHistoryTokens(baseResponse)
 
 	// Evaluate auto-compress trigger (token estimate on user+assistant text,
 	// including this turn's assistant reply before it is appended to history).
