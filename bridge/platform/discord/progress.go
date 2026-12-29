@@ -375,15 +375,15 @@ func discordProgressFailedText(lang string) string {
 func discordProgressCompletedFooter(lang string) string {
 	switch normalizeDiscordProgressLang(lang) {
 	case "zh":
-		return "本进度卡已停止更新，完整答复见下一条消息。"
+		return "本进度卡已停止更新。"
 	case "zh-tw":
-		return "本進度卡已停止更新，完整答覆見下一條訊息。"
+		return "本進度卡已停止更新。"
 	case "ja":
-		return "この進捗カードの更新は終了しました。完全な回答は次のメッセージにあります。"
+		return "この進捗カードの更新は終了しました。"
 	case "es":
-		return "Esta tarjeta de progreso ya no se actualiza. La respuesta completa está en el siguiente mensaje."
+		return "Esta tarjeta de progreso ya no se actualiza."
 	default:
-		return "This progress card is no longer updating. Full response is in the next message."
+		return "This progress card is no longer updating."
 	}
 }
 

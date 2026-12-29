@@ -895,6 +895,29 @@ class ThTest(unittest.TestCase):
         self.assertEqual(self.th("again", "--user", nid, "用 20 条").returncode, 0)
         self.assertIn("「用 20 条」", self.quotes(p))
 
+    def test_again_user_updates_acceptance_section_with_latest_change(self):
+        p, nid = self.asked()
+        words = "验收改成不显示按钮"
+        self.human(words)
+        result = self.th("again", "--user", nid, words)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        text = p.read_text(encoding="utf-8")
+        self.assertIn("【用户最新变更", text)
+        self.assertIn(words + "（与原验收标准冲突处以本条为准，不再按旧硬条件阻塞）", text)
+        self.assertEqual(text.count(words + "（与原验收标准冲突处以本条为准，不再按旧硬条件阻塞）"), 1)
+
+    def test_again_accept_replaces_acceptance_and_folds_old_standard(self):
+        p, nid = self.asked()
+        self.human("按新的验收要求继续")
+        result = self.th("again", "--accept", "只显示分页结果", "--user", nid, "按新的验收要求继续")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        text = p.read_text(encoding="utf-8")
+        self.assertIn("【最新验收标准", text)
+        self.assertIn("只显示分页结果", text)
+        self.assertIn("<details>", text)
+        self.assertIn("旧验收标准（已被最新要求覆盖，不再作为阻塞项）", text)
+        self.assertIn("1. curl 返回 page 字段", text)
+
     def test_again_without_user_is_not_filed_as_the_users_words(self):
         p, nid = self.asked()
         self.assertEqual(self.th("again", nid, "用 20 条").returncode, 0)

@@ -584,7 +584,9 @@ func (e *Engine) recoverPendingReports(onlyFailed bool) {
 			// progress report on a task waiting outside is not posted: the task comes back by itself
 			// and its final report goes to the lead again (#1378).
 			if time.Since(createdAt) >= leadAcceptTimeout && e.heldReportWaiting(k) {
-				e.dropHeldReport(k, heldWaitExpired)
+				if e.dropHeldReport(k, heldWaitExpired) {
+					e.tellHeldWaitingExpired(report)
+				}
 				continue
 			}
 			if time.Since(createdAt) >= leadAcceptTimeout {
@@ -616,6 +618,47 @@ func (e *Engine) recoverPendingReports(onlyFailed bool) {
 		}
 		e.settleReportRecord(k, "", nil)
 	}
+}
+
+// tellHeldWaitingExpired closes the lead-only hold with a user-visible fact when
+// the acceptance turn timed out.  The task itself remains parked and will resume
+// at its recorded time, so silence here would leave the user waiting forever.
+func (e *Engine) tellHeldWaitingExpired(report pendingReport) {
+	if report.Board <= 0 || report.Chat == "" || e.isChatDenied(report.Platform+":"+report.Chat, nil) {
+		return
+	}
+	item := e.boardItemByID(report.Board)
+	if item == nil || item.Probe {
+		return
+	}
+	// A queued stage notice already explains this blocker.  Its receipt uses the
+	// same claim key as the held report, so do not send a second timeout copy.
+	stageKey := report.CreatedAt.String()
+	stagePrefix := "stage:" + report.Platform + ":" + report.Chat
+	if postedWithin(e, stagePrefix, report.Board, stageKey+string(MsgStageBlocked), exitHeadlineDedup) ||
+		postedWithin(e, stagePrefix, report.Board, stageKey+string(MsgStageAuthorization), exitHeadlineDedup) {
+		return
+	}
+	text := waitingReportStageText(e, &report)
+	if text == "" || postedWithin(e, "waiting-expired:"+report.Platform+":"+report.Chat, report.Board, text, exitHeadlineDedup) {
+		return
+	}
+	p := e.lookupReadyPlatform(report.Platform)
+	reconstructor, ok := p.(ReplyContextReconstructor)
+	if !ok {
+		return
+	}
+	rc, err := reconstructor.ReconstructReplyCtx(report.Platform + ":" + report.Chat)
+	if err != nil {
+		slog.Warn("report delivery: waiting timeout notice cannot reach chat", "board_item", report.Board, "error", err)
+		return
+	}
+	text = team.SanitizeUserVisibleText(text)
+	if err := e.sendRenderedWithContext(e.ctx, p, rc, text); err != nil {
+		slog.Warn("report delivery: waiting timeout notice failed", "board_item", report.Board, "error", err)
+		return
+	}
+	e.exitMarkPosted("waiting-expired:"+report.Platform+":"+report.Chat, report.Board, text)
 }
 
 // heldReportBoard: the board item of held report k (0 when unknown).

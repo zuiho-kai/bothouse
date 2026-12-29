@@ -54,3 +54,30 @@ func TestUserTextProblemsJargonAndLongLabel(t *testing.T) {
 		t.Fatalf("plain sample bounced: %v", p)
 	}
 }
+
+func TestSanitizeUserVisibleTextRemovesTeamRoutingMetadata(t *testing.T) {
+	in := "【接】明白，已交给工作区 3 处理，任务号 #3206。下一步看 https://example.com/tasks/#3206。"
+	want := "明白，已安排处理。下一步看 https://example.com/tasks/#3206。"
+	if got := SanitizeUserVisibleText(in); got != want {
+		t.Fatalf("got %q want %q", got, want)
+	}
+	if got := SanitizeUserVisibleText("【问】：任务号 #123"); got == "" {
+		t.Fatal("metadata-only cleanup must keep a non-empty fallback")
+	}
+}
+
+func TestSanitizeUserVisibleTextPreservesCodeAndCleansPunctuation(t *testing.T) {
+	in := "【退】，，结果见代码：\n```text\n任务号 #123，工作区 3\n```\n，完成了。。"
+	want := "结果见代码：\n```text\n任务号 #123，工作区 3\n```\n完成了。"
+	if got := SanitizeUserVisibleText(in); got != want {
+		t.Fatalf("got %q want %q", got, want)
+	}
+}
+
+func TestSanitizeUserVisibleTextCleansMetadataArtifacts(t *testing.T) {
+	in := "【接】任务号 #3206（）已安排， ，处理。"
+	want := "已安排，处理。"
+	if got := SanitizeUserVisibleText(in); got != want {
+		t.Fatalf("got %q want %q", got, want)
+	}
+}

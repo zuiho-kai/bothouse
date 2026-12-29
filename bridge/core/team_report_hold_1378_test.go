@@ -129,8 +129,13 @@ func TestHeldWaitingReportPromptAndTimeout(t *testing.T) {
 	}
 	expireHeld(t, e, key)
 	e.recoverPendingReports(true)
-	if got := p.sentTo("discord:chat1"); len(got) != 0 {
-		t.Fatalf("unjudged progress report posted: %q", got)
+	got := p.sentTo("discord:chat1")
+	if len(got) != 1 || !strings.Contains(got[0], "CI 在排队") || !(strings.Contains(got[0], "继续处理") || strings.Contains(got[0], "continue")) {
+		t.Fatalf("waiting timeout notice = %q", got)
+	}
+	e.recoverPendingReports(true)
+	if got := p.sentTo("discord:chat1"); len(got) != 1 {
+		t.Fatalf("waiting timeout notice duplicated: %q", got)
 	}
 	if v := heldVerdict(e, key); v != "撤销："+heldWaitExpired {
 		t.Fatalf("verdict = %q", v)

@@ -66,9 +66,9 @@ USAGE = {
     "ok": ('th ok <编号> "<逐条：哪条过了、证据是什么>" [<成品路径>…] [--scope-checked] [--no-video] [--unverified "<范围外没验的>"]',
            "主角色放行，交回贴给用户\n带成品路径：先把成品和原件并排判过，过了连成品一起发给用户（照原件做的活，成品只能这样发）"),
     "no": (f'th no <编号> "{REWORK_REASON}"', "主角色打回，活回工作区返工"),
-    "again": ('th again [--user] [--model <id>] <编号> "<要补的话>"',
+    "again": ('th again [--user] [--accept "<新验收标准>"] [--model <id>] <编号> "<要补的话>"',
               "停下的活（暂停、等答复）或已收口的活，带着这句话重新交给工作区（编号、任务文件、归属不变）\n"
-              "--user：这句是用户原话，原样记进任务文件；--model 换个模型接着做"),
+              "--user：这句是用户原话，原样记进任务文件；--accept：替换任务文件里的验收标准，旧标准折叠保留但不再阻塞；--model 换个模型接着做"),
     "say": ('th say [--user] <编号> "<话>"', "主角色给还在做的工作区补一句话；--user：这句是用户原话"),
     "ask": ("th ask --id <编号> --file <问题文件>（- 读标准输入）",
             "工作区卡住要人定：问主角色，工作区让出；答复用 th again 带回\n"
@@ -727,6 +727,46 @@ def keep_user_words(path, words):
         Path(path).write_text(f"{text.rstrip()}\n\n## {QUOTE}\n- {stamp}「{words}」\n", encoding="utf-8")
 
 
+def update_acceptance_section(path, words, accept=None):
+    """把用户续办的要求写进任务文件的「验收标准」节。
+
+    ``--accept`` 会替换当前生效的标准，并把旧正文折叠保留。普通用户补话
+    只追加一条优先于旧标准的变更说明，重复执行同一句不再重复写入。
+    """
+    file = Path(path)
+    text = file.read_text(encoding="utf-8")
+    stamp = time.strftime("%m-%d %H:%M")
+    heading = re.compile(r"^(?P<hash>#+)[ \t]*验收标准[ \t]*\n", re.M)
+    match = heading.search(text)
+    if match:
+        body_start = match.end()
+        next_heading = re.search(r"^#+[ \t]*", text[body_start:], re.M)
+        body_end = body_start + next_heading.start() if next_heading else len(text)
+        body = text[body_start:body_end].strip("\n")
+        if accept is not None:
+            replacement = (f"- 【最新验收标准 {stamp}】{accept.strip()}\n\n"
+                           "<details>\n<summary>旧验收标准（已被最新要求覆盖，不再作为阻塞项）</summary>\n\n"
+                           f"{body}\n\n</details>\n")
+        else:
+            line = (f"- 【用户最新变更 {stamp}（优先于旧标准）】{words}"
+                    "（与原验收标准冲突处以本条为准，不再按旧硬条件阻塞）")
+            # 时间戳会变化，按正文识别同一句，保证重复调用幂等。
+            if line.split("】", 1)[-1] in body:
+                return
+            replacement = body.rstrip() + "\n" + line + "\n"
+        file.write_text(text[:body_start] + replacement + text[body_end:], encoding="utf-8")
+        return
+
+    if accept is not None:
+        body = (f"- 【最新验收标准 {stamp}】{accept.strip()}\n\n"
+                "<details>\n<summary>旧验收标准（已被最新要求覆盖，不再作为阻塞项）</summary>\n"
+                "（原文件没有验收标准）\n</details>\n")
+    else:
+        body = (f"- 【用户最新变更 {stamp}（优先于旧标准）】{words}"
+                "（与原验收标准冲突处以本条为准，不再按旧硬条件阻塞）\n")
+    file.write_text(text.rstrip() + f"\n\n## 验收标准\n{body}", encoding="utf-8")
+
+
 def isolated(project, chat):
     """这个频道对 project 隔离：频道里的话不能送到它手上。"""
     return board.datadir.is_chat_denied(project, chat)
@@ -874,10 +914,10 @@ def stop_if_requested(nid, words):
     return True
 
 
-def redo(nid, head, why, user=False, model=None):
+def redo(nid, head, why, user=False, model=None, accept=None):
     """#nid 带着 why 重新交给工作区：先认领，认领成了才动任务文件和任务板；后面哪步没成，工作区放回、板上这条换回原样。
     聊天频道新说的原话和这句话写进任务文件（没有任务文件的旧活只放进开工提示）。已收口的活先拿回板上，编号不变
-    （合并闸门、任务帖都按编号认这件活）。user：why 是用户原话。返回工作区名。"""
+    （合并闸门、任务帖都按编号认这件活）。user：why 是用户原话，accept：有值时替换任务文件里的验收标准。返回工作区名。"""
     board.check_task(nid, "resume")
     it = on_board(nid)
     if it and it.get('step_pending'):
@@ -927,6 +967,8 @@ def redo(nid, head, why, user=False, model=None):
             attach_source(path, chat)
             if user:
                 keep_user_words(path, why)
+            if user or accept is not None:
+                update_acceptance_section(path, why, accept=accept)
             attach_prev_leg(path, nid, key)
             with open(path, "a", encoding="utf-8") as fh:
                 fh.write(f"\n\n## {head} {time.strftime('%m-%d %H:%M')}\n{line if user else why}\n")
@@ -974,15 +1016,16 @@ def no(argv):
 
 
 def again(argv):
-    user, argv = user_flag(argv)
+    accept, argv = opt(argv, "--accept")
     model, argv = opt(argv, "--model")
+    user, argv = user_flag(argv)
     if len(argv) != 2 or not argv[0].isdigit() or not argv[1].strip():
         bad_args("again")
     if user and stop_if_requested(int(argv[0]), argv[1].strip()):
         return
     if user:
         verify_forward(board.item_by_id(int(argv[0])), argv[1].strip())
-    name = redo(int(argv[0]), "接着做", argv[1].strip(), user, model)
+    name = redo(int(argv[0]), "接着做", argv[1].strip(), user, model, accept)
     print(f"th: #{argv[0]} 已重新交给{name}。本轮到此结束。")
     fuse(int(argv[0]), "again", argv[1].strip(), user)
 

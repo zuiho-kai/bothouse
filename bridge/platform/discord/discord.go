@@ -108,6 +108,7 @@ type Platform struct {
 	meetingMu                  sync.Mutex
 	meetings                   map[string]*meeting // guild ID → the meeting being recorded there
 	progressStyle              string
+	progressStyleExplicit      bool
 	cardEntries                int
 	cardLineLen                int
 	cardHideThinking           bool
@@ -194,11 +195,12 @@ func New(opts map[string]any) (core.Platform, error) {
 	if v, ok := opts["respond_to_at_everyone_and_here"].(bool); ok {
 		respondToAtEveryoneAndHere = v
 	}
-	// Unset progress_style means "card" on every platform (core
-	// normalizeProgressStyle): the progress card shows up without config. Users
-	// can opt back into the old per-step messages with progress_style = "legacy".
+	// Unset progress_style keeps the platform's detailed card capability. Core
+	// uses compact progress in a team's main chat unless the style is explicit.
 	progressStyle := "card"
+	progressStyleExplicit := false
 	if v, ok := opts["progress_style"].(string); ok {
+		progressStyleExplicit = strings.TrimSpace(v) != ""
 		switch strings.ToLower(strings.TrimSpace(v)) {
 		case "":
 			// keep default
@@ -268,6 +270,7 @@ func New(opts map[string]any) (core.Platform, error) {
 		allowGuilds:                allowGuilds,
 		dmDenyFrom:                 parseDMDenyFrom(opts),
 		progressStyle:              progressStyle,
+		progressStyleExplicit:      progressStyleExplicit,
 		cardEntries:                cardEntries,
 		cardLineLen:                cardLineLen,
 		cardHideThinking:           cardHideThinking,
@@ -336,6 +339,10 @@ func (p *progressPlatform) ProgressStyle() string {
 	default:
 		return "legacy"
 	}
+}
+
+func (p *Platform) ProgressStyleExplicit() bool {
+	return p != nil && p.progressStyleExplicit
 }
 
 func (p *progressPlatform) SupportsProgressCardPayload() bool {
