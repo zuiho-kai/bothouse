@@ -65,13 +65,13 @@ func (p *teamProgressPlatform) ProgressStyle() string             { return progr
 func (p *teamProgressPlatform) SupportsProgressCardPayload() bool { return true }
 func (p *teamProgressPlatform) ProgressStyleExplicit() bool       { return p.explicit }
 
-func TestQuietMainTeamProgressDefaultsToCompact(t *testing.T) {
+func TestQuietMainTeamProgressKeepsCardAndHidesThinking(t *testing.T) {
 	p := &teamProgressPlatform{}
 	e := &Engine{team: &teamState{}, workspaceChatForTest: func(string) bool { return false }}
 	w := newCompactProgressWriter(context.Background(), p, "ctx", "cc", LangChinese, nil)
 	quietMainTeamProgress(e, "discord:main", p, w)
-	if w.style != progressStyleCompact || w.usePayload || !w.hideThink {
-		t.Fatalf("main team progress = style %q payload %v hideThink %v, want compact/false/true", w.style, w.usePayload, w.hideThink)
+	if w.style != progressStyleCard || !w.usePayload || !w.hideThink {
+		t.Fatalf("main team progress = style %q payload %v hideThink %v, want card/true/true", w.style, w.usePayload, w.hideThink)
 	}
 
 	e.workspaceChatForTest = func(string) bool { return true }
