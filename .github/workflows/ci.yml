@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [main, develop]
   workflow_dispatch:
+    inputs:
+      install_wiki_reflection:
+        description: Install the wiki reflection runner and Luna routing on the owner’s Mac
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -24,6 +29,17 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  install-wiki-reflection:
+    if: github.event_name == 'workflow_dispatch' && inputs.install_wiki_reflection && github.repository == 'zuiho-kai/bothouse' && github.actor == github.repository_owner
+    runs-on: [self-hosted, macOS, ARM64, bothouse-mac]
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install and verify the nightly reflection entry point
+        run: /usr/bin/python3 -I bridge/contrib/wiki/install_reflection.py
+
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
