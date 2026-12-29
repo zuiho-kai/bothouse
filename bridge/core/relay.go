@@ -496,8 +496,10 @@ func parseSessionKeyParts(sessionKey string) (platform, chatID string, err error
 		// For relay sessions, chatID is the third part: "relay:sourceProject:chatID"
 		return parts[0], parts[2], nil
 	}
-	platform, chatID, _ = strings.Cut(chatOf(sessionKey), ":")
-	return platform, chatID, nil
+	if parts[0] == "qq" && len(parts) == 3 && parts[1] == "g" {
+		return parts[0], extractChannelID(sessionKey), nil
+	}
+	return parts[0], parts[1], nil
 }
 
 // resolveGroupVisibilityKey computes the session key used for relay

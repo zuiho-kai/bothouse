@@ -88,7 +88,12 @@ func (e *Engine) relayContextForSourceSessionKey(fromProject, sourceSessionKey s
 		return nil, nil, "", fmt.Errorf("invalid source session key: %w", err)
 	}
 
-	relaySessionKey := relayConversationKey(fromProject, platformName, chatID)
+	// Routing uses the bare chat ID; conversation history also keeps group identity.
+	conversationChatID := chatID
+	if platformName != "relay" {
+		_, conversationChatID, _ = strings.Cut(chatOf(sourceSessionKey), ":")
+	}
+	relaySessionKey := relayConversationKey(fromProject, platformName, conversationChatID)
 	if !e.multiWorkspace || e.workspaceBindings == nil {
 		return e.agent, e.sessions, relaySessionKey, nil
 	}
