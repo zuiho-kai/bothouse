@@ -105,7 +105,7 @@ func (p *leadPlatform) final() (leadSend, bool) {
 	return leadSend{}, false
 }
 
-func TestGateInjectedLeadDispatchReachesFinalReply(t *testing.T) {
+func TestGateInjectedLeadDispatchQueuesForIndependentTurn(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/context") {
 			_, _ = w.Write([]byte(`{}`))
@@ -133,14 +133,34 @@ func TestGateInjectedLeadDispatchReachesFinalReply(t *testing.T) {
 	}
 	e.ReceiveMessage(p, &Message{SessionKey: key, Platform: "test", MessageID: "279", UserID: "ju", UserName: "橘",
 		FromBot: true, Content: "@龙娘 帮我算一下 17×23", Mentioned: true, ReplyCtx: leadCtx{id: "279", lead: true}})
+	for {
+		sess.mu.Lock()
+		n := sess.sends
+		sess.mu.Unlock()
+		if n == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("first turn did not send")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	sess.events <- Event{Type: EventResult, Content: "第一轮", Done: true}
 
 	for {
-		if s, ok := p.final(); ok {
-			if s.content != "391" {
-				t.Fatalf("final reply = %q", s.content)
+		p.mu.Lock()
+		var found *leadSend
+		for i := range p.sent {
+			if p.sent[i].ctx.final && p.sent[i].content == "391" {
+				found = &p.sent[i]
+				break
 			}
-			if !s.ctx.lead {
-				t.Fatalf("final reply ctx %+v lost the lead dispatch of the injected message", s.ctx)
+		}
+		p.mu.Unlock()
+		if found != nil {
+			if !found.ctx.lead {
+				t.Fatalf("final reply ctx %+v lost the lead dispatch of the queued message", found.ctx)
 			}
 			return
 		}
@@ -152,9 +172,8 @@ func TestGateInjectedLeadDispatchReachesFinalReply(t *testing.T) {
 	}
 }
 
-// #2302 through the gate: a turn a bot started, then a person's message injected into it ("↪ 已插入")
-// — the turn is that person's from then on, so `bothouse member gh` works for them in it.
-func TestGateInjectedPersonBecomesTurnCaller(t *testing.T) {
+// A different sender queues behind the running bot turn and becomes the caller of its own turn.
+func TestGateDifferentSenderQueuesAndThenBecomesTurnCaller(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/context") {
 			_, _ = w.Write([]byte(`{}`))
@@ -195,6 +214,20 @@ func TestGateInjectedPersonBecomesTurnCaller(t *testing.T) {
 	}
 	e.ReceiveMessage(p, &Message{SessionKey: key, Platform: "test", MessageID: "2", UserID: "u-jiang", UserName: "jiang",
 		Content: "授权你推送pr", Mentioned: true, ReplyCtx: leadCtx{id: "2"}})
+	for {
+		sess.mu.Lock()
+		n := sess.sends
+		sess.mu.Unlock()
+		if n == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("first turn did not send")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	sess.events <- Event{Type: EventResult, Content: "第一轮", Done: true}
 	var c callerTurn
 	var err error
 	for {
@@ -205,12 +238,12 @@ func TestGateInjectedPersonBecomesTurnCaller(t *testing.T) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("injected person not the turn's caller (sends=%d): %+v %v", n, c, err)
+			t.Fatalf("queued person did not start independent turn (sends=%d): %+v %v", n, c, err)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	if c.userID != "u-jiang" || c.kind != CallerHuman {
-		t.Fatalf("turn caller after inject: %+v", c)
+		t.Fatalf("queued turn caller: %+v", c)
 	}
 	sess.events <- Event{Type: EventResult, Content: "ok", Done: true}
 }

@@ -1892,7 +1892,7 @@ func (e *Engine) dispatchMessage(p Platform, msg *Message, route messageRoute) {
 	// 任务帖里的回话不过 gate。会话正忙、agent 又收得下中途输入时，
 	// 直接插进当前这一轮，回执发回帖子；插不进（不支持、这一轮卡住、
 	// 发送失败）就照旧往下走排队。写法同 injectLocal（gate_local.go）。
-	if msg.TaskForum != nil && msg.Mentioned && session.Busy() && e.canInjectInto(agent, interactiveKey) {
+	if msg.TaskForum != nil && msg.Mentioned && session.Busy() && e.canInjectInto(agent, interactiveKey) && e.canInjectFromSender(msg) {
 		content := msg.Content
 		if strings.TrimSpace(content) == "" {
 			content = "（补充附件，和刚才的消息是一起发的）"
