@@ -737,7 +737,22 @@
     "upgrade": "업그레이드"
   },
   "settings": {
+    "categoriesLabel": "설정 분류",
+    "tabBehavior": "응답 및 실행 설정",
+    "tabConnections": "모델 및 연결",
+    "tabAppearance": "모양",
+    "systemDesc": "버전 정보, 설정 다시 불러오기, 원본 설정 파일.",
+    "connectionsDesc": "모델 제공자, 역할, 채팅 플랫폼 연결 및 기능 스위치 바로가기.",
+    "connectionsHint": "역할, 모델, 플랫폼 관련 비즈니스 설정입니다(기본 앱 설정과 별개).",
+    "appearanceDesc": "테마, 사용자 지정 색상, 아바타 스타일.",
+    "tabSystem": "시스템 및 유지보수",
+    "rolesEntryDesc": "역할 페르소나, 연결된 AI 및 채널 멤버 관리",
+    "tabGeneral": "일반",
+    "behaviorDesc": "응답, 속도 제한, 리뷰 모델 및 로그 매개변수. 하단의 저장을 눌러야 적용됩니다.",
+    "generalDesc": "로그인 시 자동 시작, 인터페이스 언어, 알림 설정 (즉시 저장되며 실행 중인 프로그램은 중단되지 않습니다).",
+    "featuresEntryDesc": "라우팅, 리뷰, 메모리 등 기능 스위치",
     "home": {
+      "botLangJump": "봇 응답 알림 언어는 「응답 및 실행 설정」에서 변경 ↗",
       "entriesLabel": "설정 바로가기",
       "language": "언어",
       "notifications": "알림",

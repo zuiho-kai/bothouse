@@ -761,7 +761,22 @@
     "upgrade": "升级"
   },
   "settings": {
+    "categoriesLabel": "设置分类",
+    "tabBehavior": "回复与运行参数",
+    "tabConnections": "模型与接入",
+    "tabAppearance": "外观",
+    "systemDesc": "版本信息、配置重载与原始配置文件查看。",
+    "connectionsDesc": "模型服务商、角色、聊天平台接入等功能配置入口。",
+    "connectionsHint": "以下是角色、模型与平台相关的业务配置（不属于本机软件的基础运行设置）。",
+    "appearanceDesc": "窗口主题、自定义配色与角色头像风格。",
+    "tabSystem": "系统与维护",
+    "rolesEntryDesc": "角色人设、绑定 AI 与频道成员管理",
+    "tabGeneral": "常规",
+    "behaviorDesc": "消息回复、限流、评审模型与日志参数（改完后点底部「保存」统一生效）。",
+    "generalDesc": "开机自启、界面语言和通知偏好（点击即保存，不影响正在运行的程序）。",
+    "featuresEntryDesc": "分流、评审、记忆等功能开关",
     "home": {
+      "botLangJump": "机器人回复提示语言：在「回复与运行参数」设置 ↗",
       "entriesLabel": "设置常用入口",
       "language": "语言",
       "notifications": "通知",

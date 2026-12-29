@@ -737,7 +737,22 @@
     "upgrade": "アップグレード"
   },
   "settings": {
+    "categoriesLabel": "設定カテゴリ",
+    "tabBehavior": "返信と実行設定",
+    "tabConnections": "モデルと接続",
+    "tabAppearance": "外観",
+    "systemDesc": "バージョン情報、設定の再読み込み、元の設定ファイル。",
+    "connectionsDesc": "モデルプロバイダー、ロール、チャットプラットフォーム、機能スイッチの入口。",
+    "connectionsHint": "ロール・モデル・プラットフォームに関する業務設定（基本的なアプリ設定とは別です）。",
+    "appearanceDesc": "テーマ、カスタム配色、アバタースタイル。",
+    "tabSystem": "システムと保守",
+    "rolesEntryDesc": "ロールのペルソナ、紐付く AI、チャンネルメンバーの管理",
+    "tabGeneral": "一般",
+    "behaviorDesc": "返信、レート制限、レビューモデル、ログの設定。下部の「保存」を押すと適用されます。",
+    "generalDesc": "ログイン時の自動起動、表示言語、通知の設定（即座に保存され、実行中の処理は止まりません）。",
+    "featuresEntryDesc": "ルーティング、レビュー、メモリなどの機能スイッチ",
     "home": {
+      "botLangJump": "ボットの返信通知言語は「返信と実行設定」で変更 ↗",
       "entriesLabel": "設定ショートカット",
       "language": "言語",
       "notifications": "通知",

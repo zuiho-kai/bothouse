@@ -740,7 +740,22 @@
     "upgrade": "升級"
   },
   "settings": {
+    "categoriesLabel": "設定分類",
+    "tabBehavior": "回覆與執行參數",
+    "tabConnections": "模型與接入",
+    "tabAppearance": "外觀",
+    "systemDesc": "版本資訊、設定重載與原始設定檔查看。",
+    "connectionsDesc": "模型供應商、角色、聊天平台接入等功能設定入口。",
+    "connectionsHint": "以下是角色、模型與平台相關的業務設定（不屬於本機軟體的基礎執行設定）。",
+    "appearanceDesc": "視窗主題、自訂配色與角色頭像風格。",
+    "tabSystem": "系統與維護",
+    "rolesEntryDesc": "角色人設、綁定 AI 與頻道成員管理",
+    "tabGeneral": "一般",
+    "behaviorDesc": "訊息回覆、限流、評審模型與記錄參數（改完後點底部「儲存」統一套用）。",
+    "generalDesc": "開機自動啟動、介面語言與通知偏好（點擊即儲存，不影響正在執行的程式）。",
+    "featuresEntryDesc": "分流、評審、記憶等功能開關",
     "home": {
+      "botLangJump": "機器人回覆提示語言：在「回覆與執行參數」設定 ↗",
       "entriesLabel": "設定常用入口",
       "language": "語言",
       "notifications": "通知",

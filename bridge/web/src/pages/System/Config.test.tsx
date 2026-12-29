@@ -12,6 +12,13 @@ vi.mock('@/api/status', () => ({ getStatus: vi.fn(), restartSystem: vi.fn(), rel
 vi.mock('@/api/update', () => ({ getUpdate: vi.fn() }));
 vi.mock('@/api/roles', () => ({ listRoles: vi.fn() }));
 vi.mock('@/pages/System/GlobalSettings', () => ({ default: () => null }));
+vi.mock('@/api/autostart', () => ({
+  getAutostart: vi.fn(async () => ({ supervisor: 'self', enabled: true, platform: 'schtasks', label: 'bothouse-autostart' })),
+  setAutostart: vi.fn(async (enabled: boolean) => ({ supervisor: 'self', enabled, platform: 'schtasks', label: 'bothouse-autostart' })),
+}));
+vi.mock('@/api/features', () => ({ getFeatures: vi.fn(async () => ({ features: [] })), setFeature: vi.fn() }));
+vi.mock('@/components/Theme/ThemeSettingCard', () => ({ default: () => <div data-testid="mock-theme" /> }));
+vi.mock('@/components/Avatar/AvatarStyleSettingCard', () => ({ default: () => <div data-testid="mock-avatar" /> }));
 
 const dict: Record<string, string> = {
   'system.title': '系统',
@@ -112,6 +119,47 @@ describe('SystemConfig reload feedback', () => {
     const msg = container.querySelector('[data-testid="system-action-msg"]');
     expect(msg?.getAttribute('role')).toBe('alert');
     expect(msg?.textContent).toContain('qq: bad token');
+    act(() => root.unmount());
+  });
+});
+
+describe('Settings sidebar layout (start-at-login discoverability)', () => {
+  it('opens on the General tab with start-at-login visible and not folded inside a closed details block', async () => {
+    const { container, root } = await renderPage({});
+    const general = container.querySelector('[data-testid="settings-panel-general"]')!;
+    expect(general.hasAttribute('hidden')).toBe(false);
+    const auto = general.querySelector('[data-testid="autostart-setting"]')!;
+    expect(auto).not.toBeNull();
+    expect(auto.closest('details')).toBeNull();
+    // Must be the first setting card in General (before language and notifications)
+    const lang = general.querySelector('[data-testid="settings-language-card"]')!;
+    expect(auto.compareDocumentPosition(lang) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // Appearance & behavior panels stay mounted but hidden, so drafts survive tab switches
+    expect(container.querySelector('[data-testid="settings-panel-appearance"]')?.hasAttribute('hidden')).toBe(true);
+    expect(container.querySelector('[data-testid="settings-panel-behavior"]')?.hasAttribute('hidden')).toBe(true);
+    act(() => root.unmount());
+  });
+
+  it('switches category from the left rail and reflects ?tab= in URL without losing embed param', async () => {
+    vi.spyOn(api, 'raw').mockResolvedValue('');
+    vi.mocked(getStatus).mockResolvedValue({ version: '1.2.3' } as never);
+    vi.mocked(listRoles).mockResolvedValue({ roles: [] } as never);
+    vi.mocked(getUpdate).mockResolvedValue({ current: '1.2.3', latest: '1.2.3', has_update: false, dev: false } as never);
+    const container = document.createElement('div');
+    document.body.append(container);
+    containers.push(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(<MemoryRouter initialEntries={['/system?embed=desktop&tab=appearance']}><SystemConfig /></MemoryRouter>);
+    });
+    await act(async () => {});
+    expect(container.querySelector('[data-testid="settings-panel-appearance"]')?.hasAttribute('hidden')).toBe(false);
+    expect(container.querySelector('[data-testid="settings-tab-appearance"]')?.getAttribute('aria-current')).toBe('page');
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="settings-tab-general"]')?.click();
+    });
+    expect(container.querySelector('[data-testid="settings-panel-general"]')?.hasAttribute('hidden')).toBe(false);
     act(() => root.unmount());
   });
 });

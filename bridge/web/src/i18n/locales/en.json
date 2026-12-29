@@ -761,7 +761,22 @@
     "upgrade": "Upgrade"
   },
   "settings": {
+    "categoriesLabel": "Settings categories",
+    "tabBehavior": "Replies & Runtime",
+    "tabConnections": "Models & Platforms",
+    "tabAppearance": "Appearance",
+    "systemDesc": "Version details, configuration reload and raw config file.",
+    "connectionsDesc": "Shortcuts to models/providers, roles, chat platform connections and feature toggles.",
+    "connectionsHint": "Business settings for roles, models and platforms (separate from basic desktop app settings).",
+    "appearanceDesc": "Window theme, custom palette and avatar style.",
+    "tabSystem": "System & Maintenance",
+    "rolesEntryDesc": "Role personas, bound AI backends and channel members",
+    "tabGeneral": "General",
+    "behaviorDesc": "Reply, rate limit, review model and log parameters. Click Save at the bottom to apply changes.",
+    "generalDesc": "Start at login, interface language and notifications. Changes apply immediately without stopping running bots.",
+    "featuresEntryDesc": "Routing, review and memory feature switches",
     "home": {
+      "botLangJump": "Bot reply notice language: set in Replies & Runtime ↗",
       "entriesLabel": "Settings shortcuts",
       "language": "Language",
       "notifications": "Notifications",

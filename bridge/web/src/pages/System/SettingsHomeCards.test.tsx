@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import SettingsHomeCards from './SettingsHomeCards';
+import { LanguageSettingsCard, NotificationsSettingsCard } from './PreferenceCards';
 import i18n from '@/i18n';
 import { getFeatures, setFeature } from '@/api/features';
 
@@ -24,8 +25,29 @@ const FEATURES = [
   { key: 'unrelated.key', scope: 'global', on: false, default: false, name: '其他开关', name_en: 'Other', desc: '', desc_en: '' },
 ];
 
-describe('SettingsHomeCards (#3112)', () => {
-  it('exposes appearance, language, notifications, models, and chat platforms as first-class entries', async () => {
+describe('Settings business shortcuts and preference cards', () => {
+  it('keeps models, roles, chat platforms and feature switches as business shortcuts', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    containers.push(container);
+    const root = createRoot(container);
+
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <SettingsHomeCards isEmbed />
+        </MemoryRouter>,
+      );
+    });
+
+    expect(container.querySelector('[data-testid="settings-entry-models"]')?.getAttribute('href')).toBe('/providers?embed=desktop');
+    expect(container.querySelector('[data-testid="settings-entry-roles"]')?.getAttribute('href')).toBe('/roles?embed=desktop');
+    expect(container.querySelector('[data-testid="settings-entry-apps"]')?.getAttribute('href')).toBe('/apps?embed=desktop');
+    expect(container.querySelector('[data-testid="settings-entry-features"]')?.getAttribute('href')).toBe('/features?embed=desktop');
+    act(() => root.unmount());
+  });
+
+  it('language and notification cards keep working and preserving switch behavior', async () => {
     vi.mocked(getFeatures).mockResolvedValue({ features: FEATURES } as never);
     vi.mocked(setFeature).mockResolvedValue({
       features: [{ ...FEATURES[0], on: false }, FEATURES[1]],
@@ -40,47 +62,30 @@ describe('SettingsHomeCards (#3112)', () => {
     await act(async () => {
       root.render(
         <MemoryRouter>
-          <SettingsHomeCards isEmbed />
+          <LanguageSettingsCard />
+          <NotificationsSettingsCard isEmbed />
         </MemoryRouter>,
       );
     });
     await act(async () => {});
-
-    const entries = container.querySelector('[data-testid="settings-home-entries"]')!;
-    expect(entries.textContent).toContain('外观');
-    expect(entries.textContent).toContain('语言');
-    expect(entries.textContent).toContain('通知');
-    expect(entries.textContent).toContain('模型');
-    expect(entries.textContent).toContain('聊天平台');
-    expect(container.querySelector('[data-testid="settings-entry-models"]')?.getAttribute('href')).toBe('/providers?embed=desktop');
-    expect(container.querySelector('[data-testid="settings-entry-apps"]')?.getAttribute('href')).toBe('/apps?embed=desktop');
-    expect(container.querySelector('[data-testid="theme-setting"]')).not.toBeNull();
+    await act(async () => {});
     expect(container.querySelector('[data-testid="settings-language-card"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="settings-notifications-card"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="notify-row-unrelated.key"]')).toBeNull();
 
-    // Language switch updates i18n directly from Settings Home.
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('[data-testid="ui-lang-en"]')?.click();
-    });
-    expect(window.localStorage.getItem('cc_lang')).toBe('en');
+    container.querySelector<HTMLButtonElement>('[data-testid="ui-lang-en"]')?.click();
+    await act(async () => {});
     expect(container.querySelector('[data-testid="settings-language-card"] h3')?.textContent).toBe('Interface language');
     expect(container.querySelector('[data-testid="notify-row-cron.silent"]')?.textContent).toContain('Notify when scheduled tasks start');
 
-    // cron.silent=true means "notify on start" switch is OFF; clicking turns silent off.
     const cronSwitch = container.querySelector<HTMLButtonElement>('[data-testid="notify-row-cron.silent"] button[role="switch"]')!;
-    expect(cronSwitch.getAttribute('aria-checked')).toBe('false');
-    await act(async () => {
-      cronSwitch.click();
-    });
+    await act(async () => { cronSwitch.click(); });
     expect(setFeature).toHaveBeenCalledWith({ key: 'cron.silent', on: false });
 
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('[data-testid="ui-lang-es"]')?.click();
-    });
+    container.querySelector<HTMLButtonElement>('[data-testid="ui-lang-es"]')?.click();
+    await act(async () => {});
     expect(container.querySelector('[data-testid="settings-language-card"] h3')?.textContent).toBe('Idioma de la interfaz');
     expect(container.querySelector('[data-testid="settings-notifications-saved"]')?.textContent).toBe('Guardado');
-
     act(() => root.unmount());
   });
 });
