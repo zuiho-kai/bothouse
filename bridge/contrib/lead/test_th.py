@@ -2442,6 +2442,40 @@ if a[:2] == ['timer', 'add']:
         self.assertEqual({k: v for k, v in self.goal_row(target2).items() if k != "wait_kind"}, before_target)
         self.assertEqual({k: v for k, v in self.goal_row(review2).items() if k != "wait_kind"}, before_review)
 
+    def test_again_then_back_registers_second_swap_on_both_cards(self):
+        p = self.root / "swap_again.md"
+        p.write_text(TASK, encoding="utf-8")
+        common = dict(dispatcher="lead-proj", paused=None, pause_why=None)
+        target = self.board_row(p, status="已交回", who="工作区1author-a", executor="author-a",
+                                returned_at="2026-12-20T10:00:00+00:00", **common)
+        review = self.board_row(p, status="在做", who="工作区2reviewer-b", executor="reviewer-b",
+                                task_kind="review", review_target=target, **common)
+        self.env["CC_PROJECT"] = "reviewer-b"
+        r1 = self.th("back", "--id", str(review), "--file", "-", "--fix-commit", "111aaaa", stdin="fixed\n")
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+
+        self.env["CC_PROJECT"] = "author-a"
+        cont = self.th("again", str(target), "one edge case is still missing")
+        self.assertEqual(cont.returncode, 0, cont.stderr)
+        self.assertEqual(self.goal_row(target)["swap_count"], 1)
+        self.env["CC_PROJECT"] = "reviewer-b"
+        cont = self.th("again", str(review), "verify the next increment")
+        self.assertEqual(cont.returncode, 0, cont.stderr)
+        self.assertEqual((self.goal_row(review)["swap_count"], self.goal_row(review)["fix_author"]), (1, "reviewer-b"))
+        self.env["CC_PROJECT"] = "author-a"
+
+        r2 = self.th("back", "--id", str(target), "--file", "-", "--fix-commit", "222bbbb", stdin="appended\n")
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        self.assertIn("第 2 次互换", r2.stdout)
+        self.assertIn("待 reviewer-b 核验", r2.stdout)
+        for card in (target, review):
+            row = self.goal_row(card)
+            self.assertEqual((row["original_author"], row["fix_author"], row["fix_commit"], row["swap_count"], row["reviewer"]),
+                             ("author-a", "author-a", "222bbbb", 2, "reviewer-b"), card)
+            blocked = self.th("ok", str(card), "looks good")
+            self.assertNotEqual(blocked.returncode, 0, card)
+            self.assertIn("自审", blocked.stderr)
+
     def test_linked_review_card_guard_consistent_across_th_ok_and_board_close(self):
         board_cli = HERE.parent / "gate" / "board.py"
 
