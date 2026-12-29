@@ -361,8 +361,6 @@ func quietMainTeamProgress(e *Engine, session string, p Platform, w *compactProg
 	if explicit, ok := p.(ProgressStyleExplicitProvider); ok && explicit.ProgressStyleExplicit() {
 		return
 	}
-	w.style = progressStyleCompact
-	w.usePayload = false
 	w.hideThink = true
 }
 
