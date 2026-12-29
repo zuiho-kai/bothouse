@@ -774,8 +774,8 @@ func (cs *CronScheduler) runJob(job *CronJob, manual bool) {
 		return
 	}
 	if job.isForumNight() {
-		cs.runForumNight(schedule, job)
-		return nil
+		cs.runForumNight(context.Background(), job)
+		return
 	}
 
 	cs.mu.RLock()
