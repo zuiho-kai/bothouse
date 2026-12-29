@@ -26,7 +26,18 @@ import (
 
 // workspaceDisplay reports whether session's turns follow the workspace display rule.
 func workspaceDisplay(e *Engine, session string) bool {
-	return e.isTeamWorkspaceChat(session)
+	if e == nil || session == "" {
+		return false
+	}
+	if e.isTeamWorkspaceChat(session) {
+		return true
+	}
+	// A workspace channel the platform resolver already knows (before its state record
+	// loads) still follows the workspace display rule: its report keeps its text.
+	if parent, ok := e.workspaceParent(sessionChannel(session)); ok && parent != "" {
+		return true
+	}
+	return false
 }
 
 // DetailedCardStarter is an optional platform capability: progress cards started for

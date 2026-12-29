@@ -585,7 +585,7 @@ func (e *Engine) recoverPendingReports(onlyFailed bool) {
 			// and its final report goes to the lead again (#1378).
 			if time.Since(createdAt) >= leadAcceptTimeout && e.heldReportWaiting(k) {
 				if e.dropHeldReport(k, heldWaitExpired) {
-					e.tellHeldWaitingExpired(report)
+					tellHeldWaitingExpired(e, report)
 				}
 				continue
 			}
@@ -623,7 +623,7 @@ func (e *Engine) recoverPendingReports(onlyFailed bool) {
 // tellHeldWaitingExpired closes the lead-only hold with a user-visible fact when
 // the acceptance turn timed out.  The task itself remains parked and will resume
 // at its recorded time, so silence here would leave the user waiting forever.
-func (e *Engine) tellHeldWaitingExpired(report pendingReport) {
+func tellHeldWaitingExpired(e *Engine, report pendingReport) {
 	if report.Board <= 0 || report.Chat == "" || e.isChatDenied(report.Platform+":"+report.Chat, nil) {
 		return
 	}

@@ -876,7 +876,7 @@ func isMissingSessionError(errMsg string) bool {
 
 // takeMissingSessionError records a missing-session error for a single
 // automatic retry on a fresh session, across all agents.
-func (e *Engine) takeMissingSessionError(state *interactiveState, errMsg string, chained *queuedMessage) bool {
+func takeMissingSessionError(e *Engine, state *interactiveState, errMsg string, chained *queuedMessage) bool {
 	if !isMissingSessionError(errMsg) {
 		return false
 	}

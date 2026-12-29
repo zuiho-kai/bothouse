@@ -3916,9 +3916,9 @@ func progressStateMeta(state core.ProgressCardState, lang string, agent string) 
 		return fmt.Sprintf("%s · Completed", agent), "green", ""
 	case core.ProgressCardStateCompleted:
 		if zh {
-			return fmt.Sprintf("%s · 本轮结束", agent), "grey", "本过程卡片已停止更新，完整答复见下一条消息。"
+			return fmt.Sprintf("%s · 本轮结束", agent), "grey", "本过程卡片已停止更新。"
 		}
-		return fmt.Sprintf("%s · Turn ended", agent), "grey", "This progress card is no longer updating. Full response is in the next message."
+		return fmt.Sprintf("%s · Turn ended", agent), "grey", "This progress card is no longer updating."
 	case core.ProgressCardStateSilent:
 		if zh {
 			return fmt.Sprintf("%s · 本轮结束", agent), "grey", "本轮不需要回复，没有下一条消息。"

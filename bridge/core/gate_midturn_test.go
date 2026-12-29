@@ -91,13 +91,13 @@ func TestGate_InjectUsesSendMidTurn(t *testing.T) {
 func TestGate_MidTurnInjectionOnlySameSender(t *testing.T) {
 	e, _, _ := newMidTurnEngine(t)
 	e.noteCallerTurn("discord:c1", "discord", "alice", "Alice", "c1", false, false, false, false)
-	if !e.canInjectFromSender(&Message{SessionKey: "discord:c1", UserID: "alice"}) {
+	if !canInjectFromSender(e, &Message{SessionKey: "discord:c1", UserID: "alice"}) {
 		t.Fatal("same sender must retain mid-turn steer")
 	}
-	if e.canInjectFromSender(&Message{SessionKey: "discord:c1", UserID: "bob"}) {
+	if canInjectFromSender(e, &Message{SessionKey: "discord:c1", UserID: "bob"}) {
 		t.Fatal("different human sender must queue instead of steer")
 	}
-	if e.canInjectFromSender(&Message{SessionKey: "discord:c1", UserID: "alice", FromBot: true}) {
+	if canInjectFromSender(e, &Message{SessionKey: "discord:c1", UserID: "alice", FromBot: true}) {
 		t.Fatal("different sender kind must queue instead of steer")
 	}
 }

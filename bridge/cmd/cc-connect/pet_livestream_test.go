@@ -65,7 +65,7 @@ func TestLivestreamCannotControlStageOrFallback(t *testing.T) {
 	var calls int
 	client.http.Transport = petTestTransport(func(request *http.Request) (*http.Response, error) {
 		calls++
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true,"pet":"main","type":"say","receivers":1}`))}, nil
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true,"pet":"main","type":"say","receivers":0}`))}, nil
 	})
 	for _, action := range []string{"start", "stop", "interrupt", "transition", "say"} {
 		if err := client.sayLive(context.Background(), livestream.SayCue{Type: action, Pet: "main", Text: "hello"}); err == nil {

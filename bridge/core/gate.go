@@ -642,7 +642,7 @@ func (e *Engine) applyGate(p Platform, msg *Message, session *Session, interacti
 		HasImages: len(msg.Images) > 0, HasFiles: len(msg.Files) > 0, Buffered: gateBuffered,
 		LastReply: last, LastReplyAge: lastAge,
 		Private:  !msg.FromBot && (msg.Direct || msg.PrivateRoom),
-		NoInsert: busy && !(g.canInject() && e.canInjectFromSender(msg) && e.turnIdleFor(interactiveKey) < deadTurnAfter),
+		NoInsert: busy && !(g.canInject() && canInjectFromSender(e, msg) && e.turnIdleFor(interactiveKey) < deadTurnAfter),
 	})
 	slog.Info("gate decision", "session", msg.SessionKey, "action", dec.Action, "busy", busy,
 		"mentioned", msg.Mentioned, "buffered", len(buffered), "tier", dec.Tier, "reason", dec.Reason)
@@ -702,7 +702,7 @@ func (e *Engine) applyGate(p Platform, msg *Message, session *Session, interacti
 		dec.Action = "reply"
 	}
 
-	if busy && g.canInject() && e.canInjectFromSender(msg) && !msg.abortFront {
+	if busy && g.canInject() && canInjectFromSender(e, msg) && !msg.abortFront {
 		if idle := e.turnIdleFor(interactiveKey); idle >= deadTurnAfter {
 			// maomao fork: don't pretend to deliver into a turn that has stopped moving.
 			// The message stays in the channel; backfill hands it to the next turn
@@ -736,7 +736,7 @@ func (e *Engine) applyGate(p Platform, msg *Message, session *Session, interacti
 	if strings.TrimSpace(inject) == "" {
 		inject = "（补充附件，和刚才的消息是一起发的）"
 	}
-	if busy && g.canInject() && e.canInjectFromSender(msg) && !msg.abortFront {
+	if busy && g.canInject() && canInjectFromSender(e, msg) && !msg.abortFront {
 		injected = injectOrHold(e, p, session, msg, interactiveKey, e.buildSenderPrompt(inject, msg.UserID, msg.UserName, msg.Platform, msg.SessionKey, msg.ChannelKey), msg.Images, msg.Files)
 	}
 	if injected != injectFailed {
@@ -1097,7 +1097,7 @@ func (e *Engine) canInjectInto(agent Agent, interactiveKey string) bool {
 
 // canInjectFromSender keeps a running turn owned by one sender from absorbing a different sender's message.
 // Without a recorded caller, preserve the existing injection behavior for startup and legacy turns.
-func (e *Engine) canInjectFromSender(msg *Message) bool {
+func canInjectFromSender(e *Engine, msg *Message) bool {
 	if msg == nil {
 		return false
 	}
