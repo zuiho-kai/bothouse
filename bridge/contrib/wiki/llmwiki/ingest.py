@@ -147,6 +147,7 @@ DEFAULTS = {
     "lint_engine": "codex:max", "dream_engine": "codex:high", "split_engine": "codex:high",
     # Pin only the daily reflection's generation and repair to one Codex model, without the shared fallback chain.
     "reflect_codex_model": "",
+    "reflect_codex_provider": "",  # optional per-call Codex provider override for the pinned model
     # standby for every pass when the configured route has no model at all (gateway down, no channel, account empty);
     # "" = none. Used only while the route is down: the configured engines are tried first again once it is back.
     "outage_engine": "",
@@ -2259,7 +2260,7 @@ def agy(instruction, stdin="", label="?", context=None):
     return ok, out or f"rc={r.returncode} status={res.get('status')} {err} {r.stderr[-300:]}", 0
 
 
-def codex(instruction, stdin="", label="?", context=None, effort=None, model=None, resume=None):
+def codex(instruction, stdin="", label="?", context=None, effort=None, model=None, resume=None, provider=None):
     """Codex CLI (ChatGPT login in ~/.codex). Transcript leads stdin like gemini(). notify=[] drops the
     desktop notify hooks; workspace-write keeps shell inside the wiki. Git is ours (model_pass), not the model's.
     Returns (ok, text, cost, thread_id). `resume` continues that session: stdin is the new prompt, no transcript."""
@@ -2274,6 +2275,8 @@ def codex(instruction, stdin="", label="?", context=None, effort=None, model=Non
         opts = [*(["-m", model] if model else []), "-c", f"model_reasoning_effort={effort or EFFORT}", "-c", "notify=[]",
                 "-c", 'sandbox_mode="workspace-write"', *(["-c", f'service_tier="{TIER}"'] if TIER else []),
                 "--skip-git-repo-check", "--json", "-o", out.name]
+        if provider:
+            opts += ["-c", f"model_provider={json.dumps(provider)}"]
         if resume:
             cmd = ["codex", "exec", "resume", resume, *opts, "-"]
             prompt = stdin
@@ -2727,6 +2730,7 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
     global WIKI, LAST_ENGINE, LAST_REJECTED, BLOCK_PENDING
     LAST_REJECTED = BLOCK_PENDING = False
     reflect_model = CFG["reflect_codex_model"] if kind == "reflect" else ""
+    reflect_provider = CFG["reflect_codex_provider"] if reflect_model else ""
     outage = "" if reflect_model else OUTAGE_ENGINE
     name, _, effort = (engine or ENGINE).partition(":")
     WIKI = WORK  # whoever calls this, the model and every git call below work in the worktree
@@ -2842,8 +2846,8 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
                              effort=(effort or EFFORT) if provider == "codex" else None)
             LAST_ENGINE = candidate
             if provider == "codex":
-                ok, out, spent, tid = codex(prompt, stdin, label=label, context=context,
-                                             effort=execution["effort"], model=model)
+                ok, out, spent, tid = codex(prompt, stdin, label=label, context=context, effort=execution["effort"],
+                                            model=model, **({"provider": reflect_provider} if reflect_provider else {}))
             else:
                 spec = f"{provider}:{model}" if provider == "devin" and model else provider
                 ok, out, spent = runner(spec)(prompt, stdin, label=label, context=context)
@@ -5886,6 +5890,8 @@ def reflect(db, deadline, day=None):
     label = f"reflect {day}"
     model = CFG["reflect_codex_model"]
     engine, route = ("codex", f"codex:{model}") if model else (DREAM_ENGINE, DREAM_ENGINE)
+    if model and CFG["reflect_codex_provider"]:
+        route += f" via {CFG['reflect_codex_provider']}"
     log(f"{label}: pack {len(pack)} chars, {about}, {len(contexts)} batches → {route}")
     # the model answers JSON, reflect_render writes the pages; what's left to check is a made-up number (its line is
     # dropped first) and acceptance's wiki-safety guards
