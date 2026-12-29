@@ -24,10 +24,19 @@ type RoomEdit struct {
 	ModelHeaders map[string]string `json:"public_model_headers"`
 	Pet          string            `json:"public_pet"`
 	PetPort      int               `json:"public_pet_port"`
+	PetURL       string            `json:"public_pet_url"`
+	PetToken     *string           `json:"public_pet_token"`
 	Topic        string            `json:"public_topic"`
 }
 
+type LiveStage struct {
+	State     string `json:"state"`
+	Port      int    `json:"port,omitempty"`
+	PlayerURL string `json:"player_url,omitempty"`
+}
+
 type RoomView struct {
+	Stage           *LiveStage  `json:"stage,omitempty"`
 	Name            string      `json:"name"`
 	Model           string      `json:"public_model"`
 	ModelPort       int         `json:"public_model_port"`
@@ -35,6 +44,8 @@ type RoomView struct {
 	HasModelHeaders bool        `json:"has_model_headers,omitempty"`
 	Pet             string      `json:"public_pet"`
 	PetPort         int         `json:"public_pet_port"`
+	PetURL          string      `json:"public_pet_url,omitempty"`
+	HasPetToken     bool        `json:"has_pet_token,omitempty"`
 	Topic           string      `json:"public_topic"`
 	Inputs          []RoomInput `json:"inputs"`
 }
@@ -48,11 +59,13 @@ type RoomInput struct {
 }
 
 type RoomActions struct {
-	Listeners map[LivestreamTarget]LivestreamListener
-	Test      func(context.Context, RoomEdit) (string, error)
-	List      func() ([]RoomView, error)
-	Update    func(RoomEdit) error
-	Store     func(name string) WizardStore
+	StageStatus  func(context.Context, RoomView, bool) LiveStage
+	StageControl func(context.Context, string, string) error
+	Listeners    map[LivestreamTarget]LivestreamListener
+	Test         func(context.Context, RoomEdit) (string, error)
+	List         func() ([]RoomView, error)
+	Update       func(RoomEdit) error
+	Store        func(name string) WizardStore
 }
 
 func (m *ManagementServer) SetLivestreamRooms(rooms RoomActions) { m.rooms = rooms }
@@ -86,6 +99,41 @@ func ValidModelEndpoint(endpoint string, headers map[string]string) bool {
 		seen[name] = true
 	}
 	return true
+}
+
+// A stage exposes a fixed API. Accept either its server URL or a copied player link.
+func PetServerURL(raw string) (string, bool) {
+	if !ValidModelEndpoint(raw, nil) {
+		return "", false
+	}
+	u, _ := url.Parse(raw)
+	path := strings.TrimSuffix(u.EscapedPath(), "/")
+	if path != "" && path != "/live" {
+		return "", false
+	}
+	if u.RawQuery != "" {
+		if path != "/live" {
+			return "", false
+		}
+		query, err := url.ParseQuery(u.RawQuery)
+		if err != nil {
+			return "", false
+		}
+		for key := range query {
+			if key != "pet" && key != "pets" {
+				return "", false
+			}
+		}
+	}
+	return u.Scheme + "://" + u.Host, true
+}
+
+func ValidPetTarget(port int, endpoint string) bool {
+	if endpoint == "" {
+		return port >= 0 && port <= 65535
+	}
+	_, ok := PetServerURL(endpoint)
+	return port == 0 && ok
 }
 
 func ValidRoomName(name string) bool {
@@ -122,8 +170,28 @@ func (m *ManagementServer) handleRooms(w http.ResponseWriter, r *http.Request) {
 			mgmtError(w, 400, "invalid room name")
 			return
 		}
+		if change.Action == "stage" || (change.Action == "public" && (change.Pet != "" || change.PetPort != 0 || change.PetURL != "")) {
+			if !ValidRoomName(change.Pet) || strings.ContainsAny(change.Pet, "/\\:,") || strings.IndexFunc(change.Pet, unicode.IsSpace) >= 0 || !ValidPetTarget(change.PetPort, change.PetURL) {
+				mgmtError(w, 400, "invalid pet, port or pet server URL")
+				return
+			}
+			if change.PetURL != "" {
+				change.PetURL, _ = PetServerURL(change.PetURL)
+			}
+			if change.PetToken != nil && (change.PetURL == "" || !httpguts.ValidHeaderFieldValue(*change.PetToken)) {
+				mgmtError(w, 400, "invalid pet token")
+				return
+			}
+		}
 		switch change.Action {
-		case "create":
+		case "start-stage", "stop-stage":
+			if m.rooms.StageControl == nil || m.rooms.StageControl(r.Context(), change.Name, change.Action) != nil {
+				mgmtError(w, 409, "livestream stage unavailable")
+				return
+			}
+			mgmtOK(w, "Livestream stage request accepted")
+			return
+		case "create", "stage":
 		case "move":
 			if change.Project == "" || change.Kind == "" || change.ID == "" {
 				mgmtError(w, 400, "missing connection")
@@ -146,9 +214,7 @@ func (m *ManagementServer) handleRooms(w http.ResponseWriter, r *http.Request) {
 				mgmtJSON(w, 200, map[string]string{"reply": reply})
 				return
 			}
-			if change.PetPort < 1 || change.PetPort > 65535 ||
-				change.Pet == "" || strings.ContainsAny(change.Pet, "/\\:,") || strings.IndexFunc(change.Pet, unicode.IsSpace) >= 0 ||
-				!ValidRoomName(change.Pet) || strings.Contains(change.Topic, "${") || utf8.RuneCountInString(change.Topic) > 72 || strings.IndexFunc(change.Topic, unicode.IsControl) >= 0 {
+			if strings.Contains(change.Topic, "${") || utf8.RuneCountInString(change.Topic) > 72 || strings.IndexFunc(change.Topic, unicode.IsControl) >= 0 {
 				mgmtError(w, 400, "invalid public settings")
 				return
 			}
@@ -160,7 +226,7 @@ func (m *ManagementServer) handleRooms(w http.ResponseWriter, r *http.Request) {
 			mgmtError(w, 409, "could not update room, reload and check the name and connection")
 			return
 		}
-		mgmtJSON(w, 200, map[string]bool{"restart_required": true})
+		mgmtJSON(w, 200, map[string]bool{"restart_required": change.Action != "stage"})
 	default:
 		mgmtError(w, 405, "GET or POST only")
 	}

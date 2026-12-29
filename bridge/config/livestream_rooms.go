@@ -23,6 +23,8 @@ type LivestreamRoom struct {
 	ModelHeaders map[string]string `toml:"public_model_headers,omitempty"`
 	Pet          string            `toml:"public_pet"`
 	PetPort      int               `toml:"public_pet_port"`
+	PetURL       string            `toml:"public_pet_url,omitempty"`
+	PetToken     string            `toml:"public_pet_token,omitempty"`
 	Topic        string            `toml:"public_topic"`
 	Platforms    []PlatformConfig  `toml:"platforms"`
 }
@@ -36,6 +38,9 @@ func (c *Config) validateRooms() error {
 			return fmt.Errorf("invalid or duplicate livestream room %q", room.Name)
 		}
 		seen[room.Name] = true
+		if !core.ValidPetTarget(room.PetPort, room.PetURL) || (room.PetToken != "" && room.PetURL == "") {
+			return fmt.Errorf("invalid livestream pet target for room %q", room.Name)
+		}
 		if (room.ModelURL != "" || len(room.ModelHeaders) > 0) && !core.ValidModelEndpoint(room.ModelURL, room.ModelHeaders) {
 			return fmt.Errorf("invalid model endpoint or headers for room %q", room.Name)
 		}
@@ -113,6 +118,10 @@ func UpdateLivestreamRoom(change core.RoomEdit, dataDir string) error {
 				}
 			}
 			doc["livestream_rooms"] = append(rooms, room)
+		case "stage":
+			if err != nil {
+				return err
+			}
 		case "public":
 			if err != nil {
 				return err
@@ -145,10 +154,30 @@ func UpdateLivestreamRoom(change core.RoomEdit, dataDir string) error {
 				}
 				room["public_model_headers"] = refs
 			}
-			room["public_pet"], room["public_pet_port"] = change.Pet, change.PetPort
 			room["public_topic"] = change.Topic
 		default:
 			return errors.New("unknown room change")
+		}
+		// Model-only saves leave the pet connection alone. Old combined saves still work.
+		if (change.Action == "stage" || change.Action == "public") && change.Pet != "" {
+			room["public_pet"], room["public_pet_port"] = change.Pet, change.PetPort
+			if room["public_pet_url"] != change.PetURL || change.PetToken != nil {
+				delete(room, "public_pet_token")
+			}
+			if change.PetURL == "" {
+				delete(room, "public_pet_url")
+			} else {
+				room["public_pet_url"] = change.PetURL
+				if change.PetToken != nil && *change.PetToken != "" {
+					name := "live-pet-" + rand.Text()
+					rollback, err := core.PutSecret(core.SecretStorePath(dataDir), name, core.SecretEntry{Value: *change.PetToken, Desc: "Livestream pet for " + change.Name, SavedAt: time.Now()})
+					if err != nil {
+						return fmt.Errorf("save pet token: %w", err)
+					}
+					undo = append(undo, rollback)
+					room["public_pet_token"] = core.SecretRef(name)
+				}
+			}
 		}
 		return nil
 	})

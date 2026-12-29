@@ -112,9 +112,35 @@ if (liveControls) {
   void checkLiveVoice();
   let revision = 0;
   const selectedPets = () => stagePets.value.split(',').map((id) => id.trim()).filter(Boolean);
-  actor.oninput = stagePets.oninput = () => {
+  const liveHeaders = { 'X-DSH-Pet-Token': TOKEN, 'Content-Type': 'application/json' };
+  const updatePreview = () => {
     const pets = selectedPets();
     preview.href = pets.length ? '/live?pets=' + encodeURIComponent(pets.join(',')) : '/live?pet=' + encodeURIComponent(actor.value.trim() || 'main');
+  };
+  let edited = false;
+  actor.oninput = stagePets.oninput = () => {
+    edited = true;
+    updatePreview();
+  };
+  fetch('/live/selection', { headers: liveHeaders, cache: 'no-store' })
+    .then(async (response) => {
+      if (!response.ok) throw Error();
+      const saved = await response.json();
+      if (edited) return;
+      actor.value = saved.pet;
+      stagePets.value = saved.pets.join(', ');
+      updatePreview();
+    }).catch(() => { status.textContent = t('localRequestFailed'); });
+  actor.onchange = stagePets.onchange = async () => {
+    try {
+      const response = await fetch('/live/selection', {
+        method: 'PUT', headers: liveHeaders,
+        body: JSON.stringify({ pet: actor.value.trim() || 'main', pets: selectedPets() }),
+      });
+      if (!response.ok) throw Error();
+    } catch {
+      status.textContent = english ? 'Could not save the pet IDs.' : '无法保存桌宠 ID。';
+    }
   };
   liveControls.querySelectorAll('[data-cue]').forEach((button) => {
     button.onclick = async () => {
@@ -127,7 +153,7 @@ if (liveControls) {
       try {
         const result = await fetch('/live/cue', {
           method: 'POST', credentials: 'same-origin',
-          headers: { 'X-DSH-Pet-Token': TOKEN, 'Content-Type': 'application/json' },
+          headers: liveHeaders,
           body: JSON.stringify({ type, pet, text, ...(type === 'start' && pets.length ? { pets } : {}) }),
         });
         const data = await result.json();

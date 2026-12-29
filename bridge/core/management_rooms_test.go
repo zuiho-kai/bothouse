@@ -7,6 +7,27 @@ import (
 	"testing"
 )
 
+func TestLivestreamStageControlUsesSavedRoom(t *testing.T) {
+	var actions []string
+	m := &ManagementServer{token: "fixture", rooms: RoomActions{
+		List: func() ([]RoomView, error) { return nil, nil },
+		StageControl: func(_ context.Context, name, action string) error {
+			actions = append(actions, name+"/"+action)
+			return nil
+		},
+	}}
+	for _, action := range []string{"start-stage", "stop-stage"} {
+		w := httptest.NewRecorder()
+		m.handleRooms(w, httptest.NewRequest("POST", "/", strings.NewReader(`{"action":"`+action+`","name":"studio","public_pet_port":9999}`)))
+		if w.Code != 200 {
+			t.Fatal(w.Body.String())
+		}
+	}
+	if strings.Join(actions, ",") != "studio/start-stage,studio/stop-stage" {
+		t.Fatal(actions)
+	}
+}
+
 func TestLivestreamRoomSettingsValidation(t *testing.T) {
 	var saved []RoomEdit
 	m := &ManagementServer{token: "fixture", rooms: RoomActions{
@@ -25,7 +46,7 @@ func TestLivestreamRoomSettingsValidation(t *testing.T) {
 		return rec.Code
 	}
 	const good = `{"action":"public","name":"studio","public_model":"qwen","public_model_port":11434,"public_pet":"host","public_pet_port":4000}`
-	for _, body := range []string{strings.ReplaceAll(good, "qwen", "https://remote"), strings.ReplaceAll(good, "qwen", "qwen:cloud"), strings.ReplaceAll(good, "4000", "0"), strings.ReplaceAll(good, "11434", "65536"), `{"action":"move","name":"new"}`, `{"action":"create","name":"${TOKEN}"}`} {
+	for _, body := range []string{strings.ReplaceAll(good, "qwen", "https://remote"), strings.ReplaceAll(good, "qwen", "qwen:cloud"), strings.ReplaceAll(good, "4000", "-1"), strings.ReplaceAll(good, "4000", "65536"), strings.ReplaceAll(good, "11434", "65536"), `{"action":"move","name":"new"}`, `{"action":"create","name":"${TOKEN}"}`} {
 		if post(body) != 400 {
 			t.Error("accepted invalid request", body)
 		}
@@ -50,6 +71,9 @@ func TestLivestreamRoomSettingsValidation(t *testing.T) {
 		if post(bad) != 400 {
 			t.Error("invalid URL or header accepted")
 		}
+	}
+	if post(strings.ReplaceAll(good, "4000", "0")) != 200 || saved[len(saved)-1].PetPort != 0 {
+		t.Fatal("automatic discovery should not require a saved port")
 	}
 	m.token = ""
 	if post(good) != 403 {
@@ -84,5 +108,21 @@ func TestLivestreamRoomWizardTargetsOnlyRoom(t *testing.T) {
 	m.handleSetupApply(rec, httptest.NewRequest("POST", "/", strings.NewReader(strings.ReplaceAll(body, "[]", `[{"reuse_project":"host"}]`))))
 	if rec.Code != 400 || room.batches != 1 || projects.batches != 0 {
 		t.Fatal("accepted ambiguous project and room")
+	}
+}
+
+func TestPetServerURL(t *testing.T) {
+	for _, path := range []string{"", "/", "/live", "/live?pet=main", "/live?pets=one%2Ctwo"} {
+		if base, ok := PetServerURL("https://pet.example:444" + path); !ok || base != "https://pet.example:444" {
+			t.Fatal(path)
+		}
+	}
+	for _, raw := range []string{"file:///live", "http://user:pass@example.org", "http://example.org:0", "https://pet.example/redirect", "https://pet.example/live?token=test", "http://pet.example/live#token"} {
+		if _, ok := PetServerURL(raw); ok {
+			t.Fatal("expected rejection", raw)
+		}
+	}
+	if ValidPetTarget(3080, "https://pet.example") {
+		t.Fatal("ambiguous target")
 	}
 }

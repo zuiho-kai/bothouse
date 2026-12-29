@@ -3,18 +3,21 @@ import childProcess from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { test, type TestContext } from 'node:test';
-import { liveVoice } from './live-voice.ts';
+import { liveVoice, liveVoiceStatus } from './live-voice.ts';
 
 function mockSpeech(t: TestContext, errors: Record<string, string>) {
   const calls: string[] = [];
   const mock = t.mock.method(
     childProcess,
     'execFile',
-    (command: string, args: string[], _options: unknown, done: (error: Error | null) => void) => {
+    (command: string, args: string[], options: childProcess.ExecFileOptions, done: (error: Error | null) => void) => {
       calls.push(command);
+      assert.equal(options.windowsHide, true, 'speech helpers must not open a console');
       const code = errors[command];
       if (code) {
         done(Object.assign(new Error(code), { code }));
+      } else if (args[0] === '--version') {
+        done(null);
       } else {
         assert.equal(args[0], '-w');
         assert.deepEqual(args.slice(2), ['-v', 'en', '--stdin']);
@@ -33,6 +36,12 @@ function mockSpeech(t: TestContext, errors: Record<string, string>) {
 }
 
 const mac = process.platform === 'darwin';
+
+test('speech engine detection hides the console for both probes', { skip: mac }, async (t) => {
+  const calls = mockSpeech(t, { espeak: 'ENOENT' });
+  assert.deepEqual(await liveVoiceStatus(), { available: true, engine: 'espeak-ng' });
+  assert.deepEqual(calls, ['espeak', 'espeak-ng']);
+});
 
 test('livestream speech works with only eSpeak NG on PATH', { skip: mac }, async (t) => {
   const calls = mockSpeech(t, { espeak: 'ENOENT' });

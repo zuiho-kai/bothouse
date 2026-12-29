@@ -1,5 +1,7 @@
 # dsh-pet 🐾
 
+Run `bothouse-pet start --live` for the saved live rehearsal without a desktop window. To start an isolated room from Bothouse, use [Livestreams → Start pet](../../docs/platforms/livestream.md#deliver-public-replies-to-a-pet-stage).
+
 一只住在 DeepSeek Harness 里的桌面宠物，一百余个透明动画，可多开、能上桌面。
 
 在 bothouse 版里，把鼠标停在桌宠头发上片刻，或轻点头顶，它会开心。想看它的名字，可以把鼠标移到脸或身体上。单击是安静的。快速连点脸或身体时，桌宠会在第二下吓一跳，开启点击音效时同时响一声。慢拖可以挪位置，快速拖甩会出现一次回弹。想玩弹弓，点一下后迅速再次按住，拉开再松手。

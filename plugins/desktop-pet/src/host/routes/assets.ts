@@ -18,7 +18,7 @@ import { overlayAsset } from '../overlay.ts';
 
 /** 静态素材领域：未命中返回 undefined，命中返回应答。 */
 export async function handleAssetsRoutes(deps: PetRouteDeps, input: RouteInput): Promise<RouteResult | undefined> {
-  const { assetRootFor, memeDirsFor, petConfigDir, userRootFor } = deps;
+  const { memeDirsFor, petConfigDir } = deps;
   const { rest, url } = input;
   const overlay = overlayAsset('/' + rest, input.method);
   if (overlay) return overlay;
@@ -104,6 +104,13 @@ export async function handleAssetsRoutes(deps: PetRouteDeps, input: RouteInput):
     return { kind: 'text', status: 400, body: 'dsh-pet: expected /dsh-pet-7340/thumb/<petId>/<file>' };
   }
 
+  return animationAsset(deps, restParts);
+}
+
+export async function animationAsset(
+  { petConfigDir, userRootFor, assetRootFor }: Pick<PetRouteDeps, 'petConfigDir' | 'userRootFor' | 'assetRootFor'>,
+  restParts: string[],
+): Promise<RouteResult> {
   // thumb 是三段式：/<scope>/<petId>/<file>——从这里再拆宠物 id 与文件名
   const [petId, ...nameParts] = restParts;
 

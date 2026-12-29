@@ -8,6 +8,7 @@
 import { type RegisteredRoute, type StandaloneLogger } from '../context.ts';
 import { type RequestSecurity } from '../request-security.ts';
 import { type StandaloneSettingsService } from '../settings.ts';
+import type { rehearsal } from '../rehearsal.ts';
 import type { LiveActor } from '../../shared/live.ts';
 import type { ReplyPlaybackQueue } from './reply-playback.ts';
 
@@ -35,6 +36,8 @@ export interface StandaloneServerOptions {
   ai?: StandaloneSettingsService;
   /** 读取用户保存的界面语言。 */
   readSettingsLocale?: () => unknown;
+  liveOnly?: boolean;
+  rehearsal?: ReturnType<typeof rehearsal>;
   liveActor?: (id: string) => LiveActor | undefined;
   replyPlayback?: ReplyPlaybackQueue;
   /** 正文读取时限，仅供超时测试覆盖。 */

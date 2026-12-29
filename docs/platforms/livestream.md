@@ -25,24 +25,34 @@ Each save makes a timestamped `config.toml.bak-*` beside the file. Saving may no
 1. In **Livestreams**, expand **Public settings**. Enter the model name and the full HTTP or HTTPS URL for a Chat Completions request. Bothouse uses this URL as entered, including its path and query, and never follows redirects. Existing port-only rooms still use `http://127.0.0.1:<port>/v1/chat/completions`.
 2. Select **Add header** if your server needs authentication or routing information. For example, enter `Authorization` and the complete value `Bearer <token>`. You can add more headers. The default content type is `application/json`. Bothouse manages transport headers such as `Host` and `Content-Length`.
 3. Select **Test model** to ask for a sample greeting. The bridge sends the current URL, model and headers without saving, broadcasting, or sending viewer chat. The API must accept non-streaming Chat Completions requests with `tool_choice=none` and return assistant text.
-4. Enter the pet ID, stage port and optional public topic. Select **Save public settings** and restart Bothouse to apply them. You can save while the server is offline.
+4. Optionally enter a public topic. Select **Save public settings** and restart Bothouse to apply them. You can save while the server is offline.
 
 Choose a trusted endpoint. Live requests send admitted viewer messages and the public topic to this server. Use HTTPS for remote servers. Keep credentials out of the URL because it is visible in the dashboard and config. Header values go into the Bothouse secret store. The dashboard can replace or clear the full set without displaying saved values. Changing the URL drops existing headers from the room. Old secret references remain usable by configuration backups.
 
 ### Deliver public replies to a pet stage
 
-Find the local stage port with `bothouse pet status` and enter the ID of the pet that should speak. The following example shows the room settings before its platform tables.
+In **Livestreams**, select or create a room. Under **Livestream pet**, enter the Pet ID and choose how Bothouse connects. Select **Save pet connection** after making changes. The next reply uses the saved connection without restarting Bothouse or changing the public model.
+
+- **Auto-launch** — Click **Start pet** to launch a live-only process. Bothouse discovers its port automatically. The ordinary desktop pet can stay open. Opening the dashboard never launches a pet. Use **Stop pet** before switching modes if you want to shut down the managed process.
+- **Local port** — Enter the port of a running pet server on the Bothouse computer. Start and stop it where you manage that server.
+- **URL** — Paste a trusted pet server address such as `https://pet.example.com` or its player link, such as `https://pet.example.com/live?pet=main`. Bothouse saves the server origin and uses fixed paths. The server must expose a compatible `GET /health`, `POST /live/cue` and `/live` player. Use HTTPS for remote hosts. If the server requires a cue token, enter it in **Pet token**. Bothouse stores it in the secret store and sends it only with cues to that server.
+
+Bothouse checks the selected destination before each reply. If a chosen port or URL is offline, replies stay off that stage. **Waiting for player** means the stage is running. Select **Open player** on the host computer or use the link as an OBS Browser Source. **Ready** means the player is connected. If the port changes, reopen the player or update the OBS source.
+
+For a foreground stage, run `bothouse pet start --live --room studio` and use Ctrl+C to stop it. Without `--room`, the plugin uses the **Pet ID** and **Stage pet IDs** saved in local rehearsal settings. A room can discover that independent stage when it is the only room and has no room-specific registration. Use the room name for multi-room setups.
+
+The following example shows automatic discovery.
 
 ~~~toml
 [[livestream_rooms]]
 name = "studio"
 public_model = "local-chat"
 public_model_url = "http://127.0.0.1:8080/v1/chat/completions"
-public_pet_port = 18453
+public_pet_port = 0
 public_pet = "main"
 ~~~
 
-Select the pet, start its public stage and restart Bothouse to load the saved settings. Check for **Connected** beside the input and test with an allowed viewer. The sample reply in the settings panel never goes on air.
+Restart Bothouse after editing the saved room configuration. Launching a pet or changing the detected port requires no restart. Check for **Connected** beside the input and test with an allowed viewer. The sample reply in the settings panel never goes on air.
 
 ## Local preview
 

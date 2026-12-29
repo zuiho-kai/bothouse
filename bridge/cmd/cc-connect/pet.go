@@ -35,6 +35,8 @@ the bound role, shows bothouse usage, the team task board and opens the web admi
 
 Commands:
   start    Start the desktop pet in the background (installs it with npm on first use)
+  start --live [--room <name>]
+           Run a livestream stage in the foreground without launching the desktop companion
   stop     Close the desktop pet
   status   Show whether it is running, its port and log file
   skin [<role> [<look>]]
@@ -92,6 +94,20 @@ func runPet(args []string) {
 		return
 	}
 	configPath := resolveConfigPath("")
+	if args[0] == "start" && len(args) > 1 {
+		room := ""
+		if len(args) == 4 && args[2] == "--room" {
+			room = strings.TrimSpace(args[3])
+		}
+		if args[1] != "--live" || (len(args) != 2 && room == "") {
+			fmt.Fprint(os.Stderr, petUsage)
+			os.Exit(2)
+		}
+		if err := runLivePet(configPath, room); err != nil {
+			petFail(err)
+		}
+		return
+	}
 	cfg, err := config.LoadPermissive(configPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error loading config: %v\n", err)
@@ -393,9 +409,11 @@ func petBundledRoot(argv []string) string {
 // ---- dsh-pet HTTP client (contract: dsh-pet API.md / openapi.yaml) ----
 
 type dshPetClient struct {
-	base string
-	port int
-	http *http.Client
+	liveToken string
+ liveBase string
+	base      string
+	port      int
+	http      *http.Client
 }
 
 // dshPetHome mirrors dsh-pet's dshHomeDir (src/host/helper/electron.ts): DSH_HOME, else ~/.dsh.

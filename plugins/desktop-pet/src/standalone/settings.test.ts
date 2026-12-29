@@ -13,6 +13,9 @@ type RecordedRequest = {
 
 /** getElementById 的替身：只实现页面脚本用到的那几个属性。 */
 type FakeElement = {
+  href: string;
+  onchange?: () => Promise<void>;
+  onclick?: () => Promise<void>;
   value: string;
   checked: boolean;
   disabled: boolean;
@@ -90,6 +93,7 @@ async function setupPage(search = '', language = 'zh'): Promise<Page> {
   const element = (id: string): FakeElement => {
     if (!elements.has(id))
       elements.set(id, {
+        href: '',
         value: '',
         checked: false,
         disabled: false,
@@ -97,13 +101,14 @@ async function setupPage(search = '', language = 'zh'): Promise<Page> {
         textContent: '',
         dataset: {},
         children: [],
-        querySelectorAll: (selector) => selector === '[data-cue]' && id === 'live-controls'
-          ? ['start', 'say', 'transition', 'interrupt', 'stop'].map((cue) => {
-              const button = element('live-' + cue);
-              button.dataset.cue = cue;
-              return button;
-            })
-          : [],
+        querySelectorAll: (selector) =>
+          selector === '[data-cue]' && id === 'live-controls'
+            ? ['start', 'say', 'transition', 'interrupt', 'stop'].map((cue) => {
+                const button = element('live-' + cue);
+                button.dataset.cue = cue;
+                return button;
+              })
+            : [],
         listeners: {},
         addEventListener(name, fn) {
           this.listeners[name] = fn;
@@ -182,6 +187,12 @@ async function setupPage(search = '', language = 'zh'): Promise<Page> {
     },
     fetch: async (url: string, options: RecordedRequest['options']) => {
       requests.push({ url, options });
+      if (url === '/live/selection') {
+        return { ok: true, json: async () => ({ pet: 'other', pets: ['main', 'other'] }) };
+      }
+      if (url === '/live/cue') {
+        return { ok: true, json: async () => ({ ok: true, receivers: 0 }) };
+      }
       if (url === '/standalone-ai/models') {
         return {
           ok: true,
@@ -251,6 +262,21 @@ async function settle(): Promise<void> {
   await new Promise((resolve) => setImmediate(resolve));
   await new Promise((resolve) => setImmediate(resolve));
 }
+
+test('rehearsal restores the preview and prompts for a player', async () => {
+  const page = await setupPage('', 'en');
+  assert.equal(page.element('live-pet').value, 'other');
+  assert.equal(page.element('live-pets').value, 'main, other');
+  assert.equal(page.element('live-preview').href, '/live?pets=main%2Cother');
+  page.element('live-line').value = 'unsaved text';
+  page.element('live-pets').value = 'other, main';
+  await page.element('live-pets').onchange!();
+  const saved = page.requests[page.requests.length - 1]!;
+  assert.equal(saved.options.method, 'PUT');
+  assert.deepEqual(JSON.parse(saved.options.body!), { pet: 'other', pets: ['other', 'main'] });
+  await page.element('live-start').onclick!();
+  assert.match(page.element('live-status').textContent, /OBS/);
+});
 
 test('settings validation accepts explicit costs and write-only blank/clear key semantics', () => {
   const input = {

@@ -73,7 +73,7 @@ it('retains a port-only room and saves manual settings when the model is offline
     await ui.click('savePublic');
     expect(post).toHaveBeenLastCalledWith('/livestreams/rooms', {
       action: 'public', name: 'host', public_model: 'manual', public_model_url: 'http://127.0.0.1:8080/v1/chat/completions',
-      public_pet: 'main', public_pet_port: 9876, public_topic: '',
+      public_topic: '',
     });
     expect(ui.host.textContent).toContain('restartRoom');
   } finally { ui.close(); }
