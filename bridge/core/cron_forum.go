@@ -20,7 +20,7 @@ const (
 
 func (j *CronJob) isForumNight() bool {
 	return j.Project == "" && j.SessionKey == forumNightSession && j.Exec == forumNightExec &&
-		j.Prompt == "" && !j.Poll && !j.IsEventJob() && j.Executor == ""
+		j.Prompt == "" && !j.Poll && !j.IsEventJob()
 }
 
 func (s *CronStore) forumDataDir() string {
@@ -42,11 +42,11 @@ func oldForumCommand(project, wiki, script, py string) string {
 // Keep the job ID, schedule, history and user pauses. Only the old scheduler's
 // specific missing-project failure is eligible for a one-time restart.
 func (s *CronStore) migrateForumNight() error {
-	w := s.lockWrite("", nil)
-	defer s.unlockWrite(w)
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	for _, j := range s.jobs {
 		if j.Description != forumCronDesc || j.Project == "" || !j.Mute || j.Poll || j.IsEventJob() ||
-			j.Prompt != "" || j.WorkDir != "" || j.Executor != "" {
+			j.Prompt != "" || j.WorkDir != "" {
 			continue
 		}
 		wiki, ok := FindWiki()

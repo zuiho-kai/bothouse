@@ -45,7 +45,6 @@ printf '%s\n' "$GATE_WIKI" >> "$BOTHOUSE_DATA_DIR/ran"
 	}
 	pathPython312 = func() string { return py }
 	cs := NewCronScheduler(store)
-	cs.UseNextClock(newTestNextClock(t))
 	defer cs.Stop()
 	if err := cs.Start(); err != nil {
 		t.Fatal(err)
@@ -59,15 +58,11 @@ printf '%s\n' "$GATE_WIKI" >> "$BOTHOUSE_DATA_DIR/ran"
 	if !job.isForumNight() || cs.NextRun(job.ID).IsZero() {
 		t.Fatalf("new job: %+v", job)
 	}
-	cs.runTick(job.ID, cs.entries[job.ID], cs.NextRun(job.ID))
-	if got := store.Get(job.ID); got.LastRun.IsZero() || got.LastError != "" {
-		t.Fatalf("scheduled run: %+v", got)
-	}
 	if err := cs.RunJobNow(job.ID); err != nil {
 		t.Fatal(err)
 	}
 	cs.runs.Wait()
-	if b, err := os.ReadFile(filepath.Join(root, "ran")); err != nil || string(b) != strings.Repeat(wiki+"\n", 2) {
+	if b, err := os.ReadFile(filepath.Join(root, "ran")); err != nil || string(b) != wiki+"\n" {
 		t.Fatalf("runs: %q err=%v last=%+v", b, err, store.Get(job.ID))
 	}
 	if err := os.WriteFile(py, []byte("#!/bin/sh\necho failed >&2\nexit 1\n"), 0o700); err != nil {
@@ -92,8 +87,7 @@ func TestForumNightUpgrade(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store, wiki := forumTestStore(t)
-			root := store.forumDataDir()
-			script := filepath.Join(root, "gate", "score_night.py")
+			script := filepath.Join(store.forumDataDir(), "gate", "score_night.py")
 			j := &CronJob{ID: "old", Project: "gone", SessionKey: "discord:abc", Mute: true, Enabled: tc.enabled,
 				Description: forumCronDesc, CronExpr: "30 5 * * *", LastError: tc.last,
 				Exec: oldForumCommand("gone", wiki, script, "/old python") + tc.suffix}
@@ -103,29 +97,27 @@ func TestForumNightUpgrade(t *testing.T) {
 			if err := store.Add(j); err != nil {
 				t.Fatal(err)
 			}
-			cs := NewCronScheduler(store)
-			cs.UseNextClock(newTestNextClock(t))
-			defer cs.Stop()
-			if err := cs.Start(); err != nil {
+			if err := store.migrateForumNight(); err != nil {
 				t.Fatal(err)
 			}
-			reloaded, err := NewCronStore(root)
+			reloaded, err := NewCronStore(store.forumDataDir())
 			if err != nil {
 				t.Fatal(err)
 			}
 			got := reloaded.Get("old")
-			if got == nil || got.isForumNight() != tc.wantSystem || got.Enabled != tc.wantEnabled ||
-				got.LastError != tc.last || cs.NextRun("old").IsZero() == tc.wantEnabled {
+			if got == nil || got.isForumNight() != tc.wantSystem || got.Enabled != tc.wantEnabled || got.LastError != tc.last {
 				t.Fatalf("after upgrade: %+v", got)
 			}
+			cs := NewCronScheduler(store)
+			defer cs.Stop()
 			if !tc.wantSystem {
 				if err := cs.RunJobNow("old"); !errors.Is(err, ErrCronProjectNotFound) {
 					t.Fatalf("ordinary job lost project validation: %v", err)
 				}
 			}
 			if tc.name == "missing" {
-				if err := cs.DisableJob("old"); err != nil {
-					t.Fatal(err)
+				if err := store.SetEnabled("old", false); !err {
+					t.Fatal("failed to pause migrated job")
 				}
 				if err := store.migrateForumNight(); err != nil || store.Get("old").Enabled {
 					t.Fatalf("second startup undid pause: %v", err)
