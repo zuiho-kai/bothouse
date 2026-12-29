@@ -145,6 +145,8 @@ DEFAULTS = {
     # engines: the env vars below override these; empty model chains use each CLI's configured default model
     "ingest_engine": "haiku", "fallback_engine": "sonnet", "night_engine": "codex:high", "review_engine": "codex:high",
     "lint_engine": "codex:max", "dream_engine": "codex:high", "split_engine": "codex:high",
+    # Pin only the daily reflection's generation and repair to one Codex model, without the shared fallback chain.
+    "reflect_codex_model": "",
     # standby for every pass when the configured route has no model at all (gateway down, no channel, account empty);
     # "" = none. Used only while the route is down: the configured engines are tried first again once it is back.
     "outage_engine": "",
@@ -2724,6 +2726,8 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
     #2607). `saved` (SavedAnswers): the batches' answers are kept as they come, a later run starts after the last one."""
     global WIKI, LAST_ENGINE, LAST_REJECTED, BLOCK_PENDING
     LAST_REJECTED = BLOCK_PENDING = False
+    reflect_model = CFG["reflect_codex_model"] if kind == "reflect" else ""
+    outage = "" if reflect_model else OUTAGE_ENGINE
     name, _, effort = (engine or ENGINE).partition(":")
     WIKI = WORK  # whoever calls this, the model and every git call below work in the worktree
     sync_work()
@@ -2800,6 +2804,8 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
 
     def choices():
         after = [e for e in AFTER_CODEX if e]
+        if reflect_model:
+            return [f"codex:{reflect_model}"]
         if execution["engine"] == "codex":
             chain = [m for m in CODEX_CHAIN if m]
             if chain:
@@ -2816,16 +2822,16 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
 
     def call_chain(prompt, stdin="", label=label, context=None, reset=restart, last=True):
         cands = choices()
-        if OUTAGE_ENGINE and cands and route_key(cands[0]) in (down := codex_retry.skipped(STATE)):
-            log(f"{label}: {cands[0]} 线路记为不可用（{down[route_key(cands[0])]}），直接用兜底 {OUTAGE_ENGINE}")
-            cands = [OUTAGE_ENGINE]
+        if outage and cands and route_key(cands[0]) in (down := codex_retry.skipped(STATE)):
+            log(f"{label}: {cands[0]} 线路记为不可用（{down[route_key(cands[0])]}），直接用兜底 {outage}")
+            cands = [outage]
         base_cand = cands[0] if cands else (engine or ENGINE)
         log(f"{label}: pass start → {base_cand} ({format_model_rate(base_cand)})")
 
         def invoke(candidate, _tid):
             global LAST_ENGINE
             nonlocal execution
-            if candidate != base_cand and candidate != OUTAGE_ENGINE:  # the standby is configured for outages
+            if candidate != base_cand and candidate != outage:  # the standby is configured for outages
                 why = cost_upgrade_blocked(base_cand, candidate)
                 if why:
                     _notify_cost_gate(label, candidate, why)
@@ -2847,11 +2853,11 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
         global ROUTE_DOWN
         ok, out, cost = codex_retry.run(invoke, cands, round_remaining, ROUND_SECONDS,
                                         lambda msg: log(f"{label}: {msg}"), reset=reset, skip_db=STATE,
-                                        outage=OUTAGE_ENGINE)[:3]
+                                        outage=outage)[:3]
         if not ok and getattr(out, "provider_down", False):
             ROUTE_DOWN = True  # every model (and the standby) was unavailable: an outage, not this batch's failure
-        if LAST_ENGINE == OUTAGE_ENGINE != base_cand:  # the standby answered: rest the route, later passes go straight to it
-            codex_retry.skip(STATE, route_key(base_cand), "线路不可用，兜底 " + OUTAGE_ENGINE + " 接手",
+        if outage and LAST_ENGINE == outage != base_cand:
+            codex_retry.skip(STATE, route_key(base_cand), "线路不可用，兜底 " + outage + " 接手",
                              lambda msg: log(f"{label}: {msg}"), hours=ROUTE_DOWN_HOURS)
         return ok, out, cost
 
@@ -5743,6 +5749,8 @@ def reflect_once(db, deadline, day=None):
     if res:
         return res, ""
     if REJECT_REASONS[mark:]:
+        if REJECT_REASONS[-1] == "model failed":
+            return res, f"模型调用失败（日志 {LOG} 里 reflect 开头的行）"
         return res, "检查没过：" + REJECT_REASONS[-1]
     if DELIVERY_WHY:
         return res, "反思已写好，提交进 wiki 时被挡住：" + DELIVERY_WHY
@@ -5876,10 +5884,12 @@ def reflect(db, deadline, day=None):
     page = reflect_page()
     sop = reflect_sop(day, page)
     label = f"reflect {day}"
-    log(f"{label}: pack {len(pack)} chars, {about}, {len(contexts)} batches → {DREAM_ENGINE}")
+    model = CFG["reflect_codex_model"]
+    engine, route = ("codex", f"codex:{model}") if model else (DREAM_ENGINE, DREAM_ENGINE)
+    log(f"{label}: pack {len(pack)} chars, {about}, {len(contexts)} batches → {route}")
     # the model answers JSON, reflect_render writes the pages; what's left to check is a made-up number (its line is
     # dropped first) and acceptance's wiki-safety guards
-    ok = model_pass(label, sop, context=contexts[0], extra_contexts=contexts[1:], engine=DREAM_ENGINE,
+    ok = model_pass(label, sop, context=contexts[0], extra_contexts=contexts[1:], engine=engine,
                     max_delete=MAX_NET_DELETE, kind="reflect", apply=lambda out: reflect_render(out, day, citations, page, pack),
                     merge=reflect_merge, check=lambda: pack_misquotes(pack), pieces=reflect_pieces(), saved=saved)
     if ok:
