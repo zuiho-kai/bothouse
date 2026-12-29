@@ -29,10 +29,24 @@ func TestColdCacheFreshSettings(t *testing.T) {
 		{"non-positive values ignored", config.ColdCacheFreshConfig{IdleMins: ip(0), MinTokens: ip(-1), MaxContextTokens: ip(0)}, true, 60, 80000, 300000},
 	}
 	for _, c := range cases {
-		on, idle, min, max := coldCacheFreshSettings(c.in)
+		on, idle, min, max := coldCacheFreshSettings(config.ProjectConfig{ColdCacheFresh: c.in})
 		if on != c.on || idle != c.idle || min != c.min || max != c.max {
 			t.Errorf("%s: got (%v,%d,%d,%d), want (%v,%d,%d,%d)", c.name, on, idle, min, max, c.on, c.idle, c.min, c.max)
 		}
+	}
+}
+
+func TestCodexIdleResumeKeepsSizeLimit(t *testing.T) {
+	p := config.ProjectConfig{}
+	p.Agent.Type = "codex"
+	limit, on := 280000, true
+	p.ColdCacheFresh.MaxContextTokens = &limit
+	if enabled, idle, _, maxTokens := coldCacheFreshSettings(p); !enabled || idle != 0 || maxTokens != limit {
+		t.Fatalf("Codex default: enabled=%v idle=%d max=%d", enabled, idle, maxTokens)
+	}
+	p.ColdCacheFresh.Enabled = &on
+	if _, idle, _, _ := coldCacheFreshSettings(p); idle != 60 {
+		t.Fatalf("explicit idle setting ignored: %d", idle)
 	}
 }
 

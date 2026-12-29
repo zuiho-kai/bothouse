@@ -16,7 +16,7 @@
 - 楼编号（票、推送记录用）仍按「页 + 去掉标注后的行文」算：加标注、改标题、换结论都不动旧编号和旧票。
 - 一楼一行：wiki 里顶格的条目行。缩进的续行（lint --wrap 拆出来的）和原话证据行跟着上面那条，不单独标（标了会成空楼，11-07 实测 218 条）。
 """
-import hashlib, json, re
+import hashlib, json, os, re
 from collections import namedtuple
 
 # ---- 标注语法 ----
@@ -331,27 +331,45 @@ def check(old, new, topic_pages=None, tids=None, sizes=True, untagged=False, leg
     return errs
 
 
-# ---- 免费模型：落帖都走本机 magpie 号池（用户 11-25「用ds去做，不要钱」；同回填脚本 notes/forum-backfill-1130/backfill.py 的路由） ----
-FREE_BASE = "http://127.0.0.1:3425/v1"  # 本机 magpie 号池网关（OpenAI 兼容口）
-FREE_MODEL = "oracle/deepseek-v4.1-flash"  # 回填 H3 + RSI 用的就是它
-FREE_EFFORT = "low"  # DS 默认想很久（一页 4–5 分钟），落帖压低（同回填）
+# ---- 辅助模型：由显式配置提供（FORUM_THREADS_* 或 BOTHOUSE_AUX_*），未配时不静默连本机代理或第三方 ----
+FREE_BASE = os.environ.get("BOTHOUSE_AUX_BASE_URL", "").strip()
+FREE_MODEL = os.environ.get("BOTHOUSE_AUX_MODEL", "").strip()
+FREE_EFFORT = os.environ.get("BOTHOUSE_AUX_REASONING_EFFORT", "").strip()
 
 
 def free_ask(text, timeout=600, tries=3, deadline=None):
-    """问号池一次，返回模型回答原文。FORUM_THREADS_BASE / FORUM_THREADS_MODEL / FORUM_THREADS_EFFORT 可改路由（测试指到不通的口）。
-    429、5xx、超时重试 tries 次；都失败抛最后的错。不走系统代理（127.0.0.1）。
+    """问辅助模型一次，返回模型回答原文。路由取 FORUM_THREADS_BASE / FORUM_THREADS_MODEL / FORUM_THREADS_API_KEY
+    或 BOTHOUSE_AUX_BASE_URL / BOTHOUSE_AUX_MODEL / BOTHOUSE_AUX_API_KEY；未配置时直接抛 RuntimeError。
+    429、5xx、超时重试 tries 次；都失败抛最后的错。本机地址不走系统代理。
     deadline（时间戳，夜里整理的期限）：到了就不再发、不再重试，每次等待不超过剩余时间，到点抛 TimeoutError。"""
     import os, time, urllib.error, urllib.request
-    base = os.environ.get("FORUM_THREADS_BASE") or FREE_BASE
-    body = {"model": os.environ.get("FORUM_THREADS_MODEL") or FREE_MODEL,
+    base = (os.environ.get("FORUM_THREADS_BASE") or FREE_BASE or os.environ.get("BOTHOUSE_AUX_BASE_URL", "")).strip()
+    model = (os.environ.get("FORUM_THREADS_MODEL") or FREE_MODEL or os.environ.get("BOTHOUSE_AUX_MODEL", "")).strip()
+    api_key = (os.environ.get("FORUM_THREADS_API_KEY") or os.environ.get("BOTHOUSE_AUX_API_KEY", "")).strip()
+    if not base or not model or not api_key:
+        try:
+            import llmjson
+            tb, tm, tk, _ = llmjson.resolve_aux("forum_rules")
+            base = base or tb
+            model = model or tm
+            api_key = api_key or tk
+        except ImportError:
+            pass
+    if not base or not model:
+        raise RuntimeError("auxiliary model not configured; set [aux_models], FORUM_THREADS_BASE/FORUM_THREADS_MODEL, or BOTHOUSE_AUX_BASE_URL/BOTHOUSE_AUX_MODEL")
+    body = {"model": model,
             "response_format": {"type": "json_object"},
             "messages": [{"role": "system", "content": "你只输出 JSON。"}, {"role": "user", "content": text}]}
     effort = os.environ.get("FORUM_THREADS_EFFORT", FREE_EFFORT)
     if effort:
         body["reasoning_effort"] = effort
-    req = urllib.request.Request(base.rstrip("/") + "/chat/completions", headers={"Content-Type": "application/json"},
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    req = urllib.request.Request(base.rstrip("/") + "/chat/completions", headers=headers,
                                  data=json.dumps(body).encode())
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    local = re.match(r"https?://(127\.0\.0\.1|localhost)[:/]", base)
+    opener = urllib.request.build_opener(*([urllib.request.ProxyHandler({})] if local else []))
     for n in range(tries):
         wait = timeout if deadline is None else min(timeout, deadline - time.time())
         if wait <= 0:

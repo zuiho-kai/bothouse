@@ -698,8 +698,12 @@ func (s *APIServer) handleCronAdd(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Resolve project: use provided, or pick single engine
+	// The wizard can add this fixed built-in over the running bridge's socket.
+	// Never auto-attach it to the only engine, or require one in a team.
+	forumNight := req.SessionKey == forumNightSession && req.Exec == forumNightExec &&
+		req.Description == forumCronDesc && req.Mute && !req.Poll && req.Event == ""
 	project := req.Project
-	if project == "" {
+	if project == "" && !forumNight {
 		s.mu.RLock()
 		if len(s.engines) == 1 {
 			for name := range s.engines {
@@ -708,7 +712,7 @@ func (s *APIServer) handleCronAdd(w http.ResponseWriter, r *http.Request) {
 		}
 		s.mu.RUnlock()
 	}
-	if project == "" {
+	if project == "" && !forumNight {
 		http.Error(w, "project is required (multiple projects configured)", http.StatusBadRequest)
 		return
 	}
@@ -973,6 +977,8 @@ type TimerAddRequest struct {
 	// TaskHandoff: the workspace task the caller was started for (CC_HANDOFF), sent with a timer
 	// for the caller's own session; the job follows that task (TimerJob.TaskHandoff).
 	TaskHandoff string `json:"task_handoff,omitempty"`
+	// A numbered supplement belongs to this exact handoff; it cannot follow a task to a new one.
+	SupplementBoard int `json:"supplement_board,omitempty"`
 	// ReplyBoard: the turn's posts report on this task-board item (reply_task.go), so a user's
 	// reply to them reaches the work (th ask: the lead relays a workspace's question).
 	ReplyBoard int `json:"reply_board,omitempty"`
@@ -1071,6 +1077,17 @@ func (s *APIServer) handleTimerAdd(w http.ResponseWriter, r *http.Request) {
 		ReplyBoard:   req.ReplyBoard,
 		CreatedAt:    time.Now(),
 	}
+	if req.SupplementBoard != 0 {
+		job.SupplementBoard = req.SupplementBoard
+		s.mu.RLock()
+		engine := s.engines[project]
+		s.mu.RUnlock()
+		if !job.Forward || job.Handoff || job.InjectIfBusy || job.IsShellJob() || engine == nil || !currentSupplement(engine, job) {
+			http.Error(w, "supplement target is invalid or no longer active", http.StatusConflict)
+			return
+		}
+		job.OwnerOnly, job.SessionMode = true, "reuse"
+	}
 	if job.Handoff && job.TaskHandoff == "" {
 		// A workspace wake belongs to the task just handed there, not to the workspace (#2098:
 		// #2082's wake, held 16:49→18:40 by a cooldown, ran in 工作区6 after #2082 had closed and
@@ -1080,6 +1097,11 @@ func (s *APIServer) handleTimerAdd(w http.ResponseWriter, r *http.Request) {
 			job.TaskHandoff = e.workspaceHandoffID(sessionKey)
 		}
 		s.mu.RUnlock()
+	}
+
+	if err := s.timer.routePrompt(job); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
 	}
 
 	// Anti-spin only for jobs created through the API (CLI/model); internal wake-ups

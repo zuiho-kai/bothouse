@@ -495,6 +495,41 @@ func TestChannelIsolationOwnerChatGuardAndBacklogCount(t *testing.T) {
 		t.Fatalf("expected workspace parent 9901 not to own 9902, got %q", owner)
 	}
 
+	// Workspace with no handoffs (v4 state) inherits its isolated parent at a timestamp,
+	// and exact handoff interval match beats a newer handoff's -1s grace window at a tight boundary.
+	dirTS := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dirTS, "channel_isolation.json"), []byte(`{
+		"channels": {
+			"discord:9001": {"deny_bots": ["sub-a"]}
+		}
+	}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	wsV4 := `{
+		"version": 4,
+		"parents": {
+			"discord:9001": [{"name": "ws9", "id": "9901"}, {"name": "ws10", "id": "9903"}]
+		},
+		"handoffs": {
+			"discord:9903": [
+				{"chat": "discord:9001", "at": "` + now.Add(-10*time.Minute).Format(time.RFC3339) + `", "closed": "` + now.Add(-5*time.Minute).Format(time.RFC3339) + `", "board": 401},
+				{"chat": "discord:8001", "at": "` + now.Add(-5*time.Minute).Format(time.RFC3339) + `", "board": 402}
+			]
+		}
+	}`
+	if err := os.WriteFile(filepath.Join(dirTS, teamWorkspaceFile), []byte(wsV4), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	isoTS := LoadChannelIsolator(dirTS)
+	if owner := isoTS.OwnerChat("discord:9901", &now); owner != "discord:9001" {
+		t.Fatalf("expected v4 workspace with no handoffs to inherit isolated parent at timestamp, got %q", owner)
+	}
+	justBeforeClose := now.Add(-5*time.Minute - 500*time.Millisecond)
+	if owner := isoTS.OwnerChat("discord:9903", &justBeforeClose); owner != "discord:9001" {
+		t.Fatalf("expected timestamp inside isolated handoff not to be stolen by next handoff grace window, got %q", owner)
+	}
+
 	items := []teamTaskBoardItem{
 		{ID: 1, Chat: "discord:9001", Backlog: "later", own: "discord:9001"},
 		{ID: 2, Chat: "discord:9001", SK: "discord:9901", Backlog: "later", own: "discord:9901", parent: "discord:9001"},
@@ -509,5 +544,90 @@ func TestChannelIsolationOwnerChatGuardAndBacklogCount(t *testing.T) {
 	}
 	if got := teamTaskBoardBacklogCountFor(items, "discord:9901", "lead-b", iso); got != 1 {
 		t.Fatalf("pooled workspace backlog count = %d, want 1 (historic SK isolated item excluded)", got)
+	}
+}
+
+func TestChannelIsolationResolveHistoryOwner(t *testing.T) {
+	dir := t.TempDir()
+	installTestIsolationLookup(t, func(string) (bool, bool) { return true, true })
+	if err := os.WriteFile(filepath.Join(dir, "channel_isolation.json"), []byte(`{
+		"channels": {
+			"discord:9001": {"deny_bots": ["sub-a"]}
+		}
+	}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	wsJSON := `{
+		"version": 4,
+		"parents": {
+			"discord:9001": [{"name": "ws-parent-only", "id": "9901"}, {"name": "ws-reassigned", "id": "9902"}],
+			"discord:8001": [{"name": "ws-public-only", "id": "9903"}]
+		},
+		"handoffs": {
+			"discord:9902": [
+				{"chat": "discord:9001", "at": "` + now.Add(-2*time.Hour).Format(time.RFC3339) + `", "closed": "` + now.Add(-1*time.Hour).Format(time.RFC3339) + `", "board": 501},
+				{"chat": "discord:8001", "at": "` + now.Add(-30*time.Minute).Format(time.RFC3339) + `", "board": 502}
+			],
+			"discord:9903": [
+				{"chat": "discord:8001", "at": "` + now.Add(-2*time.Hour).Format(time.RFC3339) + `", "board": 503}
+			]
+		}
+	}`
+	if err := os.WriteFile(filepath.Join(dir, teamWorkspaceFile), []byte(wsJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	teamWorkspaceStore.mu.Lock()
+	delete(teamWorkspaceStore.cache, teamWorkspacePath(dir))
+	teamWorkspaceStore.mu.Unlock()
+
+	iso := LoadChannelIsolator(dir)
+
+	// Reassigned workspace (isolated -> public): zero timestamp is indeterminate (fail closed).
+	if owner, ok := iso.ResolveHistoryOwner("discord:9902", time.Time{}); ok || owner != "" {
+		t.Fatalf("reassigned workspace zero-time = (%q, %v), want (\"\", false)", owner, ok)
+	}
+	if owner, ok := iso.ResolveHistoryOwner("9902", time.Time{}); ok || owner != "" {
+		t.Fatalf("bare reassigned workspace zero-time = (%q, %v), want (\"\", false)", owner, ok)
+	}
+	// Non-zero timestamps resolve to their historical phase.
+	if owner, ok := iso.ResolveHistoryOwner("discord:9902", now.Add(-90*time.Minute)); !ok || owner != "discord:9001" {
+		t.Fatalf("reassigned workspace isolated-phase time = (%q, %v), want (\"discord:9001\", true)", owner, ok)
+	}
+	if owner, ok := iso.ResolveHistoryOwner("discord:9902", now.Add(-10*time.Minute)); !ok || owner != "" {
+		t.Fatalf("reassigned workspace public-phase time = (%q, %v), want (\"\", true)", owner, ok)
+	}
+
+	// Workspace with isolated parent only (no handoffs): zero timestamp fails closed.
+	if owner, ok := iso.ResolveHistoryOwner("discord:9901", time.Time{}); ok || owner != "" {
+		t.Fatalf("parent-only isolated workspace zero-time = (%q, %v), want (\"\", false)", owner, ok)
+	}
+
+	// Direct isolated channel has constant ownership even with zero timestamp.
+	if owner, ok := iso.ResolveHistoryOwner("discord:9001", time.Time{}); !ok || owner != "discord:9001" {
+		t.Fatalf("direct isolated channel zero-time = (%q, %v), want (\"discord:9001\", true)", owner, ok)
+	}
+
+	// Pure public channel and pure public workspace preserve zero-timestamp messages.
+	if owner, ok := iso.ResolveHistoryOwner("discord:8001", time.Time{}); !ok || owner != "" {
+		t.Fatalf("pure public channel zero-time = (%q, %v), want (\"\", true)", owner, ok)
+	}
+	if owner, ok := iso.ResolveHistoryOwner("discord:9903", time.Time{}); !ok || owner != "" {
+		t.Fatalf("pure public workspace zero-time = (%q, %v), want (\"\", true)", owner, ok)
+	}
+
+	// Corrupted workspace state file fails closed for zero-timestamp messages when isolation is active.
+	badDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(badDir, "channel_isolation.json"), []byte(`{
+		"channels": {"discord:9001": {"deny_bots": ["sub-a"]}}
+	}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(badDir, teamWorkspaceFile), []byte("{corrupt"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	badIso := LoadChannelIsolator(badDir)
+	if owner, ok := badIso.ResolveHistoryOwner("discord:8001", time.Time{}); ok || owner != "" {
+		t.Fatalf("corrupt workspace state zero-time = (%q, %v), want (\"\", false)", owner, ok)
 	}
 }

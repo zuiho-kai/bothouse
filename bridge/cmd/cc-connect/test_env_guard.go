@@ -95,11 +95,11 @@ func testEnvLeak(configPath string, args []string) string {
 	if d := os.Getenv("CC_DATA_DIR"); d != "" && underTempDir(d) {
 		return ""
 	}
-	if os.Getenv("CC_SESSION_KEY") != "" || os.Getenv("CC_SESSION") != "" {
+	if envSessionKey() != "" {
 		proj := os.Getenv("CC_PROJECT")
 		for _, m := range liveProjectLine.FindAllSubmatch(liveCfg, -1) {
 			if proj != "" && string(m[1]) == proj {
-				return "带着线上频道变量 CC_PROJECT=" + proj + " 和 CC_SESSION_KEY（先 unset CC_SESSION_KEY CC_SESSION CC_PROJECT CC_DATA_DIR）"
+				return "带着线上频道变量 CC_PROJECT=" + proj + " 和 CC_SESSION_KEY（先 unset CC_SESSION_KEY CC_SESSION CC_TEAM_RUNTIME CC_PROJECT CC_DATA_DIR）"
 			}
 		}
 	}

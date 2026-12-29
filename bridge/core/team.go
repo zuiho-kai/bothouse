@@ -145,14 +145,14 @@ type teamEntry struct {
 }
 
 type teamFile struct {
-	Project  string         `json:"project"`
-	Name     string         `json:"name"`
-	Updated  time.Time      `json:"updated"`
+	Project string    `json:"project"`
+	Name    string    `json:"name"`
+	Updated time.Time `json:"updated"`
 	// StaleAfterMs: readers (DSH collab team-status.mjs) treat the file as gone once Updated is older than this;
 	// the writer owns the number, readers do not keep a copy (#2051).
-	StaleAfterMs int64 `json:"stale_after_ms,omitempty"`
-	Sessions []teamEntry    `json:"sessions"`
-	Tasks    []teamTaskLink `json:"tasks,omitempty"`
+	StaleAfterMs int64          `json:"stale_after_ms,omitempty"`
+	Sessions     []teamEntry    `json:"sessions"`
+	Tasks        []teamTaskLink `json:"tasks,omitempty"`
 	// CoolingUntil (maomao fork): the bot's model is cooling down after "at
 	// capacity" until then; schedulers (outing-tick) hold off.
 	CapacityUntil    time.Time `json:"capacity_until,omitzero"`
@@ -238,7 +238,9 @@ func (e *Engine) SetTeam(dir, name string, inject bool) {
 		} else if !os.IsNotExist(err) {
 			slog.Warn("team: cannot read saved cooldown", "path", path, "error", err)
 		}
-		go e.runTeamWriter()
+		startTeamGoroutine(e, func() {
+			e.runTeamWriter()
+		})
 	}
 	slog.Info("team status enabled", "dir", dir, "name", name, "inject", inject)
 }
@@ -337,9 +339,10 @@ func (e *Engine) runTeamWriter() {
 			}
 			f.Sessions = append(f.Sessions, en)
 		}
+		pp := e.publicProgress
 		t.mu.Unlock()
-		if e.publicProgress != nil {
-			f.Tasks = e.publicProgress.taskLinks()
+		if pp != nil {
+			f.Tasks = pp.taskLinks()
 		}
 		sort.Slice(f.Sessions, func(i, j int) bool { return f.Sessions[i].Key < f.Sessions[j].Key })
 		f.QuotaScoped = true
@@ -382,6 +385,17 @@ func (e *Engine) runTeamWriter() {
 // per-user session and a shared-in-channel session of the same chat compare equal.
 func chatOf(key string) string {
 	parts := strings.SplitN(key, ":", 3)
+	// QQ uses qq:g:<groupID> for shared groups and qq:<groupID>:<userID>
+	// for per-user sessions. A two-part qq:<id> addresses a private chat.
+	if len(parts) == 3 && parts[0] == "qq" {
+		if parts[1] == "g" {
+			groupID, _, _ := strings.Cut(parts[2], ":")
+			return "qq:g:" + groupID
+		}
+		if isAllDigits(parts[1]) && isAllDigits(parts[2]) {
+			return "qq:g:" + parts[1]
+		}
+	}
 	if len(parts) >= 2 {
 		return parts[0] + ":" + parts[1]
 	}

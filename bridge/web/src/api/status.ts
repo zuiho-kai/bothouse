@@ -8,6 +8,7 @@ export interface SystemStatus {
   uptime_seconds: number;
   connected_platforms: string[];
   projects_count: number;
+  next_ready?: boolean;
   bridge_adapters: { platform: string; project: string; capabilities: string[] }[];
   /** Present only when the bridge WebSocket server is running (management.go handleStatus). */
   bridge?: { enabled: boolean; port: number; path: string; token: string; token_set: boolean };

@@ -45,10 +45,32 @@ RISKY_PATH = re.compile(
     r"(?:^|/)(?:bridge|dsh|deploy(?:ment)?|release|production|prod|online|live|infra|billing|payment|pricing|budget|cost|spend|finance|financial|money|expenses?)(?:/|$)"
     r"|(?:^|/)(?:线上|真钱|花钱|费用)(?:/|$)"
     r"|(?:^|/)\.github/workflows(?:/|$)", re.IGNORECASE)
-REVIEW_SIZE_LOG = os.path.join(REVIEWS, "dispatch-review-size.log")  # 查不到改动量的派审记在这里
-# 来源：2026-10-26 橘提议「派审稿前按改动大小拦，小改动只用脚本验」，用户回「改」；30 行是那次方案里定的线（#616，
-# ~/wiki/tooling/workflow/workflow/pr-delivery.md）。被拦的人看 rules/dispatch-review-guard.zh.md，数字写在那（#2047 第 15 条）。
-REVIEW_SIZE_LIMIT = 30
+REVIEW_SIZE_LOG = os.path.join(REVIEWS, "dispatch-review-size.log")
+REVIEW_SIZE_LIMIT = 30  # default small-diff line threshold; override via HOOK_REVIEW_SIZE_LIMIT
+
+
+def _review_size_limit():
+    raw = os.environ.get("HOOK_REVIEW_SIZE_LIMIT", "").strip()
+    if raw:
+        try:
+            v = int(raw)
+            if v >= 0:
+                return v
+        except ValueError:
+            pass
+    return REVIEW_SIZE_LIMIT
+
+
+def _is_risky_path(path):
+    if RISKY_PATH.search(path):
+        return True
+    extra = os.environ.get("HOOK_RISKY_PATH_EXTRA", "").strip()
+    if extra:
+        try:
+            return bool(re.search(extra, path, re.IGNORECASE))
+        except re.error:
+            return any(p.strip() and p.strip().lower() in path.lower() for p in extra.split(","))
+    return False
 
 
 def deny(msg):
@@ -182,7 +204,7 @@ def review_size_denial(description, prompt, cwd):
     if not change or not change.get("paths"):
         log_unavailable_review_diff(target)
         return None
-    if change["lines"] < REVIEW_SIZE_LIMIT and not any(RISKY_PATH.search(path) for path in change["paths"]):
+    if change["lines"] < _review_size_limit() and not any(_is_risky_path(path) for path in change["paths"]):
         return "小改动用脚本验"
     return None
 
@@ -287,13 +309,11 @@ def chat_work_in_ws():
 
 
 WS_GATE_MSG = ("本频道有工作区在做的活（{ids}），聊天频道不自己{what}。用户的话是给那件活的：`th say {first} \"<用户原话>\"` 转过去；"
-               "是新的大活：写任务文件跑 `th give --notes <任务文件> \"<一句话任务>\"` 交工作区；和它无关的小事直接答，不开子任务。"
-               "（#2386，用户 12-05「你自己不要处理，让工作区处理」）")
+               "是新的大活：写任务文件跑 `th give --notes <任务文件> \"<一句话任务>\"` 交工作区；和它无关的小事直接答，不开子任务。")
 
 
 def check_ws_gate(d, what):
-    """聊天频道主会话（不是工作区、子 agent、定时轮）在本频道已有工作区在做活时，不开子 agent、不起长命令（#2386）。
-    出处：12-05 16:15 用户回彩虹猫进度贴提新要求，她在聊天频道自己开子 agent 去查，没交给正在做那件活的工作区。"""
+    """Block spawning subagents/long commands in a chat channel that already has an active workspace task."""
     if d.get("agent_id") or scheduled_run() or in_workspace():
         return
     work = chat_work_in_ws()

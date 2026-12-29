@@ -5,8 +5,7 @@ import (
 	"testing"
 )
 
-// #1982 (user 11-25 「为什么没给我网页？」「加一个栏目就是返回给用户的东西没有可以填无」): the part for the
-// user carries a 「给你的：」 line; the link written only in the details does not reach the user.
+// The user-facing summary must carry a 「给你的：」 line; a link written only in details does not reach the user.
 func TestReportGiveLine(t *testing.T) {
 	const head = "[report] #7 背景：你让我照那份思路改首页。\n新网页已上线。\n要你做的：打开网页看一眼。\n"
 	cases := []struct {
@@ -14,7 +13,7 @@ func TestReportGiveLine(t *testing.T) {
 		bad        bool
 		inSummary  string
 	}{
-		{"link only in the details (#1981)", head + "我加的：无\n细节：\n入口自验：https://x.pages.dev/a\n", true, ""},
+		{"link only in the details", head + "我加的：无\n细节：\n入口自验：https://x.pages.dev/a\n", true, ""},
 		{"link in the give line", head + "给你的：https://x.pages.dev/a\n我加的：无\n细节：\n入口自验：看过\n", false, "https://x.pages.dev/a"},
 		{"give line after 我加的", head + "我加的：无\n给你的：~/work/readme.html\n细节：\n入口自验：看过\n", false, "~/work/readme.html"},
 		{"nothing to give", head + "给你的：无\n我加的：无\n细节：\n入口自验：看过\n", false, "给你的：无"},

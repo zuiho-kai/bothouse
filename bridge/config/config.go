@@ -116,8 +116,16 @@ type Config struct {
 	Relay              RelayConfig             `toml:"relay"`               // bot-to-bot relay behavior
 	Cron               CronConfig              `toml:"cron"`
 	Queue              QueueConfig             `toml:"queue"`
-	// TeamReview: who verifies handbacks per tier (user 2026-11-04「简单的交给便宜模型 这个可以在我们dsh插件设置里设置」).
+	// TeamReview: who verifies handbacks per tier.
 	TeamReview TeamReviewConfig `toml:"team_review"`
+	// AuxModels: optional OpenAI-compatible auxiliary model endpoints for background tasks (digest, judge, etc.).
+	AuxModels AuxModelsConfig `toml:"aux_models"`
+	// WorkspaceRouting: optional named execution lanes for splitting verifiable team workspace tasks.
+	WorkspaceRouting WorkspaceRoutingConfig `toml:"workspace_routing,omitempty"`
+	// Team: bridge-wide team collaboration template/rule overrides.
+	Team TeamConfig `toml:"team,omitempty"`
+	// SessionSeal: bridge-wide session seal prompt template override.
+	SessionSeal SessionSealConfig `toml:"session_seal,omitempty"`
 	Webhook    WebhookConfig    `toml:"webhook"`
 	Bridge     BridgeConfig     `toml:"bridge"`
 	Management ManagementConfig `toml:"management"`
@@ -308,27 +316,169 @@ type ChannelIsolationConfig struct {
 	Enabled bool `toml:"enabled,omitempty"`
 }
 
+// AuxModelEndpoint configures an OpenAI-compatible endpoint for auxiliary tasks.
+type AuxModelEndpoint struct {
+	BaseURL   string `toml:"base_url,omitempty"`
+	Model     string `toml:"model,omitempty"`
+	APIKey    string `toml:"api_key,omitempty"`
+	APIKeyEnv string `toml:"api_key_env,omitempty"`
+}
+
+// AuxModelsConfig configures optional auxiliary models used by background tasks
+// (session digest, reply check, exit compare, wiki tools). All fields default to empty
+// so unconfigured installs never dial a third-party or local proxy silently.
+type AuxModelsConfig struct {
+	BaseURL   string                      `toml:"base_url,omitempty"`
+	Model     string                      `toml:"model,omitempty"`
+	APIKey    string                      `toml:"api_key,omitempty"`
+	APIKeyEnv string                      `toml:"api_key_env,omitempty"`
+	Digest    AuxModelEndpoint            `toml:"digest"`
+	Judge     AuxModelEndpoint            `toml:"judge"`
+	Tasks     map[string]AuxModelEndpoint `toml:"tasks,omitempty"`
+}
+
+// Resolve returns (baseURL, model, apiKey) for a named auxiliary task, falling back
+// from task-specific fields to the shared [aux_models] defaults.
+func (a AuxModelsConfig) Resolve(task string) (baseURL, model, apiKey string) {
+	var sub AuxModelEndpoint
+	switch task {
+	case "digest":
+		sub = a.Digest
+	case "judge":
+		sub = a.Judge
+	default:
+		if a.Tasks != nil {
+			sub = a.Tasks[task]
+		}
+	}
+	baseURL = strings.TrimSpace(sub.BaseURL)
+	if baseURL == "" {
+		baseURL = strings.TrimSpace(a.BaseURL)
+	}
+	model = strings.TrimSpace(sub.Model)
+	if model == "" {
+		model = strings.TrimSpace(a.Model)
+	}
+	apiKey = resolveAuxKey(sub.APIKey, sub.APIKeyEnv)
+	if apiKey == "" {
+		apiKey = resolveAuxKey(a.APIKey, a.APIKeyEnv)
+	}
+	return baseURL, model, apiKey
+}
+
+func resolveAuxKey(raw, envName string) string {
+	if v := strings.TrimSpace(raw); v != "" {
+		return v
+	}
+	if name := strings.TrimSpace(envName); name != "" {
+		return strings.TrimSpace(os.Getenv(name))
+	}
+	return ""
+}
+
+// TeamConfig configures bridge-wide team collaboration overrides.
+type TeamConfig struct {
+	ExitRulesFile string `toml:"exit_rules_file,omitempty"` // optional JSON file overriding embedded team-exit-rules.json
+}
+
+// SessionSealConfig configures bridge-wide session seal behavior.
+type SessionSealConfig struct {
+	PromptFile string `toml:"prompt_file,omitempty"` // optional prompt template file overriding built-in digest prompt
+}
+
+// WorkspaceRouteLaneConfig configures one named split execution lane for team workspaces.
+type WorkspaceRouteLaneConfig struct {
+	Name             string `toml:"name"`
+	Provider         string `toml:"provider"`
+	Model            string `toml:"model,omitempty"`
+	MaxContextTokens int    `toml:"max_context_tokens,omitempty"`
+	MaxConcurrency   int    `toml:"max_concurrency,omitempty"`
+}
+
+// WorkspaceRoutingConfig controls automatic task routing across named workspace lanes.
+// Pointer/nil checks distinguish omitted fields (inherit global) from explicit empty lists or 0.
+type WorkspaceRoutingConfig struct {
+	Lanes              []WorkspaceRouteLaneConfig `toml:"lanes,omitempty"`
+	DirectToolKeywords []string                   `toml:"direct_tool_keywords,omitempty"`
+	SmallTaskTokens    *int                       `toml:"small_task_tokens,omitempty"`
+	StartTokens        *int                       `toml:"start_tokens,omitempty"`
+}
+
+// ResolveWorkspaceRouting returns the effective workspace routing configuration for this project,
+// merging explicit per-project [projects.workspace_routing] overrides over global [workspace_routing].
+// When neither defines lanes (both nil), legacy workspace_provider / workspace_ds_provider fields
+// synthesize basic unlimited lanes; an explicit project `lanes = []` disables routing.
+func (p ProjectConfig) ResolveWorkspaceRouting(global WorkspaceRoutingConfig) core.WorkspaceRoutingConfig {
+	lanes := global.Lanes
+	if p.WorkspaceRouting.Lanes != nil {
+		lanes = p.WorkspaceRouting.Lanes
+	}
+	keywords := global.DirectToolKeywords
+	if p.WorkspaceRouting.DirectToolKeywords != nil {
+		keywords = p.WorkspaceRouting.DirectToolKeywords
+	}
+	smallTask := 0
+	if p.WorkspaceRouting.SmallTaskTokens != nil {
+		smallTask = *p.WorkspaceRouting.SmallTaskTokens
+	} else if global.SmallTaskTokens != nil {
+		smallTask = *global.SmallTaskTokens
+	}
+	startTokens := 0
+	if p.WorkspaceRouting.StartTokens != nil {
+		startTokens = *p.WorkspaceRouting.StartTokens
+	} else if global.StartTokens != nil {
+		startTokens = *global.StartTokens
+	}
+
+	out := core.WorkspaceRoutingConfig{
+		DirectToolKeywords: append([]string(nil), keywords...),
+		SmallTaskTokens:    smallTask,
+		StartTokens:        startTokens,
+	}
+	for _, l := range lanes {
+		out.Lanes = append(out.Lanes, core.WorkspaceRouteLane{
+			Name:             l.Name,
+			Provider:         l.Provider,
+			Model:            l.Model,
+			MaxContextTokens: l.MaxContextTokens,
+			MaxConcurrency:   l.MaxConcurrency,
+		})
+	}
+	if lanes == nil {
+		if prov := strings.TrimSpace(p.WorkspaceDSProvider); prov != "" {
+			out.Lanes = append(out.Lanes, core.WorkspaceRouteLane{
+				Provider: prov,
+				Model:    p.WorkspaceDSModel,
+			})
+		}
+		if prov := strings.TrimSpace(p.WorkspaceProvider); prov != "" {
+			out.Lanes = append(out.Lanes, core.WorkspaceRouteLane{
+				Provider: prov,
+				Model:    p.WorkspaceModel,
+			})
+		}
+	}
+	return core.NormalizeWorkspaceRouting(out)
+}
+
 // ReplyCheckConfig: before a reply goes out, a model compares each factual sentence with what the agent actually read
-// and ran in its session; unsupported sentences are sent back. User 12-02「做，都行，用户可选自己配，默认关闭，进入统一控制页，
-// 然后我们用ds」: off by default, model chosen by the user, DeepSeek when none is set (the role's workspace_ds_provider,
-// else DeepSeek's own API with DEEPSEEK_API_KEY).
+// and ran in its session; unsupported sentences are sent back. Off by default; model is chosen from [reply_check],
+// [aux_models.judge] / [aux_models], explicit project workspace_ds_provider, or BOTHOUSE_AUX_* env vars.
 type ReplyCheckConfig struct {
 	Enabled bool   `toml:"enabled,omitempty"`
-	Model   string `toml:"model,omitempty"`    // judge model; "" = DeepSeek as above
-	BaseURL string `toml:"base_url,omitempty"` // OpenAI-compatible endpoint (…/v1/chat/completions)
+	Model   string `toml:"model,omitempty"`    // judge model; "" = fall back to [aux_models] / env
+	BaseURL string `toml:"base_url,omitempty"` // OpenAI-compatible endpoint (…/v1)
 	APIKey  string `toml:"api_key,omitempty"`
 }
 
-// ExitCompareConfig: the delivery exit checks every product, not only those registered (#2287; user 12-03「有没有通用化
-// 方案」「可以」「要考虑不同场景，包括别人单模型配置，怎么选择模型，功能默认是否关闭」). Off by default (user 12-02
-// 「默认关闭，进入统一控制页」). The judge model is chosen the same way as [reply_check] (contrib/hooks/judge_model.py):
-// Model/BaseURL/APIKey here first, else the role's workspace_ds_provider, else DeepSeek's own API — user 12-02「然后我们用ds」.
-// Judge = codex | gemini | claudecode asks that local CLI in a clean session instead; "" or "api" = the model above.
+// ExitCompareConfig: delivery exit side-by-side comparison. Off by default.
+// Judge = codex | gemini | claudecode runs that local CLI in a clean session; "" or "api" uses the shared
+// judge model resolution ([exit_compare] -> [aux_models.judge] -> [aux_models] -> workspace_ds_provider -> env).
 type ExitCompareConfig struct {
 	Enabled bool   `toml:"enabled,omitempty"`
-	Judge   string `toml:"judge,omitempty"`    // codex | gemini | claudecode | api | "" (= the shared judge model, DeepSeek by default)
-	Model   string `toml:"model,omitempty"`    // judge model; "" = DeepSeek as for [reply_check]
-	BaseURL string `toml:"base_url,omitempty"` // OpenAI-compatible endpoint (…/v1/chat/completions)
+	Judge   string `toml:"judge,omitempty"`    // codex | gemini | claudecode | api | ""
+	Model   string `toml:"model,omitempty"`    // judge model; "" = fall back to [aux_models] / env
+	BaseURL string `toml:"base_url,omitempty"` // OpenAI-compatible endpoint (…/v1)
 	APIKey  string `toml:"api_key,omitempty"`
 }
 
@@ -659,11 +809,16 @@ type AutoCompressConfig struct {
 	MinGapMins *int  `toml:"min_gap_mins,omitempty"` // minimum minutes between auto-compress runs (default 30)
 }
 
-// ColdCacheFreshConfig (maomao fork): when resuming would re-read a big context
-// whose prompt cache has expired, start a fresh agent session instead and hand
-// over the old transcript's compaction summary and recent dialogue.
+// ColdCacheIdleDefault preserves Codex conversations across idle periods. A
+// configured idle threshold opts back in. The size limit is independent.
+func (p *ProjectConfig) ColdCacheIdleDefault() bool {
+	c := p.ColdCacheFresh
+	return p.Agent.Type != "codex" || c.IdleMins != nil || c.MinTokens != nil
+}
+
+// ColdCacheFreshConfig controls replacement after idle and at the context size limit.
 type ColdCacheFreshConfig struct {
-	Enabled   *bool `toml:"enabled,omitempty"`    // default true; false turns it off
+	Enabled   *bool `toml:"enabled,omitempty"`    // false disables both limits, true opts in to idle replacement
 	IdleMins  *int  `toml:"idle_mins,omitempty"`  // minutes since the last reply (default 60); checked only when the agent process starts, so keep it >= agent_session_idle_timeout_mins
 	MinTokens *int  `toml:"min_tokens,omitempty"` // context size worth leaving (default 80000)
 	// MaxContextTokens: once the last reply's context reaches this, the next message starts fresh whatever the idle time (default 300000)
@@ -739,18 +894,11 @@ type ProjectConfig struct {
 	// listed keep the built-in prompt. Only core.SessionInstructionsInjector
 	// agents (codex) honor it.
 	SessionInstructions map[string]string `toml:"session_instructions,omitempty"`
-	// WorkspaceProvider / WorkspaceModel (maomao fork): team workspace channels
-	// (the ones the lead hands big jobs to) start their agent on this provider
-	// from [[projects.agent.providers]] and this model, so the lead (expensive
-	// model) writes the plan and checks the [report] while a cheap model does
-	// the work. A model picked by hand in the workspace (bothouse model set)
-	// still wins. Empty provider = workspaces run like the lead (old behavior).
-	WorkspaceProvider string `toml:"workspace_provider,omitempty"`
-	WorkspaceModel    string `toml:"workspace_model,omitempty"`
-	// WorkspaceDSProvider / WorkspaceDSModel (maomao fork, #1455): a second provider
-	// for split workspace tasks — the free domestic DeepSeek through magpie. Split
-	// tasks too big for the cheap provider's context go here, private ones never do,
-	// the rest default here and fall back to workspace_provider when it is down.
+	// WorkspaceRouting: optional per-project override for named workspace execution lanes.
+	WorkspaceRouting WorkspaceRoutingConfig `toml:"workspace_routing,omitempty"`
+	// Legacy single/dual workspace provider fields (prefer [[workspace_routing.lanes]]).
+	WorkspaceProvider   string `toml:"workspace_provider,omitempty"`
+	WorkspaceModel      string `toml:"workspace_model,omitempty"`
 	WorkspaceDSProvider string `toml:"workspace_ds_provider,omitempty"`
 	WorkspaceDSModel    string `toml:"workspace_ds_model,omitempty"`
 	// ResetOnIdleMins automatically rotates to a new cc-connect session after
@@ -760,6 +908,11 @@ type ProjectConfig struct {
 	// AgentSessionIdleTimeoutMins 在指定分钟数后关闭空闲的 live agent 进程，
 	// 同时保留已保存的 session ID，便于下一条消息继续恢复。0 或 nil 表示禁用。
 	AgentSessionIdleTimeoutMins *int `toml:"agent_session_idle_timeout_mins,omitempty"`
+	// Secretary: with at least three independent items in progress in one channel,
+	// nil answers direct status questions from the board and queues new assignments
+	// without extra model calls. True also allows casual chat via the configured
+	// gate model. False disables the secretary entirely.
+	Secretary *bool `toml:"secretary,omitempty"`
 	// GateURL (maomao fork): fast-brain gate consulted for every user message.
 	// It answers reply / insert / silent; empty disables the gate.
 	GateURL string `toml:"gate_url,omitempty"`
@@ -4459,9 +4612,9 @@ type TeamReviewConfig struct {
 	Complex      string `toml:"complex,omitempty"`
 	SimpleModel  string `toml:"simple_model,omitempty"`
 	ComplexModel string `toml:"complex_model,omitempty"`
-	// AcceptModels: the models a workspace handback is accepted on, first one the acceptor's backend
-	// offers wins (user 12-05「现在验收优先改成claude-mythos-5-2-，没有才fable」). Empty = the default
-	// order in core (defaultAcceptModels).
+	// AcceptModels: optional model preference order for workspace handback acceptance turns.
+	// The first model offered by the acceptor's backend wins; empty disables the override and
+	// falls back to the role's tier/review model selection in core.
 	AcceptModels []string `toml:"accept_models,omitempty"`
 }
 

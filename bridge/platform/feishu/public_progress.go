@@ -340,10 +340,13 @@ func renderFeishuTaskCard(task *model.Task, lang core.Language) string {
 	return buildProgressCardJSONFromPayload(payload)
 }
 
+// Task cards share the turn renderer, but task completion has its own header.
+const feishuTaskCompleted core.ProgressCardState = "task_completed"
+
 func feishuTaskCardState(s model.TaskState) core.ProgressCardState {
 	switch s {
 	case model.TaskStateCompleted, model.TaskStateResultReady:
-		return core.ProgressCardStateCompleted
+		return feishuTaskCompleted
 	case model.TaskStateCancelled:
 		return core.ProgressCardStateAborted
 	case model.TaskStateFailed:

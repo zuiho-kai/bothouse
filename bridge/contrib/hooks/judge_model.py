@@ -1,20 +1,16 @@
 #!/usr/bin/env python3
 """判定模型选哪个：回复出口对账（reply-check.py，[reply_check]）和交付前并排对照（gate/deliver.py，[exit_compare]）共用这一处。
 
-用户 12-02「做，都行，用户可选自己配，默认关闭，进入统一控制页，然后我们用ds」；12-03「要考虑不同场景，包括别人单模型配置，
-怎么选择模型」。先后：
-  1. 用户在本节填了 model（可带 base_url、api_key）→ 用它；
-  2. 没填 → 已配好的 DS 工作区供应商（workspace_ds_provider，先本角色、再同一份配置里别的角色）；
-  3. 都没有 → DeepSeek 官方接口，key 取环境变量 DEEPSEEK_API_KEY。
-只配了一家模型的人也走这条：没 DS 时在本节填自己那家的 OpenAI 兼容接口即可。
-看图：12-03 实测本机中转的 deepseek-v4.1-flash 收 OpenAI 格式的图（image_url）能读出截图里的字（notes/runs/2287/ds-img.log）；
-DeepSeek 官方接口没 key 没测。
+解析顺序（全部为空时返回空，不静默连特定第三方）：
+  1. 本节 [section]（base_url / api_key / api_key_env / model）；
+  2. [aux_models.tasks.<section>] / [aux_models.judge] / [aux_models]；
+  3. 显式配置的 project.workspace_ds_provider / workspace_ds_model；
+  4. 环境变量 BOTHOUSE_AUX_BASE_URL / BOTHOUSE_AUX_API_KEY / BOTHOUSE_AUX_MODEL。
 """
 import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DEEPSEEK = ("https://api.deepseek.com/v1", "deepseek-chat")  # SPEC：DeepSeek 官方 OpenAI 兼容接口和模型名
 
 
 def data_dir():
@@ -52,26 +48,45 @@ def load_config():
         return {}
 
 
+def _key_from(tbl):
+    key = (tbl.get("api_key") or "").strip()
+    if key:
+        return key
+    env_name = (tbl.get("api_key_env") or "").strip()
+    return os.environ.get(env_name, "").strip() if env_name else ""
+
+
 def pick(cfg, section):
-    """(base_url, api_key, model)：[section] 里用户填的优先，没填用 DS（见文件头）。"""
+    """(base_url, api_key, model)：按 [section] -> [aux_models] -> workspace_ds_provider -> BOTHOUSE_AUX_* 解析；未配返回空。"""
     sec = cfg.get(section) or {}
-    base, key, model = sec.get("base_url") or "", sec.get("api_key") or "", sec.get("model") or ""
+    aux = cfg.get("aux_models") or {}
+    aux_tasks = aux.get("tasks") or {}
+    sources = [sec, aux_tasks.get(section) or {}, aux.get("judge") or {}, aux]
+    base = key = model = ""
+    for src in sources:
+        if not isinstance(src, dict):
+            continue
+        base = base or (src.get("base_url") or "").strip()
+        key = key or _key_from(src)
+        model = model or (src.get("model") or "").strip()
     projects = sorted(cfg.get("projects") or [], key=lambda p: p.get("name") != os.environ.get("CC_PROJECT"))
     for proj in projects if not model else []:
         want = proj.get("workspace_ds_provider")
         prov = next((p for p in (proj.get("agent") or {}).get("providers") or [] if want and p.get("name") == want), None)
         if prov:
-            base, key = base or prov.get("base_url") or "", key or prov.get("api_key") or ""
-            model = proj.get("workspace_ds_model") or prov.get("model") or ""
+            base = base or (prov.get("base_url") or "").strip()
+            key = key or (prov.get("api_key") or "").strip()
+            model = (proj.get("workspace_ds_model") or prov.get("model") or "").strip()
             break
-    if not model:
-        base, model = base or DEEPSEEK[0], DEEPSEEK[1]
-    return base, key or os.environ.get("DEEPSEEK_API_KEY", ""), model
+    base = base or os.environ.get("BOTHOUSE_AUX_BASE_URL", "").strip()
+    key = key or os.environ.get("BOTHOUSE_AUX_API_KEY", "").strip()
+    model = model or os.environ.get("BOTHOUSE_AUX_MODEL", "").strip()
+    return base, key, model
 
 
 def ask(cfg, section, messages, parse=None, timeout=300, net_tries=2):
     """按 pick 选的模型问一次，要一个 JSON 结果：走同目录的 llmjson（只回 JSON、回坏了告诉模型哪里坏再问、截短）。
-    messages 是 OpenAI 格式，图用 image_url。调不通抛异常，由调用方当作没判成。"""
+    messages 是 OpenAI 格式，图用 image_url。未配置或调不通抛异常，由调用方当作没判成。"""
     import importlib.util
     spec = importlib.util.spec_from_file_location("llmjson", os.path.join(HERE, "llmjson.py"))
     llmjson = importlib.util.module_from_spec(spec)

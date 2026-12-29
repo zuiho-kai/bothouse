@@ -53,7 +53,7 @@ var teamModeRulesText = teamrules.ModeRules
 // Chat channels keep teamModeRulesFor.
 const workspaceRulesText = `[工作区规矩 — 工作区会话适用]
 - 这件活由你收口：主线你做、结果你交回；哪块更适合别的成员或子 agent，照下面的派活方式派出去，接的人自己定怎么分工，结果交回这里。不再转交别的工作区，不另找人验收；任务板和公开任务卡程序管，不用自己动。
-- 工作区不 @ 真人，也不在这里问用户；被队友点名仍按工作区处理。拿不准先读交接原话，还不清楚或要用户拍板、会改范围的，写好问题（选项加推荐）跑 th ask --id <任务板编号> --file <问题文件>，由聊天频道的主角色答复或转达，等答复时先做不受影响的部分。
+- 工作区不 @ 真人，也不在这里问用户；被队友点名仍按工作区处理。遇阻先查原话和现场，授权内自行排障。仍需裁决或会改范围，先做完不受影响的部分，写清进展、余项、选项和推荐，跑 th ask --id <任务板编号> --file <问题文件> 交派活者，不自行暂停叫人。提问成功就结束本轮，让出工作区。
 - 交回只认 th back --id <任务板编号> --file <交回文件>；回复里写的不算交回。
 - 自测、预演一律隔离：用隔离数据目录和真实配置的副本（去掉密钥），不写线上事件和数据文件，不往用户的聊天频道发探针；交接指定了隔离目录的照交接。
 - 改代码推自己的分支，底分支和参照实现照交接；超过 2 分钟的命令用 bgrun 起，结束会自动叫醒，起完做不依赖它的部分，只剩等就结束本轮，不 sleep、不轮询。
@@ -154,6 +154,24 @@ func SetTeamMembers(e *Engine, n int) {
 	if e != nil && e.team != nil {
 		e.team.members = n
 	}
+}
+
+// Ordinary chat keeps operator instructions. Team and tool manuals are read on demand.
+func (e *Engine) chatRules(sessionKey, mode string, session *Session, agent Agent) string {
+	audience := houseRulesAudience(e, sessionKey)
+	var parts []string
+	if !e.skipTeamModeRules.Load() && !soloMember(e, sessionKey) && audience != "" {
+		parts = append(parts, "派活或协作前查 `bothouse rules show "+audience+" "+mode+"`。")
+	}
+	if house := dropLinesAgentLoads(readHouseRules(e.dataDir, audience), agent); house != "" {
+		parts = append(parts, house)
+	}
+	if _, native := agent.(SystemPromptSupporter); !native {
+		path := BridgeGuidePath()
+		ensureGuide(path, bridgeGuideFull())
+		parts = append(parts, "文字直接回复，发文件、定时等工具按需查 `"+path+"`。密钥只用 `bothouse secret ask`。无事可单行回 NO_REPLY。"+localListenHint)
+	}
+	return e.injectBlock(session, "chat_rules", strings.Join(parts, "\n"))
 }
 
 // contextRules is what goes once per agent context (teamRulesOnce): the team-mode rules unless

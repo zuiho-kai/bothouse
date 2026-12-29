@@ -1,12 +1,14 @@
 import importlib.util
 import io
+import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -138,6 +140,156 @@ class ConfigPathTest(unittest.TestCase):
         peek = load_peek(installed)
         with mock.patch.dict(os.environ, {**self.clean_env, "HOME": str(self.home), "CC_PROJECT": "sub-a"}, clear=False):
             self.assertTrue(peek._iso_check("", {"kind": "claudecode"}, str(log)))
+
+
+@unittest.skipIf(sys.version_info < (3, 11), "peek needs tomllib (Python 3.11+)")
+class SessionSymlinkTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="peek-symlink-"))
+        self.addCleanup(lambda: shutil.rmtree(self.tmp, ignore_errors=True))
+        self.work = str(self.tmp / "work")
+        self.other = str(self.tmp / "other")
+        self.now = time.time()
+
+    def _touch(self, path, text, mtime):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        os.utime(path, (mtime, mtime))
+        return path
+
+    def _symlink(self, path, target):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        os.symlink(str(target), str(path))
+        return path
+
+    def test_codex_skips_broken_symlink_and_picks_newest_matching_session(self):
+        peek = load_peek()
+        codex_home = self.tmp / "codex"
+        sessions = codex_home / "sessions" / "2026" / "11" / "18"
+        old = self._touch(
+            sessions / "rollout-old.jsonl",
+            json.dumps({"payload": {"cwd": self.work}}) + "\n",
+            self.now - 120,
+        )
+        new = self._touch(
+            sessions / "rollout-new.jsonl",
+            json.dumps({"payload": {"cwd": self.work}}) + "\n",
+            self.now - 60,
+        )
+        self._touch(
+            sessions / "rollout-other.jsonl",
+            json.dumps({"payload": {"cwd": self.other}}) + "\n",
+            self.now - 10,
+        )
+        self._symlink(sessions / "rollout-broken.jsonl", self.tmp / "missing-target.jsonl")
+        bot = {"kind": "codex", "work_dir": self.work, "env": {"CODEX_HOME": str(codex_home)}, "opts": {}}
+        self.assertEqual(peek.session_for(bot), str(new))
+        # Ensure descending mtime order is preserved if newer file disappears before stat
+        real_getmtime = os.path.getmtime
+
+        def vanish_new(p):
+            if str(p) == str(new):
+                raise FileNotFoundError(str(p))
+            return real_getmtime(p)
+
+        with mock.patch.object(os.path, "getmtime", side_effect=vanish_new):
+            self.assertEqual(peek.session_for(bot), str(old))
+
+    def test_claudecode_skips_broken_symlink_and_picks_newest(self):
+        peek = load_peek()
+        cfg_dir = self.tmp / "claude"
+        bot = {"kind": "claudecode", "work_dir": self.work, "env": {"CLAUDE_CONFIG_DIR": str(cfg_dir)}, "opts": {}}
+        proj = Path(peek.claude_dir(bot))
+        old = self._touch(proj / "old.jsonl", "{}\n", self.now - 120)
+        new = self._touch(proj / "new.jsonl", "{}\n", self.now - 30)
+        self._symlink(proj / "broken.jsonl", self.tmp / "missing-claude.jsonl")
+        self.assertEqual(peek.session_for(bot), str(new))
+        real_getmtime = os.path.getmtime
+
+        def vanish_new(p):
+            if str(p) == str(new):
+                raise FileNotFoundError(str(p))
+            return real_getmtime(p)
+
+        with mock.patch.object(os.path, "getmtime", side_effect=vanish_new):
+            self.assertEqual(peek.session_for(bot), str(old))
+
+    def test_dsh_skips_broken_symlink_and_picks_newest_matching_session(self):
+        peek = load_peek()
+        dsh_home = self.tmp / "dsh"
+        old = self._touch(
+            dsh_home / "sessions" / "-work" / "s1" / "session.v4.jsonl",
+            json.dumps({"cwd": self.work}) + "\n",
+            self.now - 120,
+        )
+        new = self._touch(
+            dsh_home / "sessions" / "-work" / "s2" / "session.v4.jsonl",
+            json.dumps({"cwd": self.work}) + "\n",
+            self.now - 30,
+        )
+        self._symlink(
+            dsh_home / "sessions" / "-work" / "s3" / "session.v4.jsonl",
+            self.tmp / "missing-dsh.jsonl",
+        )
+        bot = {"kind": "dsh", "work_dir": self.work, "env": {}, "opts": {"env": {"DSH_HOME": str(dsh_home)}}}
+        self.assertEqual(peek.session_for(bot), str(new))
+        real_getmtime = os.path.getmtime
+
+        def vanish_new(p):
+            if str(p) == str(new):
+                raise FileNotFoundError(str(p))
+            return real_getmtime(p)
+
+        with mock.patch.object(os.path, "getmtime", side_effect=vanish_new):
+            self.assertEqual(peek.session_for(bot), str(old))
+
+    def test_antigravity_skips_broken_symlink_and_picks_newest(self):
+        peek = load_peek()
+        fake_home = self.tmp / "home"
+        conv = fake_home / ".gemini" / "antigravity-cli" / "conversations"
+        valid = self._touch(conv / "a.db", "db", self.now - 60)
+        self._symlink(conv / "broken.db", self.tmp / "missing.db")
+        bot = {"kind": "antigravity", "work_dir": self.work, "env": {}, "opts": {}}
+        with mock.patch.object(peek, "HOME", str(fake_home)):
+            self.assertEqual(peek.session_for(bot), str(valid))
+
+    def test_newest_skips_oserror_and_returns_none_when_all_fail(self):
+        peek = load_peek()
+        broken = self._symlink(self.tmp / "broken.jsonl", self.tmp / "nope.jsonl")
+        unreadable = self._touch(self.tmp / "unreadable.jsonl", "{}\n", self.now - 10)
+        valid = self._touch(self.tmp / "valid.jsonl", "{}\n", self.now - 30)
+        real_getmtime = os.path.getmtime
+
+        def deny_unreadable(p):
+            if str(p) == str(unreadable):
+                raise PermissionError(str(p))
+            return real_getmtime(p)
+
+        with mock.patch.object(os.path, "getmtime", side_effect=deny_unreadable):
+            self.assertEqual(peek.newest([str(broken), str(unreadable), str(valid)]), str(valid))
+            self.assertIsNone(peek.newest([str(broken), str(unreadable)]))
+
+    def test_summarize_and_detail_survive_vanished_session_mtime(self):
+        peek = load_peek()
+        ghost = str(self.tmp / "ghost.db")
+        bot_ag = {"label": "AG", "name": "ag", "kind": "antigravity", "work_dir": self.work, "env": {}, "opts": {}}
+        bot_cc = {"label": "CC", "name": "cc", "kind": "claudecode", "work_dir": self.work, "env": {}, "opts": {}}
+        with mock.patch.object(peek, "session_for", return_value=ghost), mock.patch.object(
+            peek, "_iso_check", return_value=False
+        ):
+            self.assertIn("written ?", peek.summarize(bot_ag))
+            self.assertIn("written ?", peek.summarize(bot_cc))
+            out = io.StringIO()
+            with redirect_stdout(out):
+                peek.detail(bot_ag, 5)
+            self.assertIn("last written ?", out.getvalue())
+
+    def test_dsh_home_survives_vanished_cmd_script(self):
+        peek = load_peek()
+        cmd = self._touch(self.tmp / "dsh-wrapper.sh", "export DSH_HOME=/should/not/crash\n", self.now)
+        with mock.patch.object(os.path, "getsize", side_effect=FileNotFoundError(str(cmd))):
+            got = peek.dsh_home({"cmd": str(cmd), "env": {}})
+        self.assertTrue(got)
 
 
 if __name__ == "__main__":

@@ -25,9 +25,7 @@ func (hs *HeartbeatScheduler) Unregister(project string) {
 	if !ok {
 		return
 	}
-	if entry.ticker != nil {
-		entry.ticker.Stop()
-	}
+	hs.stopEntry(entry)
 	select {
 	case <-entry.stopCh:
 	default:

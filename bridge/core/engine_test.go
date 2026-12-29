@@ -174,6 +174,7 @@ type resultAgentSession struct {
 	events      chan Event
 	result      string
 	sendOnce    sync.Once
+	mu          sync.Mutex
 	sentPrompts []string
 }
 
@@ -185,11 +186,21 @@ func newResultAgentSession(result string) *resultAgentSession {
 }
 
 func (s *resultAgentSession) Send(prompt string, _ string, _ []ImageAttachment, _ []FileAttachment) error {
+	s.mu.Lock()
 	s.sentPrompts = append(s.sentPrompts, prompt)
+	s.mu.Unlock()
 	s.sendOnce.Do(func() {
 		s.events <- Event{Type: EventResult, Content: s.result, Done: true}
 	})
 	return nil
+}
+
+func (s *resultAgentSession) getSentPrompts() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]string, len(s.sentPrompts))
+	copy(out, s.sentPrompts)
+	return out
 }
 
 func (s *resultAgentSession) RespondPermission(_ string, _ PermissionResult) error { return nil }

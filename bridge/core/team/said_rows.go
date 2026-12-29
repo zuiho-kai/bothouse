@@ -6,13 +6,10 @@ import (
 	"unicode"
 )
 
-// The user-words checklist (用户原话清单, user 12-01 16:25 「把那个原画做成产品，就是以后打回也就是在原画后面加」):
-// one list per task, in the handoff's 「交回骨架」 under 「用户原话逐条：」, one row per thing the user
-// said. The user's later words are appended as new rows and
-// every bounce hangs under the row it is about (an indented 「  - 打回…」 line). A [report] answers every
-// row again each round: a row left out, a 「做到」 without evidence, or a bounced row called 无关
-// sends it back (12-01 forum sample: round six renamed away three titles round five had, and its
-// rows still said 做到 with nothing to look at).
+// The user-words checklist tracks one row per requirement in the handoff's 「用户原话逐条：」 block.
+// Later additions append new rows and bounces hang under their row as indented 「  - 打回…」 lines.
+// Each [report] answers every row with evidence; missing rows, bare claims, or dismissing a bounced
+// row as irrelevant bounce the report back.
 
 // SaidRow is one row of the checklist: the user's words and the bounces hung under it.
 type SaidRow struct {
@@ -23,19 +20,23 @@ type SaidRow struct {
 // SaidRows reads the checklist rows from a handoff (notes "" or no 「用户原话逐条：」: nil).
 // Only the first list counts: the one in the handoff's 「交回骨架」.
 func SaidRows(notes string) []SaidRow {
+	return ActiveExitRules().saidRows(notes)
+}
+
+func (r *teamExitRules) saidRows(notes string) []SaidRow {
 	var rows []SaidRow
 	in := false
 	for _, ln := range strings.Split(strings.ReplaceAll(notes, "\r\n", "\n"), "\n") {
 		if !in {
-			in = ExitRules.saidList.MatchString(ln)
+			in = r.saidList.MatchString(ln)
 			continue
 		}
 		t := strings.TrimSpace(ln)
-		if m := ExitRules.saidRow.FindStringSubmatch(ln); m != nil {
+		if m := r.saidRow.FindStringSubmatch(ln); m != nil {
 			rows = append(rows, SaidRow{Quote: m[1]})
 			continue
 		}
-		if rows != nil && ExitRules.saidBounce.MatchString(ln) {
+		if rows != nil && r.saidBounce.MatchString(ln) {
 			rows[len(rows)-1].Bounces = append(rows[len(rows)-1].Bounces, t)
 			continue
 		}
@@ -45,10 +46,10 @@ func SaidRows(notes string) []SaidRow {
 }
 
 // saidBefore is the report above its 「用户原话逐条」 list.
-func saidBefore(body string) string {
+func (r *teamExitRules) saidBefore(body string) string {
 	var b []string
 	for _, ln := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
-		if ExitRules.saidList.MatchString(ln) {
+		if r.saidList.MatchString(ln) {
 			break
 		}
 		b = append(b, ln)
@@ -69,24 +70,23 @@ func saidNorm(s string) string {
 }
 
 // reportSaidAnswers lists the answered rows of a report's 「用户原话逐条」: normalized quote → answer.
-func reportSaidAnswers(body string) map[string]string {
+func (r *teamExitRules) reportSaidAnswers(body string) map[string]string {
 	out := map[string]string{}
 	in := false
 	for _, ln := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
 		if !in {
-			in = ExitRules.saidList.MatchString(ln)
+			in = r.saidList.MatchString(ln)
 			continue
 		}
-		if m := ExitRules.saidRow.FindStringSubmatch(ln); m != nil {
+		if m := r.saidRow.FindStringSubmatch(ln); m != nil {
 			out[saidKey(m[1])] = strings.TrimSpace(m[2])
 		}
 	}
 	return out
 }
 
-// saidKey is the normalized quote of an answered row. A quote the worker shortened in the middle
-// (「头……尾」) keeps its pieces apart, so it is matched piece by piece (#2522: such rows counted as
-// left out and the report went back, twice in a row for one of them).
+// saidKey is the normalized quote of an answered row. Quotes elided in the middle (「头……尾」)
+// preserve their segments so they can be matched piece by piece.
 func saidKey(quote string) string {
 	var parts []string
 	for _, p := range strings.FieldsFunc(strings.ReplaceAll(quote, "...", "…"), func(r rune) bool { return r == '…' }) {
@@ -119,9 +119,8 @@ func saidCutMatch(q, key string) bool {
 	return true
 }
 
-// saidBotRe: a row that opens with a teammate's name tag (「【彩虹猫】收到…」) is that bot's message, put
-// on the list by mistake; nobody has to answer it as the user's words. A title the user shared
-// (「【视频名】 https://…」) is the user's.
+// saidBotRe matches a row opening with a bot tag (e.g. 「【bot】收到…」) that was copied onto the
+// checklist by mistake; titles with a URL (e.g. 「【title】 https://…」) still count as user rows.
 var saidBotRe = regexp.MustCompile(`^\s*【[\p{L}\p{N}]{1,8}】`)
 
 func saidFromBot(quote string) bool {
@@ -145,51 +144,55 @@ func saidAnswerOf(answers map[string]string, quote string) (string, bool) {
 	return "", false
 }
 
-func saidShort(q string) string {
-	r := []rune(strings.Join(strings.Fields(q), " "))
-	if n := ExitRules.Said.QuoteRunes; n > 0 && len(r) > n {
-		return "「" + string(r[:n]) + "…」"
+func (r *teamExitRules) saidShort(q string) string {
+	runes := []rune(strings.Join(strings.Fields(q), " "))
+	if n := r.Said.QuoteRunes; n > 0 && len(runes) > n {
+		return "「" + string(runes[:n]) + "…」"
 	}
-	return "「" + string(r) + "」"
+	return "「" + string(runes) + "」"
 }
 
 // SaidRowsReportProblems: why a [report] does not answer the handoff's checklist (nil: it does, or
 // the handoff has none). A report waiting on something outside (「等外部：」) is not done and not checked.
 func SaidRowsReportProblems(notes, body string) []string {
-	rows := SaidRows(notes)
+	return ActiveExitRules().saidRowsReportProblems(notes, body)
+}
+
+func (r *teamExitRules) saidRowsReportProblems(notes, body string) []string {
+	rows := r.saidRows(notes)
 	if rows == nil {
 		return nil
 	}
 	if _, _, waiting := WaitExternalOf(body); waiting {
 		return nil
 	}
-	answers := reportSaidAnswers(body)
+	answers := r.reportSaidAnswers(body)
 	var missing, bare, ignored []string
-	for _, r := range rows {
-		a, ok := saidAnswerOf(answers, r.Quote)
+	for _, row := range rows {
+		a, ok := saidAnswerOf(answers, row.Quote)
 		switch {
-		case !ok && len(r.Bounces) == 0 && saidFromBot(r.Quote):
+		case !ok && len(row.Bounces) == 0 && saidFromBot(row.Quote):
 		case !ok:
-			missing = append(missing, saidShort(r.Quote))
+			missing = append(missing, r.saidShort(row.Quote))
 		case strings.Contains(a, ReportBlank):
 			// still blank: ReportPreflight names it already
-		case len(r.Bounces) > 0 && ExitRules.saidIrrelevant.MatchString(a):
-			ignored = append(ignored, saidShort(r.Quote))
-		case ExitRules.saidSkip.MatchString(a):
-		case !ExitRules.saidEvidence.MatchString(a):
-			bare = append(bare, saidShort(r.Quote))
+		case len(row.Bounces) > 0 && r.saidIrrelevant.MatchString(a):
+			ignored = append(ignored, r.saidShort(row.Quote))
+		case r.saidSkip.MatchString(a):
+		case !r.saidEvidence.MatchString(a):
+			bare = append(bare, r.saidShort(row.Quote))
 		}
 	}
 	var problems []string
-	sep := ExitRules.Said.Sep
+	sep := r.Said.Sep
 	if missing != nil {
-		problems = append(problems, strings.ReplaceAll(ExitRules.Said.Missing, "{rows}", strings.Join(missing, sep)))
+		problems = append(problems, strings.ReplaceAll(r.Said.Missing, "{rows}", strings.Join(missing, sep)))
 	}
 	if ignored != nil {
-		problems = append(problems, strings.ReplaceAll(ExitRules.Said.BouncedIgnore, "{rows}", strings.Join(ignored, sep)))
+		problems = append(problems, strings.ReplaceAll(r.Said.BouncedIgnore, "{rows}", strings.Join(ignored, sep)))
 	}
 	if bare != nil {
-		problems = append(problems, strings.ReplaceAll(ExitRules.Said.NoEvidence, "{rows}", strings.Join(bare, sep)))
+		problems = append(problems, strings.ReplaceAll(r.Said.NoEvidence, "{rows}", strings.Join(bare, sep)))
 	}
-	return append(problems, saidNamedProblems(rows, answers, saidBefore(body))...)
+	return append(problems, r.saidNamedProblems(rows, answers, r.saidBefore(body))...)
 }

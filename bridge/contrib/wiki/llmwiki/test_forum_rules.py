@@ -416,13 +416,16 @@ class Pages(unittest.TestCase):
 
     def test_free_ask_unreachable_raises(self):
         import os
-        old = os.environ.get("FORUM_THREADS_BASE")
+        old_base = os.environ.get("FORUM_THREADS_BASE")
+        old_model = os.environ.get("FORUM_THREADS_MODEL")
         os.environ["FORUM_THREADS_BASE"] = "http://127.0.0.1:9/v1"
+        os.environ["FORUM_THREADS_MODEL"] = "dummy-model"
         try:
             with self.assertRaises(OSError):
                 fr.free_ask("{}", timeout=2, tries=1)
         finally:
-            os.environ.pop("FORUM_THREADS_BASE") if old is None else os.environ.__setitem__("FORUM_THREADS_BASE", old)
+            os.environ.pop("FORUM_THREADS_BASE") if old_base is None else os.environ.__setitem__("FORUM_THREADS_BASE", old_base)
+            os.environ.pop("FORUM_THREADS_MODEL") if old_model is None else os.environ.__setitem__("FORUM_THREADS_MODEL", old_model)
 
 
 HISTORY_ONLY = """---

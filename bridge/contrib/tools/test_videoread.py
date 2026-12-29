@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import threading
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -98,7 +98,7 @@ class VideoReadTests(unittest.TestCase):
         res = self.mod.read_video(
             str(self.video),
             "Summarize this clip",
-            "gpt-6.3-astra",
+            "test-video-model",
             f"http://127.0.0.1:{self.port}/v1",
             "sk-test-1234567890",
         )
@@ -107,7 +107,7 @@ class VideoReadTests(unittest.TestCase):
         self.assertEqual(res["file_id"], "file_mock_123")
         self.assertIn(b'name="purpose"\r\n\r\nuser_data', MockOpenAIHandler.state["upload_body"])
         req = MockOpenAIHandler.state["resp_req"]
-        self.assertEqual(req["model"], "gpt-6.3-astra")
+        self.assertEqual(req["model"], "test-video-model")
         self.assertEqual(req["tools"], [{"type": "video_read", "execution": "server"}])
         content = req["input"][0]["content"]
         self.assertEqual(content[0], {"type": "input_video_reference", "execution": "server", "file_id": "file_mock_123"})
@@ -127,7 +127,7 @@ class VideoReadTests(unittest.TestCase):
         err = io.StringIO()
         with redirect_stderr(err):
             res = self.mod.read_video(
-                str(self.video), "p", "gpt-6.3-astra", f"http://127.0.0.1:{self.port}/v1", "sk-secret-abcdef123"
+                str(self.video), "p", "test-video-model", f"http://127.0.0.1:{self.port}/v1", "sk-secret-abcdef123"
             )
         self.assertEqual(res["answer"], "Fallback message text.")
         self.assertIn("cleanup DELETE /files/file_mock_123 HTTP 500", err.getvalue())
@@ -139,7 +139,7 @@ class VideoReadTests(unittest.TestCase):
         )
         with self.assertRaises(RuntimeError) as ctx:
             self.mod.read_video(
-                str(self.video), "p", "gpt-6.3-astra", f"http://127.0.0.1:{self.port}/v1", "sk-secret-abcdef123"
+                str(self.video), "p", "test-video-model", f"http://127.0.0.1:{self.port}/v1", "sk-secret-abcdef123"
             )
         msg = str(ctx.exception)
         self.assertNotIn("sk-secret-abcdef123", msg)
@@ -152,17 +152,70 @@ class VideoReadTests(unittest.TestCase):
         if not Path(uv_bin).exists():
             self.skipTest("uv not installed")
         env = dict(os.environ, VIDEOREAD_API_KEY="sk-cli-secret-12345")
+        env.pop("VIDEOREAD_MODEL", None)
         env.pop("HTTP_PROXY", None)
         env.pop("HTTPS_PROXY", None)
         proc = subprocess.run(
             [uv_bin, "run", "-q", "--script", str(TOOL_PATH),
-             str(self.video), "--base-url", f"http://127.0.0.1:{self.port}", "--json"],
+             str(self.video), "--base-url", f"http://127.0.0.1:{self.port}",
+             "--model", "test-video-model", "--json"],
             capture_output=True, text=True, env=env, timeout=30,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         out = json.loads(proc.stdout)
         self.assertEqual(out["answer"], "Red then blue frame with 440Hz tone.")
+        self.assertEqual(out["model"], "test-video-model")
         self.assertEqual(MockOpenAIHandler.state["deletes"], ["/v1/files/file_mock_123"])
+
+    def test_missing_model_fails_without_hardcoded_default(self):
+        self.assertFalse(hasattr(self.mod, "DEFAULT_MODEL"))
+        old_env_file = self.mod.ENV_FILE
+        self.mod.ENV_FILE = Path(self.td.name) / "nonexistent.env"
+        old_key = os.environ.get("VIDEOREAD_API_KEY")
+        old_model = os.environ.get("VIDEOREAD_MODEL")
+        os.environ["VIDEOREAD_API_KEY"] = "sk-test-123"
+        os.environ.pop("VIDEOREAD_MODEL", None)
+        err = io.StringIO()
+        try:
+            with redirect_stderr(err):
+                rc = self.mod.main([str(self.video), "--base-url", f"http://127.0.0.1:{self.port}"])
+        finally:
+            self.mod.ENV_FILE = old_env_file
+            if old_key is None:
+                os.environ.pop("VIDEOREAD_API_KEY", None)
+            else:
+                os.environ["VIDEOREAD_API_KEY"] = old_key
+            if old_model is not None:
+                os.environ["VIDEOREAD_MODEL"] = old_model
+        self.assertEqual(rc, 1)
+        self.assertIn("missing model", err.getvalue())
+        self.assertIn("--model", err.getvalue())
+        self.assertEqual(MockOpenAIHandler.state["uploads"], 0)
+        self.assertNotIn("resp_req", MockOpenAIHandler.state)
+
+    def test_model_loaded_from_env_file(self):
+        env_file = Path(self.td.name) / "videoread.env"
+        env_file.write_text("API_KEY=sk-from-file\nMODEL=env-file-model\n", encoding="utf-8")
+        os.chmod(env_file, stat.S_IRUSR | stat.S_IWUSR)
+        old_env_file = self.mod.ENV_FILE
+        self.mod.ENV_FILE = env_file
+        old_key = os.environ.pop("VIDEOREAD_API_KEY", None)
+        old_okey = os.environ.pop("OPENAI_API_KEY", None)
+        old_model = os.environ.pop("VIDEOREAD_MODEL", None)
+        out = io.StringIO()
+        try:
+            with redirect_stdout(out):
+                rc = self.mod.main([str(self.video), "--base-url", f"http://127.0.0.1:{self.port}", "--json"])
+        finally:
+            self.mod.ENV_FILE = old_env_file
+            if old_key is not None:
+                os.environ["VIDEOREAD_API_KEY"] = old_key
+            if old_okey is not None:
+                os.environ["OPENAI_API_KEY"] = old_okey
+            if old_model is not None:
+                os.environ["VIDEOREAD_MODEL"] = old_model
+        self.assertEqual(rc, 0)
+        self.assertEqual(MockOpenAIHandler.state["resp_req"]["model"], "env-file-model")
 
     def test_env_file_mode_and_regular_file_checks(self):
         bad_env = Path(self.td.name) / "bad.env"
@@ -210,10 +263,10 @@ class VideoReadTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.mod.read_video(str(txt), "p", "gemini-4-hydrogen", f"http://127.0.0.1:{self.port}/v1", "sk-123")
         with self.assertRaises(ValueError):
-            self.mod.read_video(str(self.video), "p", "gpt-6.3-astra", f"http://127.0.0.1:{self.port}/v1", "sk-123", mode="bogus")
+            self.mod.read_video(str(self.video), "p", "test-video-model", f"http://127.0.0.1:{self.port}/v1", "sk-123", mode="bogus")
         MockOpenAIHandler.state["resp_fail"] = "bad sk-secret-abcdef123 https://x.example/v1?key=leak"
         with self.assertRaises(RuntimeError) as ctx:
-            self.mod.read_video(str(self.video), "p", "gpt-6.3-astra", f"http://127.0.0.1:{self.port}/v1", "sk-secret-abcdef123", mode="inline")
+            self.mod.read_video(str(self.video), "p", "test-video-model", f"http://127.0.0.1:{self.port}/v1", "sk-secret-abcdef123", mode="inline")
         self.assertNotIn("sk-secret-abcdef123", str(ctx.exception))
         self.assertNotIn("key=leak", str(ctx.exception))
         self.assertEqual(MockOpenAIHandler.state["uploads"], 0)

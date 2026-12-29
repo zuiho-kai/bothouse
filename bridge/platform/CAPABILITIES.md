@@ -395,3 +395,39 @@ Maps a bridge session to its native DSH room so the management Activity page can
 - discord: 已接
 - feishu: 不支持：飞书未接任务论坛（TaskForumPoster），不会产生任务帖现状卡或带论坛链接的交回摘要
 - cloud-web: 不支持：网页频道未接任务论坛（TaskForumPoster），不会产生任务帖现状卡或带论坛链接的交回摘要
+
+## NextReplySource
+
+Next 在接单和回信前核对同一条真人消息、角色、频道、会话和当前来源权限。Discord 群内可单独点名，也可直接回复本人收到的任务回执。自建网页要求回复地址与房间一致。Discord 设为公开接收时，只有通过应用资料核实的所有者可从私聊发起任务。
+
+- discord: 已接
+- feishu: 不支持：飞书尚未把原始消息的点名对象和发件人绑定到延迟回信地址，不能在任务结束时复核来源。
+- cloud-web: 已接
+- dsh: 已接
+
+## anon:NextWorkOwner
+
+核对本人私聊是否可以确认开发委托并在原处收取文件。
+
+- discord: 已接
+- feishu: 不支持：没有应用所有者与原私聊的绑定
+- cloud-web: 不支持：尚无相同的应用所有者核验
+- dsh: 不支持：沿用 cloud-web
+
+## anon:NextFollowupSource
+
+点回复时核对本实例确实送达的单项回执、频道和本人。只有本次新写的文字可以提出跟进，引用的原文和附件不参与授权。
+
+- discord: 已接
+- feishu: 不支持：尚无 NextReplySource 来源核验，无法把被引用消息与实际送达的任务版本相绑定。
+- cloud-web: 不支持：网页回执尚未将可引用消息 ID 与本人、原会话及当前任务版本绑定。
+- dsh: 不支持：沿用 cloud-web，暂时没有可核对的引用回执。
+
+## anon:NextReceiptReply
+
+将本人对已送达任务回执的直接回复单独处理，保留这条回复的来源和版本。进入队列前仍须核验原消息和当前权限。
+
+- discord: 已接
+- feishu: 不支持：飞书尚未将被回复消息与本人收到的任务版本绑定。
+- cloud-web: 不支持：网页回复上下文没有可核验的任务回执标记。
+- dsh: 不支持：沿用 cloud-web 的回复上下文，没有可核验的任务回执标记。

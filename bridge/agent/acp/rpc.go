@@ -13,8 +13,9 @@ import (
 )
 
 type rpcOutcome struct {
-	result json.RawMessage
-	err    *rpcErrPayload
+	result       json.RawMessage
+	err          *rpcErrPayload
+	disconnected bool // local shutdown, distinct from a peer's JSON-RPC rejection
 }
 
 type pendingCall struct {
@@ -192,7 +193,7 @@ func (t *transport) cancelAll(err error) {
 			p.complete()
 		}
 		select {
-		case p.ch <- rpcOutcome{err: &rpcErrPayload{Code: -32000, Message: msg}}:
+		case p.ch <- rpcOutcome{err: &rpcErrPayload{Code: -32000, Message: msg}, disconnected: true}:
 		default:
 		}
 		delete(t.pending, k)
@@ -205,6 +206,13 @@ func (t *transport) call(ctx context.Context, method string, params any) (json.R
 
 // complete is a short, non-blocking reader-boundary callback.
 func (t *transport) callCompleted(ctx context.Context, method string, params any, complete func()) (json.RawMessage, error) {
+	result, _, err := t.callWithReceipt(ctx, method, params, complete)
+	return result, err
+}
+
+// unconfirmed means the request was written but its peer never acknowledged it.
+// A JSON-RPC rejection is a reply, even if its code matches a local disconnect.
+func (t *transport) callWithReceipt(ctx context.Context, method string, params any, complete func()) (result json.RawMessage, unconfirmed bool, err error) {
 	id := t.nextID.Add(1)
 	key := fmt.Sprintf("%d", id)
 	ch := make(chan rpcOutcome, 1)
@@ -212,7 +220,7 @@ func (t *transport) callCompleted(ctx context.Context, method string, params any
 	if t.closed {
 		closeErr := t.closeErr
 		t.pendingMu.Unlock()
-		return nil, closeErr
+		return nil, false, closeErr
 	}
 	t.pending[key] = pendingCall{ch: ch, complete: complete}
 	t.pendingMu.Unlock()
@@ -227,19 +235,19 @@ func (t *transport) callCompleted(ctx context.Context, method string, params any
 		t.pendingMu.Lock()
 		delete(t.pending, key)
 		t.pendingMu.Unlock()
-		return nil, fmt.Errorf("acp: write %s: %w", method, err)
+		return nil, false, fmt.Errorf("acp: write %s: %w", method, err)
 	}
 	select {
 	case <-ctx.Done():
 		t.pendingMu.Lock()
 		delete(t.pending, key)
 		t.pendingMu.Unlock()
-		return nil, ctx.Err()
+		return nil, true, ctx.Err()
 	case out := <-ch:
 		if out.err != nil {
-			return nil, out.err
+			return nil, out.disconnected, out.err
 		}
-		return out.result, nil
+		return out.result, false, nil
 	}
 }
 

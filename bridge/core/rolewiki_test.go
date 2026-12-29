@@ -753,8 +753,7 @@ func TestApplyWizardCloudWebWikiCron(t *testing.T) {
 			continue
 		}
 		if j.Description == forumCronDesc {
-			if j.SessionKey != cloudWebWikiSession || !j.Mute || !strings.Contains(j.Exec, "score_night.py") ||
-				!strings.Contains(j.Exec, mainWiki) || !strings.Contains(j.Exec, "GATE_DEFAULT_BOT") {
+			if !j.isForumNight() || !j.Enabled || j.CronExpr != "30 5 * * *" {
 				t.Fatalf("forum job = %+v", j)
 			}
 			continue

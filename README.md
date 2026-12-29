@@ -20,6 +20,8 @@
 
 </div>
 
+**[Personal assistant preview with screenshots](next/README.md)** · With Node.js 24.5+, try `next/Start-Trial.cmd` on Windows or follow the [sample handoff](next/docs/transition.md). For your own API connection, run `node next/start.mjs --port 0 --open` and open 模型与设备. Neither path downloads a model. This preview keeps its own data. For existing projects, see the [Next Mac bundle](#next-mac).
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero/pillars-en-night.jpg" />
   <img src="docs/assets/readme/hero/pillars-en-day.jpg" width="960" alt="Why BotHouse: stays on task (nobody grades their own work — a second AI checks every line); talks like a human (logs stay in the workspace, your chat only gets the answer); no babysitting (long jobs run on their own and wake up when done); remembers (correct it once, and the whole team keeps it locally)" />
@@ -91,6 +93,28 @@ With three or four terminals open on different AIs, you copy plans and errors be
 
 This repo is built exactly this way: 104 releases and over two thousand merged PRs so far. More in [How the team works](docs/readme-details.en.md#how-the-team-works), the [Discord task forum](bridge/docs/task-forum.md), the [lead collaboration scripts](bridge/contrib/lead/README.md) and [guardrails and tools](bridge/contrib/hooks/README.md).
 
+<a id="next-mac"></a>
+
+### Ask for software in Discord (Next Mac bundle)
+
+In a Discord server channel, mention only one Claude Code or Codex role with @. You can reply to its task message without mentioning it again. Your account must be on its allowlist and explicitly configured as a BotHouse admin. The role needs edit access in that channel. Attach input files or images to the request. Each revision and its independent reviewer receive fresh copies. Unzip a multi-file delivery and follow its launch instructions. Newly issued job receipts work across restarts. For an older receipt, mention the role and describe the job. Use the same account, conversation and role to follow up on your tasks.
+
+The role uses the current session’s tools and permissions for repository work, PRs, issues and live services. Explicit offline background requests and standalone file deliveries in DMs start directly. To see a plan first, say “Show me the plan and wait.” For a file in a server channel, the role asks whether it may share the attachment there. Reply directly to that message.
+
+**Everyone who can view the channel can see the replies and final attachment.** For private delivery, start in a DM with an edit-enabled role from your verified owner account.
+
+> Have Claude Code write receipt.mjs, a single-file tool that exports elapsed time and cost per BotHouse revision for a given project and task. Mark missing charges as unknown. Have Codex run it independently. If it fails, allow one fix and a second review.
+
+Both roles can use the same CLI. The reviewer starts in a separate read-only session. Include the absolute path to any read-only reference source. In a channel, use only paths you can share publicly. You can specify a repair count. Otherwise the author can fix issues from independent review without a preset count when repairs are enabled. You can stop work at any time. Ask for usage and costs to see each revision and the total. Missing charges are marked unknown.
+
+- **During development**, ask “How’s the receipt tool going?” or say “Switch to one JSON line per revision. Keep the rest.” Each revision gets a fresh directory. To stop, say “Cancel the receipt tool.”
+- **After delivery**, download and run the attachment from the original channel or DM. If you change the request mid-run, only the latest file should arrive, once. Ask “Show me the result, elapsed time, usage and cost.” After a change, the receipt also shows time since the job entered the queue and reported usage and costs across revisions. Missing charges remain unknown.
+- **After checking the file**, say “I ran it and got one line per revision. I accept this version” or “Return this version. It shows missing charges as zero.” A return leaves the task idle. Ask explicitly to rerun it, for example “Mark missing charges as unknown and redo it.”
+
+To change a schedule, just say “Move my daily reminder to 9 am.” You can also ask to switch only that job to another installed CLI and model. The scheduling tool uses `bothouse cron edit <id> executor <CLI>:<model>`. The original role runs it in a fresh session in its working directory and keeps the original recipient. The worker uses the selected CLI's existing login. It does not import the old chat. Ask to restore the original settings to clear the override (`executor default`).
+
+The [Mac bundle](.github/workflows/next-mac.yml) keeps your roles, channels, CLI sessions and schedules. In the management panel, open **Tasks & schedules → Next project tasks** and select a project to track progress, review the current revision or read earlier versions. Existing commands and permissions still apply in Discord and `cloud_web` rooms with delivery receipts. List senders in `allow_from`. With `*` alone, only the verified Discord application owner can use these commands in a DM. The Next queue saves explicit requests, results and review notes. For ordinary chat and scheduled work it saves only run metadata. Existing session and logging rules still apply.
+
 <a id="memory"></a>
 
 ## Save tokens, keep the memory
@@ -143,6 +167,8 @@ The built-in web page is enough for everyday use. To hand out work straight from
 | Feishu (Lark) | Single role / team handoff | Talk in group or private chat, with the team handoff flow ([setup](docs/connect-discord-feishu.md)) |
 | DSH (DeepSeek Harness) | Plugin | Open the Channels page and the pixel team desk inside DSH desktop or web, and download files the AIs produce ([DSH guide](docs/platforms/dsh.en.md)) |
 | QQ (official bot / OneBot) | Supported | [Official bot](bridge/docs/qqbot.md) in groups and private chat; with OneBot / NapCat (open-source QQ bot frameworks) you can [watch groups silently](docs/platforms/qq.md#%E9%9D%99%E9%BB%98%E7%9B%91%E5%90%AC%E7%BE%A4%E6%B6%88%E6%81%AF) — chatter is filtered locally and only useful updates are sent to you privately |
+
+With at least three independent items active in a team channel, mention the lead and ask `#2 status` for an immediate board update. The number is the task ID. You can also expand a goal on the global task board to see its steps, dependencies and review evidence. These status checks use no extra model calls by default.
 
 <a id="extras"></a><a id="desk"></a><a id="screenshots"></a><a id="characters"></a><a id="iot"></a>
 

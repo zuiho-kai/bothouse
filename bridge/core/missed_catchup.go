@@ -93,6 +93,11 @@ func (e *Engine) catchUpMissed(p Platform, skip map[string]bool) {
 			if m == nil || skip[m.MessageID] || answered[m.MessageID] {
 				continue
 			}
+			// A missed command has no live source attestation. Never mix it
+			// into a different person's normal prompt in a shared channel.
+			if _, native := p.(NextReplySource); e.next != nil && native && nativeCommand(m.Content) != "" {
+				continue
+			}
 			if _, seen := bySession[m.SessionKey]; !seen {
 				order = append(order, m.SessionKey)
 			}

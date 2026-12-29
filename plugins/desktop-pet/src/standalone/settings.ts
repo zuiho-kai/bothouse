@@ -55,6 +55,8 @@ const settingsSchema = z
     whisperIntervalSec: z.number().int().min(60).max(86400).optional(),
     maxTokens: z.number().int().min(128).max(4096).optional(),
     timeoutMs: z.number().int().min(1000).max(60000).optional(),
+    adaptiveThinking: z.boolean().optional(),
+    serverSideFallback: z.boolean().optional(),
   })
   .strict();
 
@@ -75,6 +77,8 @@ const publicNames = [
   'whisperIntervalSec',
   'maxTokens',
   'timeoutMs',
+  'adaptiveThinking',
+  'serverSideFallback',
   'hasKey',
 ] as const;
 /** 过滤出可公开的设置字段。 */

@@ -238,7 +238,7 @@ func TestTaskForumReplyOwnershipResolution(t *testing.T) {
 		// Post opened by lead while lead was syncing, but dispatched/owned by worker.
 		{ID: 101, Chat: "discord:source", Dispatcher: "worker"},
 		// Human user ID dispatcher falls back to post opener (worker).
-		{ID: 102, Chat: "discord:source", Dispatcher: "1498889779377602672"},
+		{ID: 102, Chat: "discord:source", Dispatcher: "1000000000000000105"},
 		// Neither dispatcher nor post owner set: falls back to current lead.
 		{ID: 103, Chat: "discord:source"},
 	} {

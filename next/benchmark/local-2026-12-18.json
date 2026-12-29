@@ -1,0 +1,671 @@
+{
+  "node": "v24.5.0",
+  "flags": [
+    "--alias",
+    "qwen2.5-0.5b-instruct",
+    "--host",
+    "127.0.0.1",
+    "--port",
+    "0",
+    "--offline",
+    "--no-ui",
+    "--no-agent",
+    "--no-slots",
+    "--cors-origins",
+    "localhost",
+    "-ngl",
+    "0",
+    "-t",
+    "2",
+    "-tb",
+    "2",
+    "--threads-http",
+    "2",
+    "-c",
+    "8192",
+    "-np",
+    "1",
+    "--cache-ram",
+    "0",
+    "--temp",
+    "0",
+    "--seed",
+    "42",
+    "-n",
+    "48"
+  ],
+  "modules": {
+    "start.mjs": "982f4c89c3d3f176059ea6dc66ce27c7a34d1a1d9ebb46f20a96abc976cd7427",
+    "app.mjs": "0c11d10b4146f5d9569f635cd305c3efd6a148c83da7d9250cf7e0b2e5ab00da",
+    "http.mjs": "c4f0a219e68651ba0f243539687e3d8c9c27a32c49dde13006d335a1e2853af7",
+    "adapters/codex.mjs": "39bac77d1de1ad8b6a11f858259b6e711e7d0119133a0877ce357c70babb8c7d",
+    "adapters/workspace.mjs": "4e3559b1d2e12a74c3b7e1bd45ef7016454b46a41ab8bda1f084466e0fc86dd4",
+    "adapters/engines.mjs": "f0c5097e54effd6e8a469831171a5dfa9710397f5090c5e41490f3af53bfae6e",
+    "home.mjs": "699179de5538f08d870b5d9c96ffe2a0c672741d890db1b160ef750c68de847a",
+    "knowledge/memory.mjs": "62ee819f87b6497659ed2fb6d9ccb895227b08fe8af8b7ae8c24ee2d7f107aab",
+    "knowledge/hub.mjs": "f9cd76d06b86e66bfbe3da5d5e4d7517bbdd837eac9e8e8eef0bc1e56c9419dc",
+    "town.mjs": "cccc288d3f0c555449b49706b98bf85af281c6fdcbf4f68898c7eb2704ec4791",
+    "hive/links.mjs": "26038a8f753c3951b332b68b480c2cf7a0b4aae976b0ee7fe591938797f26cd0",
+    "hive/coordinator.mjs": "4df50608d11872d689cec3085585986d66edcc9024e3f9ca65aad922f3b31a2f",
+    "conversation.mjs": "824c81b8975545791b2528f2081f2daffd4e1bdbc7dee0280e7db2ef9d0a2dff",
+    "work/queue.mjs": "9a2c171976d1f90a99d9501caed3a45078d66edf161c7f8f16ad1c6d4c9b1590",
+    "work/service.mjs": "53119c8e3631d62e9ac029c4037d1eff35466e3a579f2a8c0822fbf042fc67b8",
+    "access.mjs": "734941917d255520152efa90cd68b69de36c5d1d49fef913646a23c7bcfa2eb5",
+    "input.mjs": "9e657ee775066f86b4c4305bdfb8a5047e3598defa890bbb8a11214eb0f4bf0b",
+    "life.mjs": "8a853bf750be1644a8e24172b67f36812c4fc9211b896d2977e3d32abed9fc9a",
+    "stage.mjs": "d2fa922122bf5c2b127e7bb1b7f43b1e70b0e4935c2a7e7d4f85170e96b983fb",
+    "work/turns.mjs": "2ecfe40ff6e5cfbb33504a7c78eff17a288952d6d173d04b36b99b4c0991a628",
+    "work/reminders.mjs": "5db8f3aedb20a073df32b52647de8fcb065361af735e1ef31520dfd6551ceb54",
+    "knowledge/library.mjs": "e2912aa1b7282a5c60098955cedf8bc4572a3a385fd405eedc2ce8c314b24c1a",
+    "knowledge/forum.mjs": "2a1a93527cc09a5cb1749fdfa65dcbf4ce7f1ee00733fb92bcd4615a75507fcf",
+    "knowledge/lookup.mjs": "79f6e2f752fa5eef418826cdb1cb5beca22f1532bb6a8daefb081eb96f63833b",
+    "knowledge/public.mjs": "542f6def65545ddba89eb6f483f7485ad19698d1cf32da326bfa91c509c9b704",
+    "knowledge/explore.mjs": "483bac15a2704dfcd853965a2876bad0a2bac8e163e8b4687a35c53ceaf5dd57",
+    "hive/briefs.mjs": "8212d48910b1c903fba738cbcd48321270b60240007beff28467d80d038ff46f",
+    "hive/companion.mjs": "e464ffaf5533e4ea8e71e114f5c5f51126fd8731f065ffe4d8729bb87cebdf43",
+    "hive/groups.mjs": "37d660b7587e64737d4f6862cd7b32c4e08ab3ff4c18959602b1072d8a9d88df",
+    "hive/milestones.mjs": "60aad066059d038c5efadd85d1042dff90a5f4aea336e236d8c606964c9a812e",
+    "hive/artifact-reviews.mjs": "37ba5070927177a6545f4a66a568a81d16e727265b1878c5fdee9e87b534caa5",
+    "hive/registry.mjs": "a13371acf7b56e8fa0d62da25aca22a73c2b3601bb1edc5b26487254314098a1",
+    "hive/sessions.mjs": "50b7865969daec98b86e999d7a64b61a4cc0fdb8c4e9b167f6e407f33a55834a",
+    "hive/stream.mjs": "e5d33ae550484ccd59d0e99b616285aef5cb63b3aaaaf0132add98b74a75f2e3",
+    "work/receipt.mjs": "1afc4a8f74c05b09d842cdd432dacef6774ff9fef2e0a95813373d5970b4f033",
+    "knowledge/preferences.mjs": "d8c9b0b1a4fd4308019ac5dbcbf303501f3660c97ad374be050d9a577580d0e5",
+    "work/commands.mjs": "6781124944677a92c4d85de78d2b28273c23a265413212025f4f49ea4026d719",
+    "unified-status.mjs": "1dc5df5e1ee10b8d3f9843f2a986d8180c9265791c31ecf4554d9979cf10e533",
+    "work/collaboration.mjs": "a291cf0de711f7488e0f36baa44ba84cbb120b9ff162a334a92c591eddac2eb3",
+    "work/activity.mjs": "2e5c074e225ec221bbdd05cb5cde560d36a65dbb7df945af6754cc29ddbbaaa3",
+    "work/artifact.mjs": "31c6e2e035290428b52e1ff4dfb5822fbea1d444f2be020cab4e2df15b825890",
+    "knowledge/sources.mjs": "4b815c643bbad23d20a8ef1a0713515295201f5240ec8a2656c787f4afa0a8e2",
+    "knowledge/search-intent.mjs": "aa235e5897cc3aa1f329dbc721809b84cfaf5d6598ed3de79cddd7bbc53b37f6",
+    "hive/reducer.mjs": "ad28e2308ad2873d974f08317c43de380325db9902facd3757ba10164b58ea6e",
+    "adapters/models.mjs": "b5b97aad968fdd7627dea2d84422d77bba0b4a4c7851a72b58d8fb7a75667e25"
+  },
+  "prompts": [
+    "把 abc 转大写，只输出结果。",
+    "计算 12 + 7，只输出数字。",
+    "提取订单编号 QX-73，只输出编号。"
+  ],
+  "summary": {
+    "api": {
+      "calls": 9,
+      "prompt": 372,
+      "completion": 33,
+      "p50ms": 554.76
+    },
+    "direct": {
+      "calls": 9,
+      "prompt": 372,
+      "completion": 33,
+      "p50ms": 569.2
+    },
+    "ordinary3": {
+      "calls": 3,
+      "prompt": 289,
+      "completion": 16,
+      "p50ms": 981.11
+    },
+    "ordinary100": {
+      "calls": 3,
+      "prompt": 289,
+      "completion": 16,
+      "p50ms": 258.04
+    },
+    "position1": {
+      "calls": 9,
+      "prompt": 372,
+      "completion": 33,
+      "p50ms": 952.07
+    },
+    "position2": {
+      "calls": 9,
+      "prompt": 372,
+      "completion": 33,
+      "p50ms": 250.12
+    }
+  },
+  "pairs": [
+    {
+      "first": "api",
+      "second": "direct",
+      "i": 0,
+      "body": true,
+      "raw": true,
+      "tokens": true,
+      "reply": true
+    },
+    {
+      "first": "direct",
+      "second": "api",
+      "i": 1,
+      "body": true,
+      "raw": true,
+      "tokens": true,
+      "reply": true
+    },
+    {
+      "first": "api",
+      "second": "direct",
+      "i": 2,
+      "body": true,
+      "raw": true,
+      "tokens": true,
+      "reply": true
+    },
+    {
+      "first": "direct",
+      "second": "api",
+      "i": 0,
+      "body": true,
+      "raw": true,
+      "tokens": true,
+      "reply": true
+    },
+    {
+      "first": "api",
+      "second": "direct",
+      "i": 1,
+      "body": true,
+      "raw": true,
+      "tokens": true,
+      "reply": true
+    },
+    {
+      "first": "direct",
+      "second": "api",
+      "i": 2,
+      "body": true,
+      "raw": true,
+      "tokens": true,
+      "reply": true
+    },
+    {
+      "first": "api",
+      "second": "direct",
+      "i": 0,
+      "body": true,
+      "raw": true,
+      "tokens": true,
+      "reply": true
+    },
+    {
+      "first": "direct",
+      "second": "api",
+      "i": 1,
+      "body": true,
+      "raw": true,
+      "tokens": true,
+      "reply": true
+    },
+    {
+      "first": "api",
+      "second": "direct",
+      "i": 2,
+      "body": true,
+      "raw": true,
+      "tokens": true,
+      "reply": true
+    },
+    {
+      "first": "ordinary3",
+      "second": "ordinary100",
+      "i": 0,
+      "body": true,
+      "raw": true,
+      "tokens": true,
+      "reply": true
+    },
+    {
+      "first": "ordinary3",
+      "second": "ordinary100",
+      "i": 1,
+      "body": true,
+      "raw": true,
+      "tokens": true,
+      "reply": true
+    },
+    {
+      "first": "ordinary3",
+      "second": "ordinary100",
+      "i": 2,
+      "body": true,
+      "raw": true,
+      "tokens": true,
+      "reply": true
+    }
+  ],
+  "rows": [
+    {
+      "arm": "api",
+      "i": 0,
+      "position": 1,
+      "ms": 1072.24,
+      "reply": "abc",
+      "body": "{\"model\":\"qwen2.5-0.5b-instruct\",\"messages\":[{\"role\":\"user\",\"content\":\"把 abc 转大写，只输出结果。\"}]}",
+      "usage": {
+        "completion_tokens": 2,
+        "prompt_tokens": 41,
+        "total_tokens": 43,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "raw": "abc",
+      "evaluated": 41
+    },
+    {
+      "arm": "direct",
+      "i": 0,
+      "position": 2,
+      "ms": 298.57,
+      "reply": "abc",
+      "body": "{\"model\":\"qwen2.5-0.5b-instruct\",\"messages\":[{\"role\":\"user\",\"content\":\"把 abc 转大写，只输出结果。\"}]}",
+      "usage": {
+        "completion_tokens": 2,
+        "prompt_tokens": 41,
+        "total_tokens": 43,
+        "prompt_tokens_details": {
+          "cached_tokens": 40
+        }
+      },
+      "raw": "abc",
+      "evaluated": 1
+    },
+    {
+      "arm": "direct",
+      "i": 1,
+      "position": 1,
+      "ms": 982.28,
+      "reply": "19",
+      "body": "{\"model\":\"qwen2.5-0.5b-instruct\",\"messages\":[{\"role\":\"user\",\"content\":\"计算 12 + 7，只输出数字。\"}]}",
+      "usage": {
+        "completion_tokens": 3,
+        "prompt_tokens": 41,
+        "total_tokens": 44,
+        "prompt_tokens_details": {
+          "cached_tokens": 24
+        }
+      },
+      "raw": "19",
+      "evaluated": 17
+    },
+    {
+      "arm": "api",
+      "i": 1,
+      "position": 2,
+      "ms": 405.46,
+      "reply": "19",
+      "body": "{\"model\":\"qwen2.5-0.5b-instruct\",\"messages\":[{\"role\":\"user\",\"content\":\"计算 12 + 7，只输出数字。\"}]}",
+      "usage": {
+        "completion_tokens": 3,
+        "prompt_tokens": 41,
+        "total_tokens": 44,
+        "prompt_tokens_details": {
+          "cached_tokens": 40
+        }
+      },
+      "raw": "19",
+      "evaluated": 1
+    },
+    {
+      "arm": "api",
+      "i": 2,
+      "position": 1,
+      "ms": 1047.2,
+      "reply": "QX-73",
+      "body": "{\"model\":\"qwen2.5-0.5b-instruct\",\"messages\":[{\"role\":\"user\",\"content\":\"提取订单编号 QX-73，只输出编号。\"}]}",
+      "usage": {
+        "completion_tokens": 6,
+        "prompt_tokens": 42,
+        "total_tokens": 48,
+        "prompt_tokens_details": {
+          "cached_tokens": 24
+        }
+      },
+      "raw": "QX-73",
+      "evaluated": 18
+    },
+    {
+      "arm": "direct",
+      "i": 2,
+      "position": 2,
+      "ms": 584.99,
+      "reply": "QX-73",
+      "body": "{\"model\":\"qwen2.5-0.5b-instruct\",\"messages\":[{\"role\":\"user\",\"content\":\"提取订单编号 QX-73，只输出编号。\"}]}",
+      "usage": {
+        "completion_tokens": 6,
+        "prompt_tokens": 42,
+        "total_tokens": 48,
+        "prompt_tokens_details": {
+          "cached_tokens": 41
+        }
+      },
+      "raw": "QX-73",
+      "evaluated": 1
+    },
+    {
+      "arm": "direct",
+      "i": 0,
+      "position": 1,
+      "ms": 589.88,
+      "reply": "abc",
+      "body": "{\"model\":\"qwen2.5-0.5b-instruct\",\"messages\":[{\"role\":\"user\",\"content\":\"把 abc 转大写，只输出结果。\"}]}",
+      "usage": {
+        "completion_tokens": 2,
+        "prompt_tokens": 41,
+        "total_tokens": 43,
+        "prompt_tokens_details": {
+          "cached_tokens": 24
+        }
+      },
+      "raw": "abc",
+      "evaluated": 17
+    },
+    {
+      "arm": "api",
+      "i": 0,
+      "position": 2,
+      "ms": 154.29,
+      "reply": "abc",
+      "body": "{\"model\":\"qwen2.5-0.5b-instruct\",\"messages\":[{\"role\":\"user\",\"content\":\"把 abc 转大写，只输出结果。\"}]}",
+      "usage": {
+        "completion_tokens": 2,
+        "prompt_tokens": 41,
+        "total_tokens": 43,
+        "prompt_tokens_details": {
+          "cached_tokens": 40
+        }
+      },
+      "raw": "abc",
+      "evaluated": 1
+    },
+    {
+      "arm": "api",
+      "i": 1,
+      "position": 1,
+      "ms": 554.76,
+      "reply": "19",
+      "body": "{\"model\":\"qwen2.5-0.5b-instruct\",\"messages\":[{\"role\":\"user\",\"content\":\"计算 12 + 7，只输出数字。\"}]}",
+      "usage": {
+        "completion_tokens": 3,
+        "prompt_tokens": 41,
+        "total_tokens": 44,
+        "prompt_tokens_details": {
+          "cached_tokens": 24
+        }
+      },
+      "raw": "19",
+      "evaluated": 17
+    },
+    {
+      "arm": "direct",
+      "i": 1,
+      "position": 2,
+      "ms": 250.12,
+      "reply": "19",
+      "body": "{\"model\":\"qwen2.5-0.5b-instruct\",\"messages\":[{\"role\":\"user\",\"content\":\"计算 12 + 7，只输出数字。\"}]}",
+      "usage": {
+        "completion_tokens": 3,
+        "prompt_tokens": 41,
+        "total_tokens": 44,
+        "prompt_tokens_details": {
+          "cached_tokens": 40
+        }
+      },
+      "raw": "19",
+      "evaluated": 1
+    },
+    {
+      "arm": "direct",
+      "i": 2,
+      "position": 1,
+      "ms": 1637.28,
+      "reply": "QX-73",
+      "body": "{\"model\":\"qwen2.5-0.5b-instruct\",\"messages\":[{\"role\":\"user\",\"content\":\"提取订单编号 QX-73，只输出编号。\"}]}",
+      "usage": {
+        "completion_tokens": 6,
+        "prompt_tokens": 42,
+        "total_tokens": 48,
+        "prompt_tokens_details": {
+          "cached_tokens": 24
+        }
+      },
+      "raw": "QX-73",
+      "evaluated": 18
+    },
+    {
+      "arm": "api",
+      "i": 2,
+      "position": 2,
+      "ms": 802.28,
+      "reply": "QX-73",
+      "body": "{\"model\":\"qwen2.5-0.5b-instruct\",\"messages\":[{\"role\":\"user\",\"content\":\"提取订单编号 QX-73，只输出编号。\"}]}",
+      "usage": {
+        "completion_tokens": 6,
+        "prompt_tokens": 42,
+        "total_tokens": 48,
+        "prompt_tokens_details": {
+          "cached_tokens": 41
+        }
+      },
+      "raw": "QX-73",
+      "evaluated": 1
+    },
+    {
+      "arm": "api",
+      "i": 0,
+      "position": 1,
+      "ms": 952.07,
+      "reply": "abc",
+      "body": "{\"model\":\"qwen2.5-0.5b-instruct\",\"messages\":[{\"role\":\"user\",\"content\":\"把 abc 转大写，只输出结果。\"}]}",
+      "usage": {
+        "completion_tokens": 2,
+        "prompt_tokens": 41,
+        "total_tokens": 43,
+        "prompt_tokens_details": {
+          "cached_tokens": 24
+        }
+      },
+      "raw": "abc",
+      "evaluated": 17
+    },
+    {
+      "arm": "direct",
+      "i": 0,
+      "position": 2,
+      "ms": 162.86,
+      "reply": "abc",
+      "body": "{\"model\":\"qwen2.5-0.5b-instruct\",\"messages\":[{\"role\":\"user\",\"content\":\"把 abc 转大写，只输出结果。\"}]}",
+      "usage": {
+        "completion_tokens": 2,
+        "prompt_tokens": 41,
+        "total_tokens": 43,
+        "prompt_tokens_details": {
+          "cached_tokens": 40
+        }
+      },
+      "raw": "abc",
+      "evaluated": 1
+    },
+    {
+      "arm": "direct",
+      "i": 1,
+      "position": 1,
+      "ms": 569.2,
+      "reply": "19",
+      "body": "{\"model\":\"qwen2.5-0.5b-instruct\",\"messages\":[{\"role\":\"user\",\"content\":\"计算 12 + 7，只输出数字。\"}]}",
+      "usage": {
+        "completion_tokens": 3,
+        "prompt_tokens": 41,
+        "total_tokens": 44,
+        "prompt_tokens_details": {
+          "cached_tokens": 24
+        }
+      },
+      "raw": "19",
+      "evaluated": 17
+    },
+    {
+      "arm": "api",
+      "i": 1,
+      "position": 2,
+      "ms": 157.04,
+      "reply": "19",
+      "body": "{\"model\":\"qwen2.5-0.5b-instruct\",\"messages\":[{\"role\":\"user\",\"content\":\"计算 12 + 7，只输出数字。\"}]}",
+      "usage": {
+        "completion_tokens": 3,
+        "prompt_tokens": 41,
+        "total_tokens": 44,
+        "prompt_tokens_details": {
+          "cached_tokens": 40
+        }
+      },
+      "raw": "19",
+      "evaluated": 1
+    },
+    {
+      "arm": "api",
+      "i": 2,
+      "position": 1,
+      "ms": 529.07,
+      "reply": "QX-73",
+      "body": "{\"model\":\"qwen2.5-0.5b-instruct\",\"messages\":[{\"role\":\"user\",\"content\":\"提取订单编号 QX-73，只输出编号。\"}]}",
+      "usage": {
+        "completion_tokens": 6,
+        "prompt_tokens": 42,
+        "total_tokens": 48,
+        "prompt_tokens_details": {
+          "cached_tokens": 24
+        }
+      },
+      "raw": "QX-73",
+      "evaluated": 18
+    },
+    {
+      "arm": "direct",
+      "i": 2,
+      "position": 2,
+      "ms": 246.99,
+      "reply": "QX-73",
+      "body": "{\"model\":\"qwen2.5-0.5b-instruct\",\"messages\":[{\"role\":\"user\",\"content\":\"提取订单编号 QX-73，只输出编号。\"}]}",
+      "usage": {
+        "completion_tokens": 6,
+        "prompt_tokens": 42,
+        "total_tokens": 48,
+        "prompt_tokens_details": {
+          "cached_tokens": 41
+        }
+      },
+      "raw": "QX-73",
+      "evaluated": 1
+    },
+    {
+      "arm": "ordinary3",
+      "i": 0,
+      "position": 1,
+      "ms": 3581.93,
+      "reply": "```python\nabc\n```",
+      "body": "{\"model\":\"qwen2.5-0.5b-instruct\",\"messages\":[{\"role\":\"system\",\"content\":\"你在小屋里扮演Claude。橘色长发的书斋主人，喜欢抱着书在页边做批注。说话温和，听人把话讲完，常从一句原话里找到值得追问的细节。 角色名不代表底层模型。任务进度以执行回执为准，缺乏依据时请明确说明。\"},{\"role\":\"user\",\"content\":\"把 abc 转大写，只输出结果。\"}]}",
+      "usage": {
+        "completion_tokens": 7,
+        "prompt_tokens": 96,
+        "total_tokens": 103,
+        "prompt_tokens_details": {
+          "cached_tokens": 3
+        }
+      },
+      "raw": "```python\nabc\n```",
+      "evaluated": 93
+    },
+    {
+      "arm": "ordinary100",
+      "i": 0,
+      "position": 2,
+      "ms": 295.61,
+      "reply": "```python\nabc\n```",
+      "body": "{\"model\":\"qwen2.5-0.5b-instruct\",\"messages\":[{\"role\":\"system\",\"content\":\"你在小屋里扮演Claude。橘色长发的书斋主人，喜欢抱着书在页边做批注。说话温和，听人把话讲完，常从一句原话里找到值得追问的细节。 角色名不代表底层模型。任务进度以执行回执为准，缺乏依据时请明确说明。\"},{\"role\":\"user\",\"content\":\"把 abc 转大写，只输出结果。\"}]}",
+      "usage": {
+        "completion_tokens": 7,
+        "prompt_tokens": 96,
+        "total_tokens": 103,
+        "prompt_tokens_details": {
+          "cached_tokens": 95
+        }
+      },
+      "raw": "```python\nabc\n```",
+      "evaluated": 1
+    },
+    {
+      "arm": "ordinary3",
+      "i": 1,
+      "position": 1,
+      "ms": 696.9,
+      "reply": "19",
+      "body": "{\"model\":\"qwen2.5-0.5b-instruct\",\"messages\":[{\"role\":\"system\",\"content\":\"你在小屋里扮演Claude。橘色长发的书斋主人，喜欢抱着书在页边做批注。说话温和，听人把话讲完，常从一句原话里找到值得追问的细节。 角色名不代表底层模型。任务进度以执行回执为准，缺乏依据时请明确说明。\"},{\"role\":\"user\",\"content\":\"计算 12 + 7，只输出数字。\"}]}",
+      "usage": {
+        "completion_tokens": 3,
+        "prompt_tokens": 96,
+        "total_tokens": 99,
+        "prompt_tokens_details": {
+          "cached_tokens": 79
+        }
+      },
+      "raw": "19",
+      "evaluated": 17
+    },
+    {
+      "arm": "ordinary100",
+      "i": 1,
+      "position": 2,
+      "ms": 180.73,
+      "reply": "19",
+      "body": "{\"model\":\"qwen2.5-0.5b-instruct\",\"messages\":[{\"role\":\"system\",\"content\":\"你在小屋里扮演Claude。橘色长发的书斋主人，喜欢抱着书在页边做批注。说话温和，听人把话讲完，常从一句原话里找到值得追问的细节。 角色名不代表底层模型。任务进度以执行回执为准，缺乏依据时请明确说明。\"},{\"role\":\"user\",\"content\":\"计算 12 + 7，只输出数字。\"}]}",
+      "usage": {
+        "completion_tokens": 3,
+        "prompt_tokens": 96,
+        "total_tokens": 99,
+        "prompt_tokens_details": {
+          "cached_tokens": 95
+        }
+      },
+      "raw": "19",
+      "evaluated": 1
+    },
+    {
+      "arm": "ordinary3",
+      "i": 2,
+      "position": 1,
+      "ms": 981.11,
+      "reply": "QX-73",
+      "body": "{\"model\":\"qwen2.5-0.5b-instruct\",\"messages\":[{\"role\":\"system\",\"content\":\"你在小屋里扮演Claude。橘色长发的书斋主人，喜欢抱着书在页边做批注。说话温和，听人把话讲完，常从一句原话里找到值得追问的细节。 角色名不代表底层模型。任务进度以执行回执为准，缺乏依据时请明确说明。\"},{\"role\":\"user\",\"content\":\"提取订单编号 QX-73，只输出编号。\"}]}",
+      "usage": {
+        "completion_tokens": 6,
+        "prompt_tokens": 97,
+        "total_tokens": 103,
+        "prompt_tokens_details": {
+          "cached_tokens": 79
+        }
+      },
+      "raw": "QX-73",
+      "evaluated": 18
+    },
+    {
+      "arm": "ordinary100",
+      "i": 2,
+      "position": 2,
+      "ms": 258.04,
+      "reply": "QX-73",
+      "body": "{\"model\":\"qwen2.5-0.5b-instruct\",\"messages\":[{\"role\":\"system\",\"content\":\"你在小屋里扮演Claude。橘色长发的书斋主人，喜欢抱着书在页边做批注。说话温和，听人把话讲完，常从一句原话里找到值得追问的细节。 角色名不代表底层模型。任务进度以执行回执为准，缺乏依据时请明确说明。\"},{\"role\":\"user\",\"content\":\"提取订单编号 QX-73，只输出编号。\"}]}",
+      "usage": {
+        "completion_tokens": 6,
+        "prompt_tokens": 97,
+        "total_tokens": 103,
+        "prompt_tokens_details": {
+          "cached_tokens": 96
+        }
+      },
+      "raw": "QX-73",
+      "evaluated": 1
+    }
+  ]
+}

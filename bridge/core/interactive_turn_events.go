@@ -1003,7 +1003,7 @@ func (e *Engine) onTurnText(turn *interactiveTurn, p Platform, rv richCardView, 
 		e.journalAgentProcess(turn.sessionKey, turn.state)   // #618 K4: codex exec pid starts inside Send
 		wasEmpty := turn.session.GetAgentSessionID() == ""
 		if turn.session.GetAgentSessionID() != event.SessionID {
-			turn.session.SetAgentSessionID(event.SessionID, e.agent.Name())
+			turn.session.SetAgentSessionID(event.SessionID, turn.replyAgent.Name())
 			if wasEmpty {
 				pendingName := turn.session.GetName()
 				if pendingName != "" && pendingName != "session" && pendingName != "default" {
@@ -1173,6 +1173,7 @@ func (e *Engine) onTurnResult(turn *interactiveTurn, p Platform, rv richCardView
 	}
 	r := &interactiveResult{event: event, p: p, hasRichCard: rv.has, richCardSupporter: rv.supporter, resolveRichCardMarkdown: rv.resolve, buildResolvedRichCard: rv.build}
 	if !e.settleTurnResult(turn, r) {
+		turn.failCard(ProgressCardStateFailed)
 		return turnFlowReturn
 	}
 	e.composeTurnResult(turn, r)
@@ -1329,7 +1330,12 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 			turn.state.noteOutcome(outcomeBrokenBy(outcomeReasonCapacityRetry, errClass, retryAt, retryHint))
 			turn.state.mu.Lock()
 			if turn.chainedQueued != nil {
-				turn.state.pendingMessages = append([]queuedMessage{*turn.chainedQueued}, turn.state.pendingMessages...)
+				q := *turn.chainedQueued
+				if run := turn.state.nextRun; run != nil {
+					q.nextEvent, q.nextTicket = "retry:"+run.ID, nil
+					q.nextRunning, q.nextStarted = nil, nil
+				}
+				turn.state.pendingMessages = append([]queuedMessage{q}, turn.state.pendingMessages...)
 			} else {
 				turn.state.capacityFailed = true
 				turn.state.capacityErr = errMsg

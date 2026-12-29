@@ -462,6 +462,9 @@ func (m *ManagementServer) buildHandler(mux *http.ServeMux) http.Handler {
 	// System
 	mux.HandleFunc(prefix+"/version", m.handlePublicVersion)
 	mux.HandleFunc(prefix+"/status", m.wrap(m.handleStatus))
+	mux.HandleFunc(prefix+"/next", m.wrap(m.handleNext))
+	mux.HandleFunc(prefix+"/next/verdict", m.wrap(m.handleNext))
+	mux.HandleFunc(prefix+"/next/revisions", m.wrap(m.handleNext))
 	mux.HandleFunc(prefix+"/activity", m.wrap(m.handleActivity))
 	mux.HandleFunc(prefix+"/restart", m.wrap(m.handleRestart))
 	mux.HandleFunc(prefix+"/update", m.wrap(m.handleUpdate))
@@ -510,7 +513,8 @@ func (m *ManagementServer) buildHandler(mux *http.ServeMux) http.Handler {
 	// Cron (global)
 	mux.HandleFunc(prefix+"/cron", m.wrap(m.handleCron))
 	mux.HandleFunc(prefix+"/cron/", m.wrap(m.handleCronByID))
-	mux.HandleFunc(prefix+"/timer", m.wrap(m.handleTimers))     // one-shot timers, global tasks page (management_timer.go)
+	mux.HandleFunc(prefix+"/timer", m.wrap(m.handleTimers)) // one-shot timers, global tasks page (management_timer.go)
+	mux.HandleFunc(prefix+"/timer/routes", m.wrap(m.handleTimerRoutes))
 	mux.HandleFunc(prefix+"/timer/", m.wrap(m.handleTimerByID)) // DELETE /timer/<id>
 
 	// Setup (QR onboarding for feishu/weixin)
@@ -844,10 +848,42 @@ func (m *ManagementServer) handleStatus(w http.ResponseWriter, r *http.Request) 
 	}
 
 	m.mu.RLock()
+	var next NextRuntime
+	for _, e := range m.engines {
+		if e.next == nil || (next != nil && e.next != next) {
+			next = nil
+			break
+		}
+		next = e.next
+	}
+	m.mu.RUnlock()
+	nextReady, nextClock := false, false
+	nextRuntime := ""
+	if next != nil {
+		_, err := next.Call(NextRequest{Op: "ping"})
+		nextReady = err == nil
+		if _, embedded := next.(*EmbeddedNext); embedded {
+			nextRuntime = "in_process"
+			if nextReady && m.cronScheduler != nil && m.timerScheduler != nil && m.heartbeatScheduler != nil {
+				clock := m.cronScheduler.nextClock
+				if clock != nil && clock == m.timerScheduler.clock && clock == m.heartbeatScheduler.clock {
+					clock.mu.Lock()
+					nextClock = clock.runtime == next && !clock.closed && !clock.dirty
+					clock.mu.Unlock()
+				}
+			}
+		}
+	}
+	m.mu.RLock()
 	defer m.mu.RUnlock()
 
 	platformSet := make(map[string]bool)
+	shellPIDs := []int{}
 	for _, e := range m.engines {
+		e.autoShellPIDs.Range(func(pid, _ any) bool {
+			shellPIDs = append(shellPIDs, pid.(int))
+			return true
+		})
 		e.platformLifecycleMu.Lock()
 		for _, p := range e.platforms {
 			if !e.platformReady[p] {
@@ -871,12 +907,23 @@ func (m *ManagementServer) handleStatus(w http.ResponseWriter, r *http.Request) 
 		adapters = m.listBridgeAdapters()
 	}
 
+	slices.Sort(shellPIDs)
 	resp := map[string]any{
-		"version":             CurrentVersion,
-		"uptime_seconds":      int(time.Since(m.startedAt).Seconds()),
-		"connected_platforms": platforms,
-		"projects_count":      len(m.engines),
-		"bridge_adapters":     adapters,
+		"version":              CurrentVersion,
+		"scheduled_shell_pids": shellPIDs,
+		"uptime_seconds":       int(time.Since(m.startedAt).Seconds()),
+		"connected_platforms":  platforms,
+		"next_ready":           nextReady,
+		"next_runtime":         nextRuntime,
+		"next_clock":           nextClock,
+		"projects_count":       len(m.engines),
+		"bridge_adapters":      adapters,
+	}
+	if m.cronScheduler != nil {
+		resp["manual_cron_running"] = m.cronScheduler.manualRunning.Load()
+	}
+	if commit, built := buildInfoFields(); commit != "" || built != "" {
+		resp["commit"], resp["build_time"] = commit, built
 	}
 	if commit, built := buildInfoFields(); commit != "" || built != "" {
 		resp["commit"], resp["build_time"] = commit, built
@@ -1401,6 +1448,8 @@ func (m *ManagementServer) handleProjectDetail(w http.ResponseWriter, r *http.Re
 		}
 
 		var saveErr error
+		var newMode string
+		var modeChanged bool
 		WithAccessReloadLock(func() {
 			if m.saveProjectSettings != nil {
 				patch := ProjectSettingsUpdate{
@@ -1420,7 +1469,8 @@ func (m *ManagementServer) handleProjectDetail(w http.ResponseWriter, r *http.Re
 			}
 			if body.Mode != nil && !restartRequired {
 				if switcher, ok := e.agent.(ModeSwitcher); ok {
-					switcher.SetMode(*body.Mode)
+					newMode = setProjectMode(e, switcher, *body.Mode)
+					modeChanged = true
 				}
 			}
 			if body.AdminFrom != nil {
@@ -1434,6 +1484,9 @@ func (m *ManagementServer) handleProjectDetail(w http.ResponseWriter, r *http.Re
 			slog.Warn("management: failed to persist project settings", "project", name, "error", saveErr)
 			mgmtError(w, http.StatusInternalServerError, "save project settings: "+saveErr.Error())
 			return
+		}
+		if modeChanged {
+			recycleInteractiveStatesForMode(e, newMode)
 		}
 
 		resp := map[string]any{"message": "settings updated"}
@@ -1852,6 +1905,7 @@ func (m *ManagementServer) handleProjectProviders(w http.ResponseWriter, r *http
 				mgmtError(w, http.StatusNotFound, fmt.Sprintf("provider not found: %s", provName))
 				return
 			}
+			syncWorkspaceActiveProvider(e, ps.ListProviders(), provName)
 			e.resetAllSessions()
 			if e.providerSaveFunc != nil {
 				_ = e.providerSaveFunc(provName)
@@ -1883,6 +1937,7 @@ func (m *ManagementServer) handleProjectProviders(w http.ResponseWriter, r *http
 				return
 			}
 			ps.SetProviders(remaining)
+			syncWorkspaceProviderList(e, remaining)
 			if e.providerRemoveSaveFunc != nil {
 				_ = e.providerRemoveSaveFunc(provName)
 			}
@@ -1957,6 +2012,7 @@ func (m *ManagementServer) handleProjectProviders(w http.ResponseWriter, r *http
 		providers := ps.ListProviders()
 		providers = append(providers, prov)
 		ps.SetProviders(providers)
+		syncWorkspaceProviderList(e, providers)
 		if e.providerAddSaveFunc != nil {
 			_ = e.providerAddSaveFunc(prov)
 		}
@@ -2046,6 +2102,7 @@ func (m *ManagementServer) handleProjectProviderRefs(w http.ResponseWriter, r *h
 					ps.SetProviders(append(ps.ListProviders(), resolveGlobalProviderForAgent(g, agentType)))
 				}
 			}
+			syncWorkspaceProviderList(e, ps.ListProviders())
 		}
 		mgmtOK(w, "provider refs updated")
 
@@ -2757,7 +2814,9 @@ func (m *ManagementServer) purgeProviderFromEngines(name string) {
 		providers := ps.ListProviders()
 		for i, p := range providers {
 			if p.Name == name {
-				ps.SetProviders(append(providers[:i], providers[i+1:]...))
+				updated := append(providers[:i], providers[i+1:]...)
+				ps.SetProviders(updated)
+				syncWorkspaceProviderList(e, updated)
 				break
 			}
 		}

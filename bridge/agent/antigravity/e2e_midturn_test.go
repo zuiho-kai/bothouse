@@ -20,7 +20,15 @@ func TestE2EMidTurn(t *testing.T) {
 	}
 	inboxHookExe = func() (string, error) { return bh, nil }
 	wd := os.Getenv("AGY_E2E_WD")
-	ag, err := New(map[string]any{"cmd": "/Users/zuiho/.local/bin/agy", "mode": "yolo", "work_dir": wd, "model": "gemini-3.8-flash-high"})
+	cmd := os.Getenv("AGY_E2E_CMD")
+	if cmd == "" {
+		cmd = "agy"
+	}
+	opts := map[string]any{"cmd": cmd, "mode": "yolo", "work_dir": wd}
+	if model := os.Getenv("AGY_E2E_MODEL"); model != "" {
+		opts["model"] = model
+	}
+	ag, err := New(opts)
 	if err != nil {
 		t.Fatal(err)
 	}

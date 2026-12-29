@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// #602: two built-in sets, default the vendors' own icons (user 2026-11-10「默认是各家原本的图标，内置另一套娘化图标」).
+// Two built-in avatar sets; defaults to vendor brand icons.
 import { act, cleanup, render, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { avatarSrc, DEFAULT_AVATAR_STYLE, matchAvatarSlug } from '../src/client/avatars.ts'
@@ -11,14 +11,15 @@ afterEach(() => { cleanup(); resetAvatarStyleForTest(); vi.unstubAllGlobals() })
 
 it('defaults to the vendor icon set', () => {
   expect(DEFAULT_AVATAR_STYLE).toBe('brand')
-  expect(matchAvatarSlug({ model: 'claude-opus-5-5' })).toBe('brand-claude')
+  expect(matchAvatarSlug({ model: 'claude-sonnet-4' })).toBe('brand-claude')
   expect(matchAvatarSlug({ cli: 'codex' }, 'brand')).toBe('brand-openai')
-  expect(matchAvatarSlug({ name: '肥鱼' }, 'brand')).toBe('brand-deepseek')
+  expect(matchAvatarSlug({ name: 'deepseek' }, 'brand')).toBe('brand-deepseek')
   expect(matchAvatarSlug({ model: 'grok-4' }, 'brand')).toBe('brand-grok')
+  expect(matchAvatarSlug({ name: 'custom-alias' }, 'brand')).toBeUndefined()
 })
 
 it('maps the chibi set', () => {
-  expect(matchAvatarSlug({ model: 'claude-opus-5-5' }, 'chibi')).toBe('orange')
+  expect(matchAvatarSlug({ model: 'claude-sonnet-4' }, 'chibi')).toBe('orange')
   expect(matchAvatarSlug({ cli: 'gemini' }, 'chibi')).toBe('rainbow')
   expect(matchAvatarSlug({ name: 'minimax' }, 'chibi')).toBe('lanxi')
 })
@@ -32,7 +33,7 @@ it('keeps a member own avatar above either set', () => {
 })
 
 it('switches every avatar when the set changes', () => {
-  const { container } = render(<Avatar id="c" name="C酱" model="claude-opus-5-5" />)
+  const { container } = render(<Avatar id="c" name="Claude" model="claude-sonnet-4" />)
   expect(container.querySelector('img')?.getAttribute('src')).toBe('collab/avatars/brand-claude.png')
   act(() => { setAvatarStyle('chibi') })
   expect(container.querySelector('img')?.getAttribute('src')).toBe('collab/avatars/orange.png')

@@ -494,7 +494,7 @@ func (p *Platform) handleMessage(raw []byte) {
 	}
 	p.storeReplyCtx(sessionKey, replyCtx)
 
-	rc := replyContext{SessionKey: sessionKey, ReplyCtx: replyCtx, MsgID: msgID}
+	rc := replyContext{SessionKey: sessionKey, ReplyCtx: replyCtx, MsgID: msgID, next: p.nextCommandOrigin(&m)}
 	// maomao fork: the lead's turn to hand back (lead_return.go). A teammate bot's name-call counts
 	// as its @ here, as on Discord; only lead-bot dispatches return to the lead.
 	rc.lead = p.dispatchedBy(m, explicit || (m.FromBot && calledByName))
@@ -520,6 +520,7 @@ func (p *Platform) handleMessage(raw []byte) {
 		Mentioned:          mentioned,
 		FromBot:            m.FromBot,
 		Guest:              m.Guest && !m.FromBot,
+		AddressedOther:     addressedElsewhere,
 		AddressedElsewhere: addressedElsewhere,
 		// A private chat calls the bot (core/gate_local.go built-in busy rules). Only the documented
 		// chat_type "direct" (docs/cloud-web.md); a missing chat_type is not taken as a DM.
@@ -671,6 +672,11 @@ func (p *Platform) Reply(ctx context.Context, replyCtx any, content string) erro
 	rc, err := parseReplyCtx(replyCtx)
 	if err != nil {
 		return err
+	}
+	if ctx != nil {
+		if event, stage := core.NextDelivery(ctx); event != "" {
+			return p.sendNextReply(ctx, rc, event, stage, content)
+		}
 	}
 	rc = p.answerToItsChannel(rc)
 	frame := map[string]any{

@@ -131,7 +131,37 @@ func (s *APIServer) handleTeamTaskTransition(w http.ResponseWriter, r *http.Requ
 			return
 		}
 	}
+	by := req.By
+	if by == "" {
+		by = "board"
+	}
 	if !ok {
+		if !req.Archive || item == nil {
+			apiJSON(w, http.StatusOK, res)
+			return
+		}
+		ownerChat := boardItemOwnerChat(item)
+		if ownerChat == "" {
+			http.Error(w, "task owner chat is required for archive", http.StatusConflict)
+			return
+		}
+		t, err := transitionTeamTaskLocked(e.dataDir, teamTaskEvent{
+			ID:      req.ID,
+			To:      to,
+			Chat:    ownerChat,
+			By:      by,
+			Why:     req.Why,
+			Archive: true,
+		}, time.Now())
+		if errors.Is(err, ErrTeamTaskTransition) {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		res.Known, res.State = true, string(t.State)
 		apiJSON(w, http.StatusOK, res)
 		return
 	}
@@ -143,10 +173,6 @@ func (s *APIServer) handleTeamTaskTransition(w http.ResponseWriter, r *http.Requ
 	if to == TeamTaskPaused && teamTaskInWork(cur.State) {
 		http.Error(w, "task is in a workspace: pause it with the workspace park", http.StatusConflict)
 		return
-	}
-	by := req.By
-	if by == "" {
-		by = "board"
 	}
 	t, err := transitionTeamTaskLocked(e.dataDir, teamTaskEvent{ID: req.ID, To: to, By: by, Why: req.Why, Reopen: req.Reopen}, time.Now())
 	if errors.Is(err, ErrTeamTaskTransition) {
@@ -161,17 +187,27 @@ func (s *APIServer) handleTeamTaskTransition(w http.ResponseWriter, r *http.Requ
 	apiJSON(w, http.StatusOK, res)
 }
 
+func boardItemOwnerChat(item *teamTaskBoardItem) string {
+	if item == nil || strings.TrimSpace(item.Chat) == "" {
+		return ""
+	}
+	if key := teamChatKey(item.Chat); strings.TrimSpace(teamChannelID(key)) != "" {
+		return key
+	}
+	return ""
+}
+
 func checkArchiveTransitionLocked(bot string, iso *ChannelIsolator, st *teamWorkspaceState, item *teamTaskBoardItem, cur TeamTask, known bool, key, handoff, crossChannelWhy string) (int, string) {
 	var taskChat, taskWS string
 	if item != nil {
-		taskChat = firstNonEmpty(item.Chat, item.SK)
+		taskChat = boardItemOwnerChat(item)
 		taskWS = item.WS
 	}
 	if known {
 		taskChat = firstNonEmpty(cur.Chat, taskChat)
 		taskWS = firstNonEmpty(cur.WS, taskWS)
 	}
-	if (taskChat != "" && iso.IsDenied(bot, taskChat, nil)) || (taskWS != "" && iso.IsDenied(bot, taskWS, nil)) {
+	if (taskChat != "" && iso.IsDenied(bot, taskChat, nil)) || (taskWS != "" && iso.IsDenied(bot, taskWS, nil)) || (item != nil && item.SK != "" && iso.IsDenied(bot, item.SK, nil)) {
 		return http.StatusForbidden, "channel isolation denies archive"
 	}
 	if known && teamTaskInWork(cur.State) && cur.WS != "" && teamChatKey(cur.WS) == key {

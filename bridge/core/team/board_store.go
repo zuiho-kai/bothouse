@@ -6,8 +6,21 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 )
+
+var boardWriteHook atomic.Pointer[func(string)]
+
+// SetBoardWriteHook registers a callback invoked after UpdateBoardRow atomically
+// replaces board.jsonl so readers can drop cached snapshots immediately.
+func SetBoardWriteHook(fn func(dir string)) {
+	if fn == nil {
+		boardWriteHook.Store(nil)
+		return
+	}
+	boardWriteHook.Store(&fn)
+}
 
 // The bridge's one way to change a row of the task board file (board.jsonl, one JSON object per
 // line). Every bridge-side change of a row goes through UpdateBoardRow: the watch's progress
@@ -80,6 +93,9 @@ func UpdateBoardRow(dir string, id int, change func(row map[string]json.RawMessa
 	if err := os.Rename(tmp, path); err != nil {
 		_ = os.Remove(tmp)
 		return false, err
+	}
+	if hook := boardWriteHook.Load(); hook != nil {
+		(*hook)(dir)
 	}
 	return true, nil
 }

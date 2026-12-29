@@ -271,7 +271,11 @@ func TestBoardQuickOffOnLeavesOneLoop(t *testing.T) {
 		e.runTeamBoard(0)
 		close(done)
 	}()
-	defer e.cancel()
+	defer func() {
+		e.cancel()
+		<-done
+		waitTeamBoard(e)
+	}()
 	e.SetTeamBoard(false)
 	e.SetTeamBoard(true) // a new loop starts before the old one woke
 	select {
@@ -668,5 +672,102 @@ func TestRetireTeamBoardsKeepsBoardsWhenStillLead(t *testing.T) {
 	}
 	if raw, err := os.ReadFile(state); err != nil || !strings.Contains(string(raw), "m1") {
 		t.Fatalf("state = %s, %v; want the board kept for in-place edits", raw, err)
+	}
+}
+
+type noopUpstreamPinger struct {
+	stubAgent
+}
+
+func (noopUpstreamPinger) PingUpstream(ctx context.Context, _ string, _ int) (int, string, error) {
+	<-ctx.Done()
+	return 0, "", ctx.Err()
+}
+
+func TestStopHelpersGuardConcurrentStartAndStop(t *testing.T) {
+	oldHandoverEvery := handoverTakeoverEvery
+	oldRelayProbeInterval := relayProbeInterval
+	handoverTakeoverEvery = time.Millisecond
+	relayProbeInterval = time.Millisecond
+	t.Cleanup(func() {
+		handoverTakeoverEvery = oldHandoverEvery
+		relayProbeInterval = oldRelayProbeInterval
+	})
+
+	for range 20 {
+		e := NewEngine("stop-guard", &noopUpstreamPinger{}, nil, "", LangEnglish)
+		var starters sync.WaitGroup
+		starters.Add(4)
+		go func() {
+			defer starters.Done()
+			for range 10 {
+				startTeamGoroutine(e, func() { <-e.ctx.Done() })
+			}
+		}()
+		go func() {
+			defer starters.Done()
+			for range 10 {
+				startHandoverTakeover(e)
+			}
+		}()
+		go func() {
+			defer starters.Done()
+			for range 10 {
+				noteRelayLow(e, "discord:111", relayRefusalText)
+			}
+		}()
+		go func() {
+			defer starters.Done()
+			for range 10 {
+				scheduleIdleWake(e, time.Hour, idleAssignment{})
+			}
+		}()
+
+		e.cancel()
+		waitTeamBoard(e)
+		stopHandoverTakeover(e)
+		stopRelayProbe(e)
+		stopIdleWatches(e)
+		starters.Wait()
+
+		// Once canceled and stopped, no late starter may register a goroutine or recreate deleted trackers.
+		ran := make(chan struct{}, 1)
+		if startTeamGoroutine(e, func() { ran <- struct{}{} }) {
+			t.Fatal("startTeamGoroutine registered after stop")
+		}
+		scheduleIdleWake(e, time.Millisecond, idleAssignment{})
+		noteRelayLow(e, "discord:111", relayRefusalText)
+		startHandoverTakeover(e)
+
+		teamWGsMu.Lock()
+		_, hasTeamWG := teamWGs[e]
+		teamWGsMu.Unlock()
+		if hasTeamWG {
+			t.Fatal("late startTeamGoroutine recreated teamWGs entry after stop")
+		}
+		idleWatchesMu.Lock()
+		_, hasIdleWatch := idleWatches[e]
+		idleWatchesMu.Unlock()
+		if hasIdleWatch {
+			t.Fatal("late scheduleIdleWake recreated idleWatches entry after stop")
+		}
+		relayLowsMu.Lock()
+		_, hasRelayLow := relayLows[e]
+		relayLowsMu.Unlock()
+		if hasRelayLow {
+			t.Fatal("late noteRelayLow recreated relayLows entry after stop")
+		}
+		takeoversMu.Lock()
+		_, hasTakeover := takeovers[e]
+		takeoversMu.Unlock()
+		if hasTakeover {
+			t.Fatal("late startHandoverTakeover recreated takeovers entry after stop")
+		}
+
+		select {
+		case <-ran:
+			t.Fatal("startTeamGoroutine launched after stop")
+		case <-time.After(5 * time.Millisecond):
+		}
 	}
 }

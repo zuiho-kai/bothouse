@@ -1,6 +1,7 @@
 package claudecode
 
 import (
+	"context"
 	"testing"
 
 	"github.com/chenhg5/cc-connect/core"
@@ -53,5 +54,32 @@ func TestGetModel_PrefersActiveProviderModel(t *testing.T) {
 
 	if got := a.GetModel(); got != "opus" {
 		t.Fatalf("GetModel() = %q, want opus", got)
+	}
+}
+
+func TestAvailableModels_DefaultAliasesExcludeNonStandard(t *testing.T) {
+	a := &Agent{activeIdx: -1}
+	got := a.AvailableModels(context.Background())
+	want := []string{"sonnet", "sonnet[1m]", "opus", "opus[1m]", "haiku"}
+	if len(got) != len(want) {
+		t.Fatalf("AvailableModels() = %v, want %d aliases %v", got, len(want), want)
+	}
+	for i, name := range want {
+		if got[i].Name != name {
+			t.Fatalf("AvailableModels()[%d].Name = %q, want %q", i, got[i].Name, name)
+		}
+	}
+}
+
+func TestAvailableModels_PrefersConfiguredProviderModels(t *testing.T) {
+	a := &Agent{
+		providers: []core.ProviderConfig{
+			{Models: []core.ModelOption{{Name: "custom-model", Desc: "Custom"}}},
+		},
+		activeIdx: 0,
+	}
+	got := a.AvailableModels(context.Background())
+	if len(got) != 1 || got[0].Name != "custom-model" {
+		t.Fatalf("AvailableModels() = %v, want [custom-model]", got)
 	}
 }

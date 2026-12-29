@@ -22,25 +22,36 @@ type MessageDedup struct {
 // IsDuplicate returns true if msgID was already seen within the TTL window.
 // Empty msgID is never considered a duplicate.
 func (d *MessageDedup) IsDuplicate(msgID string) bool {
+	return d.check(msgID, dedupTTL, true)
+}
+
+// Seen checks the ordinary window without recording a new ID.
+func (d *MessageDedup) Seen(msgID string) bool {
+	return d.check(msgID, dedupTTL, false)
+}
+
+// A route can check before deciding whether to accept a message. Only the
+// accepting call records a new ID, under the same lock as the lookup.
+func (d *MessageDedup) check(msgID string, ttl time.Duration, record bool) bool {
 	if msgID == "" {
 		return false
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.seen == nil {
-		d.seen = make(map[string]time.Time)
-	}
 	now := time.Now()
 	for k, t := range d.seen {
-		if now.Sub(t) > dedupTTL {
+		if now.Sub(t) > ttl {
 			delete(d.seen, k)
 		}
 	}
-	if _, ok := d.seen[msgID]; ok {
-		return true
+	_, seen := d.seen[msgID]
+	if record && !seen {
+		if d.seen == nil {
+			d.seen = make(map[string]time.Time)
+		}
+		d.seen[msgID] = now
 	}
-	d.seen[msgID] = now
-	return false
+	return seen
 }
 
 // IsOldMessage returns true if msgTime is before the process StartTime.

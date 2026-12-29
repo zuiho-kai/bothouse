@@ -51,10 +51,10 @@ func (e *Engine) configItems() []configItem {
 				default:
 					return fmt.Errorf("must be full, compact, or quiet")
 				}
-				if e.displaySaveFunc != nil {
+				if e.save.Display != nil {
 					tm := e.display.ThinkingMessages
 					tool := e.display.ToolMessages
-					return e.displaySaveFunc(&v, &tm, nil, nil, &tool)
+					return e.save.Display(&v, &tm, nil, nil, &tool)
 				}
 				return nil
 			},
@@ -72,8 +72,8 @@ func (e *Engine) configItems() []configItem {
 					return fmt.Errorf("invalid boolean: %s", v)
 				}
 				e.display.ThinkingMessages = b
-				if e.displaySaveFunc != nil {
-					return e.displaySaveFunc(nil, &b, nil, nil, nil)
+				if e.save.Display != nil {
+					return e.save.Display(nil, &b, nil, nil, nil)
 				}
 				return nil
 			},
@@ -94,8 +94,8 @@ func (e *Engine) configItems() []configItem {
 					return fmt.Errorf("value must be >= 0")
 				}
 				e.display.ThinkingMaxLen = n
-				if e.displaySaveFunc != nil {
-					return e.displaySaveFunc(nil, nil, &n, nil, nil)
+				if e.save.Display != nil {
+					return e.save.Display(nil, nil, &n, nil, nil)
 				}
 				return nil
 			},
@@ -113,8 +113,8 @@ func (e *Engine) configItems() []configItem {
 					return fmt.Errorf("invalid boolean: %s", v)
 				}
 				e.display.ToolMessages = b
-				if e.displaySaveFunc != nil {
-					return e.displaySaveFunc(nil, nil, nil, nil, &b)
+				if e.save.Display != nil {
+					return e.save.Display(nil, nil, nil, nil, &b)
 				}
 				return nil
 			},
@@ -135,8 +135,8 @@ func (e *Engine) configItems() []configItem {
 					return fmt.Errorf("value must be >= 0")
 				}
 				e.display.ToolMaxLen = n
-				if e.displaySaveFunc != nil {
-					return e.displaySaveFunc(nil, nil, nil, &n, nil)
+				if e.save.Display != nil {
+					return e.save.Display(nil, nil, nil, &n, nil)
 				}
 				return nil
 			},
@@ -477,8 +477,8 @@ func (e *Engine) cmdAliasAdd(p Platform, msg *Message, args []string) {
 	e.aliases[name] = command
 	e.aliasMu.Unlock()
 
-	if e.aliasSaveAddFunc != nil {
-		if err := e.aliasSaveAddFunc(name, command); err != nil {
+	if e.save.AliasAdd != nil {
+		if err := e.save.AliasAdd(name, command); err != nil {
 			slog.Error("alias: save failed", "error", err)
 		}
 	}
@@ -505,8 +505,8 @@ func (e *Engine) cmdAliasDel(p Platform, msg *Message, args []string) {
 		return
 	}
 
-	if e.aliasSaveDelFunc != nil {
-		if err := e.aliasSaveDelFunc(name); err != nil {
+	if e.save.AliasDel != nil {
+		if err := e.save.AliasDel(name); err != nil {
 			slog.Error("alias: save failed", "error", err)
 		}
 	}

@@ -203,16 +203,16 @@ func TestReplyToMixedLeadAnswerNotForwarded(t *testing.T) {
 	e := NewEngine("maomao", &inputTestAgent{}, []Platform{p}, "", LangEnglish)
 	t.Cleanup(func() { e.cancel(); _ = e.Stop() })
 	e.dataDir = t.TempDir()
-	e.SetWorkspaceParentResolver(mapParent{"1579350638549139578": "1566735536247537724"})
+	e.SetWorkspaceParentResolver(mapParent{"1000000000000000132": "1000000000000000121"})
 	team := t.TempDir()
 	e.SetTeam(team, "橘", true)
 	where := writeReplyTaskHandoff(t, team)
 	it := map[string]any{"id": 2505, "what": "修根因：用户的话传到工作区后还是做偏", "short": "原话传偏", "status": "在做", "who": "工作区6maomao", "where": where,
-		"at": time.Now().Add(-6 * time.Minute).Format("01-02 15:04"), "sk": "discord:1579350638549139578", "ws": "discord:1579350638549139578",
-		"bound": time.Now().Add(-6 * time.Minute).UTC().Format(time.RFC3339), "chat": "discord:1566735536247537724"}
+		"at": time.Now().Add(-6 * time.Minute).Format("01-02 15:04"), "sk": "discord:1000000000000000132", "ws": "discord:1000000000000000132",
+		"bound": time.Now().Add(-6 * time.Minute).UTC().Format(time.RFC3339), "chat": "discord:1000000000000000121"}
 	b, _ := json.Marshal(it)
 	writeTaskBoard(t, team, teampkg.TaskBoardFile, string(b)+"\n")
-	st := map[string]any{"version": teamWorkspaceStateVersion, "parents": map[string]any{}, "handoffs": map[string]any{"discord:1579350638549139578": []map[string]any{{"chat": "discord:1566735536247537724", "board": 2505, "at": time.Now().Add(-6 * time.Minute)}}}}
+	st := map[string]any{"version": teamWorkspaceStateVersion, "parents": map[string]any{}, "handoffs": map[string]any{"discord:1000000000000000132": []map[string]any{{"chat": "discord:1000000000000000121", "board": 2505, "at": time.Now().Add(-6 * time.Minute)}}}}
 	raw, _ := json.Marshal(st)
 	if err := os.WriteFile(teamWorkspacePath(e.dataDir), raw, 0o600); err != nil {
 		t.Fatal(err)
@@ -229,19 +229,19 @@ func TestReplyToMixedLeadAnswerNotForwarded(t *testing.T) {
 
 	// 17:53 turn: the user's message handed #2505 over (noteTurnHandoffs), then the turn's answer
 	// is recorded the way composeTurnResult does it.
-	before := e.replyTaskBoard("1579420636546203720") // 0: a new message, not a reply to any work
-	e.noteTurnHandoffs("discord:1566735536247537724:727153614614822942", []string{"1579420636546203720"}, time.Now().Add(-7*time.Minute))
-	if got := e.replyTaskBoard("1579420636546203720"); got != 2505 {
+	before := e.replyTaskBoard("1000000000000000133") // 0: a new message, not a reply to any work
+	e.noteTurnHandoffs("discord:1000000000000000121:727153614614822942", []string{"1000000000000000133"}, time.Now().Add(-7*time.Minute))
+	if got := e.replyTaskBoard("1000000000000000133"); got != 2505 {
 		t.Fatalf("17:53 message tied to %d", got)
 	}
-	rc := recordTurnReplyTask(e, p, "1566735536247537724", "1579420636546203720", before)
+	rc := recordTurnReplyTask(e, p, "1000000000000000121", "1000000000000000133", before)
 	if err := p.Send(context.Background(), rc, "**现象**：你的话明明会传给工作区…**要你做的**：方案这头…你回个「对」或者改一句，我马上派。"); err != nil {
 		t.Fatal(err)
 	}
 
 	// 17:59 reply.
 	full := "[replying to Claude橘: **现象**：你的话明明会传给工作区…你回个「对」或者改一句，我马上派。]\n"
-	m := &Message{Platform: "discord", ChannelID: "1566735536247537724", MessageID: "1579422226501865537", UserName: "zuiho_kai",
+	m := &Message{Platform: "discord", ChannelID: "1000000000000000121", MessageID: "1000000000000000134", UserName: "bob_dev",
 		Content: full + "对的，就是你最后总结的那样", Reference: &MessageReference{ID: "sent-1", Full: full}}
 	e.noteReplyTaskOf(m)
 	e.forwardReplyToWorkspace(p, m)
@@ -262,7 +262,7 @@ func TestReplyToMixedLeadAnswerNotForwarded(t *testing.T) {
 
 	// A workspace report about #2505 is still about that work alone: a reply to it is handed over.
 	e.noteReplyTask("report-2505", 2505)
-	r := &Message{Platform: "discord", ChannelID: "1566735536247537724", MessageID: "u-r", UserName: "zuiho_kai", Content: "验收改成重放三条",
+	r := &Message{Platform: "discord", ChannelID: "1000000000000000121", MessageID: "u-r", UserName: "bob_dev", Content: "验收改成重放三条",
 		Reference: &MessageReference{ID: "report-2505"}}
 	e.noteReplyTaskOf(r)
 	e.forwardReplyToWorkspace(p, r)

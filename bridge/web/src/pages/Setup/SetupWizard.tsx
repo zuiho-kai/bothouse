@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { withBase } from '@/lib/basePath';
 import { useTranslation } from 'react-i18next';
-import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Bot, Check, CheckCircle2, Copy, ExternalLink, Globe, House, Loader2, Puzzle, MessageCircle, MessageSquare, MessagesSquare, Plus, RefreshCw, Smartphone, Trash2, XCircle } from 'lucide-react';
 import { useThemeStore, DEFAULT_THEME } from '@/store/theme';
 import './setup.css';
@@ -23,6 +23,8 @@ import { wizardGate } from './wizardGate';
 import DSHSetup, { clearDSHDraft, readDSHDraft } from './DSHSetup';
 import DSHAdd from './DSHAdd';
 import QQSetup from './QQSetup';
+import TwitchSetup from './TwitchSetup';
+import YouTubeSetup from './YouTubeSetup';
 import CLIInstallButton from './CLIInstallButton';
 import CLILoginAction from './CLILoginAction';
 import { cliDisplay } from '@/lib/supportedCLIs';
@@ -608,7 +610,13 @@ export default function SetupWizard() {
 
   if (picked === 'dsh' && step > 0) return addMode ? <DSHAdd lang={lang} onBack={() => { clearDSHDraft(); setStep(0); }} /> : <DSHSetup lang={lang} onBack={() => { clearDSHDraft(); setStep(0); }} />;
 
-  if (picked === 'youtube' || picked === 'twitch') return <Navigate to="/livestreams" replace />;
+  if (picked === 'twitch' && step > 0) return <TwitchSetup lang={lang}
+    projects={state ? (state.projects || []).map(name => ({ name, label: shownProject(name) })) : null}
+    onBack={() => setStep(0)} />;
+
+  if (picked === 'youtube' && step > 0) return <YouTubeSetup lang={lang}
+    projects={state ? (state.projects || []).map(name => ({ name, label: shownProject(name) })) : null}
+    onBack={() => setStep(0)} />;
 
   if (picked === 'qq' && step > 0 && officialQQ) return <QQSetup clis={clis} projects={state?.projects || []} onBack={() => setOfficialQQ(false)} />;
 
@@ -659,7 +667,8 @@ export default function SetupWizard() {
   );
   const platformCards = [['qq', 'QQ', T.qqDesc, MessageCircle], ['discord', 'Discord', T.discordDesc, MessageSquare], ['feishu', zh ? '飞书 / Lark' : 'Feishu / Lark', T.feishuDesc, Smartphone],
           ['dsh', 'DSH', T.dshDesc, Puzzle],
-        ] as const;
+          ['twitch', 'Twitch', zh ? '把 Twitch 频道聊天接到桌宠' : 'Connect Twitch channel chat to your desktop pet', MessageCircle],
+          ['youtube', 'YouTube Live', zh ? '将直播聊天接到桌宠' : 'Connect livestream chat to your desktop pet', MessageCircle] /* 自建平台入口停用（用户 11-05 定不再维护）：, ['cloud_web', T.cloudWebLabel, T.cloudWebDesc, Globe] */] as const;
   const platformCard = ([k, label, desc, Icon]: (typeof platformCards)[number]) => (
     <button key={k} disabled={hereBusy} aria-pressed={!hereFirst && picked === k} data-testid={`platform-${k}`} onClick={() => {
       setPlatform(k);
@@ -707,7 +716,8 @@ export default function SetupWizard() {
             <p className="text-xs text-gray-500 mt-1">{T.hereDesc}</p>
           </button>
         )}
-        {platformCards.filter(([k]) => k !== 'qq').map(platformCard)}
+        {platformCards.filter(([k]) => k !== 'qq' && (k !== 'youtube' || platformParam === 'youtube' ||
+          (state?.youtube_setup && !!state.projects?.length))).map(platformCard)}
         <Link className="text-sm text-accent-text underline" to="/livestreams">Twitch / YouTube Live</Link>
       </div>
       {!picked && <p role="status" className="text-xs text-amber-700 dark:text-amber-400" data-testid="platform-required">{T.platformRequired}</p>}
@@ -760,7 +770,7 @@ export default function SetupWizard() {
           {addMode && (state?.projects?.length ?? 0) > 0 && (
             <p className="text-xs text-gray-500 mt-1" data-testid="add-mode-existing">{zh ? '已有角色：' : 'Existing roles: '}<b>{(state!.project_display_names || state!.projects!).join(zh ? '、' : ', ')}</b></p>
           )}
-          {picked !== 'dsh' && roles.some((r) => !keptLang(r)) && (
+          {picked !== 'dsh' && picked !== 'youtube' && roles.some((r) => !keptLang(r)) && (
             <p className="text-sm text-gray-700 dark:text-gray-300 mt-1" data-testid="reply-lang-line">{T.replyLangLine}<b>{langLabel(lang)}</b><span className="text-xs text-gray-500">{T.replyLangHow}</span></p>
           )}
           {keptRoles.length > 0 && (

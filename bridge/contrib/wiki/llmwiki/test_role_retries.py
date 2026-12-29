@@ -1,4 +1,4 @@
-"""User 2026-11-17: retry a failed model three times, then use the next model."""
+"""Retry policy: retry a failed model three times from a clean HEAD, then advance along configured fallbacks."""
 from unittest.mock import patch
 import json
 import os
@@ -18,32 +18,45 @@ class RoleFailurePolicy(unittest.TestCase):
         with patch.object(self.m, 'remote', side_effect=AssertionError('local wiki has no remote')):
             self.assertTrue(self.m.pull())
 
-    def test_429_retries_three_times_then_sol_from_clean_head(self):
-        self.m.CODEX_CHAIN = self.m.DEFAULTS['codex_models']
+    def test_neutral_defaults_omit_model_flags(self):
+        self.assertEqual(self.m.DEFAULTS['codex_models'], [])
+        self.assertEqual(self.m.DEFAULTS['after_codex'], [])
+        self.assertEqual(self.m.DEFAULTS['agy_model'], '')
+        self.m.CODEX_CHAIN = []
+        self.m.AFTER_CODEX = []
+        self.fail_at = -1
+        self.m.budget.remaining.return_value = None
+        with patch.dict(self.m.MODELS, codex=''), patch.object(self.m, 'engine_run', side_effect=self.invoke):
+            self.assertTrue(self.run_pass())
+        self.assertEqual(len(self.calls), 1)
+        self.assertNotIn('-m', self.calls[0])
+
+    def test_429_retries_three_times_then_next_configured_model_from_clean_head(self):
+        self.m.CODEX_CHAIN = ['model-primary', 'model-fallback']
         self.m.AFTER_CODEX = []
         self.m.budget.remaining.return_value = None
         attempts, clean = [], []
         original = self.invoke
-        def fail_luna(cmd, **kwargs):
+        def fail_primary(cmd, **kwargs):
             model = cmd[cmd.index('-m') + 1]
             attempts.append(model)
             clean.append(not (self.m.WORK / 'partial.txt').exists())
-            if model == 'gpt-6-luna':
+            if model == 'model-primary':
                 (self.m.WORK / 'partial.txt').write_text('unaccepted output')
                 self.fail_at = len(self.calls) + 1
             else:
                 self.fail_at = -1
             return original(cmd, **kwargs)
-        with patch.object(self.m, 'engine_run', side_effect=fail_luna):
+        with patch.object(self.m, 'engine_run', side_effect=fail_primary):
             self.assertTrue(self.run_pass())
-        self.assertEqual(attempts, ['gpt-6-luna'] * 4 + ['gpt-6.1-sol'])
+        self.assertEqual(attempts, ['model-primary'] * 4 + ['model-fallback'])
         self.assertTrue(all(clean), clean)
         self.assertTrue(all('resume' not in cmd for cmd in self.calls))
-        self.assertIn('gpt-6.1-sol', self.m.LOG.read_text())
+        self.assertIn('model-fallback', self.m.LOG.read_text())
 
-    def test_default_chain_skips_astra_before_non_codex_fallback(self):
-        self.m.CODEX_CHAIN = self.m.DEFAULTS['codex_models']
-        self.m.AFTER_CODEX = self.m.DEFAULTS['after_codex']
+    def test_configured_chain_exhausts_codex_before_after_codex_fallback(self):
+        self.m.CODEX_CHAIN = ['model-primary', 'model-fallback']
+        self.m.AFTER_CODEX = ['agy', 'haiku']
         self.m.budget.remaining.return_value = None
         original = self.invoke
         def fail_codex(cmd, **kwargs):
@@ -57,7 +70,7 @@ class RoleFailurePolicy(unittest.TestCase):
                 patch.object(self.m, 'runner', side_effect=runner):
             self.assertTrue(self.run_pass())
         self.assertEqual([cmd[cmd.index('-m') + 1] for cmd in self.calls],
-                         ['gpt-6-luna'] * 4 + ['gpt-6.1-sol'] * 4)
+                         ['model-primary'] * 4 + ['model-fallback'] * 4)
         self.assertEqual(providers, ['agy'] * 4 + ['haiku'])
 
     def test_any_failure_retries_instead_of_stopping(self):
@@ -72,7 +85,7 @@ class RoleFailurePolicy(unittest.TestCase):
                 self.assertEqual(len(self.calls), 2)
                 self.assertNotIn('resume', self.calls[1])
 
-    def test_hydrogen_primary_retries_then_haiku(self):
+    def test_agy_primary_retries_then_haiku(self):
         self.m.AFTER_CODEX = ['agy', 'haiku']
         self.m.budget.remaining.return_value = None
         calls = []
@@ -82,7 +95,7 @@ class RoleFailurePolicy(unittest.TestCase):
                 return name == 'haiku', 'completed' if name == 'haiku' else '429', 0
             return call
         with patch.object(self.m, 'runner', side_effect=runner):
-            self.assertTrue(self.m.model_pass('hydrogen primary', 'retain facts', engine='agy'))
+            self.assertTrue(self.m.model_pass('agy primary', 'retain facts', engine='agy'))
         self.assertEqual(calls, ['agy'] * 4 + ['haiku'])
 
     def test_correction_retry_keeps_first_round_output(self):
@@ -104,15 +117,15 @@ class RoleFailurePolicy(unittest.TestCase):
             self.assertTrue(self.run_pass())
         self.assertEqual(len(self.calls), 3)
 
-    def test_hydrogen_configuration_reaches_cli(self):
-        (self.root / 'config.json').write_text(json.dumps({'agy_model': 'gemini-4-hydrogen-medium'}))
+    def test_agy_configuration_reaches_cli_and_empty_omits_flag(self):
+        (self.root / 'config.json').write_text(json.dumps({'agy_model': 'synthetic-agy-model'}))
         script = ("import sys; sys.path.insert(0, " + repr(str(fixtures.SOURCE.parent)) + "); "
                   "import ingest; print(ingest.MODELS['agy'])")
         env = dict(os.environ)
         env.pop('WIKI_AGY_MODEL', None)
         configured = subprocess.run([sys.executable, '-I', '-c', script], env=env,
                                     capture_output=True, text=True, check=True)
-        self.assertEqual(configured.stdout.strip(), 'gemini-4-hydrogen-medium')
+        self.assertEqual(configured.stdout.strip(), 'synthetic-agy-model')
         overridden = subprocess.run([sys.executable, '-I', '-c', script],
                                     env=dict(env, WIKI_AGY_MODEL='fixture-model'),
                                     capture_output=True, text=True, check=True)
@@ -124,7 +137,13 @@ class RoleFailurePolicy(unittest.TestCase):
             self.assertTrue(self.m.agy('retain facts')[0])
         args = command.call_args.args[0]
         self.assertEqual(args[0], '/synthetic/bin/agy')
-        self.assertEqual(args[args.index('--model') + 1], 'gemini-4-hydrogen-medium')
+        self.assertEqual(args[args.index('--model') + 1], 'synthetic-agy-model')
+        with patch.dict(self.m.MODELS, agy=''), \
+                patch.dict(self.m.CFG, agy_cmd='/synthetic/bin/agy'), \
+                patch.object(self.m, 'engine_run', return_value=subprocess.CompletedProcess(
+                    [], 0, json.dumps({'status': 'SUCCESS', 'response': 'completed'}), '')) as command_empty:
+            self.assertTrue(self.m.agy('retain facts')[0])
+        self.assertNotIn('--model', command_empty.call_args.args[0])
 
 
 if __name__ == '__main__':

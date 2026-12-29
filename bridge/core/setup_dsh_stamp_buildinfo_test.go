@@ -1,7 +1,6 @@
 package core
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -24,10 +23,10 @@ func withBuildVCS(t *testing.T, v buildVCS) {
 
 // captureSlogInfo is captureSlog at Info, for the verdicts that log at Info (`stampOlder` says
 // which plugin it kept) instead of warning.
-func captureSlogInfo(t *testing.T) (*bytes.Buffer, func()) {
+func captureSlogInfo(t *testing.T) (*syncLogBuffer, func()) {
 	t.Helper()
 	prev := slog.Default()
-	buf := &bytes.Buffer{}
+	buf := &syncLogBuffer{}
 	slog.SetDefault(slog.New(slog.NewJSONHandler(buf, &slog.HandlerOptions{Level: slog.LevelInfo})))
 	return buf, func() { slog.SetDefault(prev) }
 }

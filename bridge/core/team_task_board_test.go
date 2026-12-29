@@ -71,15 +71,15 @@ not json
 func TestTeamTaskBoardOverlongKeepsRunning(t *testing.T) {
 	var items []teamTaskBoardItem
 	for i := 1; i <= 17; i++ {
-		items = append(items, teamTaskBoardItem{ID: i, What: fmt.Sprintf("第%d件", i), Who: "橘",
-			Status: "在做", At: time.Now().Format("01-02 15:04"), Ch: "1562131004234276945"})
+		items = append(items, teamTaskBoardItem{ID: i, What: fmt.Sprintf("第%d件", i), Who: "角色A",
+			Status: "在做", At: time.Now().Format("01-02 15:04"), Ch: "1000000000000000116"})
 	}
 	for i := 100; i < 160; i++ {
-		items = append(items, teamTaskBoardItem{ID: i, What: fmt.Sprintf("等拍板的第%d件事情", i), Who: "橘", At: "10-26 02:00",
-			Paused: "10-26 03:00", PauseWhy: "等用户拍板：" + strings.Repeat("理由", 15), Ch: "1562131004234276945"})
+		items = append(items, teamTaskBoardItem{ID: i, What: fmt.Sprintf("等拍板的第%d件事情", i), Who: "角色A", At: "10-26 02:00",
+			Paused: "10-26 03:00", PauseWhy: "等用户拍板：" + strings.Repeat("理由", 15), Ch: "1000000000000000116"})
 	}
 	items = placeTeamTaskBoard(testTaskBoardPlacer(), items)
-	chat := "discord:1562131004234276945"
+	chat := "discord:1000000000000000116"
 	now := time.Now()
 	section := renderTeamTaskBoard(items, chat, now)
 	if len([]rune(section)) <= backfillMaxMsgRunes {
@@ -137,14 +137,14 @@ func TestTeamTaskBoardOldItemsPlaced(t *testing.T) {
 // Live board.py shape: ch and chat are bare Discord channel IDs, no sk/ws.
 func TestTeamTaskBoardBareChatPlaced(t *testing.T) {
 	items := placeTeamTaskBoard(testTaskBoardPlacer(), []teamTaskBoardItem{
-		{ID: 1, What: "工作区活", Status: "在做", Who: "工作区橘", Ch: "777", Chat: "1558868087456014521"},
-		{ID: 2, What: "本频道活", Status: "在做", Who: "橘", Ch: "1558868087456014521", Chat: "1558868087456014521"},
+		{ID: 1, What: "工作区活", Status: "在做", Who: "工作区角色A", Ch: "777", Chat: "1000000000000000108"},
+		{ID: 2, What: "本频道活", Status: "在做", Who: "角色A", Ch: "1000000000000000108", Chat: "1000000000000000108"},
 	})
-	if items[0].parent != "discord:1558868087456014521" || items[1].parent != "" {
+	if items[0].parent != "discord:1000000000000000108" || items[1].parent != "" {
 		t.Fatalf("parents = %q %q", items[0].parent, items[1].parent)
 	}
 	now := time.Now()
-	got := renderTeamTaskBoard(items, "discord:1558868087456014521", now)
+	got := renderTeamTaskBoard(items, "discord:1000000000000000108", now)
 	if !strings.Contains(got, "▶ 工作区活") || !strings.Contains(got, "▶ 本频道活") {
 		t.Fatalf("chat board = %q", got)
 	}

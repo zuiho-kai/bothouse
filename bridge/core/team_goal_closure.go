@@ -1,10 +1,12 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -18,9 +20,27 @@ type goalDecision struct {
 	Milestones   []milestoneChange `json:"milestones"`
 	WholeSummary *wholeSummary     `json:"summary,omitempty"`
 	Result       string            `json:"result"`
+	NextAction   string            `json:"next_action,omitempty"`
 	Required     []string          `json:"required"`
 	Stages       map[string]string `json:"stages"`
 	Remaining    string            `json:"remaining"`
+}
+
+// UnmarshalJSON rejects unknown keys on incoming goal decisions (for example typos like nextAction)
+// so a mistyped next_action cannot silently degrade into an omitted action.
+func (decision *goalDecision) UnmarshalJSON(data []byte) error {
+	type alias goalDecision
+	var raw alias
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&raw); err != nil {
+		return err
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return errors.New("unexpected trailing JSON data in goal decision")
+	}
+	*decision = goalDecision(raw)
+	return nil
 }
 
 type goalReceipt struct {
@@ -41,6 +61,54 @@ type goalReceipt struct {
 	Report           string   `json:"report"`
 	Coverage         string   `json:"coverage"`
 	Posted           bool     `json:"posted"`
+}
+
+// UnmarshalJSON keeps persisted closure receipts and pending reports tolerant of full receipt
+// fields while goalDecision itself stays strict on API and direct decoding.
+func (receipt *goalReceipt) UnmarshalJSON(data []byte) error {
+	type goalDecisionAlias goalDecision
+	var raw struct {
+		goalDecisionAlias
+		MilestoneGoal    int      `json:"milestone_goal,omitempty"`
+		MilestoneVersion int64    `json:"milestone_version,omitempty"`
+		WholeReceipt     string   `json:"whole_receipt,omitempty"`
+		WholeChat        string   `json:"whole_chat,omitempty"`
+		Board            int      `json:"board"`
+		StepGoal         int      `json:"step_goal,omitempty"`
+		Bound            string   `json:"bound"`
+		Version          int      `json:"version"`
+		Deps             []int    `json:"deps"`
+		Original         string   `json:"original"`
+		Changes          []string `json:"changes,omitempty"`
+		Worker           string   `json:"worker"`
+		Reviewer         string   `json:"reviewer"`
+		Report           string   `json:"report"`
+		Coverage         string   `json:"coverage"`
+		Posted           bool     `json:"posted"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*receipt = goalReceipt{
+		goalDecision:     goalDecision(raw.goalDecisionAlias),
+		MilestoneGoal:    raw.MilestoneGoal,
+		MilestoneVersion: raw.MilestoneVersion,
+		WholeReceipt:     raw.WholeReceipt,
+		WholeChat:        raw.WholeChat,
+		Board:            raw.Board,
+		StepGoal:         raw.StepGoal,
+		Bound:            raw.Bound,
+		Version:          raw.Version,
+		Deps:             raw.Deps,
+		Original:         raw.Original,
+		Changes:          raw.Changes,
+		Worker:           raw.Worker,
+		Reviewer:         raw.Reviewer,
+		Report:           raw.Report,
+		Coverage:         raw.Coverage,
+		Posted:           raw.Posted,
+	}
+	return nil
 }
 
 func goalModelID(model string) string {
@@ -206,7 +274,7 @@ func finishGoalReviewTurn(engine *Engine, job *TimerJob) {
 }
 
 func protectedGoal(item *teamTaskBoardItem) bool {
-	return item != nil && (item.Goal || item.ClosureOriginal != "")
+	return item != nil && (item.Goal || item.hasClosureOriginal())
 }
 
 func goalReviewJob(engine *Engine, job *TimerJob) bool {
@@ -257,8 +325,14 @@ func newGoalReceipt(engine *Engine, item *teamTaskBoardItem, report *pendingRepo
 	if worker == "" {
 		worker = goalModelID(item.Model)
 	}
+	orig, origErr := root.closureOriginal()
+	originalText := firstNonEmpty(orig, root.What)
+	if origErr != nil {
+		slog.Error("goal closure: failed to load closure_original for receipt", "board", root.ID, "file", root.ClosureOriginalFile, "error", origErr)
+		originalText = ""
+	}
 	receipt := &goalReceipt{Board: root.ID, StepGoal: root.StepGoal, Bound: root.Bound, Version: root.GoalVersion, Deps: root.DependsOn,
-		Original: firstNonEmpty(root.ClosureOriginal, root.What), Changes: root.ClosureChanges, Report: report.Key, Worker: worker}
+		Original: originalText, Changes: root.ClosureChanges, Report: report.Key, Worker: worker}
 	goal := root
 	if receipt.StepGoal > 0 {
 		goal = nil
@@ -288,7 +362,18 @@ func returnedStep(report *pendingReport, item *teamTaskBoardItem) bool {
 }
 
 func (receipt *goalReceipt) matches(item *teamTaskBoardItem) bool {
-	return protectedGoal(item) && receipt.Board == item.ID && receipt.StepGoal == item.StepGoal && receipt.Bound == item.Bound && receipt.Version == item.GoalVersion && slices.Equal(receipt.Deps, item.DependsOn) && receipt.Original == firstNonEmpty(item.ClosureOriginal, item.What) && slices.Equal(receipt.Changes, item.ClosureChanges)
+	if !protectedGoal(item) {
+		return false
+	}
+	orig, err := item.closureOriginal()
+	if err != nil {
+		slog.Warn("goal closure: failed to load closure_original for match", "board", item.ID, "file", item.ClosureOriginalFile, "error", err)
+		return false
+	}
+	if item.hasClosureOriginal() && orig == "" {
+		return false
+	}
+	return receipt.Board == item.ID && receipt.StepGoal == item.StepGoal && receipt.Bound == item.Bound && receipt.Version == item.GoalVersion && slices.Equal(receipt.Deps, item.DependsOn) && receipt.Original == firstNonEmpty(orig, item.What) && slices.Equal(receipt.Changes, item.ClosureChanges)
 }
 
 func (receipt *goalReceipt) current(engine *Engine) bool {
@@ -366,10 +451,19 @@ required 必须包含每一个原始条款编号（如 R1）及适用阶段。�
 交回材料：%q
 程序核到：%q
 逐项核对用户原话和真实入口证据。工作区本次范围、验收人声明不能豁免必达结果。按原话列出全部适用阶段（如开发、合入、上线、实际可用），仅要方案或本地样品时只列对应阶段。required 写全部必达项，stages 只写已核实的逐项证据，remaining 写缺口。缺证据不算通过。
-阶段通过用 th ok %d "逐条覆盖情况及证据" --closure '{"result":"stage","required":["R1","阶段名","必达项"],"stages":{"阶段名":"证据"},"remaining":"未达项"}'。仅当全部必达项均有证据时用 final 且 remaining 为空字符串。交付不实或需返工用 `+reworkCommand+`。系统负责投递、续办和关单，不要自行再派或关单。`, leadAcceptMark, scope, receipt.Board, report.Board, receipt.Original, receipt.Changes, history, clauses, truncateRelayMore(engine.dataDir, "workspace-report", report.Body, chatLeadWakeLimit), check, report.Board, report.Board)
+阶段通过用 th ok %d "逐条覆盖情况及证据" --closure '{"result":"stage","next_action":"non_author_review|continue|merge|deploy|rework|wait_user","required":["R1","阶段名","必达项"],"stages":{"阶段名":"证据"},"remaining":"未达项"}'（stage 必须填写 next_action：待非作者只读复审填 "non_author_review"，继续沿原单补齐填 "continue"，待合入填 "merge"，待上线部署填 "deploy"，需返工填 "rework"，需用户拍板填 "wait_user"）。仅当全部必达项均有证据时用 final 且 remaining 为空字符串（final 不填 next_action）。交付不实或需返工用 `+reworkCommand+`。系统负责投递、续办和关单，不要自行再派或关单。`, leadAcceptMark, scope, receipt.Board, report.Board, receipt.Original, receipt.Changes, history, clauses, truncateRelayMore(engine.dataDir, "workspace-report", report.Body, chatLeadWakeLimit), check, report.Board, report.Board)
 }
 
 func (decision goalDecision) validate(previous *goalReceipt) error {
+	return decision.validateWithOptions(previous, true)
+}
+
+// validateArchived validates historical persisted stage receipts that predate required next_action.
+func (decision goalDecision) validateArchived(previous *goalReceipt) error {
+	return decision.validateWithOptions(previous, false)
+}
+
+func (decision goalDecision) validateWithOptions(previous *goalReceipt, requireStageNextAction bool) error {
 	if len(decision.Required) == 0 || len(decision.Stages) == 0 {
 		return errors.New("请逐项列明必达结果和已验阶段证据")
 	}
@@ -388,6 +482,19 @@ func (decision goalDecision) validate(previous *goalReceipt) error {
 	for _, name := range decision.Required {
 		if strings.TrimSpace(name) == "" || decision.Result == "final" && decision.Stages[name] == "" {
 			return fmt.Errorf("缺少必达项或证据 %q", name)
+		}
+	}
+	if decision.Result == "final" && decision.NextAction != "" {
+		return errors.New("最终验收不能指定 next_action")
+	}
+	if decision.Result == "stage" && requireStageNextAction && decision.NextAction == "" {
+		return errors.New("阶段验收必须明确指定 next_action（non_author_review|continue|merge|deploy|rework|wait_user）")
+	}
+	if decision.NextAction != "" {
+		switch decision.NextAction {
+		case "non_author_review", "rework", "merge", "deploy", "wait_user", "continue":
+		default:
+			return fmt.Errorf("无效的 next_action %q", decision.NextAction)
 		}
 	}
 	if decision.Result == "stage" && strings.TrimSpace(decision.Remaining) != "" || decision.Result == "final" && decision.Remaining == "" {
@@ -577,22 +684,65 @@ func applyGoalReport(owner *Engine, report *pendingReport) error {
 		}
 		return closeBoard("accepted", report.Board)
 	}
-	now := time.Now()
+	now := followNow()
 	return followTransaction(dir, func(book followBook) bool {
-		target := root
-		if group := stepGroup(readTeamTaskBoard(dir), root); group != nil {
-			target = group
-		}
-		record := book.bind(*target, owner.name, now)
+		// Always bind stage continuation state to the stage-released item itself (including
+		// whole-goal steps and cards listed under goal.depends_on) so followPass tracks its
+		// exact bound/returned lifecycle instead of wiping state on an unreturned parent goal.
+		record := book.bind(*root, owner.name, now)
 		if !record.remember("stage:" + receipt.Report) {
 			return false
 		}
 		record.Pending = ""
+		record.ReviewAssignee = ""
+		record.StageFallbackNotified = false
+		record.StageReviewJobs = nil
+		record.ManualReviewID = 0
+		record.ManualReviewBound = ""
 		if report.Whole {
+			record.StageManaged = false
+			record.StageReview = false
+			record.StageReviewDone = false
+			record.StageAuthor = ""
+			record.StageRemaining = ""
+			record.StageRequestedAt = time.Time{}
 			record.request(fmt.Sprintf("整件仍缺 %q，核实后用 th give --goal %d 补派或沿原子项返工，勿重复派活。", receipt.Remaining, receipt.Board), now)
 		} else {
-			record.request(fmt.Sprintf("阶段已通过，仍缺 %q。核实尚未续办后，用 th again %d \"补齐未达项的具体要求\" 沿原单继续，勿另开单。", receipt.Remaining, receipt.Board), now)
+			wantsReview := receipt.NextAction == "non_author_review" && !isReviewCard(*step)
+			record.StageManaged = true
+			record.StageReview = wantsReview
+			record.StageReviewDone = false
+			if wantsReview {
+				record.StageAuthor = strings.TrimSpace(report.Bot)
+				record.StageRemaining = strings.TrimSpace(receipt.Remaining)
+				record.StageRequestedAt = now
+			} else {
+				record.StageAuthor = ""
+				record.StageRemaining = ""
+				record.StageRequestedAt = time.Time{}
+			}
+			record.request(stageNextActionReason(receipt.NextAction, receipt.Remaining, receipt.Board, isReviewCard(*step)), now)
 		}
 		return true
 	})
+}
+
+func stageNextActionReason(nextAction, remaining string, board int, reviewCard bool) string {
+	switch nextAction {
+	case "non_author_review":
+		if reviewCard {
+			return fmt.Sprintf("复审单阶段已通过，仍缺 %q。请核实后直接续办或回传结论，不再套派复审。", remaining)
+		}
+		return fmt.Sprintf("阶段已通过，待非作者复审：%q", remaining)
+	case "merge":
+		return fmt.Sprintf("阶段已通过，待合入：%q。核实前置与分支状态后按流程合入或沿 #%d 续办。", remaining, board)
+	case "deploy":
+		return fmt.Sprintf("阶段已通过，待上线/部署：%q。核实部署窗口与验收项后推进，未到窗口可标记等发布。", remaining)
+	case "rework":
+		return fmt.Sprintf("阶段已通过但仍需返工：%q。核实缺项后用 th again %d \"返工要求\" 沿原单续改，勿另开单。", remaining, board)
+	case "wait_user":
+		return fmt.Sprintf("阶段已通过，下一步需用户拍板：%q。核实后用大白话向用户提问并将 #%d 转为等用户状态。", remaining, board)
+	default:
+		return fmt.Sprintf("阶段已通过，仍缺 %q。核实尚未续办后，用 th again %d \"补齐未达项的具体要求\" 沿原单继续，勿另开单。", remaining, board)
+	}
 }

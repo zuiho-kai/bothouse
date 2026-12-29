@@ -71,9 +71,7 @@ class MemoryQuotes(unittest.TestCase):
     def test_real_dsh_editor_and_shell_boundary(self):
         here = Path(__file__).resolve().parent
         profile = Path(os.environ["QQ_TEST_PROFILE"]).read_text()
-        for prefix in ("/Users/zhaixinyang/agents-demo/.work/qq-sandbox",
-                       "/Users/xinyangzhai/agents-demo/.work/qq-sandbox",
-                       "/Volumes/AgentsWork/agents-demo/.work/qq-sandbox"):
+        for prefix in [p for p in os.environ.get("QQ_TEST_SANDBOX_PREFIX", "").split(os.pathsep) if p]:
             profile = profile.replace(prefix, str(self.root))
         profile_file = self.root / "qq-copy.sb"
         profile_file.write_text(profile)

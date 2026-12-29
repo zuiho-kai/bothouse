@@ -41,6 +41,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/chenhg5/cc-connect/core/team"
 )
 
 func TestCUJ_Input1_SwitchRejectsStaleVoiceBinding(t *testing.T) {
@@ -1839,6 +1841,21 @@ func TestCUJ_F4_HotReloadBannedWordsTakesEffect(t *testing.T) {
 
 // CUJ-G3 already exists above.
 
+// The platform may show an error before its reply call returns to the engine.
+type cujDelayedAck struct {
+	*stubPlatformEngine
+	release <-chan struct{}
+}
+
+func (p cujDelayedAck) Reply(ctx context.Context, rc any, content string) error {
+	err := p.stubPlatformEngine.Reply(ctx, rc, content)
+	select {
+	case <-p.release:
+	case <-ctx.Done():
+	}
+	return err
+}
+
 // CUJ-G4 · Agent process crash mid-session → engine surfaces a user-visible
 // error AND remains usable for the next message (recovery path).
 //
@@ -1863,36 +1880,40 @@ func TestCUJ_G4_AgentCrashReturnsErrorAndRecovers(t *testing.T) {
 	env.agent.failStartErr = errors.New("agent binary not found")
 	env.agent.mu.Unlock()
 
-	env.userSends("g4", "first try while agent is down")
+	release := make(chan struct{})
+	acknowledge := sync.OnceFunc(func() { close(release) })
+	defer acknowledge()
+	env.engine.ReceiveMessage(cujDelayedAck{env.plat, release}, &Message{
+		SessionKey: "test:g4", Platform: "test", MessageID: "msg-first", UserID: "g4",
+		UserName: "g4", Content: "first try while agent is down", ReplyCtx: "ctx-g4",
+	})
+	failure := env.engine.i18n.T(MsgFailedToStartAgentSession)
 	env.waitFor("crash error visible", 2*time.Second, func() bool {
-		return len(env.plat.getSent()) >= 1
+		return env.sentContains(failure)
 	})
 
-	if !env.sentContains("failed to start agent session") && !env.sentContains("无法") {
-		t.Fatalf("user did not see an agent-start failure message; got: %v", env.plat.getSent())
-	}
-
-	// Agent has now "recovered" — failStartCount has been drained to 0
-	// by the two failed StartSession calls above, so the next attempt
-	// will succeed. The user must NOT need to do anything special — just
-	// send another message.
+	// Retry immediately, before the first reply finishes. A queue receipt
+	// alone does not mean the user received the agent's answer.
+	const retry, recovered = "second try, agent is back", "agent is ready again"
+	env.agent.setNextSessionEvents([]Event{{Type: EventResult, Content: recovered, Done: true}}, 0)
 	env.plat.clearSent()
-	env.userSends("g4", "second try, agent is back")
+	env.userSends("g4", retry)
+	acknowledge()
 	env.waitFor("recovered reply", 3*time.Second, func() bool {
-		return len(env.plat.getSent()) >= 1
+		return env.lastSent() == recovered
 	})
 
-	if env.sentContains("agent binary not found") || env.sentContains("failed to start agent session") {
+	if env.sentContains("agent binary not found") || env.sentContains(failure) {
 		t.Fatalf("user still sees crash error after recovery; got: %v", env.plat.getSent())
 	}
 
-	// The agent must have actually been started (i.e. the recovery path
-	// reached the agent layer, not just suppressed the error).
 	env.agent.mu.Lock()
-	gotSessions := len(env.agent.sessions)
-	env.agent.mu.Unlock()
-	if gotSessions == 0 {
-		t.Fatalf("after recovery, agent.StartSession was never called successfully (sessions=%d)", gotSessions)
+	defer env.agent.mu.Unlock()
+	if got := len(env.agent.sessions); got != 1 {
+		t.Fatalf("successful agent starts = %d, want 1", got)
+	}
+	if prompts := env.agent.sessions[0].getSentPrompts(); len(prompts) != 1 || !strings.Contains(prompts[0], retry) {
+		t.Fatal("the recovered agent did not process the user's retry exactly once")
 	}
 }
 
@@ -2776,5 +2797,193 @@ func TestCUJ_Permission1_DelegatedApprovalDoesNotApproveNextTask(t *testing.T) {
 	visible := strings.Join(p.getSent(), "\n")
 	if !strings.Contains(visible, "actor=gge") || !strings.Contains(visible, "request="+first) {
 		t.Fatal("missing delegated audit receipt")
+	}
+}
+
+// Approve-all persists across turn-end process close through ReceiveMessage,
+// and resets when a mode change occurs on another session before switching back.
+func TestCUJ_Permission2_SessionApproveAllAcrossTurnCloseAndReset(t *testing.T) {
+	agent := &approveAllTestAgent{
+		mode:   "default",
+		listed: []AgentSessionInfo{{ID: "conv-other", Summary: "other conversation"}},
+	}
+	agent.onSend = func(turn int, s *approveAllTestSession) {
+		s.events <- Event{
+			Type:         EventPermissionRequest,
+			RequestID:    fmt.Sprintf("req-bash-%d", turn),
+			ToolName:     "Bash",
+			ToolInput:    "echo hi",
+			ToolInputRaw: map[string]any{"command": "echo hi"},
+		}
+		s.events <- Event{Type: EventResult, Content: fmt.Sprintf("turn-%d-done", turn), Done: true}
+	}
+	e, p := newApproveAllTestEngine(t, agent)
+	key := "test:cuj-perm2"
+	send := func(id, content string, isPerm bool) {
+		e.ReceiveMessage(p, &Message{
+			SessionKey:           key,
+			Platform:             "test",
+			MessageID:            id,
+			UserID:               "human",
+			UserName:             "human",
+			Content:              content,
+			ReplyCtx:             "ctx",
+			Mentioned:            true,
+			IsPermissionResponse: isPerm,
+		})
+	}
+
+	// Turn 1: agent asks for Bash permission; user clicks allow all.
+	send("m1", "run first bash", false)
+	waitForPendingPermission(t, e, key)
+	inputWait(t, func() bool {
+		return strings.Contains(strings.Join(p.getSent(), "\n"), "Bash")
+	})
+	sessA := e.sessions.GetOrCreateActive(key)
+	send("m1-allow-all", "allow all", true)
+	inputWait(t, func() bool {
+		return strings.Contains(strings.Join(p.getSent(), "\n"), "turn-1-done")
+	})
+	waitForInteractiveStateRemoved(t, e, key)
+
+	// Turn 2: process restarts and resumes; Bash is auto-approved with no prompt.
+	p.clearSent()
+	send("m2", "run second bash", false)
+	inputWait(t, func() bool {
+		return strings.Contains(strings.Join(p.getSent(), "\n"), "turn-2-done")
+	})
+	waitForInteractiveStateRemoved(t, e, key)
+	if visible := strings.Join(p.getSent(), "\n"); strings.Contains(visible, "Bash") {
+		t.Fatalf("turn 2 unexpectedly prompted for Bash: %q", visible)
+	}
+	agent.mu.Lock()
+	s2 := agent.sessions[1]
+	agent.mu.Unlock()
+	if res := s2.responses(); len(res) != 1 || res[0].Behavior != "allow" {
+		t.Fatalf("turn 2 permission responses = %+v, want 1 auto-allow", res)
+	}
+
+	// Reset boundary through command routing: /switch other -> /mode plan -> /mode default -> /switch back to A.
+	sessAAgentID := sessA.GetAgentSessionID()
+	p.clearSent()
+	send("m3-other", "/switch conv-other", false)
+	inputWait(t, func() bool {
+		return e.sessions.ActiveSessionID(key) != sessA.ID
+	})
+	send("m3-plan", "/mode plan", false)
+	inputWait(t, func() bool {
+		return agent.GetMode() == "plan"
+	})
+	send("m3-default", "/mode default", false)
+	inputWait(t, func() bool {
+		return agent.GetMode() == "default"
+	})
+	send("m3-switch", "/switch "+sessAAgentID, false)
+	inputWait(t, func() bool {
+		return e.sessions.ActiveSessionID(key) == sessA.ID
+	})
+
+	// Turn 3: after the mode reset boundary, Bash must prompt again.
+	p.clearSent()
+	send("m3", "run third bash", false)
+	waitForPendingPermission(t, e, key)
+	inputWait(t, func() bool {
+		return strings.Contains(strings.Join(p.getSent(), "\n"), "Bash")
+	})
+	send("m3-allow", "allow", true)
+	inputWait(t, func() bool {
+		return strings.Contains(strings.Join(p.getSent(), "\n"), "turn-3-done")
+	})
+	waitForInteractiveStateRemoved(t, e, key)
+}
+
+func TestCUJ_TeamArchiveBoardOnlyGoalDelayedReportAndResume(t *testing.T) {
+	p := newStubForumPlatform()
+	e := NewEngine("lead", &stubAgent{}, []Platform{p}, "", LangEnglish)
+	e.dataDir = t.TempDir()
+	e.SetTeam(t.TempDir(), "lead", true)
+	e.ensureTeamWS()
+	writeBoard := func(name string, rows ...map[string]any) {
+		t.Helper()
+		var buf strings.Builder
+		for _, row := range rows {
+			b, err := json.Marshal(row)
+			if err != nil {
+				t.Fatal(err)
+			}
+			buf.Write(b)
+			buf.WriteByte('\n')
+		}
+		writeTaskBoard(t, e.team.dir, name, buf.String())
+	}
+	writeBoard(team.TaskBoardFile, map[string]any{
+		"id": 21, "what": "board-only protected goal", "short": "protected goal",
+		"status": "在做", "who": "lead", "at": "12-01 10:00",
+		"chat": "discord:chatA", "sk": "discord:chatA", "dispatcher": e.name,
+		"goal": true, "closure_original": "deliver feature end to end",
+	})
+	e.syncTaskForum()
+	if fp := p.post("th1"); fp.tag != TaskForumTagRunning || fp.archived {
+		t.Fatalf("initial forum post = %+v, want active unarchived post", fp)
+	}
+
+	s := &APIServer{engines: map[string]*Engine{e.name: e}}
+	transition := func(body string) (int, TeamTaskTransitionResult) {
+		rec := httptest.NewRecorder()
+		s.handleTeamTaskTransition(rec, httptest.NewRequest(http.MethodPost, "/team/task/transition", strings.NewReader(body)))
+		var res TeamTaskTransitionResult
+		_ = json.Unmarshal(rec.Body.Bytes(), &res)
+		return rec.Code, res
+	}
+	checkWS := func(body string) TeamWorkspaceCheckResult {
+		rec := httptest.NewRecorder()
+		s.handleTeamWorkspaceCheck(rec, httptest.NewRequest(http.MethodPost, "/team/workspace/check", strings.NewReader(body)))
+		var res TeamWorkspaceCheckResult
+		_ = json.Unmarshal(rec.Body.Bytes(), &res)
+		return res
+	}
+
+	// Action 1: Archive the board-only protected goal from its owning chat.
+	if code, res := transition(`{"id":21,"to":"closed","why":"replaced by newer plan","archive":true,"project":"lead","session_key":"discord:chatA"}`); code != http.StatusOK || !res.Known || res.State != string(TeamTaskClosed) {
+		t.Fatalf("archive transition = %d %+v, want 200 known=true closed", code, res)
+	}
+	writeBoard(team.TaskBoardFile)
+	writeBoard(team.TaskBoardDoneFile, map[string]any{
+		"id": 21, "what": "board-only protected goal", "short": "protected goal",
+		"status": "已归档", "who": "lead", "at": "12-01 10:00", "done_at": "12-01 10:05",
+		"chat": "discord:chatA", "sk": "discord:chatA", "dispatcher": e.name,
+		"goal": true, "archived": true, "archive_why": "replaced by newer plan",
+	})
+	e.syncTaskForum()
+	if fp := p.post("th1"); !fp.archived || fp.tag != TaskForumTagDone || !strings.Contains(fp.card, "**📦 已归档**") || !strings.Contains(fp.card, "归档：replaced by newer plan") {
+		t.Fatalf("post after archive = %+v, want archived card with reason", fp)
+	}
+
+	// Action 2: A delayed report arrives after archive and must be rejected without reopening the visible post.
+	if code, _ := transition(`{"id":21,"to":"returned","project":"lead","session_key":"discord:ws1","handoff":"stale-handoff"}`); code != http.StatusConflict {
+		t.Fatalf("delayed report transition = %d, want 409 conflict", code)
+	}
+	e.syncTaskForum()
+	if fp := p.post("th1"); !fp.archived || fp.tag != TaskForumTagDone || !strings.Contains(fp.card, "**📦 已归档**") {
+		t.Fatalf("post after delayed report = %+v, want archived unchanged", fp)
+	}
+
+	// Action 3: Explicitly resume the archived goal from its owning chat and verify visible state reopens.
+	chk := checkWS(`{"board":21,"action":"resume","project":"lead","session_key":"discord:chatA"}`)
+	if !chk.Allowed || chk.State != string(TeamTaskClosed) {
+		t.Fatalf("resume check after board-only archive = %+v, want allowed closed", chk)
+	}
+	if code, res := transition(`{"id":21,"to":"paused","reopen":true,"project":"lead","session_key":"discord:chatA"}`); code != http.StatusOK || !res.Known || res.State != string(TeamTaskPaused) {
+		t.Fatalf("reopen transition = %d %+v, want 200 known=true paused", code, res)
+	}
+	writeBoard(team.TaskBoardDoneFile)
+	writeBoard(team.TaskBoardFile, map[string]any{
+		"id": 21, "what": "board-only protected goal", "short": "protected goal",
+		"status": "待接续", "who": "lead", "at": "12-01 10:10", "paused": "12-01 10:10",
+		"chat": "discord:chatA", "sk": "discord:chatA", "dispatcher": e.name, "goal": true,
+	})
+	e.syncTaskForum()
+	if fp := p.post("th1"); fp.archived || fp.tag != TaskForumTagPaused || strings.Contains(fp.card, "**📦 已归档**") {
+		t.Fatalf("post after resume = %+v, want unarchived paused post", fp)
 	}
 }

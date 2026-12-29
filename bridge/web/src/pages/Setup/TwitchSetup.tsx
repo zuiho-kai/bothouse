@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { beginTwitchSignIn, getTwitchSignIn, applyWizard, type TwitchSetupStatus, type WizardResult } from '@/api/wizard';
 import { restartSystem } from '@/api/status';
 import { copyText } from '@/lib/clipboard';
@@ -7,13 +8,19 @@ import { isZhLang, wizardTexts } from './texts';
 
 const redirectURL = 'http://localhost:17563/twitch/callback';
 
-export default function TwitchSetup({ lang, room, onBack }: {
+/** Connects Twitch either to a livestream room (`room`) or to an existing role (`projects`). */
+export default function TwitchSetup({ lang, room, projects, onBack }: {
   lang: string;
-  room: string;
+  /** Livestream room name; when set, the room owns the chat input. */
+  room?: string;
+  /** Existing roles for the add-role wizard's role-based connection. */
+  projects?: { name: string; label: string }[] | null;
   onBack: () => void;
 }) {
   const T = wizardTexts(lang);
   const zh = isZhLang(lang);
+  const roomMode = room !== undefined;
+  const [chosenRole, setRole] = useState('');
   const [clientID, setClientID] = useState('');
   const [clientSecret, setClientSecret] = useState('');
   const [channel, setChannel] = useState('');
@@ -24,6 +31,7 @@ export default function TwitchSetup({ lang, room, onBack }: {
   const [busy, setBusy] = useState<'signin' | 'check' | 'save' | 'restart' | ''>('');
   const [error, setError] = useState('');
   const [restartRequested, setRestartRequested] = useState(false);
+  const role = chosenRole || (projects?.length === 1 ? projects[0].name : '');
   const oauthID = oauth?.oauth_id;
   const authorizeURL = oauth?.code === 'pending' ? oauth.authorize_url : undefined;
   const pending = oauth?.code === 'pending' || oauth?.code === 'checking';
@@ -66,7 +74,10 @@ export default function TwitchSetup({ lang, room, onBack }: {
     setResult(undefined);
     setError('');
     try {
-      setOAuth(await beginTwitchSignIn(clientID.trim(), room, clientSecret.trim() || undefined));
+      const secret = clientSecret.trim() || undefined;
+      setOAuth(await (roomMode
+        ? beginTwitchSignIn(clientID.trim(), room!, secret)
+        : beginTwitchSignIn(clientID.trim(), role, secret, 'role')));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -80,7 +91,8 @@ export default function TwitchSetup({ lang, room, onBack }: {
     setError('');
     try {
       const response = await applyWizard({
-        platform: 'twitch', language: lang, room, roles: [],
+        platform: 'twitch', language: lang,
+        ...(roomMode ? { room, roles: [] } : { roles: [{ reuse_project: role }] }),
         twitch: {
           client_id: clientID.trim() || undefined,
           client_secret: clientSecret.trim() || undefined,
@@ -115,6 +127,8 @@ export default function TwitchSetup({ lang, room, onBack }: {
     }
   }
 
+  const canConfigure = roomMode || !!projects?.length;
+
   return (
     <Card className="setup-card mx-auto max-w-2xl space-y-4">
       <h1 className="text-lg font-semibold">Twitch</h1>
@@ -131,9 +145,21 @@ export default function TwitchSetup({ lang, room, onBack }: {
             : 'BotHouse uses this fixed callback URL for every Twitch app. In the Developer Console, add it under OAuth Redirect URLs for the app that matches your Client ID, then save.'}
         </p>
       </div>
-      <p className="break-words text-sm font-medium text-ink">{room}</p>
-      {!result?.saved && (
+      {roomMode
+        ? <p className="break-words text-sm font-medium text-ink">{room}</p>
+        : projects?.length === 0 && <p role="status">{zh ? '请先创建要连接 Twitch 的角色。' : 'Create a role first, then return to connect Twitch.'}</p>}
+      {canConfigure && !result?.saved && (
         <fieldset disabled={!!busy} className="space-y-3">
+          {!roomMode && (
+            <label className="block text-sm">
+              {zh ? '要回复的角色' : 'Role that will answer'}
+              <select value={role} onChange={e => editConnection(setRole, e.target.value)}
+                className="mt-1 block w-full rounded-lg border border-gray-300 bg-transparent p-2 dark:border-gray-700">
+                <option value="">{zh ? '选择现有角色' : 'Choose an existing role'}</option>
+                {projects?.map(p => <option key={p.name} value={p.name}>{p.label}</option>)}
+              </select>
+            </label>
+          )}
           <Input label="Twitch Client ID" value={clientID} onChange={e => editConnection(setClientID, e.target.value)}
             placeholder={zh ? '留空使用已保存的客户端 ID 或 TWITCH_CLIENT_ID' : 'Blank uses the saved Client ID or TWITCH_CLIENT_ID'} />
           <label className="block space-y-1.5 text-sm">
@@ -146,7 +172,7 @@ export default function TwitchSetup({ lang, room, onBack }: {
             </span>
           </label>
           <div className="flex flex-wrap items-center gap-2">
-            <Button variant="secondary" loading={busy === 'signin'} onClick={() => void signIn()}>
+            <Button variant="secondary" disabled={!roomMode && !role} loading={busy === 'signin'} onClick={() => void signIn()}>
               {ready || pending ? (zh ? '重新登录' : 'Sign in again') : (zh ? '登录 Twitch' : 'Sign in with Twitch')}
             </Button>
             {oauth && <p role={ready || pending ? 'status' : 'alert'} className="text-sm">
@@ -201,7 +227,7 @@ export default function TwitchSetup({ lang, room, onBack }: {
             {zh ? '所有观众都可以在公开聊天中使用 all 所允许的入口。公开回复不会调用角色工具。' : 'Use all to admit everyone in chat. Public replies have no access to role tools or private messages.'}
           </p>
           <div className="flex flex-wrap gap-2">
-            <Button variant="secondary" loading={busy === 'check'} disabled={pending || needsSignIn}
+            <Button variant="secondary" loading={busy === 'check'} disabled={(!roomMode && !role) || pending || needsSignIn}
               onClick={() => void submit(true)}>{zh ? '测试连接' : 'Test connection'}</Button>
             <Button loading={busy === 'save'} disabled={!result?.ok || !result.dry_run}
               onClick={() => void submit(false)}>{T.save}</Button>
@@ -218,13 +244,18 @@ export default function TwitchSetup({ lang, room, onBack }: {
         <p role="alert" className="text-sm text-red-500">{error || result?.error}</p>}
       {result?.saved && (
         <div className="space-y-2 text-sm" role="status">
-          <p>{zh ? '连接已保存。返回直播间检查公开设置后再重启。' : 'Connection saved. Check public settings in this room before restarting.'}</p>
+          <p>{roomMode
+            ? (zh ? '连接已保存。返回直播间检查公开设置后再重启。' : 'Connection saved. Check public settings in this room before restarting.')
+            : (zh ? '连接已保存。在 config.toml 中为此直播间配置本地公开聊天模型和桌宠舞台，然后重启。' : 'Connection saved. Set a local public-chat model and pet stage for this room in config.toml, then restart.')}</p>
           {restartRequested ? <p>{zh ? '已请求重启。' : 'Restart requested.'}</p>
             : result.restart_required && <Button loading={busy === 'restart'} onClick={() => void restart()}>{T.restart}</Button>}
         </div>
       )}
       <div className="flex items-center gap-3">
         <Button variant="secondary" onClick={onBack} disabled={!!busy}>{T.back}</Button>
+        {!roomMode && (result?.saved || projects?.length === 0) && <Link className="text-sm text-accent underline" to="/roles">
+          {zh ? '打开角色' : 'Open roles'}
+        </Link>}
       </div>
     </Card>
   );

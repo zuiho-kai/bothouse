@@ -470,12 +470,40 @@ func (e *Engine) stopTurnResume(en TurnJournalEntry, text string) {
 }
 
 func (e *Engine) turnResumeNotify(en TurnJournalEntry, text string) error {
+	if en.CronPin != nil && en.CronPin.Mute {
+		return nil
+	}
 	if e.turnResumeHooks.notify != nil {
 		return e.turnResumeHooks.notify(en, text)
 	}
 	// The routine 「接着做」 line is a bridge notice (12-07 20:16–20:34 the quant channel got 8);
 	// the stop lines that need a person (需要人看) stay in the chat itself.
 	return e.SendToSessionWithOptions(en.SessionKey, text, nil, nil, SendOptions{Notice: turnResumeNoticeLine(text)})
+}
+
+// A queued message belongs to the chat, not to the supplement it waited behind.
+// Replace the interrupted entry in one journal write before replaying that queue.
+func retireStaleSupplement(e *Engine, id string) {
+	if id == "" {
+		return
+	}
+	j := e.turnJournalStore()
+	en, ok := j.Get(id)
+	if !ok || len(en.QueuedMessages) == 0 {
+		e.journalTurnEnd(id, outcomeStopped(outcomeReasonWorkspaceRefused))
+		return
+	}
+	held, err := j.begin(TurnJournalEntry{
+		Supersedes: id, Project: en.Project, SessionKey: en.SessionKey, InteractiveKey: en.InteractiveKey,
+		Platform: en.Platform, WorkspaceDir: en.WorkspaceDir, Trigger: TurnTriggerUser,
+		Held: true, HeldMessages: en.QueuedMessages, QueuedMessageIDs: en.QueuedMessageIDs,
+		LastUserMessage: en.QueuedMessages[len(en.QueuedMessages)-1],
+	}, false)
+	if err != nil {
+		slog.Warn("turn resume: could not preserve queued messages", "turn", id, "error", err)
+		return
+	}
+	resumeEntries(e, []TurnJournalEntry{held})
 }
 
 // deliverTurnResume resumes one entry: its platform ready, the old agent
@@ -550,6 +578,28 @@ func (e *Engine) deliverTurnResume(en TurnJournalEntry) {
 		slog.Warn("turn resume: authorization denied after orphan cleanup", "turn", en.TurnID, "error", err)
 		return
 	}
+	if en.CronPin != nil {
+		// Never attach an isolated CLI session to the role's main chat.
+		for {
+			err := resumePinnedCron(e, en)
+			if errors.Is(err, errCronPinObsolete) {
+				if err := j.Delete(en.TurnID); err != nil {
+					slog.Warn("cron executor: could not retire obsolete run", "error", err)
+				}
+				return
+			}
+			if err == nil || !retry("定时任务尚未启动", err) {
+				return
+			}
+		}
+	}
+	// Reject a stale claim before attaching its session to a reused workspace.
+	// ExecuteTimerJob checks again under the session lock, including on retries.
+	if s := en.Supplement; s != nil && !s.current(e, en.SessionKey) {
+		slog.Info("turn resume: dropping stale supplement", "turn", en.TurnID, "board", s.Board)
+		retireStaleSupplement(e, en.TurnID)
+		return
+	}
 	resumable := turnResumesSession(en) && e.restoreResumeSession(en)
 	prompt := buildTurnResumePrompt(en, !resumable)
 	fallback := ""
@@ -598,6 +648,9 @@ func (e *Engine) deliverTurnResume(en TurnJournalEntry) {
 			noProgress:    noProgress,
 			fallback:      fallback,
 		},
+	}
+	if s := en.Supplement; s != nil {
+		job.SupplementBoard, job.TaskHandoff = s.Board, s.Handoff
 	}
 	if !e.multiWorkspace && en.WorkspaceDir != "" {
 		job.WorkDir = en.WorkspaceDir
@@ -864,10 +917,14 @@ func (e *Engine) retryFreshOnResumeError(p Platform, msg Message, errMsg string,
 	sessions.Save()
 	if missingSession {
 		slog.Warn("agent session not found, re-running on a fresh session", "old_agent_session", id, "session", interactiveKey, "error", errMsg)
-		e.sendSystemNotice(p, msg.ReplyCtx, "♻️ 原会话已失效或找不到，已自动开新会话重来一次")
+		if e.next == nil {
+			e.sendSystemNotice(p, msg.ReplyCtx, "♻️ 原会话已失效或找不到，已自动开新会话重来一次")
+		}
 	} else {
 		slog.Info("turn resume: resumed session failed, re-running on a fresh session", "old_agent_session", id, "error", errMsg)
-		e.sendSystemNotice(p, msg.ReplyCtx, "♻️ 续做时旧会话报错，开新会话带上原消息重来一次")
+		if e.next == nil {
+			e.sendSystemNotice(p, msg.ReplyCtx, "♻️ 续做时旧会话报错，开新会话带上原消息重来一次")
+		}
 	}
 	if msg.resumeFallback != "" {
 		msg.Content = msg.resumeFallback
@@ -879,6 +936,7 @@ func (e *Engine) retryFreshOnResumeError(p Platform, msg Message, errMsg string,
 // ---- relay sessions (#8: sessions a relay starts are closed on stop too) ----
 
 type relaySessionSet struct {
+	orders   nativeOrders
 	mu       sync.Mutex
 	list     []AgentSession
 	nextWork uint64

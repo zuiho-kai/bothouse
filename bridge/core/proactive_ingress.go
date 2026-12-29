@@ -19,6 +19,7 @@ func (e *Engine) handlePlatformMessage(p Platform, msg *Message) {
 		// catch-up); this one only finishes the turns it has.
 		return
 	}
+	msg.nativeOrigin = true
 	d, managed, err := e.evaluatePlatformFollowup(p, msg)
 	if err != nil {
 		slog.Warn("platform followup evaluation failed", "error", err)

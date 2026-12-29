@@ -93,6 +93,14 @@ class T(unittest.TestCase):
                 }, tmp)
             self.assertEqual(change, {"lines": 1, "paths": ["guide.md"]})
 
+    def test_review_size_limit_and_extra_risky_path_env(self):
+        change = {"lines": 6, "paths": ["docs/custom-security/guide.md"]}
+        with patch.object(drg, "get_review_diff", return_value=change):
+            with patch.dict(os.environ, {"HOOK_REVIEW_SIZE_LIMIT": "5"}):
+                drg.check_agent("【审稿】Review PR #433。「请核对这个改动。」", cwd="/tmp")
+            with patch.dict(os.environ, {"HOOK_RISKY_PATH_EXTRA": "custom-security"}):
+                drg.check_agent("【审稿】Review PR #433。「请核对这个改动。」", cwd="/tmp")
+
 
 
 class WSGate(unittest.TestCase):

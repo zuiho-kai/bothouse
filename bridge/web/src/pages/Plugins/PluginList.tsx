@@ -91,7 +91,7 @@ export default function PluginList({ onState, reloadKey = 0 }: PluginListProps =
   // goes through acceptServerState, which drops the marks that list has caught up with — install A
   // again and the mark goes with it — and a fetch clears them outright, because after a refresh the
   // row came from a list that no longer has it, and merging that stale row into the next uninstall
-  // would put a package nobody removed back on the page (G哥 实拍).
+  // would put a package nobody removed back on the page.
   const [removedRows, setRemovedRows] = useState<Map<string, { row: DSHPlugin; index: number }>>(new Map());
 
   // acceptServerState takes a list as the page's new truth and forgets the marks that list already

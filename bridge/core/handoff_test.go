@@ -40,6 +40,10 @@ func TestFreshOnColdCache(t *testing.T) {
 	if n := e.freshOnColdCache(a, s); n != "" {
 		t.Fatalf("disabled but got %q", n)
 	}
+	e.SetColdCacheFresh(true, 0, 80000, 300000)
+	if n := e.freshOnColdCache(a, s); n != "" || s.GetAgentSessionID() != "old" {
+		t.Fatalf("size-only mode replaced idle session: %q", n)
+	}
 	e.SetColdCacheFresh(true, time.Hour, 80000, 300000)
 	for _, id := range []string{"warm", "small", "missing"} {
 		s := &Session{AgentSessionID: id}

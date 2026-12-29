@@ -64,11 +64,24 @@ func TestHelperFakeAppServer(t *testing.T) {
 				continue
 			}
 			thread, _ = req.Params["threadId"].(string)
+			if scenario == "writer" && thread == inputThreadID {
+				send(map[string]any{"id": req.ID, "error": map[string]any{"code": -32603, "message": "thread already has an active writer"}})
+				continue
+			}
 			id := thread
 			if scenario == "resume-mismatch" {
 				id = "different-thread"
 			}
 			reply(map[string]any{"thread": map[string]any{"id": id}, "model": "m"})
+		case "thread/fork":
+			if req.Params["threadId"] != inputThreadID || req.Params["excludeTurns"] != true ||
+				req.Params["deferGoalContinuation"] != true || req.Params["sandbox"] != "workspace-write" ||
+				req.Params["approvalPolicy"] != "never" || req.Params["model"] != "test-model" {
+				send(map[string]any{"id": req.ID, "error": map[string]any{"code": -32602, "message": "incorrect fork settings"}})
+				continue
+			}
+			thread = "continued-thread"
+			reply(map[string]any{"thread": map[string]any{"id": thread}, "model": "test-model"})
 		case "turn/start":
 			turns++
 			turn := fmt.Sprintf("turn-%d", turns)
@@ -154,6 +167,45 @@ func fakeAppServerAgent(t *testing.T, scenario string) (*Agent, string) {
 	log := filepath.Join(home, "rpc.log")
 	t.Setenv("FAKE_APP_SERVER_LOG", log)
 	return &Agent{backend: "app_server", codexHome: home, workDir: home, mode: "yolo", activeIdx: -1}, log
+}
+
+func TestAppServerWriterConflictOnlyForksOnOrdinaryRetry(t *testing.T) {
+	a, log := fakeAppServerAgent(t, "writer")
+	a.mode = "full-auto"
+	ctx := context.Background()
+	if _, err := a.StartSessionStrict(ctx, inputThreadID); !core.IsActiveWriterConflict(err) {
+		t.Fatalf("strict resume: %v", err)
+	}
+	if _, err := a.StartSession(ctx, inputThreadID); !core.IsActiveWriterConflict(err) {
+		t.Fatalf("first resume: %v", err)
+	}
+	retry := core.WithSessionSettings(ctx, core.SessionSettings{RetryWriterConflict: true, Model: "test-model"})
+	as, err := a.StartSession(retry, inputThreadID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := as.CurrentSessionID()
+	if id != "continued-thread" || as.(*appServerSession).ForkedFrom() != inputThreadID {
+		t.Fatalf("unexpected fork %q", id)
+	}
+	if err := as.Send("continue", "", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if ev, _ := inputReadTerminal(t, as); ev.SessionID != id || ev.Type != core.EventResult {
+		t.Fatalf("forked turn: %+v", ev)
+	}
+	as.Close()
+	resumed, err := a.StartSession(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resumed.Close()
+	data, _ := os.ReadFile(log)
+	calls := string(data)
+	if resumed.CurrentSessionID() != id || strings.Count(calls, "thread/fork\n") != 1 ||
+		strings.Contains(calls, "thread/start\n") || strings.Count(calls, "turn/start\n") != 1 {
+		t.Fatalf("session=%s rpc log: %s", resumed.CurrentSessionID(), calls)
+	}
 }
 
 func TestLocalInputAppServerStrictResume(t *testing.T) {

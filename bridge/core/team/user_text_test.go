@@ -15,7 +15,7 @@ func TestFoldUserTextMovesExtraSentencesToDetails(t *testing.T) {
 		t.Fatalf("notes = %v", notes)
 	}
 	head, detail, _ := strings.Cut(got, "\n细节：\n")
-	if sentenceCount(strings.SplitN(head, "\n", 2)[0]) != 2 {
+	if ActiveExitRules().sentenceCount(strings.SplitN(head, "\n", 2)[0]) != 2 {
 		t.Fatalf("head not cut to 2 sentences:\n%s", got)
 	}
 	if !strings.Contains(detail, "已合的五份不用重做") || !strings.Contains(head, "要你做的：没有") {

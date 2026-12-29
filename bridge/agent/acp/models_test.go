@@ -22,7 +22,7 @@ func parseResult(t *testing.T, raw string) acpModelInfo {
 
 // Shapes captured from the real CLIs on 2026-10-16.
 func TestParseModelInfoGrok(t *testing.T) {
-	info := parseResult(t, `{"models":{"currentModelId":"grok-4.7","availableModels":[{"modelId":"grok-4.7","name":"grok-4.7"},{"modelId":"codegoai-grok","name":"codegoai-grok"}]},
+	info := parseResult(t, `{"models":{"currentModelId":"grok-4.7","availableModels":[{"modelId":"grok-4.7","name":"grok-4.7"},{"modelId":"relay-proxy-grok","name":"relay-proxy-grok"}]},
 	 "configOptions":[{"id":"model","category":"model","currentValue":"grok-4.7","options":[{"value":"grok-4.7","name":"grok-4.7"}]},
 	                  {"id":"reasoning_effort","category":"thought_level","currentValue":"high","options":[{"value":"xhigh"},{"value":"high"},{"value":"medium"},{"value":"low"}]}]}`)
 	if !info.viaSetModel || info.viaConfig || len(info.models) != 2 || info.currentModel != "grok-4.7" {
@@ -35,9 +35,9 @@ func TestParseModelInfoGrok(t *testing.T) {
 
 func TestParseModelInfoDeepSeekGroupedConfig(t *testing.T) {
 	info := parseResult(t, `{"configOptions":[{"id":"model","name":"Model","category":"model","type":"select",
-	 "currentValue":"[\"codegoai-deepseek\",\"deepseek-v4.1-flash\"]",
+	 "currentValue":"[\"relay-proxy-deepseek\",\"deepseek-v4.1-flash\"]",
 	 "options":[{"group":"deepseek-official","name":"DeepSeek","options":[{"value":"[\"deepseek-official\",\"deepseek-v4-pro\"]","name":"DeepSeek-V4-Pro"}]},
-	            {"group":"codegoai-deepseek","name":"codegoai-deepseek","options":[{"value":"[\"codegoai-deepseek\",\"deepseek-v4.1-flash\"]","name":"DeepSeek-V4.1-Flash"}]}]}]}`)
+	            {"group":"relay-proxy-deepseek","name":"relay-proxy-deepseek","options":[{"value":"[\"relay-proxy-deepseek\",\"deepseek-v4.1-flash\"]","name":"DeepSeek-V4.1-Flash"}]}]}]}`)
 	if info.viaSetModel || !info.viaConfig || len(info.models) != 2 {
 		t.Fatalf("deepseek: %+v", info)
 	}
@@ -48,7 +48,7 @@ func TestParseModelInfoDeepSeekGroupedConfig(t *testing.T) {
 	if info.models[0].Name != "deepseek-v4-pro" || info.models[1].Name != "deepseek-v4.1-flash" {
 		t.Fatalf("catalog ids = %q, %q", info.models[0].Name, info.models[1].Name)
 	}
-	if info.configValues["deepseek-v4.1-flash"] != `["codegoai-deepseek","deepseek-v4.1-flash"]` {
+	if info.configValues["deepseek-v4.1-flash"] != `["relay-proxy-deepseek","deepseek-v4.1-flash"]` {
 		t.Fatalf("wire value lost: %+v", info.configValues)
 	}
 	if info.models[0].Alias != "DeepSeek DeepSeek-V4-Pro" {
@@ -105,7 +105,7 @@ func TestModelStatusReportsDSHModelIDs(t *testing.T) {
 
 func TestModelStatusKeepsSingleValueModels(t *testing.T) {
 	info := parseResult(t, `{"models":{"currentModelId":"grok-4.7","availableModels":[
-	 {"modelId":"grok-4.7","name":"grok-4.7"},{"modelId":"codegoai-grok","name":"codegoai-grok"}]}}`)
+	 {"modelId":"grok-4.7","name":"grok-4.7"},{"modelId":"relay-proxy-grok","name":"relay-proxy-grok"}]}}`)
 	a := &Agent{}
 	a.reportModelInfo(info)
 	e := core.NewEngine("test", a, nil, "", core.LangEnglish)
@@ -113,7 +113,7 @@ func TestModelStatusKeepsSingleValueModels(t *testing.T) {
 
 	st := e.ModelStatus(context.Background(), "test:grok")
 	if st.Model != "grok-4.7" || len(st.Models) != 2 ||
-		st.Models[0].Name != "grok-4.7" || st.Models[1].Name != "codegoai-grok" {
+		st.Models[0].Name != "grok-4.7" || st.Models[1].Name != "relay-proxy-grok" {
 		t.Fatalf("single-value list changed: model=%q models=%+v", st.Model, st.Models)
 	}
 }
@@ -124,9 +124,9 @@ func TestAgentModelReporting(t *testing.T) {
 	if a.GetModel() != "grok-4.7" || a.GetReasoningEffort() != "high" || len(a.AvailableReasoningEfforts()) != 2 {
 		t.Fatalf("advertised values not reported: model=%q effort=%q", a.GetModel(), a.GetReasoningEffort())
 	}
-	a.SetModel("codegoai-grok")
+	a.SetModel("relay-proxy-grok")
 	a.SetReasoningEffort("low")
-	if a.GetModel() != "codegoai-grok" || a.GetReasoningEffort() != "low" {
+	if a.GetModel() != "relay-proxy-grok" || a.GetReasoningEffort() != "low" {
 		t.Fatal("explicit choice should win over advertised value")
 	}
 }

@@ -21,9 +21,15 @@ import (
 	"github.com/chenhg5/cc-connect/core"
 )
 
+type pendingMessage struct {
+	text       string
+	commentary bool
+}
+
 // codexSession manages a multi-turn Codex conversation.
 // First Send() uses `codex exec`, subsequent ones use `codex exec resume <threadID>`.
 type codexSession struct {
+	nextWorker bool
 	subTaskTracker
 	workDir       string
 	model         string
@@ -38,7 +44,8 @@ type codexSession struct {
 	// before it, Codex drops sandbox_workspace_write overrides when exec gets --sandbox.
 	fenceArgs        []string
 	extraEnv         []string
-	promptPreamble   string
+	systemPrompt     string
+	appendedPrompt   string
 	instructionsFile string // replaces built-in base instructions (-c model_instructions_file); "" = built-in
 	events           chan core.Event
 	threadID         atomic.Value // stores string — Codex thread_id
@@ -53,7 +60,7 @@ type codexSession struct {
 	cmds             map[*exec.Cmd]struct{}
 	lastCmd          *exec.Cmd // guarded by cmdMu; most recently started exec cmd (#618 K4)
 
-	pendingMsgs []string // buffered agent_message texts awaiting classification
+	pendingMsgs []pendingMessage // buffered agent_message texts awaiting classification
 
 	// Native compaction only (CompactSession snapshot): the same session's
 	// base-instructions text and, on the app_server backend, permission_profile.
@@ -114,7 +121,8 @@ func newCodexSession(ctx context.Context, cliBin string, cliExtraArgs []string, 
 		cmd:            cliBin,
 		cliExtraArgs:   cliExtraArgs,
 		extraEnv:       extraEnv,
-		promptPreamble: buildCodexPromptPreamble(systemPrompt, appendPrompt),
+		systemPrompt:   systemPrompt,
+		appendedPrompt: appendPrompt,
 		events:         make(chan core.Event, 64),
 		ctx:            sessionCtx,
 		cancel:         cancel,
@@ -163,8 +171,9 @@ func (cs *codexSession) send(prompt string, messageID string, images []core.Imag
 	}
 
 	isResume := cs.CurrentSessionID() != ""
-	if !isResume {
-		prompt = prependCodexPromptPreamble(prompt, cs.promptPreamble)
+	// The isolated worker has no chat model controls. Send just the confirmed brief.
+	if !isResume && !cs.nextWorker {
+		prompt = prependCodexPromptPreamble(prompt, buildCodexPromptPreamble(cs.systemPrompt, cs.appendedPrompt))
 	}
 	args := cs.buildExecArgs(prompt, imagePaths)
 	if len(cs.cliExtraArgs) > 0 {
@@ -371,7 +380,7 @@ func (cs *codexSession) readLoop(cmd *exec.Cmd, stdout io.ReadCloser, stderrBuf 
 	}
 	waitErr := cmd.Wait()
 	cs.StopSubTasks()
-	if tid := cs.CurrentSessionID(); tid != "" {
+	if tid := cs.CurrentSessionID(); tid != "" && !cs.nextWorker {
 		patchSessionSource(tid, getenvFromList(cs.extraEnv, "CODEX_HOME"))
 	}
 	if cs.ctx.Err() != nil {
@@ -462,21 +471,19 @@ func (cs *codexSession) handleEvent(raw map[string]any) {
 		cs.handleItemCompleted(raw)
 
 	case "turn.completed":
-		cs.refreshContextUsageFromRollout()
-		last := cs.lastPendingMsg()
-		cs.flushPendingAsText()
-		evt := core.Event{Type: core.EventResult, SessionID: cs.CurrentSessionID(), Done: true}
-		if last != "" {
-			evt.Metadata = map[string]any{core.MetaLastReply: last}
+		// --ephemeral never writes a rollout. Keep the stream usage below
+		// without walking the account's session tree on every retry.
+		if !cs.nextWorker {
+			cs.refreshContextUsageFromRollout()
 		}
+		last := cs.flushPendingAsText()
+		evt := core.Event{Type: core.EventResult, SessionID: cs.CurrentSessionID(), Done: true,
+			Metadata: map[string]any{core.MetaLastReply: last}}
 		if usage, ok := raw["usage"].(map[string]any); ok {
 			b, _ := json.Marshal(usage)
 			var u codexSnakeTokenUsage
 			if json.Unmarshal(b, &u) == nil {
-				evt.InputTokens = max(0, u.InputTokens-u.CachedInputTokens)
-				evt.OutputTokens = u.OutputTokens
-				evt.CacheReadInputTokens = u.CachedInputTokens
-				evt.UsageKnown = true
+				codexTokenUsage(u).applyBilling(&evt)
 			}
 		}
 		select {
@@ -519,11 +526,11 @@ func (cs *codexSession) flushPendingAsThinking() {
 	if cs.ctx.Err() != nil {
 		return
 	}
-	for _, text := range cs.pendingMsgs {
+	for _, msg := range cs.pendingMsgs {
 		if cs.ctx.Err() != nil {
 			return
 		}
-		evt := core.Event{Type: core.EventThinking, Content: text}
+		evt := core.Event{Type: core.EventThinking, Content: msg.text}
 		select {
 		case cs.events <- evt:
 		case <-cs.ctx.Done():
@@ -533,34 +540,24 @@ func (cs *codexSession) flushPendingAsThinking() {
 	cs.pendingMsgs = cs.pendingMsgs[:0]
 }
 
-// lastPendingMsg is the turn's last buffered agent_message: what EventResult reports as
-// MetaLastReply so the workspace [report] check does not read the joined turn (#1270).
-func (cs *codexSession) lastPendingMsg() string {
-	for i := len(cs.pendingMsgs) - 1; i >= 0; i-- {
-		if strings.TrimSpace(cs.pendingMsgs[i]) != "" {
-			return cs.pendingMsgs[i]
-		}
-	}
-	return ""
-}
-
-// flushPendingAsText emits all buffered agent_messages as EventText (final response).
-func (cs *codexSession) flushPendingAsText() {
-	if cs.ctx.Err() != nil {
-		return
-	}
-	for _, text := range cs.pendingMsgs {
+// Chat receives all buffered text. Only non-commentary messages can be the
+// final reply, including messages from older versions without a phase.
+func (cs *codexSession) flushPendingAsText() (last string) {
+	for _, msg := range cs.pendingMsgs {
 		if cs.ctx.Err() != nil {
 			return
 		}
-		evt := core.Event{Type: core.EventText, Content: text}
+		if !msg.commentary && strings.TrimSpace(msg.text) != "" {
+			last = msg.text
+		}
 		select {
-		case cs.events <- evt:
+		case cs.events <- core.Event{Type: core.EventText, Content: msg.text}:
 		case <-cs.ctx.Done():
 			return
 		}
 	}
 	cs.pendingMsgs = cs.pendingMsgs[:0]
+	return
 }
 
 var codexToolNames = map[string]string{
@@ -656,16 +653,19 @@ func (cs *codexSession) handleItemCompleted(raw map[string]any) {
 	case "agent_message", "message":
 		text := extractItemText(item, "content", "output_text")
 		if text != "" {
-			cs.pendingMsgs = append(cs.pendingMsgs, text)
+			cs.pendingMsgs = append(cs.pendingMsgs, pendingMessage{text: text, commentary: item["phase"] == "commentary"})
 		}
 
 	case "command_execution":
 		command, _ := item["command"].(string)
 		status, _ := item["status"].(string)
 		output, _ := item["aggregated_output"].(string)
-		exitCode, _ := item["exit_code"].(float64)
-		code := int(exitCode)
-		success := codexToolSuccess(status, &code)
+		var code *int
+		if raw, ok := item["exit_code"].(float64); ok && raw == float64(int(raw)) {
+			n := int(raw)
+			code = &n
+		}
+		success := codexToolSuccess(status, code)
 
 		slog.Debug("codexSession: command completed",
 			"command", truncate(command, 100),
@@ -678,8 +678,11 @@ func (cs *codexSession) handleItemCompleted(raw map[string]any) {
 			ToolName:     "Bash",
 			ToolResult:   strings.TrimSpace(output),
 			ToolStatus:   strings.TrimSpace(status),
-			ToolExitCode: &code,
+			ToolExitCode: code,
 			ToolSuccess:  &success,
+		}
+		if cs.nextWorker {
+			evt.ToolInput = command
 		}
 		select {
 		case cs.events <- evt:
@@ -921,6 +924,11 @@ func (cs *codexSession) GetWorkDir() string {
 }
 
 func (cs *codexSession) GetModel() string {
+	// A Next job runs with --ephemeral --ignore-user-config. Only the
+	// explicit exec settings apply, not a separate app-server's config.
+	if cs.nextWorker {
+		return strings.TrimSpace(cs.model)
+	}
 	if model := cs.rolloutModel(); model != "" {
 		return model
 	}
@@ -932,7 +940,7 @@ func (cs *codexSession) GetModel() string {
 }
 
 func (cs *codexSession) GetReasoningEffort() string {
-	if effort := strings.TrimSpace(cs.effort); effort != "" {
+	if effort := strings.TrimSpace(cs.effort); effort != "" || cs.nextWorker {
 		return effort
 	}
 	_, effort := cs.runtimeConfig()

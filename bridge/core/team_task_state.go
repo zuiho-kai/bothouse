@@ -74,6 +74,9 @@ type teamTaskEvent struct {
 	// Reopen: a completed task taken back for rework (board resume of a done row) goes
 	// closed → paused; nothing else leaves closed.
 	Reopen bool
+	// Archive: archiving a board-only item that was never dispatched creates a closed record so
+	// a later reopen/resume transition has bridge state to resume from.
+	Archive bool
 	// LateReturn: the handback of a task the watch paused (watchParkWhy) and nobody took up since:
 	// paused → returned/failed. A pause a person ordered does not take it.
 	LateReturn bool
@@ -131,6 +134,9 @@ func planTeamTaskTransition(tasks map[int]TeamTask, ev teamTaskEvent, now time.T
 	}
 	if ev.Reopen {
 		ok = cur.State == TeamTaskClosed && ev.To == TeamTaskPaused
+	}
+	if ev.Archive && cur.State == "" && ev.To == TeamTaskClosed {
+		ok = true
 	}
 	if ev.LateReturn && teamTaskParkedByWatch(cur) && (ev.To == TeamTaskReturned || ev.To == TeamTaskFailed) {
 		ok = true
@@ -258,11 +264,9 @@ func teamTaskInWorkOnLocked(dataDir string, id int, key string) (TeamTask, bool,
 	return t, ok && teamTaskInWork(t.State) && t.WS == teamChatKey(key), nil
 }
 
-// workspaceTaskMovedAway: the task last handed to workspace key is now worked on in another
-// workspace (a rework claimed elsewhere), so key owes no [report] for it. 2026-11-27 00:34:46
-// #2052 was sent back and claimed by 1575320258237956127; its old workspace 1575497425236271114
-// was still asked to hand it back, got released, and the stray wake opened a fresh session on
-// the long-closed #2048 (11-26 反思 a 类「已交回并验收的任务不再催」).
+// workspaceTaskMovedAway reports whether the task last handed to workspace key is now worked on
+// in another workspace (e.g. a rework claimed elsewhere), so key owes no [report] for it and
+// should not receive a stray wake-up.
 func workspaceTaskMovedAway(dataDir, key string) bool {
 	if dataDir == "" {
 		return false

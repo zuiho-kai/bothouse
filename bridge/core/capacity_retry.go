@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -398,6 +399,16 @@ func (e *Engine) runTurnWithCapacityRetry(state *interactiveState, session *Sess
 	// retries and the queued turns chained into it, each of which sets its own; it ends here.
 	defer e.restoreTurnMode(state)
 	defer e.disarmTurnSpendCap(state) // #1701: the spend watch ends with the turn
+	if e.next != nil {
+		if !startNextTurn(e, state, caller) {
+			if stopTyping != nil {
+				stopTyping()
+			}
+			session.SettleHandoff(false)
+			return
+		}
+		defer finishNextTurn(e, state, nil)
+	}
 	attempts := capacityAttempts
 	if probe {
 		attempts = 1 // one question, not the usual three-in-a-row
@@ -457,7 +468,7 @@ func (e *Engine) runTurnWithCapacityRetry(state *interactiveState, session *Sess
 		state.mu.Unlock()
 		if !failed {
 			// Keep any existing cooldown when the upstream stream ends incomplete.
-			if lastClass != errClassIncompleteStream {
+			if lastClass != errClassIncompleteStream && (caller == nil || caller.cronPin == nil) {
 				e.capacityReset()
 			}
 			// A probe only proves the model is back when the turn actually finished
@@ -474,6 +485,13 @@ func (e *Engine) runTurnWithCapacityRetry(state *interactiveState, session *Sess
 			break // the relay wants longer than a cooldown: cool down instead of holding the turn
 		}
 		slog.Warn("model at capacity, retrying turn", "session_key", key, "attempt", attempt+1)
+	}
+	if caller != nil && caller.cronPin != nil {
+		// A temporary worker must not switch or cool down the main chat's CLI.
+		deferOutcome(0)
+		caller.nextErr = fmt.Errorf("cron executor failed after retries")
+		e.boardEndHeld(key, BoardDoneFailed)
+		return
 	}
 	if probe {
 		// Still at capacity: keep the running cooldown as it is, so a probe
@@ -573,6 +591,7 @@ func backgroundTurnTrigger(trigger string) bool {
 func (e *Engine) deferForCapacity(p Platform, msg Message, agent Agent, sessions *SessionManager, interactiveKey, workspaceDir string, wait time.Duration, cooling bool) {
 	mins := int((wait + time.Minute - 1) / time.Minute)
 	if isScheduledSideKey(interactiveKey) {
+		cancelNextReservation(e, cmp.Or(msg.nextTicket, msg.nextRunning))
 		e.sendSystemNotice(p, msg.ReplyCtx, fmt.Sprintf("⏳ 模型满载（at capacity），这次定时任务跳过；冷却还剩 %d 分钟。", mins))
 		e.boardEndHeld(interactiveKey, BoardDoneFailed) // maomao fork: not re-sent
 		return
@@ -592,7 +611,8 @@ func (e *Engine) deferForCapacity(p Platform, msg Message, agent Agent, sessions
 	probed := relayLow && canPing
 	entry := capPendingEntry{
 		key: interactiveKey, userID: msg.UserID, messageID: msg.MessageID, platform: p.Name(),
-		redeliver: func() { e.redeliverMessage(p, &msg, agent, sessions, interactiveKey, workspaceDir) },
+		nextTicket: cmp.Or(msg.nextTicket, msg.nextRunning),
+		redeliver:  func() { e.redeliverMessage(p, &msg, agent, sessions, interactiveKey, workspaceDir) },
 		// The watch of this workspace when the message was held: after repeated errors the work
 		// may be handed to a teammate while the message waits, and a re-delivery would then run
 		// the same work twice (#986 review 6.1).
@@ -657,11 +677,13 @@ func (e *Engine) flushCapacityPending() {
 	e.capPending = nil
 	e.capArmed = false
 	e.capMu.Unlock()
-	if e.ctx.Err() != nil {
-		return
-	}
 	for _, p := range pending {
+		if e.ctx.Err() != nil {
+			cancelNextReservation(e, p.nextTicket)
+			continue
+		}
 		if !e.stillOwnsHandoff(p.handoff) {
+			cancelNextReservation(e, p.nextTicket)
 			slog.Warn("capacity re-delivery: the held message's task was handed on, paused or ended; not re-delivered", "key", p.handoff.key)
 			continue
 		}
@@ -673,6 +695,7 @@ func (e *Engine) flushCapacityPending() {
 // belonged to when it was held.
 type capPendingEntry struct {
 	key, userID, messageID, platform string
+	nextTicket                       *NextRequest
 	redeliver                        func()
 	handoff                          capHandoffRef
 }
@@ -680,12 +703,16 @@ type capPendingEntry struct {
 // cancelCapacityPending removes matching held messages and ends any board row whose last held item was stopped.
 func cancelCapacityPending(e *Engine, match func(capPendingEntry) bool) map[string]bool {
 	cancelled := make(map[string]bool)
+	var tickets []*NextRequest
 	e.capMu.Lock()
 	e.capPending = slices.DeleteFunc(e.capPending, func(entry capPendingEntry) bool {
 		if !match(entry) {
 			return false
 		}
 		cancelled[entry.key] = true
+		if entry.nextTicket != nil {
+			tickets = append(tickets, entry.nextTicket)
+		}
 		return true
 	})
 	for _, entry := range e.capPending {
@@ -694,6 +721,9 @@ func cancelCapacityPending(e *Engine, match func(capPendingEntry) bool) map[stri
 		}
 	}
 	e.capMu.Unlock()
+	for _, ticket := range tickets {
+		cancelNextReservation(e, ticket)
+	}
 	for key, last := range cancelled {
 		if last {
 			e.boardEndHeld(key, BoardDoneStopped)
@@ -810,11 +840,39 @@ func (e *Engine) redeliverMessage(p Platform, msg *Message, agent Agent, session
 	msg.isolationChecked = false
 	session := sessions.activeForMessage(msg.SessionKey, msg.panelTarget)
 	if session == nil {
+		cancelNextReservation(e, cmp.Or(msg.nextTicket, msg.nextRunning))
 		return
 	}
 	e.ensureInteractiveStateForQueueing(interactiveKey, p, msg.ReplyCtx)
-	if !session.TryLock() {
-		if e.queueForBusySession(p, msg, session, sessions, interactiveKey, agent, workspaceDir, nil) != queueUnavailable {
+	if s := msg.supplement; s != nil {
+		// The ordinary queue cannot carry a binding. Wait for idle and acquire
+		// the active session again (it may have changed while we waited).
+		if idle := session.lockOrWait(); idle != nil {
+			if !e.startMessageWorker(func() {
+				select {
+				case <-idle:
+					e.redeliverMessage(p, msg, agent, sessions, interactiveKey, workspaceDir)
+				case <-e.ctx.Done():
+					cancelNextReservation(e, cmp.Or(msg.nextTicket, msg.nextRunning))
+				}
+			}) {
+				cancelNextReservation(e, cmp.Or(msg.nextTicket, msg.nextRunning))
+			}
+			return
+		}
+		if !s.current(e, msg.SessionKey) {
+			session.UnlockWithoutUpdate()
+			cancelNextReservation(e, cmp.Or(msg.nextTicket, msg.nextRunning))
+			e.boardEndHeld(interactiveKey, BoardDoneStopped)
+			retireStaleSupplement(e, msg.resumedFrom)
+			return
+		}
+	} else if !session.TryLock() {
+		outcome := e.queueForBusySession(p, msg, session, sessions, interactiveKey, agent, workspaceDir, nil)
+		if outcome != queueAccepted {
+			cancelNextReservation(e, cmp.Or(msg.nextTicket, msg.nextRunning))
+		}
+		if outcome != queueUnavailable {
 			return
 		}
 		slog.Warn("capacity re-delivery: session busy and queue unavailable, dropping", "session_key", msg.SessionKey)
@@ -861,6 +919,10 @@ func queuedToMessage(q queuedMessage) Message {
 		ModeOverride:  q.modeOverride,
 		// maomao fork: a queued cron/timer turn stays one through a capacity re-delivery.
 		scheduledFrom:       q.scheduledFrom,
+		nextEvent:           q.nextEvent,
+		nextTicket:          q.nextTicket,
+		nextRunning:         q.nextRunning,
+		nextStarted:         q.nextStarted,
 		turnTrigger:         q.turnTrigger,
 		resumedFrom:         q.resumedFrom,
 		timerJobID:          q.timerJobID,

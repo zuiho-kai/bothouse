@@ -1,70 +1,54 @@
 {
   "version": 1,
-  "note": "成员 → 头像对照表。project 是 Issue #876 事件契约的键；显示名默认取 roster.name（模型本名），页面上点名牌改的名字存服务端 desk-names.json，优先于它（state.name 可能只是 agent 的 display_name，如 DeepSeek），name/aliases 也用于解析 who 与 @ 文本。avatar 为空表示用名字首字母圆形徽标。",
+  "note": "Default neutral roster mapping model/CLI project keys to display names and aliases. Custom display names edited in the UI are stored server-side in desk-names.json and take precedence. An empty avatar string falls back to CLI/model icon resolution or an initial badge.",
   "defaultAvatar": "",
   "members": [
     {
-      "project": "gge",
+      "project": "gpt",
       "name": "GPT",
       "role": "lead",
-      "avatar": "dragon",
+      "avatar": "",
       "deployed": true,
       "aliases": [
-        "G哥",
-        "g哥",
-        "Codex",
-        "codex",
-        "龙娘",
         "GPT",
-        "gpt"
+        "gpt",
+        "Codex",
+        "codex"
       ]
     },
     {
-      "project": "cjiang",
+      "project": "claude",
       "name": "Claude",
       "role": "sub",
-      "avatar": "orange",
+      "avatar": "",
       "deployed": true,
       "aliases": [
-        "C酱",
-        "c酱",
         "Claude",
-        "claude",
-        "橘"
+        "claude"
       ]
     },
     {
-      "project": "deep",
+      "project": "deepseek",
       "name": "DeepSeek",
       "role": "sub",
-      "avatar": "whale",
+      "avatar": "",
       "deployed": true,
       "aliases": [
-        "肥鱼",
-        "大肥鱼",
-        "鲸鱼",
-        "鲸鱼娘",
-        "Deep",
-        "deep",
         "DeepSeek",
         "deepseek",
-        "深度求索"
+        "DSH",
+        "dsh"
       ]
     },
     {
-      "project": "gjiang",
+      "project": "gemini",
       "name": "Gemini",
       "role": "sub",
-      "avatar": "rainbow",
+      "avatar": "",
       "deployed": true,
       "aliases": [
-        "大豆包",
-        "豆包",
-        "G酱",
-        "g酱",
         "Gemini",
-        "gemini",
-        "彩虹猫"
+        "gemini"
       ]
     },
     {
@@ -86,9 +70,7 @@
       "deployed": false,
       "aliases": [
         "Grok",
-        "grok",
-        "渡鸦",
-        "grok娘"
+        "grok"
       ]
     }
   ]

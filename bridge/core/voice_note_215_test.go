@@ -43,8 +43,8 @@ func TestVoiceNote215TranscriptIsMarkedAsSpeech(t *testing.T) {
 	e, sess, p := voiceNoteEngine(t)
 	e.handleMessage(p, voiceMessage())
 
-	waitFor(t, "turn sent with the transcript", func() bool { return len(sess.sentPrompts) > 0 })
-	prompt := sess.sentPrompts[0]
+	waitFor(t, "turn sent with the transcript", func() bool { return len(sess.getSentPrompts()) > 0 })
+	prompt := sess.getSentPrompts()[0]
 	if !strings.Contains(prompt, voiceNoteMark) {
 		t.Fatalf("prompt does not say the text came from voice:\n%s", prompt)
 	}
@@ -63,9 +63,10 @@ func TestVoiceNote215TypedTextIsNotMarked(t *testing.T) {
 		UserID: "u", UserName: "三秋", Content: "1235", ReplyCtx: "ctx",
 	})
 
-	waitFor(t, "turn sent", func() bool { return len(sess.sentPrompts) > 0 })
-	if strings.Contains(sess.sentPrompts[0], voiceNoteMark) {
-		t.Fatalf("typed text was marked as voice:\n%s", sess.sentPrompts[0])
+	waitFor(t, "turn sent", func() bool { return len(sess.getSentPrompts()) > 0 })
+	prompt := sess.getSentPrompts()[0]
+	if strings.Contains(prompt, voiceNoteMark) {
+		t.Fatalf("typed text was marked as voice:\n%s", prompt)
 	}
 }
 
@@ -76,8 +77,9 @@ func TestVoiceNote215MarkGoesUnderSenderHeader(t *testing.T) {
 	e.SetInjectSender(true)
 	e.handleMessage(p, voiceMessage())
 
-	waitFor(t, "turn sent", func() bool { return len(sess.sentPrompts) > 0 })
-	lines := strings.Split(sess.sentPrompts[0], "\n")
+	waitFor(t, "turn sent", func() bool { return len(sess.getSentPrompts()) > 0 })
+	prompt := sess.getSentPrompts()[0]
+	lines := strings.Split(prompt, "\n")
 	header := -1
 	for i, line := range lines {
 		if strings.HasPrefix(line, "[bothouse sender_id=") {
@@ -86,7 +88,7 @@ func TestVoiceNote215MarkGoesUnderSenderHeader(t *testing.T) {
 		}
 	}
 	if header < 0 {
-		t.Fatalf("prompt has no sender header:\n%s", sess.sentPrompts[0])
+		t.Fatalf("prompt has no sender header:\n%s", prompt)
 	}
 	if header+1 >= len(lines) || !strings.Contains(lines[header+1], voiceNoteMark) {
 		t.Fatalf("the line after the sender header is not the voice mark: %q", lines[header:])

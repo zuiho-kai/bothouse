@@ -126,13 +126,16 @@ def _int(x):
 
 
 def ask(prompt, label):
-    """问便宜模型要 JSON（wiki 程序的 llmjson：本地修 + 带错重问）。默认本机号池免费 DS（用户 11-25「用ds去做，不要钱」）。"""
+    """问辅助模型要 JSON（wiki 程序的 llmjson：本地修 + 带错重问）。路由取 SCORECARD_*、[aux_models] 或 BOTHOUSE_AUX_* 显式配置。"""
     import forum_scores as fs
     llmjson = fs.wiki_module("llmjson")
-    base = os.environ.get("SCORECARD_BASE") or fs.rules.FREE_BASE
-    model = os.environ.get("SCORECARD_MODEL") or fs.rules.FREE_MODEL
-    effort = os.environ.get("SCORECARD_EFFORT", fs.rules.FREE_EFFORT)  # 同落帖：DS 默认想很久，压低
-    return llmjson.ask(prompt, label=label, base=base, model=model, extra={"reasoning_effort": effort} if effort else None)
+    base = (os.environ.get("SCORECARD_BASE") or fs.rules.FREE_BASE or os.environ.get("BOTHOUSE_AUX_BASE_URL", "")).strip() or None
+    model = (os.environ.get("SCORECARD_MODEL") or fs.rules.FREE_MODEL or os.environ.get("BOTHOUSE_AUX_MODEL", "")).strip() or None
+    api_key = (os.environ.get("SCORECARD_API_KEY") or os.environ.get("BOTHOUSE_AUX_API_KEY", "")).strip() or None
+    base, model, api_key, _ = llmjson.resolve_aux("scorecard", base=base, model=model, api_key=api_key)
+    effort = os.environ.get("SCORECARD_EFFORT", fs.rules.FREE_EFFORT)
+    return llmjson.ask(prompt, label=label, base=base, model=model, api_key=api_key,
+                       extra={"reasoning_effort": effort} if effort else None)
 
 
 def judge(group, sents, log=print):

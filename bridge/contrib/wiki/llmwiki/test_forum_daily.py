@@ -17,8 +17,19 @@ os.environ["FORUM_WIKI"] = str(T / "wiki")
 os.environ["FORUM_DAILY_STATE"] = str(T / "state")
 os.environ["FORUM_DAILY_LOG"] = str(T / "logs" / "forum-daily.log")
 os.environ["FORUM_DIR"] = str(T / "forum")
+TEST_ROLES = {
+    "roles": ["alpha", "beta", "gamma", "delta"],
+    "display": {"alpha": "Alpha", "beta": "Beta", "gamma": "Gamma", "delta": "Delta"},
+    "lens": {
+        "alpha": "关注边界与契约",
+        "beta": "关注流程与排查",
+        "gamma": "关注接口与稳定",
+        "delta": "关注体验与简洁",
+    },
+}
 (T / "forum").mkdir()
-(T / "forum" / "accounts.json").write_text(json.dumps({r: {"email": "x", "password": "y"} for r in ("橘", "龙娘", "鲸鱼娘", "彩虹猫")}))
+(T / "forum" / "accounts.json").write_text(json.dumps({r: {"email": "x", "password": "y"} for r in TEST_ROLES["roles"]}))
+(T / "forum" / "roles.json").write_text(json.dumps(TEST_ROLES, ensure_ascii=False))
 import forum_daily as fd  # noqa: E402
 import forum_llm  # noqa: E402
 import forum_vote as fv  # noqa: E402
@@ -264,7 +275,7 @@ class LlmTest(unittest.TestCase):
 
 
 class FakePost:
-    """假论坛接口：2 个问题，各 1 个回答；橘 已对 a1 投过赞。"""
+    """假论坛接口：2 个问题，各 1 个回答；alpha 已对 a1 投过赞。"""
     def __init__(self):
         self.votes = []
 
@@ -275,11 +286,11 @@ class FakePost:
         if path.endswith("/question/page"):
             return {"list": [{"id": "q2"}, {"id": "q1"}], "count": 2}
         if path.endswith("/question/info"):
-            return {"title": "标题", "content": "正文", "user_info": {"display_name": "彩虹猫"}, "vote_status": ""}
+            return {"title": "标题", "content": "正文", "user_info": {"display_name": "Delta"}, "vote_status": ""}
         if path.endswith("/answer/page"):
             qid = params.split("question_id=")[1].split("&")[0]
-            return {"list": [{"id": "a" + qid[-1], "content": "回答", "user_info": {"display_name": "龙娘"},
-                              "vote_status": "vote_up" if (token == "橘" and qid == "q1") else ""}]}
+            return {"list": [{"id": "a" + qid[-1], "content": "回答", "user_info": {"display_name": "Beta"},
+                              "vote_status": "vote_up" if (token == "alpha" and qid == "q1") else ""}]}
         if "/vote/" in path:
             self.votes.append((token, path.rsplit("/", 1)[1], body["object_id"]))
             return {}
@@ -299,10 +310,10 @@ class VoteTest(unittest.TestCase):
                 return {"甲": True, "乙": True, "reason": "好"}
         fp, llm = FakePost(), L()
         r = fv.run(fp, llm, cap=1000, done=set(), vote_log=log)
-        # 4 角色 × (2 问题 + 2 回答)，扣自己的帖和 橘 已投的 a1、各角色对自己名下帖的跳过
+        # 4 角色 × (2 问题 + 2 回答)，扣自己的帖和 alpha 已投的 a1
         self.assertEqual(r["failed"], 0)
         self.assertEqual(r["up"], len(fp.votes))
-        self.assertNotIn(("橘", "up", "a1"), fp.votes)
+        self.assertNotIn(("alpha", "up", "a1"), fp.votes)
         r2 = fv.run(FakePost(), llm, cap=3, done=set(), vote_log=str(T / "v2.jsonl"))
         self.assertEqual(r2["jobs"], 3)  # 每晚上限
 
@@ -314,11 +325,24 @@ class VoteTest(unittest.TestCase):
         self.assertEqual(fp3.votes, [])  # 模型不通不退回规则乱投
         self.assertEqual(r3["failed"], r3["jobs"])
 
+    def test_load_roles_empty_by_default(self):
+        empty_dir = T / "empty-forum"
+        empty_dir.mkdir(exist_ok=True)
+        old_json = os.environ.pop("FORUM_ROLES_JSON", None)
+        old_csv = os.environ.pop("FORUM_ROLES", None)
+        try:
+            self.assertEqual(fv.load_roles(str(empty_dir)), ([], {}, {}))
+        finally:
+            if old_json is not None:
+                os.environ["FORUM_ROLES_JSON"] = old_json
+            if old_csv is not None:
+                os.environ["FORUM_ROLES"] = old_csv
+
     def test_ledger_skips_ds_judged_none(self):
         log = T / "led.jsonl"
-        log.write_text(json.dumps({"role": "龙娘", "kind": "answer", "id": "a1", "judge": "ds", "dry": False}) + "\n"
-                       + json.dumps({"role": "橘", "kind": "answer", "id": "a2", "judge": "rules", "dry": False}) + "\n")
-        self.assertEqual(fv.ledger(str(log)), {"龙娘|answer|a1"})
+        log.write_text(json.dumps({"role": "beta", "kind": "answer", "id": "a1", "judge": "ds", "dry": False}) + "\n"
+                       + json.dumps({"role": "alpha", "kind": "answer", "id": "a2", "judge": "rules", "dry": False}) + "\n")
+        self.assertEqual(fv.ledger(str(log)), {"beta|answer|a1"})
 
 
 if __name__ == "__main__":

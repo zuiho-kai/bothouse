@@ -74,9 +74,10 @@ type Session struct {
 	// Interrupted is the request of a turn that ended in an error (interrupted_turn.go, #1514).
 	Interrupted *InterruptedTurn `json:"interrupted,omitempty"`
 
-	mu           sync.Mutex `json:"-"`
-	busy         bool       `json:"-"`
-	handoffTaken [2]string  // taken by a turn not yet sent (maomao fork)
+	mu           sync.Mutex    `json:"-"`
+	busy         bool          `json:"-"`
+	idle         chan struct{} // created only while a Next reservation waits for this session
+	handoffTaken [2]string     // taken by a turn not yet sent (maomao fork)
 	// maomao fork: the lead handoff block assembled into a turn that has not
 	// yet returned a successful result (#274). It becomes part of TurnCtxSent
 	// only when the turn succeeds; a failed turn drops it so the next turn
@@ -102,6 +103,12 @@ type Session struct {
 	backfillMu       sync.Mutex
 	outboundTaken    int              // prefix captured by takeOutboundContext, settled with other prompt blocks
 	interruptedTaken *InterruptedTurn // taken by a turn not yet sent (takeInterrupted)
+	// approveAll remembers an in-memory "allow all for this session" grant across
+	// turn-end and idle process closes. Never persisted; cleared on reset, mode or
+	// account change, explicit recycle, or bridge restart.
+	approveAll            bool
+	approveAllMode        string
+	approveAllAccountHome string
 }
 
 // TurnCtxSent is what has been put into one agent context (maomao fork). It is
@@ -144,6 +151,21 @@ func (s *Session) TryLock() bool {
 	return true
 }
 
+// lockOrWait takes an idle session and returns nil. Otherwise it subscribes
+// to the next release under the same mutex so no wake-up can be lost.
+func (s *Session) lockOrWait() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.busy {
+		s.busy = true
+		return nil
+	}
+	if s.idle == nil {
+		s.idle = make(chan struct{})
+	}
+	return s.idle
+}
+
 // Busy reports whether the session is currently locked for an in-flight turn.
 // Used by commands (e.g. /ps) that only make sense while a task is running.
 func (s *Session) Busy() bool {
@@ -164,6 +186,10 @@ func (s *Session) unlock(update bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.busy = false
+	if s.idle != nil {
+		close(s.idle)
+		s.idle = nil
+	}
 	if update {
 		s.UpdatedAt = time.Now()
 	}
@@ -377,9 +403,60 @@ func (s *Session) SetAgentSessionID(id, agentType string) {
 	}
 	if id == "" {
 		s.TurnCtx = s.TurnCtx.next() // the next process starts with an empty context
+		s.clearApproveAllLocked()
 	}
 	s.AgentSessionID = id
 	s.AgentType = agentType
+}
+
+func (s *Session) setApproveAll(mode, accountHome string) {
+	s.mu.Lock()
+	s.approveAll = true
+	s.approveAllMode = mode
+	s.approveAllAccountHome = accountHome
+	s.mu.Unlock()
+}
+
+func (s *Session) clearApproveAll() {
+	s.mu.Lock()
+	s.clearApproveAllLocked()
+	s.mu.Unlock()
+}
+
+func (s *Session) clearApproveAllLocked() {
+	s.approveAll = false
+	s.approveAllMode = ""
+	s.approveAllAccountHome = ""
+}
+
+func (s *Session) checkApproveAll(mode, accountHome string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.approveAll {
+		return false
+	}
+	if s.approveAllMode != mode || s.approveAllAccountHome != accountHome {
+		s.clearApproveAllLocked()
+		return false
+	}
+	return true
+}
+
+func (sm *SessionManager) clearAllApproveAll() {
+	if sm == nil {
+		return
+	}
+	sm.mu.RLock()
+	sessions := make([]*Session, 0, len(sm.sessions))
+	for _, s := range sm.sessions {
+		if s != nil {
+			sessions = append(sessions, s)
+		}
+	}
+	sm.mu.RUnlock()
+	for _, s := range sessions {
+		s.clearApproveAll()
+	}
 }
 
 // CompareAndSetAgentSessionID sets the agent session ID only if it is currently

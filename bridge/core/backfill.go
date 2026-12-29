@@ -157,10 +157,77 @@ type ChannelHistoryReader interface {
 const (
 	backfillFetchLimit  = 50
 	backfillFirstWindow = 3 * time.Hour // no last-seen mark yet: how far back to look
-	backfillMaxMsgRunes = 2000          // a Discord post at most: a cron digest must not lose its second half
+	// An explicit history question is allowed to revisit the recent channel window,
+	// including posts a previous turn already marked seen.
+	backfillHistoryWindow = 24 * time.Hour
+	backfillMaxMsgRunes   = 2000 // a Discord post at most: a cron digest must not lose its second half
 	// Source: caps cold-turn scrollback context to recent messages (~4k runes instead of 8k).
-	backfillMaxTotalRune = 4000
+	backfillMaxTotalRune    = 4000
+	backfillBotExcerptRunes = 320
+	backfillBotSplitWindow  = 30 * time.Second
 )
+
+// historyQuestion is deliberately conservative. A reply or quoted message already
+// carries its target. These words cover an explicit request to revisit prior events,
+// while ordinary questions continue to use the light recent-context path.
+func historyQuestion(content string, ref *MessageReference) bool {
+	if ref != nil && ref.Full != "" {
+		content = strings.Replace(content, ref.Full, "", 1)
+	}
+	text := strings.ToLower(strings.TrimSpace(content))
+	has := func(terms ...string) bool {
+		for _, term := range terms {
+			if strings.Contains(text, term) {
+				return true
+			}
+		}
+		return false
+	}
+	if has("发生了什么", "回顾一下", "还记得", "what happened", "do you remember") {
+		return true
+	}
+	// A date or the word "history" alone does not ask for channel history.
+	past := has("之前", "以前", "上次", "那次", "刚才", "刚刚", "昨天", "earlier", "previous", "last time", "yesterday")
+	records := has("聊天记录", "历史消息", "对话记录", "聊天历史", "chat history", "message history")
+	return (past || records) && has("说了什么", "说的什么", "怎么说", "聊了什么", "聊到哪", "讨论了什么",
+		"决定是什么", "怎么定", "做了什么", "回顾", "回忆", "查一下", "查查", "翻一下", "找一下", "总结",
+		"what did we", "what did you", "what did i", "recap", "look up", "show me", "summarize")
+}
+
+// Only clean bridge-generated status text on bot posts. Keep human quotes,
+// ordinary Markdown and actual error reports unchanged.
+func backfillBotText(text string) string {
+	if strings.Contains(text, "📬") {
+		first, rest, _ := strings.Cut(text, "\n")
+		for lang, queued := range messages[MsgMessageQueued] {
+			// Some platforms prepend a reply excerpt before the acknowledgement.
+			if first == queued || strings.HasSuffix(first, "] "+queued) {
+				prefix, _, _ := strings.Cut(messages[MsgMessageQueuedWaiting][lang], "%s")
+				if rest == "" || prefix != "" && strings.HasPrefix(rest, prefix) {
+					return ""
+				}
+			}
+		}
+	}
+	last := strings.LastIndexByte(text, '\n') + 1
+	footer := text[last:]
+	if agentFooterLineRe.MatchString(footer) {
+		return strings.TrimSpace(text[:last])
+	}
+	if strings.HasPrefix(footer, "*") && strings.HasSuffix(footer, "*") && strings.Contains(footer, " · ") {
+		if strings.HasPrefix(footer, "*[ctx: ~") {
+			return strings.TrimSpace(text[:last])
+		}
+		for _, key := range []MsgKey{MsgQuotaUnsupported, MsgQuotaNoData, MsgQuotaPending, MsgQuotaFetchFailed} {
+			for _, status := range messages[key] {
+				if strings.HasSuffix(footer, " · "+status+"*") {
+					return strings.TrimSpace(text[:last])
+				}
+			}
+		}
+	}
+	return text
+}
 
 // SnowflakeAfter is snowflakeAfter for platforms.
 func SnowflakeAfter(a, b string) bool { return snowflakeAfter(a, b) }
@@ -201,7 +268,8 @@ func (e *Engine) channelBackfill(p Platform, msg *Message, session *Session) (st
 	if ref := msg.Reference; ref != nil && ref.ChannelID == msg.ChannelID && ref.Full != "" && strings.Contains(msg.Content, ref.Full) {
 		quotedID = ref.ID
 	}
-	back, images, _, ok := e.channelBackfillBefore(p, msg.ChannelID, msg.MessageID, session, msg.Images, quotedID)
+	sessionKey := backfillSessionKey(p, msg.SessionKey, msg.Platform, msg.ChannelID)
+	back, images, _, ok := e.channelBackfillBefore(p, sessionKey, msg.ChannelID, msg.MessageID, session, msg.Images, quotedID, historyQuestion(msg.Content, msg.Reference))
 	if ok {
 		msg.BackfillFrom, msg.BackfillRan = from, true
 	}
@@ -218,7 +286,8 @@ func (e *Engine) cronChannelBackfill(p Platform, sessionKey string, session *Ses
 	session.backfillMu.Lock() // see Session.backfillMu
 	defer session.backfillMu.Unlock()
 	from := session.GetLastSeenMsgID()
-	back, images, newest, ok := e.channelBackfillBefore(p, extractChannelID(sessionKey), "", session, msg.Images, "")
+	channelID := extractChannelID(sessionKey)
+	back, images, newest, ok := e.channelBackfillBefore(p, backfillSessionKey(p, sessionKey, msg.Platform, channelID), channelID, "", session, msg.Images, "", false)
 	if !ok {
 		return
 	}
@@ -254,10 +323,198 @@ func withScheduledMark(content string) string {
 	return scheduledMark + "\n" + content
 }
 
-// channelBackfillBefore formats the messages before beforeID ("" = up to the newest) that the
-// session has not seen, with the images of the messages it shows (together with own, the
-// turn's own images, kept under imageContextBudget); newest is the ID of the newest message read.
-func (e *Engine) channelBackfillBefore(p Platform, channelID, beforeID string, session *Session, own []ImageAttachment, quotedID string) (back string, images []ImageAttachment, newest string, ok bool) {
+type backfillItem struct {
+	msg       ChannelHistoryMessage
+	isoOwner  string // resolved isolated owner channel at msg.Time, or "" when public
+	prefix    string
+	fullText  string
+	mediaNote string
+	fullLine  string
+	line      string
+}
+
+type backfillGroup struct {
+	items       []backfillItem
+	isBot       bool
+	direct      bool
+	compacted   bool
+	compactLine string
+	compactMsg  ChannelHistoryMessage
+}
+
+func (g *backfillGroup) renderedRunes() int {
+	if g.compacted {
+		return utf8.RuneCountInString(g.compactLine)
+	}
+	n := 0
+	for i, it := range g.items {
+		if i > 0 {
+			n++
+		}
+		n += utf8.RuneCountInString(it.line)
+	}
+	return n
+}
+
+func backfillSessionKey(p Platform, sessionKey, platformName, channelID string) string {
+	if s := strings.TrimSpace(sessionKey); s != "" {
+		return s
+	}
+	ch := strings.TrimSpace(channelID)
+	if ch == "" {
+		return ""
+	}
+	if name := strings.TrimSpace(platformName); name != "" {
+		return name + ":" + ch
+	}
+	if p != nil {
+		if name := strings.TrimSpace(p.Name()); name != "" {
+			return name + ":" + ch
+		}
+	}
+	return ch
+}
+
+func sameBotSpeaker(a, b ChannelHistoryMessage) bool {
+	if !a.IsBot || !b.IsBot || a.IsSelf != b.IsSelf || a.FromTurn != b.FromTurn {
+		return false
+	}
+	if a.AuthorID != "" || b.AuthorID != "" {
+		return a.AuthorID != "" && a.AuthorID == b.AuthorID
+	}
+	return a.Author != "" && a.Author == b.Author
+}
+
+func isDirectBotMessage(m ChannelHistoryMessage, selfID string) bool {
+	if m.ReplyToSelf {
+		return true
+	}
+	if len(m.MentionIDs) == 0 {
+		return false
+	}
+	if selfID == "" {
+		return true
+	}
+	for _, id := range m.MentionIDs {
+		if watchOwnerID(id) == selfID {
+			return true
+		}
+	}
+	return false
+}
+
+func mergeMentionIDs(dst, src []string) []string {
+	if len(src) == 0 {
+		return dst
+	}
+	out := append([]string(nil), dst...)
+	seen := make(map[string]bool, len(out))
+	for _, id := range out {
+		seen[watchOwnerID(id)] = true
+	}
+	for _, id := range src {
+		norm := watchOwnerID(id)
+		if !seen[norm] {
+			seen[norm] = true
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+func collectBackfillScopes(items []backfillItem) []string {
+	var scopes []string
+	seen := make(map[string]bool)
+	for _, it := range items {
+		if it.isoOwner == "" || seen[it.isoOwner] {
+			continue
+		}
+		seen[it.isoOwner] = true
+		scopes = append(scopes, it.isoOwner)
+	}
+	return scopes
+}
+
+func collectAllBackfillScopes(groups []backfillGroup) []string {
+	var scopes []string
+	seen := make(map[string]bool)
+	for _, g := range groups {
+		for _, it := range g.items {
+			if it.isoOwner == "" || seen[it.isoOwner] {
+				continue
+			}
+			seen[it.isoOwner] = true
+			scopes = append(scopes, it.isoOwner)
+		}
+	}
+	return scopes
+}
+
+func stashBackfillCtx(dataDir, caller, body string, iso *ChannelIsolator, scopes []string) string {
+	if dataDir == "" || body == "" {
+		return ""
+	}
+	if iso != nil && caller != "" {
+		for _, scope := range scopes {
+			if iso.IsDenied(caller, scope, nil) {
+				return ""
+			}
+		}
+	}
+	id := StashCtxWithScopes(dataDir, body, scopes)
+	if id == "" {
+		return ""
+	}
+	stored, err := ReadCtxForCaller(dataDir, id, caller)
+	if err != nil || stored != body {
+		return ""
+	}
+	return id
+}
+
+func backfillTruncatedNote(dataDir, caller, msgID, fullBody string, iso *ChannelIsolator, scopes []string) string {
+	cid := stashBackfillCtx(dataDir, caller, fullBody, iso, scopes)
+	switch {
+	case cid != "" && msgID != "":
+		return fmt.Sprintf("（原文过长已截断，原文编号 %s；全文 [#%s]，按需运行 `%s %s`）", msgID, cid, ctxCmd(), cid)
+	case cid != "":
+		return fmt.Sprintf("（原文过长已截断；全文 [#%s]，按需运行 `%s %s`）", cid, ctxCmd(), cid)
+	case msgID != "":
+		return "（原文编号 " + msgID + "）"
+	default:
+		return ""
+	}
+}
+
+func backfillBotCompactNote(dataDir, caller string, items []backfillItem, fullBody string, iso *ChannelIsolator, scopes []string) string {
+	cid := stashBackfillCtx(dataDir, caller, fullBody, iso, scopes)
+	firstID := items[0].msg.ID
+	lastID := items[len(items)-1].msg.ID
+	origin := "机器人消息"
+	if len(items) > 1 {
+		if firstID != "" && lastID != "" && lastID != firstID {
+			origin = fmt.Sprintf("机器人消息，共 %d 条，原文编号 %s..%s", len(items), firstID, lastID)
+		} else if firstID != "" {
+			origin = fmt.Sprintf("机器人消息，共 %d 条，原文编号 %s", len(items), firstID)
+		} else {
+			origin = fmt.Sprintf("机器人消息，共 %d 条", len(items))
+		}
+	} else if firstID != "" {
+		origin = "机器人消息，原文编号 " + firstID
+	}
+	if cid != "" {
+		return fmt.Sprintf("…（%s；全文 [#%s]，按需运行 `%s %s`）", origin, cid, ctxCmd(), cid)
+	}
+	return "…（" + origin + "）"
+}
+
+// channelBackfillBefore reads the missed channel messages. All unread messages stay
+// verbatim within backfillMaxTotalRune; when over budget, older indirect bot replies
+// (including consecutive split posts from the same bot) are compacted first with
+// recoverable ctx references before trimming older entries. A history question
+// deliberately re-reads the recent channel window so the original bot text is
+// available even after an earlier turn marked it seen.
+func (e *Engine) channelBackfillBefore(p Platform, sessionKey, channelID, beforeID string, session *Session, own []ImageAttachment, quotedID string, history bool) (back string, images []ImageAttachment, newest string, ok bool) {
 	r, ok := p.(ChannelHistoryReader)
 	if !ok || channelID == "" {
 		return "", nil, "", false
@@ -270,29 +527,60 @@ func (e *Engine) channelBackfillBefore(p Platform, channelID, beforeID string, s
 	if len(msgs) > 0 {
 		newest = msgs[len(msgs)-1].ID
 	}
+	sessionKey = backfillSessionKey(p, sessionKey, "", channelID)
+	iso := e.loadChannelIsolator()
+	selfID := ""
+	if sm, ok := p.(SelfMentioner); ok {
+		selfID = watchOwnerID(sm.SelfMention())
+	}
 	lastSeen := session.GetLastSeenMsgID()
 	now := time.Now()
-	var lines []string
-	var shown []ChannelHistoryMessage // the message behind each line
+	var groups []backfillGroup
+	lastBotGroupIdx := -1
+	var lastBotRawMsg ChannelHistoryMessage
 	truncated := len(msgs) == backfillFetchLimit
 	for _, m := range msgs {
+		missed := now.Sub(m.Time) <= backfillFirstWindow
 		if lastSeen != "" {
-			if !messageAfter(p, m.ID, lastSeen) {
+			missed = messageAfter(p, m.ID, lastSeen)
+		}
+		if !missed {
+			if !history || now.Sub(m.Time) > backfillHistoryWindow {
 				truncated = false
+				lastBotGroupIdx = -1
 				continue
 			}
-		} else if time.Since(m.Time) > backfillFirstWindow {
-			truncated = false
+			// Revisit text only. freshContextImages handles the old images once.
+			m.Attachments = nil
+			if strings.TrimSpace(m.Content) == "" {
+				continue
+			}
+		}
+		isoOwner, ok := iso.ResolveHistoryOwner(sessionKey, m.Time)
+		if !ok || (isoOwner != "" && iso.IsDenied(e.name, isoOwner, nil)) {
+			lastBotGroupIdx = -1
 			continue
 		}
-		if m.FromTurn {
+		if m.FromTurn && !history {
 			// Only what the agent's own turns posted. Skipping every post under
 			// this bot's name hid the 10:30 trending digest (a --exec cron job),
 			// and "rsa" was then misread (2026-10-13).
+			lastBotGroupIdx = -1
 			continue
 		}
 		text := strings.TrimSpace(m.Content)
+		if (m.IsBot || m.IsSelf) && text != "" {
+			text = backfillBotText(text)
+			if text == "" && len(m.Attachments) == 0 {
+				if lastBotGroupIdx >= 0 && !sameBotSpeaker(lastBotRawMsg, m) {
+					lastBotGroupIdx = -1
+				}
+				continue
+			}
+		}
+		isQuoted := false
 		if quotedID != "" && m.ID == quotedID {
+			isQuoted = true
 			text = ""
 			var files []ChannelHistoryAttachment
 			for _, attachment := range m.Attachments {
@@ -302,38 +590,204 @@ func (e *Engine) channelBackfillBefore(p Platform, channelID, beforeID string, s
 			}
 			m.Attachments = files
 			if len(files) == 0 && e.mediaNoteFor(m.ID) == "" {
+				lastBotGroupIdx = -1
 				continue
 			}
 		}
 		if text == "" && len(m.Attachments) == 0 {
 			text = "（空消息或只有附件）"
 		}
-		if r := []rune(text); len(r) > backfillMaxMsgRunes {
-			text = string(r[:backfillMaxMsgRunes]) + "…"
+
+		// Group consecutive split posts from the same bot so continuation chunks inherit
+		// ReplyToSelf/MentionIDs and compact together as one logical reply.
+		grouped := false
+		if !isQuoted && lastBotGroupIdx >= 0 && sameBotSpeaker(lastBotRawMsg, m) &&
+			!lastBotRawMsg.Time.IsZero() && !m.Time.IsZero() {
+			if gap := m.Time.Sub(lastBotRawMsg.Time); gap >= 0 && gap <= backfillBotSplitWindow {
+				first := groups[lastBotGroupIdx].items[0].msg
+				if first.ReplyToSelf {
+					m.ReplyToSelf = true
+				}
+				if len(first.MentionIDs) > 0 {
+					m.MentionIDs = mergeMentionIDs(m.MentionIDs, first.MentionIDs)
+				}
+				grouped = true
+			}
 		}
-		text += e.mediaNoteFor(m.ID) // maomao fork: a parsed video link carries its result path
-		lines = append(lines, historyPrefix(m, now)+text)
-		shown = append(shown, m)
+
+		prefix := historyPrefix(m, now)
+		mediaNote := e.mediaNoteFor(m.ID) // maomao fork: a parsed video link carries its result path
+		fullLine := prefix + text + mediaNote
+		displayText := text
+		if runes := []rune(text); len(runes) > backfillMaxMsgRunes {
+			var msgScopes []string
+			if isoOwner != "" {
+				msgScopes = []string{isoOwner}
+			}
+			displayText = string(runes[:backfillMaxMsgRunes]) + "…" + backfillTruncatedNote(e.dataDir, e.name, m.ID, fullLine, iso, msgScopes)
+		}
+		item := backfillItem{
+			msg:       m,
+			isoOwner:  isoOwner,
+			prefix:    prefix,
+			fullText:  text,
+			mediaNote: mediaNote,
+			fullLine:  fullLine,
+			line:      prefix + displayText + mediaNote,
+		}
+		if grouped {
+			g := &groups[lastBotGroupIdx]
+			g.items = append(g.items, item)
+			g.direct = g.direct || isDirectBotMessage(m, selfID)
+			lastBotRawMsg = m
+		} else {
+			groups = append(groups, backfillGroup{
+				items:  []backfillItem{item},
+				isBot:  m.IsBot,
+				direct: isDirectBotMessage(m, selfID),
+			})
+			if m.IsBot && !isQuoted {
+				lastBotGroupIdx = len(groups) - 1
+				lastBotRawMsg = m
+			} else {
+				lastBotGroupIdx = -1
+			}
+		}
 	}
-	if len(lines) == 0 {
+	if len(groups) == 0 {
 		return "", nil, newest, true
 	}
-	// Keep the newest messages when over budget.
-	const shortHead = "（频道里你上次看到之后的消息，按时间顺序，都是本条消息之前的旧消息；更早的还有，没列出来，需要时去翻）"
-	total := utf8.RuneCountInString(shortHead) + 1
-	start := len(lines)
-	for start > 0 {
-		n := utf8.RuneCountInString(lines[start-1])
-		if start < len(lines) {
-			n++ // count the newline that joins this message to the newer suffix
-		}
-		if total+n > backfillMaxTotalRune {
-			truncated = true
-			break
-		}
-		total += n
-		start--
+
+	const (
+		fullHead    = "（频道里你上次看到之后的消息，按时间顺序，都是本条消息之前的旧消息；这是真实记录，先读它再回答）"
+		historyHead = "（按这次问题重新查到的近期频道历史，按时间顺序；这是原始记录，先读它再回答）"
+		shortHead   = "（频道里你上次看到之后的消息，按时间顺序，都是本条消息之前的旧消息；更早的还有，没列出来，需要时去翻）"
+	)
+
+	// Measure against shortHead on non-history turns so flipping fullHead->shortHead
+	// after attachment notes cannot exceed backfillMaxTotalRune.
+	headBudget := utf8.RuneCountInString(shortHead) + 1
+	if history {
+		headBudget = utf8.RuneCountInString(historyHead) + 1
 	}
+	total := headBudget
+	for i := range groups {
+		if i > 0 {
+			total++
+		}
+		total += groups[i].renderedRunes()
+	}
+
+	// Only compact indirect bot replies (oldest first) when total exceeds budget.
+	if !history && total > backfillMaxTotalRune {
+		for i := range groups {
+			if total <= backfillMaxTotalRune {
+				break
+			}
+			g := &groups[i]
+			if !g.isBot || g.direct || g.compacted {
+				continue
+			}
+			var textParts []string
+			var mediaNotes []string
+			for _, it := range g.items {
+				if it.fullText != "" {
+					textParts = append(textParts, it.fullText)
+				}
+				if it.mediaNote != "" {
+					mediaNotes = append(mediaNotes, it.mediaNote)
+				}
+			}
+			combinedText := strings.Join(textParts, "\n")
+			combinedMedia := strings.Join(mediaNotes, "")
+			runes := []rune(combinedText)
+			if len(runes) <= backfillBotExcerptRunes {
+				continue
+			}
+			first := g.items[0]
+			fullBody := first.prefix + combinedText + combinedMedia
+			compactLine := first.prefix + string(runes[:backfillBotExcerptRunes]) +
+				backfillBotCompactNote(e.dataDir, e.name, g.items, fullBody, iso, collectBackfillScopes(g.items)) + combinedMedia
+			oldRunes := g.renderedRunes()
+			newRunes := utf8.RuneCountInString(compactLine)
+			if newRunes >= oldRunes {
+				continue
+			}
+			compactMsg := first.msg
+			if len(g.items) > 1 {
+				var allAtts []ChannelHistoryAttachment
+				for _, it := range g.items {
+					allAtts = append(allAtts, it.msg.Attachments...)
+				}
+				compactMsg.Attachments = allAtts
+			}
+			g.compacted = true
+			g.compactLine = compactLine
+			g.compactMsg = compactMsg
+			total -= oldRunes - newRunes
+		}
+	}
+
+	var lines []string
+	var shown []ChannelHistoryMessage
+	var allFullLines []string
+	for _, g := range groups {
+		for _, it := range g.items {
+			allFullLines = append(allFullLines, it.fullLine)
+		}
+		if g.compacted {
+			lines = append(lines, g.compactLine)
+			shown = append(shown, g.compactMsg)
+			continue
+		}
+		for _, it := range g.items {
+			lines = append(lines, it.line)
+			shown = append(shown, it.msg)
+		}
+	}
+
+	// Keep the newest messages when still over budget; stash the complete unread record so
+	// dropped earlier messages remain recoverable via ctx.
+	head := fullHead
+	if history {
+		head = historyHead
+	}
+	start := 0
+	if total > backfillMaxTotalRune {
+		truncated = true
+		stashHead := fullHead
+		if history {
+			stashHead = historyHead
+		}
+		cid := stashBackfillCtx(e.dataDir, e.name, stashHead+"\n"+strings.Join(allFullLines, "\n"), iso, collectAllBackfillScopes(groups))
+		if history {
+			if cid != "" {
+				head = fmt.Sprintf("（按这次问题重新查到的近期频道历史，按时间顺序；更早的已略，完整记录见全文 [#%s]，按需运行 `%s %s`）", cid, ctxCmd(), cid)
+			} else {
+				head = historyHead
+			}
+		} else {
+			if cid != "" {
+				head = fmt.Sprintf("（频道里你上次看到之后的消息，按时间顺序，都是本条消息之前的旧消息；更早的还有，没列出来，完整未读记录见全文 [#%s]，按需运行 `%s %s`）", cid, ctxCmd(), cid)
+			} else {
+				head = shortHead
+			}
+		}
+		total = utf8.RuneCountInString(head) + 1
+		start = len(lines)
+		for start > 0 {
+			n := utf8.RuneCountInString(lines[start-1])
+			if start < len(lines) {
+				n++ // count the newline that joins this message to the newer suffix
+			}
+			if total+n > backfillMaxTotalRune {
+				break
+			}
+			total += n
+			start--
+		}
+	}
+
 	// maomao fork: only the lines that are shown bring their attachments.
 	notes, images := e.backfillAttachments(p, shown[start:], e.imageContextBudget()-imagesBase64(own), DefaultMaxContextImages-len(own))
 	for index := len(notes) - 1; index >= 0; index-- {
@@ -347,8 +801,7 @@ func (e *Engine) channelBackfillBefore(p Platform, channelID, beforeID string, s
 	}
 	// The head and each line's age say these all came before the current message (issue #182:
 	// 橘 took 龙娘's「391」from 80 minutes earlier for her answer to the message that had just @-ed them).
-	head := "（频道里你上次看到之后的消息，按时间顺序，都是本条消息之前的旧消息；这是真实记录，先读它再回答）"
-	if truncated {
+	if truncated && !history && start == 0 {
 		head = shortHead
 	}
 	return head + "\n" + strings.Join(lines[start:], "\n"), images, newest, true
@@ -359,6 +812,8 @@ func (e *Engine) channelBackfillBefore(p Platform, channelID, beforeID string, s
 func historyPrefix(m ChannelHistoryMessage, now time.Time) string {
 	who := m.Author
 	switch {
+	case m.FromTurn:
+		who += "（你的回复）"
 	case m.IsSelf:
 		who += "（你这个账号，但不是你在会话里写的，如定时任务输出）"
 	case m.IsBot:

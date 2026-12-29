@@ -146,15 +146,23 @@ func (e *Engine) renderReasoningCard(keys ...string) *Card {
 	return cb.Build()
 }
 
-func (e *Engine) renderModeCard() *Card {
-	switcher, ok := e.agent.(ModeSwitcher)
+func (e *Engine) renderModeCard(sessionKey string) *Card {
+	agent, _ := e.sessionContextForKey(sessionKey)
+	switcher, ok := agent.(ModeSwitcher)
 	if !ok {
 		return e.simpleCard(e.i18n.T(MsgCardTitleMode), "violet", e.i18n.T(MsgModeNotSupported))
 	}
 
-	current := switcher.GetMode()
 	modes := switcher.PermissionModes()
 	zhLike := e.i18n.IsZhLike()
+	if level, mode := effectiveChannelAccess(e, agent, sessionKey, nil); mode != "" {
+		return NewCard().Title(e.i18n.T(MsgCardTitleMode), "violet").
+			Markdown(e.i18n.Tf(MsgModeControlledByChannel, level, modeDisplayName(modes, mode, zhLike))).
+			Buttons(e.cardBackButton()).
+			Build()
+	}
+
+	current := switcher.GetMode()
 
 	var sb strings.Builder
 	for _, m := range modes {
@@ -446,8 +454,9 @@ func (e *Engine) renderHistoryCard(sessionKey string) *Card {
 		Build()
 }
 
-func (e *Engine) renderProviderCard() *Card {
-	switcher, ok := e.agent.(ProviderSwitcher)
+func (e *Engine) renderProviderCard(sessionKey string) *Card {
+	agent, _ := e.sessionContextForKey(sessionKey)
+	switcher, ok := agent.(ProviderSwitcher)
 	if !ok {
 		return e.simpleCard(e.i18n.T(MsgCardTitleProvider), "indigo", e.i18n.T(MsgProviderNotSupported))
 	}

@@ -6,54 +6,51 @@ import (
 	"unicode/utf8"
 )
 
-// Hand-back drafts the program can settle itself (#2410). Over three days 124 hand-backs were sent
-// back to the workspace and only 77 went through; most reasons were form the program can supply:
-// a blocker the vent list already holds (the report had to copy it line by line), a sentence past
-// the limit of 背景/做了什么 (it can move into the details), a 「做到」 row without its own path while
-// the report shows evidence elsewhere. Those are done here and noted, not bounced. What only the
-// worker knows still goes back: a missing row, no evidence anywhere, no 入口自验, a long
-// 要你做的/我加的 (a decision or an extra the user must see in full, never moved out of sight).
+// Automatic report-draft folding: settles mechanical formatting issues without bouncing (appending
+// recorded blockers, folding excess sentences in 背景/做了什么 into details, attaching shared evidence
+// to bare checklist rows). Substantive omissions still bounce to the worker.
 
 // FoldReportDraft returns the draft with the settled-by-program parts done, and one note per
 // change. vents are the texts of the blockers recorded for the task. A draft that is not a marked
 // [report] comes back as it was.
 func FoldReportDraft(draft string, vents []string) (string, []string) {
-	kind, body, ok := ParseExitKind(draft)
+	r := ActiveExitRules()
+	kind, body, ok := r.parseExitKind(draft)
 	if !ok || kind != ExitKindReport {
 		return draft, nil
 	}
 	var notes []string
-	body, n := foldLengthBody(body)
+	body, n := r.foldLengthBody(body)
 	notes = append(notes, n...)
 	body, n = foldVentLines(body, vents)
 	notes = append(notes, n...)
-	body, n = foldSaidEvidence(body)
+	body, n = r.foldSaidEvidence(body)
 	notes = append(notes, n...)
 	if notes == nil {
 		return draft, nil
 	}
-	return strings.ReplaceAll(ExitRules.Mark, "{kind}", kind) + " " + body + "\n", notes
+	return strings.ReplaceAll(r.Mark, "{kind}", kind) + " " + body + "\n", notes
 }
 
 // FoldExitLength moves the sentences past the limit of 背景/做了什么 into the details (the bridge
 // applies it too, for a hand-back that did not come through the checked th back path).
 func FoldExitLength(body string) string {
-	out, _ := foldLengthBody(body)
+	out, _ := ActiveExitRules().foldLengthBody(body)
 	return out
 }
 
-func foldLengthBody(body string) (string, []string) {
-	max := ExitRules.Length.MaxSentences
-	if max <= 0 || len(ExitRules.Length.Parts) < 4 {
+func (r *teamExitRules) foldLengthBody(body string) (string, []string) {
+	max := r.Length.MaxSentences
+	if max <= 0 || len(r.Length.Parts) < 4 {
 		return body, nil
 	}
 	first := strings.SplitN(strings.ReplaceAll(body, "\r\n", "\n"), "\n", 2)[0]
-	m := ExitRules.headline.FindStringSubmatch(strings.TrimSpace(first))
+	m := r.headline.FindStringSubmatch(strings.TrimSpace(first))
 	if m == nil || m[2] == "" {
 		return body, nil
 	}
-	summary, detail := ExitSplit(body)
-	if LengthProblems(withoutGive(summary)) == nil {
+	summary, detail := r.exitSplit(body)
+	if r.lengthProblems(r.withoutGive(summary)) == nil {
 		return body, nil
 	}
 	prefix := first[:strings.LastIndex(first, m[2])]
@@ -65,7 +62,7 @@ func foldLengthBody(body string) (string, []string) {
 		var kept, rest strings.Builder
 		start := 0
 		var pieces []string
-		for _, loc := range ExitRules.sentenceEnd.FindAllStringIndex(text, -1) {
+		for _, loc := range r.sentenceEnd.FindAllStringIndex(text, -1) {
 			pieces = append(pieces, text[start:loc[1]])
 			start = loc[1]
 		}
@@ -94,8 +91,8 @@ func foldLengthBody(body string) (string, []string) {
 	part := 0
 	for i := 0; i < len(lines); {
 		l := lines[i]
-		if ExitRules.give.MatchString(l) {
-			e := giveBlockEnd(lines, i)
+		if r.give.MatchString(l) {
+			e := r.giveBlockEnd(lines, i)
 			out = append(out, lines[i:e]...)
 			i = e
 			continue
@@ -106,12 +103,12 @@ func foldLengthBody(body string) (string, []string) {
 		}
 		cur := ""
 		if part < 2 {
-			if loc := ExitRules.todo.FindStringIndex(l); loc != nil {
+			if loc := r.todo.FindStringIndex(l); loc != nil {
 				cur = fold(part, l[:loc[0]])
 				part, l = 2, l[loc[0]:]
 			}
 		}
-		if part < 3 && ExitRules.added.MatchString(l) {
+		if part < 3 && r.added.MatchString(l) {
 			part = 3
 		}
 		if part < 2 {
@@ -125,7 +122,7 @@ func foldLengthBody(body string) (string, []string) {
 		out = append(out, cur)
 	}
 	var tail []string
-	for i, label := range ExitRules.Length.Parts[:2] {
+	for i, label := range r.Length.Parts[:2] {
 		if moved[i] != nil {
 			tail = append(tail, label+"（超过每段 "+strconv.Itoa(max)+" 句，下面是从正文挪来的）：")
 			tail = append(tail, moved[i]...)
@@ -138,14 +135,14 @@ func foldLengthBody(body string) (string, []string) {
 	if detail != "" {
 		nb += "\n" + detail
 	}
-	return nb, []string{"「" + strings.Join(partsOf(moved), "」「") + "」写超了句数，多的句子已挪进「细节：」，正文只留前 " + strconv.Itoa(max) + " 句"}
+	return nb, []string{"「" + strings.Join(r.partsOf(moved), "」「") + "」写超了句数，多的句子已挪进「细节：」，正文只留前 " + strconv.Itoa(max) + " 句"}
 }
 
-func partsOf(moved [][]string) []string {
+func (r *teamExitRules) partsOf(moved [][]string) []string {
 	var p []string
 	for i, m := range moved {
 		if m != nil {
-			p = append(p, ExitRules.Length.Parts[i])
+			p = append(p, r.Length.Parts[i])
 		}
 	}
 	return p
@@ -199,21 +196,21 @@ func foldVentLines(body string, vents []string) (string, []string) {
 // foldSaidEvidence: a row of 「用户原话逐条」 answered 做到 with no path, link or output of its own shares
 // evidence the same report shows elsewhere (a link, a local path, or a fenced output). A report with
 // no evidence anywhere is left alone and goes back.
-func foldSaidEvidence(body string) (string, []string) {
+func (r *teamExitRules) foldSaidEvidence(body string) (string, []string) {
 	lines := strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n")
 	in := false
 	bare := map[int]bool{}
 	for i, ln := range lines {
 		if !in {
-			in = ExitRules.saidList.MatchString(ln)
+			in = r.saidList.MatchString(ln)
 			continue
 		}
-		m := ExitRules.saidRow.FindStringSubmatch(ln)
+		m := r.saidRow.FindStringSubmatch(ln)
 		if m == nil {
 			continue
 		}
 		a := strings.TrimSpace(m[2])
-		if strings.Contains(a, ReportBlank) || ExitRules.saidSkip.MatchString(a) || ExitRules.saidEvidence.MatchString(a) {
+		if strings.Contains(a, ReportBlank) || r.saidSkip.MatchString(a) || r.saidEvidence.MatchString(a) {
 			continue
 		}
 		bare[i] = true
@@ -227,9 +224,9 @@ func foldSaidEvidence(body string) (string, []string) {
 			continue
 		}
 		if token == "" {
-			if t := ExitRules.entryURL.FindString(ln); t != "" {
+			if t := r.entryURL.FindString(ln); t != "" {
 				token = t
-			} else if t := ExitRules.entryPath.FindString(ln); t != "" {
+			} else if t := r.entryPath.FindString(ln); t != "" {
 				token = t
 			}
 		}

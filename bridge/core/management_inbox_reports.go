@@ -42,14 +42,16 @@ func inboxTaskURL(item *teamTaskBoardItem) string {
 func inboxReports(engines []*Engine) []inboxItem {
 	var out []inboxItem
 	seen := map[string]bool{}
+	lookup := newBoardDirLookup()
 	for _, engine := range engines {
+		dir := taskBoardDir(engine)
 		state := loadTeamChatState(engine.teamChatStatePath())
 		for board, failure := range state.StopExceptions {
 			identity := "stop:" + strconv.Itoa(board)
 			if seen[identity] {
 				continue
 			}
-			item := engine.boardItemByID(board)
+			item := lookup.byID(dir, board)
 			if item == nil || pauseNeedsUser(*item) {
 				continue
 			}
@@ -80,7 +82,7 @@ func inboxReports(engines []*Engine) []inboxItem {
 				continue
 			}
 			seen[identity] = true
-			item := engine.boardItemByID(rec.Board)
+			item := lookup.byID(dir, rec.Board)
 			title, who := "#"+strconv.Itoa(rec.Board), rec.Bot
 			if item != nil {
 				title += " " + teamTaskBoardShort(*item)
