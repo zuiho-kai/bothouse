@@ -20,6 +20,8 @@
 
 </div>
 
+**[个人助手预览 · 看实机画面和上手步骤](next/README.md)**　装好 Node.js 24.5+ 后，Windows 可双击 `next/Start-Trial.cmd`，其他系统按[迁入演练](next/docs/transition.md)试用。要用自己的 API，运行 `node next/start.mjs --port 0 --open`，在「模型与设备」添加连接。两种方式都不下载模型。预览版单独保存数据，下面的安装方式仍使用原版。
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero/pillars-zh-night.jpg" />
   <img src="docs/assets/readme/hero/pillars-zh-day.jpg" width="960" alt="为什么是 BotHouse：不跑偏（写代码的不验自己的活，换一个 AI 对照原话核对）；说人话（代码与日志留在独立工作区，主频道只回结论）；不用盯（长任务后台跑完自动续推，卡住会自己醒）；长记性（纠正一次全队记住，本地笔记跨会话不丢）" />

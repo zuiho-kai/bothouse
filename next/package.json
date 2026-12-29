@@ -1,0 +1,11 @@
+{
+  "name": "bothouse-next",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24.5" },
+  "scripts": {
+    "start": "node start.mjs",
+    "test": "node --test test/*.test.mjs"
+  }
+}
