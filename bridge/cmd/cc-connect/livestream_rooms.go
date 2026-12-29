@@ -118,11 +118,9 @@ func listRooms(path string) ([]core.RoomView, error) {
 			kind, id := config.LivestreamRoomID(input)
 			view := core.RoomInput{Type: input.Type, ID: id, Kind: kind, Disabled: input.Disabled}
 			// Use the listener's defaults, reading only unexpanded settings from disk.
-			options, err := livestream.ParseOptions(input.Type, input.Options, func(string) bool { return true })
+			q, err := livestream.ParseQueueOptions(input.Type, input.Options)
 			if err == nil {
-				allow, _ := input.Options["allow_from"].(string)
-				q := options.Queue
-				view.Filters = &core.RoomFilters{AllowFrom: allow, BlockedTerms: append([]string{}, q.BlockedTerms...), ViewerCooldown: q.ViewerCooldown.String(), DuplicateWindow: q.DuplicateWindow.String(), QueueCapacity: q.Capacity}
+				view.Filters = q.Filters()
 			}
 			row.Inputs = append(row.Inputs, view)
 		}

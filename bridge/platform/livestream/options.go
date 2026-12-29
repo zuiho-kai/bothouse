@@ -26,9 +26,7 @@ type Options struct {
 // ParseOptions reads the settings shared by livestream platforms. The caller
 // supplies a validator for its viewer IDs and selects whether to reconnect.
 func ParseOptions(platform string, opts map[string]any, validViewer func(string) bool) (Options, error) {
-	o := Options{
-		Queue: Config{Capacity: 32, ViewerCooldown: 5 * time.Second, DuplicateWindow: 2 * time.Second},
-	}
+	var o Options
 	o.Model.Name, _ = opts["public_model"].(string)
 	o.Model.URL, _ = opts["public_model_url"].(string)
 	o.Model.Headers, _ = opts["public_model_headers"].(map[string]string)
@@ -77,20 +75,47 @@ func ParseOptions(platform string, opts map[string]any, validViewer func(string)
 		}
 	}
 
+	var err error
+	o.Queue, err = ParseQueueOptions(platform, opts)
+	if err != nil {
+		return Options{}, err
+	}
+	return o, nil
+}
+
+// ParseQueueOptions supplies the same defaults to the dashboard and the listener.
+func ParseQueueOptions(platform string, opts map[string]any) (Config, error) {
+	q := Config{Capacity: 32, ViewerCooldown: 5 * time.Second, DuplicateWindow: 2 * time.Second}
+	for kind, key := range [...]string{"chat", "paid", "gift"} {
+		if raw, ok := opts[key+"_priority"]; ok {
+			priority, _ := raw.(string)
+			if priority != "low" && priority != "normal" && priority != "high" {
+				return Config{}, fmt.Errorf("%s: invalid %s_priority", platform, key)
+			}
+			q.Priority[kind] = priority
+		}
+		if raw, ok := opts[key+"_disabled"]; ok {
+			disabled, ok := raw.(bool)
+			if !ok {
+				return Config{}, fmt.Errorf("%s: %s_disabled must be boolean", platform, key)
+			}
+			q.Disabled[kind] = disabled
+		}
+	}
 	switch terms := opts["blocked_terms"].(type) {
 	case []any:
 		for _, term := range terms {
 			value, ok := term.(string)
 			if !ok {
-				return Options{}, fmt.Errorf("%s: blocked_terms must contain strings", platform)
+				return Config{}, fmt.Errorf("%s: blocked_terms must contain strings", platform)
 			}
-			o.Queue.BlockedTerms = append(o.Queue.BlockedTerms, value)
+			q.BlockedTerms = append(q.BlockedTerms, value)
 		}
 	case []string:
-		o.Queue.BlockedTerms = append([]string(nil), terms...)
+		q.BlockedTerms = append([]string(nil), terms...)
 	case nil:
 	default:
-		return Options{}, fmt.Errorf("%s: blocked_terms must be a string list", platform)
+		return Config{}, fmt.Errorf("%s: blocked_terms must be a string list", platform)
 	}
 
 	if value, exists := opts["queue_capacity"]; exists {
@@ -105,25 +130,27 @@ func ParseOptions(platform string, opts map[string]any, validViewer func(string)
 			}
 		}
 		if capacity <= 0 {
-			return Options{}, fmt.Errorf("%s: queue_capacity must be a positive integer", platform)
+			return Config{}, fmt.Errorf("%s: queue_capacity must be a positive integer", platform)
 		}
-		o.Queue.Capacity = capacity
+		q.Capacity = capacity
 	}
 	for _, window := range []struct {
 		key   string
 		value *time.Duration
 	}{
-		{"viewer_cooldown", &o.Queue.ViewerCooldown},
-		{"duplicate_window", &o.Queue.DuplicateWindow},
+		{"viewer_cooldown", &q.ViewerCooldown},
+		{"paid_cooldown", &q.PaidCooldown},
+		{"gift_cooldown", &q.GiftCooldown},
+		{"duplicate_window", &q.DuplicateWindow},
 	} {
 		if value, exists := opts[window.key]; exists {
 			raw, _ := value.(string)
 			d, err := time.ParseDuration(strings.TrimSpace(raw))
 			if err != nil || d < 0 {
-				return Options{}, fmt.Errorf("%s: %s must be a nonnegative duration string", platform, window.key)
+				return Config{}, fmt.Errorf("%s: %s must be a nonnegative duration string", platform, window.key)
 			}
 			*window.value = d
 		}
 	}
-	return o, nil
+	return q, nil
 }

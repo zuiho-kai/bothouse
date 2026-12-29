@@ -15,29 +15,6 @@ import (
 	"github.com/chenhg5/cc-connect/platform/livestream"
 )
 
-func TestLivestreamDeliveryFollowsReceipt(t *testing.T) {
-	t.Setenv("DSH_HOME", t.TempDir())
-	stage := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method + " " + r.URL.RequestURI() {
-		case "POST /live/cue":
-			io.WriteString(w, `{"ok":true,"type":"say","pet":"main","receivers":1,"id":"one"}`)
-		case "GET /live/receipt?id=one":
-			io.WriteString(w, `{"id":"one","status":"failed","reason":"local-voice-unavailable"}`)
-		default:
-			t.Error(r.Method, r.URL)
-		}
-	}))
-	defer stage.Close()
-	send := configuredLivestreamBroadcast(map[string]any{"public_pet_port": stage.Listener.Addr().(*net.TCPAddr).Port})
-	receipt := new(livestream.StageReceipt)
-	if err := send(t.Context(), livestream.PublicReply{Text: "hi", Receipt: receipt}); err != nil {
-		t.Fatal(err)
-	}
-	if receipt.Pet != "main" || receipt.Wait == nil || receipt.Wait(t.Context()) != "voiceError" {
-		t.Fatal("lost voice failure after enqueue")
-	}
-}
-
 func TestLivestreamChatReachesBoundPet(t *testing.T) {
 	model := httptest.NewServer(http.HandlerFunc(func(output http.ResponseWriter, request *http.Request) {
 		body, err := io.ReadAll(request.Body)

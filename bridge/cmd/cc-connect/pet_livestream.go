@@ -8,7 +8,6 @@ import (
 	"flag"
 	"fmt"
 	"net/http"
-	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -106,7 +105,7 @@ func configuredLivestreamBroadcast(opts map[string]any) livestream.Broadcast {
 		if target == "" {
 			target = pet
 		}
-		return client.enqueueLive(ctx, livestream.SayCue{Type: "say", Pet: target, Text: reply.Text}, reply.Receipt)
+		return client.sayLive(ctx, livestream.SayCue{Type: "say", Pet: target, Text: reply.Text})
 	}
 }
 
@@ -119,13 +118,6 @@ func newLivePetClient(port int) *dshPetClient {
 }
 
 func (client *dshPetClient) sayLive(ctx context.Context, cue livestream.SayCue) error {
-	return client.enqueueLive(ctx, cue, nil)
-}
-
-func (client *dshPetClient) enqueueLive(ctx context.Context, cue livestream.SayCue, tracking *livestream.StageReceipt) error {
-	if tracking != nil {
-		tracking.Pet = cue.Pet
-	}
 	if cue.Type != "say" {
 		return errors.New("livestream preview accepts only say cues")
 	}
@@ -140,7 +132,6 @@ func (client *dshPetClient) enqueueLive(ctx context.Context, cue livestream.SayC
 	}
 	request.Header.Set("Content-Type", "application/json")
 	var receipt struct {
-		ID        string `json:"id"`
 		OK        bool   `json:"ok"`
 		Type      string `json:"type"`
 		Pet       string `json:"pet"`
@@ -152,45 +143,5 @@ func (client *dshPetClient) enqueueLive(ctx context.Context, cue livestream.SayC
 	if !receipt.OK || receipt.Type != "say" || receipt.Pet != cue.Pet || receipt.Receivers < 1 {
 		return errors.New("local preview did not accept the reply for the selected pet")
 	}
-	if tracking != nil && receipt.ID != "" {
-		tracking.Wait = func(ctx context.Context) string { return client.waitLiveReceipt(ctx, receipt.ID) }
-	}
 	return nil
-}
-
-// Observe the existing cue without registering a player or resubmitting text.
-func (client *dshPetClient) waitLiveReceipt(ctx context.Context, id string) string {
-	ctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
-	defer cancel()
-	endpoint := fmt.Sprintf("http://127.0.0.1:%d/live/receipt?id=%s", client.port, url.QueryEscape(id))
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return "unknown"
-		case <-ticker.C:
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-		if err != nil {
-			return "unknown"
-		}
-		var result struct{ ID, Status, Reason string }
-		if err := client.sendJSON(req, &result); err != nil || result.ID != id {
-			return "unknown"
-		}
-		switch result.Status {
-		case "queued":
-			continue
-		case "played", "interrupted", "expired":
-			return result.Status
-		case "failed":
-			if result.Reason == "local-voice-unavailable" {
-				return "voiceError"
-			}
-			return "playbackError"
-		default:
-			return "unknown"
-		}
-	}
 }

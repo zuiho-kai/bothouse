@@ -128,8 +128,11 @@ func UpdateLivestreamRoom(change core.RoomEdit, dataDir string) error {
 					continue
 				}
 				f := change.Filters
-				opts["allow_from"], opts["blocked_terms"] = f.AllowFrom, f.BlockedTerms
-				opts["viewer_cooldown"], opts["duplicate_window"], opts["queue_capacity"] = f.ViewerCooldown, f.DuplicateWindow, f.QueueCapacity
+				opts["blocked_terms"], opts["duplicate_window"], opts["queue_capacity"] = f.BlockedTerms, f.DuplicateWindow, f.QueueCapacity
+				opts["viewer_cooldown"], opts["paid_cooldown"], opts["gift_cooldown"] = f.Chat.Cooldown, f.Paid.Cooldown, f.Gift.Cooldown
+				for key, rule := range map[string]core.MessageRule{"chat": f.Chat, "paid": f.Paid, "gift": f.Gift} {
+					opts[key+"_priority"], opts[key+"_disabled"] = rule.Priority, rule.Disabled
+				}
 				return nil
 			}
 			return errors.New("livestream input changed before saving filters")

@@ -9,29 +9,19 @@ import (
 // Only expose these snapshots on the authenticated livestream status endpoint.
 // Never serialize raw platform errors, viewer IDs or rejected chat.
 type LivestreamStatus struct {
-	Deliveries    []LivestreamDelivery `json:"deliveries,omitempty"`
-	LastAdmission string               `json:"last_admission,omitempty"`
-	Refreshes     uint64               `json:"refreshes"`
-	State         string               `json:"state"`
-	Problem       string               `json:"problem,omitempty"`
-	Broadcast     string               `json:"broadcast,omitempty"`
-	LastEvent     int64                `json:"last_event,omitempty"`
-	Received      int                  `json:"received"`
-	Dropped       int                  `json:"dropped"`
-	Merged        int                  `json:"merged"`
-	Replied       int                  `json:"replied"`
-	Failed        int                  `json:"failed"`
-	Capacity      int                  `json:"capacity"`
-	Current       *LivestreamEntry     `json:"current,omitempty"`
-	Pending       []LivestreamEntry    `json:"pending,omitempty"`
-}
-
-type LivestreamDelivery struct {
-	ID      uint64          `json:"id"`
-	Message LivestreamEntry `json:"message"`
-	Pet     string          `json:"pet"`
-	State   string          `json:"state"`
-	At      int64           `json:"at"`
+	Refreshes uint64            `json:"refreshes"`
+	State     string            `json:"state"`
+	Problem   string            `json:"problem,omitempty"`
+	Broadcast string            `json:"broadcast,omitempty"`
+	LastEvent int64             `json:"last_event,omitempty"`
+	Received  int               `json:"received"`
+	Dropped   int               `json:"dropped"`
+	Merged    int               `json:"merged"`
+	Replied   int               `json:"replied"`
+	Failed    int               `json:"failed"`
+	Capacity  int               `json:"capacity"`
+	Current   *LivestreamEntry  `json:"current,omitempty"`
+	Pending   []LivestreamEntry `json:"pending,omitempty"`
 }
 
 type LivestreamEntry struct {

@@ -6,7 +6,21 @@ Open **Livestreams**, enter a room name and select **Create room**. Choose [Twit
 
 ### Edit chat filters
 
-Open **Chat filters** under a named room's Twitch or YouTube connection. Enter comma-separated numeric Twitch user IDs or YouTube channel IDs. Use `all` only to allow everyone. Enter blocked terms one per line. Matching ignores case and collapses whitespace. Set a positive queue capacity and durations such as `500ms` or `5s`. Zero disables the corresponding timer. Paid chat and gifts keep priority and bypass cooldown and repeat merging. Save and restart Bothouse to load the changes. Move legacy project inputs to a room before editing filters.
+Open **Livestreams**, choose a room and expand **Chat filters** under Twitch or YouTube. **Save filters** updates only that input and takes effect immediately. Use **Configure** to manage allowed viewers. Move legacy project connections into a room first.
+
+| Message type | Supported events | Default priority | Default viewer cooldown |
+| --- | --- | --- | --- |
+| Normal chat | Twitch and YouTube messages | Normal | 5s |
+| Paid chat | Twitch Cheers and YouTube Super Chats with text | High | 0s |
+| Gift | Twitch subscription gifts | High | 0s |
+
+All supported types start enabled. For a gifts-only Twitch session, turn off normal and paid chat. The viewer list and blocked terms apply to every type. Enter one blocked phrase per line. Matching ignores case and collapses spaces. Filtered messages receive no reply.
+
+Cooldown starts when a message enters the queue. Each viewer has a separate timer for each type. Use durations such as 500ms or 5s. Use 0s to disable the timer. Identical normal chat from the same viewer merges into a pending message within the repeat window (default 2s), before the cooldown check.
+
+High priority goes first, then normal, then low. Ties follow arrival order. A full queue (default 32 pending messages) admits a higher priority arrival by removing the oldest entry in the lowest tier. Normal chat can also replace the oldest normal chat at the same priority. Otherwise the new message is dropped.
+
+Saving reorders pending messages, removes newly blocked or disabled entries, and trims the lowest priority messages if capacity decreases. The current reply finishes uninterrupted.
 
 ### Monitor chat
 
@@ -15,8 +29,6 @@ The dashboard updates every two seconds while visible. Select the platform in th
 **Connected** means the input is ready for chat. **Connecting** includes YouTube waiting for a broadcast and automatic retries. **Disconnected** shows the reason or a setup action. **Status outdated** means the panel lost its connection to Bothouse. Use **Refresh connection** to retry a loaded listener without restarting other profiles. Refresh uses the running settings. Save changes in the room and restart Bothouse to load them. Rate limits must expire before retrying.
 
 Open **Message queue** to follow the active reply and upcoming entries in dispatch order. Filter to paid messages and gifts without changing dispatch. The queue count excludes the active reply. The dashboard samples every two seconds. It reads room status and the queue separately, so a turn moving from pending to active can briefly disappear. A fast reply can finish between updates. Only admitted chat appears. The panel keeps no chat archive.
-
-**Recent deliveries** shows the last 20 character turns for this broadcast, including the admitted message and target pet. **Stage accepted** means queued. **Played** requires a player acknowledgement. Model, stage, speech and playback errors are separate. If a receipt cannot be retrieved, playback remains unconfirmed. Older stages may only report acceptance. Reloading the dashboard reads the current snapshot without submitting messages. Rejected chat contributes only a filter outcome and counts.
 
 **Received** counts normalized viewer events before admission. **Last event** includes filtered events. **Merged** counts repeats. **Dropped** includes rejected and displaced entries and messages addressed only to unknown characters. **Replied** counts viewer turns whose replies were all accepted by the stage. Playback can finish later. **Failed replies** counts skipped model or stage failures, which leave the listener running. Counts reset for a new broadcast or a restarted listener. Refreshing an active input preserves pending replies and counts. A new YouTube poll skips the initial backlog, so messages sent during reconnection can be missed.
 

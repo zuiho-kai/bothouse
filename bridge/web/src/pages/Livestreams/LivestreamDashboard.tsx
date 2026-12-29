@@ -18,7 +18,6 @@ const platforms = [
 
 function RoomPanel({ room, reload, stale }: { room: Room; stale: boolean; reload: () => void }) {
   const { t, i18n } = useTranslation();
-  const [filtersSaved, setFiltersSaved] = useState('');
   const [editing, setEditing] = useState<'youtube' | 'twitch'>();
   const props = { lang: i18n.language, room: room.name, onBack: () => { setEditing(undefined); reload(); } };
   const panel = (
@@ -40,9 +39,8 @@ function RoomPanel({ room, reload, stale }: { room: Room; stale: boolean; reload
                 <ChevronRight size={16} aria-hidden />
               </button>
               {input && <RoomMonitor key={input.kind + ':' + input.id} room={{ ...input, room: room.name }} stale={stale} />}
-              {input?.filters && <InputFilters key={JSON.stringify([input.kind, input.id, input.filters])}
-                name={room.name} input={input} filters={input.filters} stale={stale} reload={() => { setFiltersSaved(name); reload(); }} />}
-              {filtersSaved === name && <p role="status" className="col-span-full text-sm">{t('livestreams.restartRoom')}</p>}
+              {input?.filters && <InputFilters key={'filters:' + input.kind + ':' + input.id}
+                name={room.name} input={input} filters={input.filters} stale={stale} reload={reload} />}
             </div>
           );
         })}

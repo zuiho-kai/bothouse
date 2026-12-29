@@ -27,11 +27,10 @@ type Room struct {
 
 	stdinPreview bool
 
-	// mu protects lifecycle and the status board. Queue operations take
-	// their own lock and run outside mu.
+	// mu protects lifecycle, queue settings and the status board. A live
+	// settings update takes mu before the queue lock.
 	mu          sync.Mutex
 	status      core.LivestreamStatus
-	deliveryID  uint64
 	queue       *Queue
 	ready       bool
 	cancelInput context.CancelCauseFunc
@@ -93,6 +92,7 @@ func (r *Room) startLocked(parent context.Context, broadcast Broadcast) (<-chan 
 	if err != nil {
 		return nil, fmt.Errorf("%s chat queue: %w", r.Name(), err)
 	}
+	r.queue = queue
 	r.status = core.LivestreamStatus{Refreshes: r.status.Refreshes, State: "connecting", Capacity: queue.config.Capacity}
 	ctx, cancel := context.WithCancel(parent)
 	r.cancel = cancel
@@ -136,7 +136,12 @@ func (r *Room) run(ctx context.Context, queue *Queue, broadcast Broadcast) error
 			return err
 		}
 		previous = src.Room()
-		queue = newQueue(queue.config)
+		// A new broadcast gets an empty queue and fresh cooldowns. Keep the
+		// same queue so a concurrent filter save also applies to the next broadcast.
+		queue.mu.Lock()
+		queue.pending = nil
+		clear(queue.cooldownEnd)
+		queue.mu.Unlock()
 	}
 	return ctx.Err()
 }
@@ -295,25 +300,9 @@ func (r *Room) dispatch(ctx context.Context, room string, queue *Queue, broadcas
 		r.status.Current = &current
 		r.mu.Unlock()
 		turn, topic, finish := livestage.Turn(ctx, r.options.Model.Topic)
-		sent := 0
-		var stageErr error
-		err := broadcastTurn(turn, r.options.Model, topic, entry, pets, func(turn context.Context, reply PublicReply) error {
-			receipt := &StageReceipt{Pet: reply.Pet}
-			reply.Receipt = receipt
-			stageErr = broadcast(turn, reply)
-			if stageErr != nil {
-				r.delivery(ctx, current, receipt.Pet, "stageError", nil)
-				return stageErr
-			}
-			sent++
-			r.delivery(ctx, current, receipt.Pet, "accepted", receipt.Wait)
-			return nil
-		})
+		err := broadcastTurn(turn, r.options.Model, topic, entry, pets, broadcast)
 		interrupted := turn.Err() != nil
 		finish()
-		if err != nil && !interrupted && stageErr == nil {
-			r.delivery(ctx, current, pets[sent], "modelError", nil)
-		}
 		r.finish(err, interrupted)
 		if err != nil && !interrupted {
 			// A failed model request or stage cue affects only this turn.

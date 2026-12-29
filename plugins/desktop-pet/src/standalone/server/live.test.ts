@@ -75,7 +75,6 @@ async function fixture(t: TestContext, synthesize?: (text: string, signal: Abort
   return {
     base,
     generated,
-    receipt: (id: string) => fetch(base + '/live/receipt?id=' + id, { headers: { 'x-dsh-pet-token': security.token } }),
     connect,
     post,
     cue: (type: string, text = '') => post('/live/cue', { type, text }),
@@ -106,11 +105,6 @@ test(
     assert.deepEqual(f.generated, ['first']);
     assert.equal(await (await fetch(f.base + active.audio)).text(), 'first');
     assert.equal((await f.acknowledge(active)).status, 200);
-    assert.deepEqual(await (await f.receipt(active.id)).json(), {
-      type: 'reply-status',
-      id: active.id,
-      status: 'played',
-    });
     const next = await screen.next();
     assert.equal(next.type, 'say');
     assert.equal(next.text, 'second');
@@ -503,15 +497,11 @@ test(
       status: 'failed',
       reason: 'local-voice-unavailable',
     });
-    assert.equal((await fetch(f.base + '/live/receipt?id=' + failed.body.id)).ok, false);
-    assert.equal((await (await f.receipt(failed.body.id)).json()).reason, 'local-voice-unavailable');
     await f.cue('say', 'bad playback');
     const current = await screen.next();
     assert.equal(current.type, 'say');
-    assert.equal((await (await f.receipt(current.id)).json()).status, 'queued');
     await f.cue('say', 'next reply');
     await f.acknowledge(current, false);
-    assert.equal((await (await f.receipt(current.id)).json()).status, 'failed');
     assert.deepEqual(await observer.next(), {
       type: 'reply-status',
       id: current.id,

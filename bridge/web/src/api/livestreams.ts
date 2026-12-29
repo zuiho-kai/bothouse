@@ -14,11 +14,18 @@ export function getLivestreams() {
   return api.get<{ rooms: Room[]; legacy: LivestreamRoom[] }>('/livestreams/status');
 }
 
+export type MessageRule = {
+  disabled: boolean;
+  priority: 'low' | 'normal' | 'high';
+  cooldown: string;
+};
+
 export type Filters = {
-  allow_from: string;
+  chat: MessageRule;
+  paid: MessageRule;
+  gift: MessageRule;
   blocked_terms: string[];
   queue_capacity: number;
-  viewer_cooldown: string;
   duplicate_window: string;
 };
 

@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -14,18 +13,22 @@ import (
 	"golang.org/x/net/http/httpguts"
 )
 
-type RoomFilters struct {
-	AllowFrom       string   `json:"allow_from"`
-	BlockedTerms    []string `json:"blocked_terms"`
-	ViewerCooldown  string   `json:"viewer_cooldown"`
-	DuplicateWindow string   `json:"duplicate_window"`
-	QueueCapacity   int      `json:"queue_capacity"`
+type MessageRule struct {
+	Disabled bool   `json:"disabled"`
+	Priority string `json:"priority"`
+	Cooldown string `json:"cooldown"`
 }
 
-var youtubeViewerID = regexp.MustCompile("^UC[A-Za-z0-9_-]{22}$")
-var twitchViewerID = regexp.MustCompile("^[0-9]+$")
+type RoomFilters struct {
+	BlockedTerms    []string    `json:"blocked_terms"`
+	DuplicateWindow string      `json:"duplicate_window"`
+	QueueCapacity   int         `json:"queue_capacity"`
+	Chat            MessageRule `json:"chat"`
+	Paid            MessageRule `json:"paid"`
+	Gift            MessageRule `json:"gift"`
+}
 
-func (f *RoomFilters) valid(kind string) bool {
+func (f *RoomFilters) valid() bool {
 	if f.QueueCapacity < 1 || f.BlockedTerms == nil {
 		return false
 	}
@@ -34,21 +37,13 @@ func (f *RoomFilters) valid(kind string) bool {
 			return false
 		}
 	}
-	for _, window := range []string{f.ViewerCooldown, f.DuplicateWindow} {
-		if d, err := time.ParseDuration(window); err != nil || d < 0 {
+	for _, rule := range []MessageRule{f.Chat, f.Paid, f.Gift} {
+		if rule.Priority != "low" && rule.Priority != "normal" && rule.Priority != "high" {
 			return false
 		}
 	}
-	f.AllowFrom = strings.TrimSpace(f.AllowFrom)
-	if f.AllowFrom == "all" {
-		return true
-	}
-	pattern := youtubeViewerID
-	if kind == "twitch_channel" {
-		pattern = twitchViewerID
-	}
-	for _, id := range strings.Split(f.AllowFrom, ",") {
-		if !pattern.MatchString(strings.TrimSpace(id)) {
+	for _, window := range []string{f.Chat.Cooldown, f.Paid.Cooldown, f.Gift.Cooldown, f.DuplicateWindow} {
+		if d, err := time.ParseDuration(window); err != nil || d < 0 {
 			return false
 		}
 	}
@@ -175,8 +170,8 @@ func (m *ManagementServer) handleRooms(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case "filters":
-			if change.Filters == nil || change.ID == "" || change.Kind == "" || !change.Filters.valid(change.Kind) {
-				mgmtError(w, 400, "invalid viewer IDs, blocked terms, durations or queue capacity")
+			if change.Filters == nil || change.ID == "" || change.Kind == "" || !change.Filters.valid() {
+				mgmtError(w, 400, "invalid message filters, priority, durations or queue capacity")
 				return
 			}
 		case "public", "test":
@@ -210,7 +205,13 @@ func (m *ManagementServer) handleRooms(w http.ResponseWriter, r *http.Request) {
 			mgmtError(w, 409, "could not update room, reload and check the name and connection")
 			return
 		}
-		mgmtJSON(w, 200, map[string]bool{"restart_required": true})
+		if change.Action == "filters" {
+			target := LivestreamTarget{Room: change.Name, Kind: change.Kind, ID: change.ID}
+			if listener, ok := m.rooms.Listeners[target].(interface{ ApplyLivestreamFilters(RoomFilters) }); ok {
+				listener.ApplyLivestreamFilters(*change.Filters)
+			}
+		}
+		mgmtJSON(w, 200, map[string]bool{"restart_required": change.Action != "filters"})
 	default:
 		mgmtError(w, 405, "GET or POST only")
 	}

@@ -22,8 +22,6 @@ export interface LivestreamEntry {
 }
 
 export interface LivestreamStatus {
-  last_admission?: string;
-  deliveries?: { id: number; message: LivestreamEntry; pet: string; state: string; at: number }[];
   refreshes: number;
   state: 'connected' | 'connecting' | 'disconnected';
   problem?: string;

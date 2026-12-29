@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/BurntSushi/toml"
 	"github.com/chenhg5/cc-connect/config"
 	"github.com/chenhg5/cc-connect/core"
 	"github.com/chenhg5/cc-connect/platform/livestream"
@@ -42,11 +43,13 @@ allow_from="all"
 		t.Fatal(err)
 	}
 	f := before[0].Inputs[0].Filters
-	if f.QueueCapacity != 32 || f.ViewerCooldown != "5s" {
+	if f.QueueCapacity != 32 || f.Chat.Cooldown != "5s" || f.Gift.Priority != "high" || f.Paid.Cooldown != "0s" {
 		t.Fatal(f)
 	}
 	f.BlockedTerms = []string{"spam"}
-	f.AllowFrom = "9"
+	f.Paid.Disabled = true
+	f.Gift.Cooldown = "7s"
+	f.Chat.Priority = "low"
 	f.QueueCapacity = 3
 	change := core.RoomEdit{Action: "filters", Name: "studio", Kind: "twitch_channel", ID: "41", Filters: f}
 	if config.UpdateLivestreamRoom(change, "") == nil {
@@ -61,12 +64,16 @@ allow_from="all"
 		t.Fatal(err)
 	}
 	got := after[0].Inputs
-	if got[0].Filters.QueueCapacity != 3 || got[0].Filters.AllowFrom != "9" || got[0].Filters.BlockedTerms[0] != "spam" || got[1].Filters.AllowFrom != "all" {
+	if got[0].Filters.QueueCapacity != 3 || got[0].Filters.Chat.Priority != "low" || !got[0].Filters.Paid.Disabled || got[0].Filters.Gift.Cooldown != "7s" || got[0].Filters.BlockedTerms[0] != "spam" || got[1].Filters.Paid.Disabled || got[1].Filters.Chat.Priority != "normal" {
 		t.Fatal(got)
 	}
-	saved, err := os.ReadFile(path)
-	if err != nil || !strings.Contains(string(saved), "${secret:fixture}") {
-		t.Fatal("lost credential reference")
+	var saved config.Config
+	if _, err := toml.DecodeFile(path, &saved); err != nil {
+		t.Fatal(err)
+	}
+	opts := saved.LivestreamRooms[0].Platforms[0].Options
+	if opts["access_token"] != "${secret:fixture}" || opts["allow_from"] != "7" {
+		t.Fatal("changed access settings")
 	}
 	encoded, _ := json.Marshal(after)
 	if strings.Contains(string(encoded), "fixture") {

@@ -8,28 +8,6 @@ import (
 	"time"
 )
 
-func TestDeliveryReceiptsAreScopedToBroadcast(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		room := &Room{}
-		entry := displayEntry(Entry{Message: Message{Text: "same"}})
-		result := make(chan string, 1)
-		room.delivery(t.Context(), entry, "main", "accepted", func(context.Context) string { return <-result })
-		snapshot := room.LivestreamStatus()
-		room.delivery(t.Context(), entry, "main", "accepted", func(context.Context) string { return "played" })
-		synctest.Wait()
-		if rows := room.LivestreamStatus().Deliveries; rows[0].State != "played" || rows[1].State != "accepted" || snapshot.Deliveries[0].State != "accepted" {
-			t.Fatalf("crossed receipts %+v", rows)
-		}
-		room.resetStatus(newQueue(Config{Capacity: 3}), "next")
-		room.delivery(t.Context(), entry, "main", "accepted", nil)
-		result <- "voiceError"
-		synctest.Wait()
-		if rows := room.LivestreamStatus().Deliveries; len(rows) != 1 || rows[0].State != "accepted" {
-			t.Fatalf("stale receipt %+v", rows)
-		}
-	})
-}
-
 func TestFailedReplyKeepsChatConnected(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		room := NewRoom(fixtureSource(func(ctx context.Context, ready func(), emit func(Message)) error {
@@ -55,10 +33,6 @@ func TestFailedReplyKeepsChatConnected(t *testing.T) {
 		synctest.Wait()
 		if s := room.LivestreamStatus(); s.State != "connected" || s.Received != 3 || s.Dropped != 1 || s.Failed != 1 || s.Replied != 1 || s.Current != nil {
 			t.Fatalf("bad status %+v", s)
-		}
-		rows := room.LivestreamStatus().Deliveries
-		if len(rows) != 2 || rows[0].Message.Text != "@main second" || rows[0].State != "accepted" || rows[1].State != "stageError" {
-			t.Fatalf("wrong delivery history %+v", rows)
 		}
 		if attempts != 2 {
 			t.Fatalf("got %d reply attempts, want 2", attempts)
@@ -113,6 +87,71 @@ func TestMonitorRefreshPreservesPriorityQueue(t *testing.T) {
 		room.ReportPollRetry(nil)
 		if s := room.LivestreamStatus(); s.State != "connected" || s.Problem != "" {
 			t.Fatal(s)
+		}
+	})
+}
+
+func TestLiveFiltersApplyDuringActiveReply(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var emit func(Message)
+		room := NewRoom(fixtureSource(func(ctx context.Context, ready func(), send func(Message)) error {
+			ready()
+			emit = send
+			<-ctx.Done()
+			return ctx.Err()
+		}), Options{AllowAll: true, Queue: Config{Capacity: 6}})
+		release := make(chan struct{})
+		if err := startFixture(t, room, func(ctx context.Context, _ PublicReply) error {
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		defer room.Stop()
+		synctest.Wait()
+		emit(Message{ViewerID: "v", Text: "active"})
+		time.Sleep(time.Second)
+		synctest.Wait()
+		emit(Message{ViewerID: "v", Text: "normal"})
+		emit(Message{ViewerID: "v", Text: "paid", Kind: PaidChat})
+		emit(Message{ViewerID: "v", Text: "Block ME", Kind: Gift})
+		emit(Message{ViewerID: "v", Text: "first gift", Kind: Gift})
+		f := room.options.Queue.Filters()
+		f.BlockedTerms = []string{"block   me"}
+		f.Chat.Disabled = true
+		f.Paid.Priority = "low"
+		f.QueueCapacity = 2
+		room.ApplyLivestreamFilters(*f)
+		emit(Message{ViewerID: "v", Text: "disabled"})
+		s := room.LivestreamStatus()
+		if s.Current == nil || s.Current.Text != "active" || s.Capacity != 2 || s.Dropped != 3 || len(s.Pending) != 2 || s.Pending[0].Text != "first gift" || s.Pending[1].Text != "paid" {
+			t.Fatalf("after applying filters %+v", s)
+		}
+		f.QueueCapacity = 1
+		f.Gift.Cooldown = "5s"
+		room.ApplyLivestreamFilters(*f)
+		s = room.LivestreamStatus()
+		if s.Dropped != 4 || len(s.Pending) != 1 || s.Pending[0].Text != "first gift" {
+			t.Fatalf("capacity reduction %+v", s)
+		}
+		close(release)
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if s = room.LivestreamStatus(); s.Replied != 2 || s.Failed != 0 || s.Current != nil || len(s.Pending) != 0 {
+			t.Fatalf("expected active reply and surviving gift to finish %+v", s)
+		}
+		emit(Message{ViewerID: "v", Text: "new gift", Kind: Gift})
+		time.Sleep(time.Second)
+		synctest.Wait()
+		emit(Message{ViewerID: "v", Text: "during cooldown", Kind: Gift})
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if s = room.LivestreamStatus(); s.Replied != 3 || s.Dropped != 5 {
+			t.Fatalf("gift cooldown %+v", s)
 		}
 	})
 }

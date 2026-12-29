@@ -3,11 +3,51 @@ package livestream
 import (
 	"context"
 	"errors"
-	"slices"
 	"time"
 
 	"github.com/chenhg5/cc-connect/core"
 )
+
+// Filters returns editable settings, excluding viewer access and credentials.
+func (cfg Config) Filters() *core.RoomFilters {
+	rule := func(kind Kind) core.MessageRule {
+		return core.MessageRule{
+			Disabled: cfg.Disabled[kind],
+			Priority: [...]string{"low", "normal", "high"}[cfg.priority(kind)],
+			Cooldown: cfg.cooldown(kind).String(),
+		}
+	}
+	return &core.RoomFilters{
+		BlockedTerms:    append([]string{}, cfg.BlockedTerms...),
+		DuplicateWindow: cfg.DuplicateWindow.String(),
+		QueueCapacity:   cfg.Capacity,
+		Chat:            rule(Chat), Paid: rule(PaidChat), Gift: rule(Gift),
+	}
+}
+
+// ApplyLivestreamFilters updates the current and future broadcasts. The active
+// reply has already left the queue and is allowed to finish.
+func (r *Room) ApplyLivestreamFilters(f core.RoomFilters) {
+	// The management handler validated the durations before saving.
+	cfg := Config{Capacity: f.QueueCapacity, BlockedTerms: normalizedTerms(f.BlockedTerms)}
+	cfg.DuplicateWindow, _ = time.ParseDuration(f.DuplicateWindow)
+	cfg.ViewerCooldown, _ = time.ParseDuration(f.Chat.Cooldown)
+	cfg.PaidCooldown, _ = time.ParseDuration(f.Paid.Cooldown)
+	cfg.GiftCooldown, _ = time.ParseDuration(f.Gift.Cooldown)
+	for k, rule := range [...]core.MessageRule{f.Chat, f.Paid, f.Gift} {
+		cfg.Disabled[k], cfg.Priority[k] = rule.Disabled, rule.Priority
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.options.Queue = cfg
+	r.status.Capacity = cfg.Capacity
+	q := r.queue
+	if q == nil {
+		return
+	}
+	r.status.Dropped += q.applyFilters(cfg)
+}
 
 func (r *Room) LivestreamProfile() (string, string) {
 	return r.options.ProfileKind, r.options.ProfileID
@@ -18,7 +58,6 @@ func (r *Room) LivestreamStatus() core.LivestreamStatus {
 	// lock while copying a queue or waiting for a producer.
 	r.mu.Lock()
 	s, q := r.status, r.queue
-	s.Deliveries = slices.Clone(s.Deliveries)
 	r.mu.Unlock()
 	if q != nil {
 		s.Pending = q.snapshot()
@@ -31,9 +70,9 @@ func (q *Queue) snapshot() []core.LivestreamEntry {
 	defer q.mu.Unlock()
 	// Match Pop's priority order without consuming entries.
 	entries := make([]core.LivestreamEntry, 0, len(q.pending))
-	for _, priority := range []bool{true, false} {
+	for priority := 2; priority >= 0; priority-- {
 		for _, item := range q.pending {
-			if (item.entry.Kind != Chat) == priority {
+			if q.config.priority(item.entry.Kind) == priority {
 				entries = append(entries, displayEntry(item.entry))
 			}
 		}
@@ -64,40 +103,15 @@ func (r *Room) recordArrival(result EnqueueResult) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.status.Received++
-	r.status.LastAdmission = [...]string{"invalid", "blocked", "merged", "cooldown", "full", "queued", "evicted"}[result]
 	r.status.LastEvent = time.Now().UnixMilli()
 	switch result {
 	case Queued:
 	case Merged:
 		r.status.Merged++
 	default:
-		// QueuedAfterEviction displaced one ordinary entry.
+		// QueuedAfterEviction displaced one pending entry.
 		r.status.Dropped++
 	}
-}
-
-// Keep one row per public character turn. Resetting the broadcast drops its
-// rows, so late acknowledgements cannot appear on the next stream.
-func (r *Room) delivery(ctx context.Context, message core.LivestreamEntry, pet, state string, wait func(context.Context) string) {
-	r.mu.Lock()
-	r.deliveryID++
-	row := core.LivestreamDelivery{ID: r.deliveryID, Message: message, Pet: pet, State: state, At: time.Now().UnixMilli()}
-	r.status.Deliveries = append([]core.LivestreamDelivery{row}, r.status.Deliveries[:min(19, len(r.status.Deliveries))]...)
-	r.mu.Unlock()
-	if wait == nil {
-		return
-	}
-	go func() {
-		result := wait(ctx)
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		for i, d := range r.status.Deliveries {
-			if d.ID == row.ID {
-				r.status.Deliveries[i].State = result
-				return
-			}
-		}
-	}()
 }
 
 func (r *Room) finish(err error, interrupted bool) {
