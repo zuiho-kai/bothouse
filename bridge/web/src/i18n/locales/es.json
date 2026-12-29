@@ -822,7 +822,22 @@
     "upgrade": "Actualizar"
   },
   "settings": {
+    "categoriesLabel": "Categorías de ajustes",
+    "tabBehavior": "Respuestas y ejecución",
+    "tabConnections": "Modelos y plataformas",
+    "tabAppearance": "Apariencia",
+    "systemDesc": "Información de versión, recarga de configuración y archivo de configuración original.",
+    "connectionsDesc": "Accesos a modelos/proveedores, roles, plataformas de chat y funciones.",
+    "connectionsHint": "Ajustes de roles, modelos y plataformas (independientes de los ajustes básicos del programa).",
+    "appearanceDesc": "Tema de la ventana, paleta personalizada y estilo de avatar.",
+    "tabSystem": "Sistema y mantenimiento",
+    "rolesEntryDesc": "Personajes de roles, IA asignada y miembros del canal",
+    "tabGeneral": "General",
+    "behaviorDesc": "Parámetros de respuesta, límite de mensajes, revisión y registros. Pulsa Guardar abajo para aplicarlos.",
+    "generalDesc": "Inicio automático al iniciar sesión, idioma de la interfaz y notificaciones. Los cambios se guardan al instante y no detienen el programa.",
+    "featuresEntryDesc": "Interruptores de enrutamiento, revisión y memoria",
     "home": {
+      "botLangJump": "Idioma de avisos del bot: se cambia en «Respuestas y ejecución» ↗",
       "entriesLabel": "Accesos directos de configuración",
       "language": "Idioma",
       "notifications": "Notificaciones",

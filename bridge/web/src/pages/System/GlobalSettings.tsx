@@ -51,7 +51,7 @@ function NumberInput({ value, onChange, label, hint, min, max }: { value: number
 }
 
 
-export default function GlobalSettings({ hideHeader, hideAppearance }: { hideHeader?: boolean; hideAppearance?: boolean } = {}) {
+export default function GlobalSettings({ hideHeader, hideAppearance, variant = 'all' }: { hideHeader?: boolean; hideAppearance?: boolean; variant?: 'all' | 'batch' } = {}) {
   const { t } = useTranslation();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -183,18 +183,8 @@ export default function GlobalSettings({ hideHeader, hideAppearance }: { hideHea
     );
   }
 
-  return (
-    <div className="space-y-5">
-      {!hideHeader && <PageHeader icon={Save} title={t('settings.title', '全局设置')} />}
-      <details className="space-y-4">
-      <summary data-testid="settings-instant-group" className="cursor-pointer text-sm font-medium text-ink">{t('settings.instantGroupTitle')}</summary>
-      {!hideAppearance && <ThemeSettingCard />}
-      <AvatarStyleSettingCard />
-      <AutostartSettingCard />
-      </details>
-
-      <details className="space-y-4">
-      <summary data-testid="settings-batch-group" className="cursor-pointer text-sm font-medium text-ink">{t('settings.batchGroupTitle')}</summary>
+  const batchBody = (
+    <>
       {/* General */}
       <Card>
         <h3 className="mb-4 text-sm font-semibold text-ink">{t('settings.general', 'General')}</h3>
@@ -354,7 +344,31 @@ export default function GlobalSettings({ hideHeader, hideAppearance }: { hideHea
           <p className="bh-feedback" data-tone={feedback.tone} role={feedback.tone === 'error' ? 'alert' : 'status'}>{feedback.text}</p>
         )}
       </div>
+    </>
+  );
+
+  if (variant === 'batch') {
+    return (
+      <div className="space-y-4">
+        <p className="text-xs text-ink-mute">{t('settings.batchGroupHint')}</p>
+        {batchBody}
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-5">
+      {!hideHeader && <PageHeader icon={Save} title={t('settings.title', '全局设置')} />}
+      <details className="space-y-4">
+      <summary data-testid="settings-instant-group" className="cursor-pointer text-sm font-medium text-ink">{t('settings.instantGroupTitle')}</summary>
+      <AutostartSettingCard />
+      {!hideAppearance && <ThemeSettingCard />}
+      <AvatarStyleSettingCard />
       </details>
+
+      <details className="space-y-4">
+      <summary data-testid="settings-batch-group" className="cursor-pointer text-sm font-medium text-ink">{t('settings.batchGroupTitle')}</summary>
+      {batchBody}      </details>
     </div>
   );
 }
