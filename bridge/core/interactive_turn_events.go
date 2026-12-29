@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/chenhg5/cc-connect/core/team"
 )
 
 // initTurnOutput sets up where and how this turn's output reaches the
@@ -21,7 +23,11 @@ func (e *Engine) initTurnOutput(turn *interactiveTurn) {
 		turn.replyAgent = e.agent
 	}
 	workspaceRenderer := func(content string) string {
-		return e.renderOutgoingContentForWorkspace(turn.state.platform, content, turn.workspaceDir)
+		content = e.renderOutgoingContentForWorkspace(turn.state.platform, content, turn.workspaceDir)
+		if e.team != nil && !workspaceDisplay(e, turn.sessionKey) {
+			return team.SanitizeUserVisibleText(content)
+		}
+		return content
 	}
 	// sendWorkspace* deliver the agent's own output (text, thinking, tool
 	// lines); maomao fork: the reply context is marked so backfill skips them.
@@ -112,6 +118,7 @@ func (e *Engine) initTurnOutput(turn *interactiveTurn) {
 		return true
 	}
 	turn.cp = newCompactProgressWriter(turn.outputCtx, inputOutputPlatform(turn.state.platform, turn.input), markAgentReply(turn.state.platform, turn.state.replyCtx, turn.session), progressAgentName(e.agent), e.i18n.CurrentLang(), workspaceRenderer)
+	quietMainTeamProgress(e, turn.sessionKey, inputOutputPlatform(turn.state.platform, turn.input), turn.cp)
 	turn.cp.mirrorFor = e.taskThreadProgressContext(turn.outputCtx, inputOutputPlatform(turn.state.platform, turn.input), turn.sessionKey, workspaceRenderer)
 	if workspaceDisplay(e, turn.sessionKey) {
 		startCardsDetailed(inputOutputPlatform(turn.state.platform, turn.input), turn.state.replyCtx)

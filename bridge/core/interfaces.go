@@ -428,6 +428,13 @@ type ProgressStyleProvider interface {
 	ProgressStyle() string
 }
 
+// ProgressStyleExplicitProvider reports whether progress_style was explicitly
+// configured. Platforms can keep their configured card style in workspaces
+// while the team main chat uses the quieter compact default.
+type ProgressStyleExplicitProvider interface {
+	ProgressStyleExplicit() bool
+}
+
 // ProgressCardPayloadSupport is an optional interface for platforms that can
 // parse and render structured progress-card payloads.
 type ProgressCardPayloadSupport interface {

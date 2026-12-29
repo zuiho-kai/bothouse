@@ -73,6 +73,16 @@ func TestReworkStageMissingEvidence3106(t *testing.T) {
 	}
 }
 
+func TestSafeStageDetailKeepsHumanBlockerAndRedactsSecret(t *testing.T) {
+	if got := safeStageDetail("还在等第二把密钥的来源确认"); got != "还在等第二把密钥的来源确认" {
+		t.Fatalf("ordinary blocker was dropped or changed: %q", got)
+	}
+	got := safeStageDetail("等待 sk-1234567890abcdef1234567890 的授权")
+	if strings.Contains(got, "sk-1234567890abcdef1234567890") {
+		t.Fatalf("secret leaked into stage detail: %q", got)
+	}
+}
+
 func TestWorkspaceStageTurnClaim3106(t *testing.T) {
 	engine, platform, _, _ := heldFixture(t)
 	engine.SetProactiveProgress(true)
@@ -218,8 +228,8 @@ func TestWorkspaceStageReview3106(t *testing.T) {
 	}
 	flushStages(group)
 	posts := platform.sentTo(chat)
-	if len(posts) != 2 || !strings.Contains(posts[0], engine.i18n.T(MsgStageReview)) || !strings.Contains(posts[1], engine.i18n.T(MsgStageRework)) || strings.Contains(strings.Join(posts, ""), "private") || strings.Contains(strings.Join(posts, ""), "已上线") {
-		t.Fatalf("review = %q", posts)
+	if len(posts) != 0 {
+		t.Fatalf("internal review flow reached the user chat: %q", posts)
 	}
 }
 

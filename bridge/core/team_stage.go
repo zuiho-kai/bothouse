@@ -98,6 +98,10 @@ var missingSection = regexp.MustCompile(`还缺\s*[:：]`)
 var signInReturn = regexp.MustCompile(`(?:授权|登录)(?:完成|成功)?后?(?:返回|回跳|回调)|(?:授权|登录)后[^。；\n]{0,12}继续`)
 var wrongDestination = regexp.MustCompile(`跳错|跳转(?:错误|异常|不对|到错误)|进入了?错误(?:的)?页面|打开了?错误(?:的)?页面|页面不对`)
 var missingProgress = regexp.MustCompile(`(?:进度|进展|通知|汇报|回报)[^。；\n]{0,24}(?:空话|不具体|变化的事实|做到哪|实质进展|重复同一句)|(?:具体|实质|有变化)的?(?:进展|进度)|看不出[^。；\n]{0,12}做到哪`)
+var stageSensitiveURL = regexp.MustCompile(`(?i)https?://[^\s<>()]+`)
+var stageSensitiveEmail = regexp.MustCompile(`(?i)\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b`)
+var stageSensitiveToken = regexp.MustCompile(`(?i)\b(?:sk-|ghp_|github_pat_)[a-z0-9_-]{8,}\b`)
+var stageSensitiveRandom = regexp.MustCompile(`\b[a-zA-Z0-9_-]{40,}\b`)
 
 func reworkStage(verdict string) MsgKey {
 	beforeNext, next, _ := strings.Cut(verdict, "下一棒")
@@ -158,6 +162,13 @@ func queueReportStage(e *Engine, report *pendingReport, stage MsgKey) {
 	if report.Authorization != nil || report.Board <= 0 || !e.progressOn.Load() {
 		return
 	}
+	// A held report is an internal lead-acceptance exchange.  The workspace and
+	// task records keep that exchange, but the user's chat should only hear about
+	// a real external blocker.  In particular, do not turn "submitted", "sent
+	// back", or "needs another check" into public progress notices.
+	if report != nil && !report.Waiting {
+		return
+	}
 	if stage == MsgStageReview {
 		if report.Batch || report.Failed {
 			return
@@ -168,6 +179,9 @@ func queueReportStage(e *Engine, report *pendingReport, stage MsgKey) {
 				stage = MsgStageAuthorization
 			}
 		}
+	}
+	if report != nil && stage != MsgStageBlocked && stage != MsgStageAuthorization {
+		return
 	}
 	platform := e.lookupReadyPlatform(report.Platform)
 	if platform == nil {
@@ -304,8 +318,19 @@ func flushStages(group stageGroup) {
 		} else if postedWithin(engine, "stage:"+owner, board, event.claim+string(event.stage), exitHeadlineDedup) {
 			continue
 		} else {
-			text = engine.i18n.T(event.stage)
+			if event.stage == MsgStageBlocked || event.stage == MsgStageAuthorization {
+				engine.teamExit.mu.Lock()
+				record := engine.loadReportsLocked()[event.report]
+				if record != nil && record.Waiting {
+					text = waitingReportStageText(engine, record)
+				}
+				engine.teamExit.mu.Unlock()
+			}
+			if text == "" {
+				text = engine.i18n.T(event.stage)
+			}
 		}
+		text = team.SanitizeUserVisibleText(text)
 		name := fmt.Sprintf("#%d", board)
 		if short := firstPlainLine(item.Short); short != "" && !followPrivate.MatchString(short) && !stageInternal.MatchString(short) && !strings.ContainsAny(short, "`/$@\\") {
 			name = quietText(truncateRunes(short, 28))
@@ -344,4 +369,50 @@ func flushStages(group stageGroup) {
 		}
 		slog.Info("stage: delivered", "chat", group.chat, "board", event.board, "stage", event.stage, "facts", event.facts, "batch", len(sent))
 	}
+}
+
+// waitingReportStageText gives the user the actual outside dependency instead of
+// a generic "waiting" status.  Report bodies can contain private paths, URLs,
+// or tool chatter, so only a short plain detail is allowed through.
+func waitingReportStageText(e *Engine, report *pendingReport) string {
+	if report == nil {
+		return e.i18n.T(MsgStageBlocked)
+	}
+	why, _, ok := team.WaitExternalOf(report.Body)
+	detail := ""
+	if ok {
+		detail = safeStageDetail(why)
+	}
+	if detail == "" {
+		detail = safeStageDetail(report.Headline)
+	}
+	if detail == "" {
+		return e.i18n.T(MsgStageBlocked)
+	}
+	switch e.i18n.CurrentLang() {
+	case LangChinese:
+		return fmt.Sprintf("卡在：%s。条件恢复后会继续处理，完成后再汇报。", detail)
+	case LangTraditionalChinese:
+		return fmt.Sprintf("卡在：%s。條件恢復後會繼續處理，完成後再回報。", detail)
+	case LangJapanese:
+		return fmt.Sprintf("現在は%sで止まっています。条件が戻れば処理を続け、終わったら報告します。", detail)
+	case LangSpanish:
+		return fmt.Sprintf("Bloqueado por %s. El trabajo continuará cuando se resuelva y se informará al terminar.", detail)
+	default:
+		return fmt.Sprintf("Blocked by %s. Work will continue when it clears, then I’ll report the result.", detail)
+	}
+}
+
+func safeStageDetail(text string) string {
+	text = strings.TrimSpace(followQuoted.ReplaceAllString(StripCode(text), " "))
+	text = RedactDiagnosticSecrets(text)
+	text = stageSensitiveURL.ReplaceAllString(text, "链接")
+	text = stageSensitiveEmail.ReplaceAllString(text, "邮箱")
+	text = stageSensitiveToken.ReplaceAllString(text, "***")
+	text = stageSensitiveRandom.ReplaceAllString(text, "***")
+	text = strings.Join(strings.Fields(text), " ")
+	if text == "" || strings.Trim(text, "*链接邮箱，,。；;:： ") == "" || stageInternal.MatchString(firstPlainLine(text)) {
+		return ""
+	}
+	return strings.Trim(text, "，,。；;:： ")
 }

@@ -351,6 +351,21 @@ func newCompactProgressWriter(ctx context.Context, p Platform, replyCtx any, age
 	return w
 }
 
+// quietMainTeamProgress keeps the team's public chat readable when the
+// platform is using its implicit card default. Workspace turns retain the
+// configured detailed card. An explicit progress_style always wins.
+func quietMainTeamProgress(e *Engine, session string, p Platform, w *compactProgressWriter) {
+	if e == nil || e.team == nil || workspaceDisplay(e, session) || w == nil || w.style != progressStyleCard {
+		return
+	}
+	if explicit, ok := p.(ProgressStyleExplicitProvider); ok && explicit.ProgressStyleExplicit() {
+		return
+	}
+	w.style = progressStyleCompact
+	w.usePayload = false
+	w.hideThink = true
+}
+
 // progressAgentName: the CLI a progress card names. An ACP agent that stands in for another CLI (an app's
 // own agent, e.g. a team that runs the role) is at work, not that CLI: its card carries the name the app
 // gave it (options display_name), and the CLI's name only when the app gave none.
