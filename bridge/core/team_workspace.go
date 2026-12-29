@@ -2541,19 +2541,22 @@ func (e *Engine) TeamIdleWorkspaceNames(chat string) []string {
 }
 
 // ResetTeamWorkspaceSessions gives every session of this engine in workspace key
-// ("<platform>:<id>") a fresh, empty context: the running agent is stopped and the old
-// transcript is not handed on (unlike /new), so the next task there starts clean. Used when a
-// workspace is released with its tasks paused (ParkTeamWorkspace; the API server calls it on
-// the teammates' engines too). Returns how many sessions were reset.
+// ("<platform>:<id>") — including peer relay sessions ("relay:<from>:<ws>" and
+// task-scoped variants) — a fresh, empty context: the running agent is stopped
+// and the old transcript is not handed on (unlike /new), so the next task there
+// starts clean. Used when a workspace is released with its tasks paused
+// (ParkTeamWorkspace; the API server calls it on the teammates' engines too).
+// Returns how many sessions were reset.
 func (e *Engine) ResetTeamWorkspaceSessions(key string) int {
 	if e == nil || e.sessions == nil {
 		return 0
 	}
 	n := 0
 	for _, k := range e.sessions.UserKeys() {
-		if chatOf(k) != key {
+		if normIsoChat(k) != key {
 			continue
 		}
+		isRelay := strings.HasPrefix(k, "relay:")
 		_, sessions := e.sessionContextForKey(k)
 		if sessions == nil {
 			continue
@@ -2561,6 +2564,9 @@ func (e *Engine) ResetTeamWorkspaceSessions(key string) int {
 		e.dropPendingReset(k)
 		old := sessions.GetOrCreateActive(k)
 		oldID := old.GetAgentSessionID()
+		if isRelay && relaySessionClean(old) {
+			continue
+		}
 		e.cleanupInteractiveState(e.interactiveKeyForSessionKey(k))
 		// #2851: the close above can wait two minutes; a new task claimed in that window may
 		// already run in this session. Clearing it now would cut that task off and start a
@@ -2576,6 +2582,10 @@ func (e *Engine) ResetTeamWorkspaceSessions(key string) int {
 		fresh := sessions.NewSession(k, "")
 		sessions.Save()
 		n++
+		// Relay sessions do not backfill platform channel messages.
+		if isRelay {
+			continue
+		}
 		// #1705: the next turn here (a handoff or a timer) reads the channel only from now on,
 		// not the last 3 hours of the task that just ended. Off the reset path: one network read.
 		go func(sessions *SessionManager, fresh *Session) {
@@ -2588,6 +2598,15 @@ func (e *Engine) ResetTeamWorkspaceSessions(key string) int {
 		}(sessions, fresh)
 	}
 	return n
+}
+
+func relaySessionClean(s *Session) bool {
+	if s == nil {
+		return true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.AgentSessionID == "" && len(s.History) == 0 && s.HandoffFrom == "" && s.TurnCtx == nil
 }
 
 // retryTeamWorkspaceReleases (true when it released any) asks the platform of chat ("<platform>:<id>") to release every
