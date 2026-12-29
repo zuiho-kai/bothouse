@@ -7,6 +7,13 @@ import (
 	"testing"
 )
 
+type filterListener struct {
+	LivestreamListener
+	applied []RoomFilters
+}
+
+func (l *filterListener) ApplyLivestreamFilters(f RoomFilters) { l.applied = append(l.applied, f) }
+
 func TestLivestreamRoomSettingsValidation(t *testing.T) {
 	var saved []RoomEdit
 	m := &ManagementServer{token: "fixture", rooms: RoomActions{
@@ -49,6 +56,26 @@ func TestLivestreamRoomSettingsValidation(t *testing.T) {
 	} {
 		if post(bad) != 400 {
 			t.Error("invalid URL or header accepted")
+		}
+	}
+	const filters = `{"action":"filters","name":"studio","kind":"twitch_channel","id":"42","filters":{"chat":{"priority":"normal","cooldown":"5s"},"paid":{"priority":"high","cooldown":"0s"},"gift":{"priority":"high","cooldown":"1s"},"blocked_terms":["spam"],"queue_capacity":15,"duplicate_window":"500ms"}}`
+	selected, other := &filterListener{}, &filterListener{}
+	m.rooms.Listeners = map[LivestreamTarget]LivestreamListener{
+		{Room: "studio", Kind: "twitch_channel", ID: "42"}: selected,
+		{Room: "other", Kind: "twitch_channel", ID: "42"}:  other,
+	}
+	rec := httptest.NewRecorder()
+	m.handleRooms(rec, httptest.NewRequest("POST", "/", strings.NewReader(filters)))
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"restart_required":false`) || len(selected.applied) != 1 || len(other.applied) != 0 {
+		t.Fatalf("live filter update %s", rec.Body)
+	}
+	m.rooms.Update = func(RoomEdit) error { return context.Canceled }
+	if post(filters) != 409 || len(selected.applied) != 1 {
+		t.Fatal("failed save changed live filters")
+	}
+	for _, bad := range []string{strings.Replace(filters, "normal", "wrong", 1), strings.Replace(filters, "500ms", "-1s", 1), strings.Replace(filters, "15", "0", 1), strings.Replace(filters, "spam", "${TOKEN}", 1), strings.Replace(filters, "1s", "-1s", 1)} {
+		if post(bad) != 400 {
+			t.Error("accepted invalid filters", bad)
 		}
 	}
 	m.token = ""

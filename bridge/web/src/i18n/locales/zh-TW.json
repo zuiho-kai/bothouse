@@ -1139,6 +1139,23 @@
     "roomMissing": "缺少直播間 ID",
     "disabled": "已停用",
     "configured": "已設定",
+    "filters": {
+      "title": "聊天篩選",
+      "chat": "一般聊天",
+      "respond": "回覆",
+      "priority": "優先順序",
+      "high": "高",
+      "normal": "一般",
+      "low": "低",
+      "blocked_terms": "封鎖詞（每行一個）",
+      "viewer_cooldown": "每位觀眾冷卻時間",
+      "duplicate_window": "合併重複聊天的時間範圍",
+      "queue_capacity": "佇列容量",
+      "hint": "冷卻時間依觀眾和訊息類型分別計算。可填 5s 或 500ms，填 0s 關閉。封鎖詞適用於所有類型。",
+      "save": "儲存篩選設定",
+      "saved": "篩選設定已儲存並立即生效。",
+      "error": "請檢查封鎖詞、時間和佇列容量。連線變更後請重新整理。"
+    },
     "monitor": {
       "connected": "已連線",
       "connecting": "連線中",

@@ -57,6 +57,57 @@ it('creates a room without a role and keeps public settings through a platform s
   }
 });
 
+it('updates only the selected input and offers gift rules only on Twitch', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  const filters = {
+    chat: { disabled: false, priority: 'normal', cooldown: '5s' },
+    paid: { disabled: false, priority: 'high', cooldown: '0s' },
+    gift: { disabled: false, priority: 'high', cooldown: '0s' },
+    blocked_terms: ['old'], queue_capacity: 32, duplicate_window: '2s',
+  };
+  const room = { name: 'Studio', public_model: 'local', public_pet: 'main', public_topic: '', inputs: [
+    { type: 'twitch', kind: 'twitch_channel', id: '42', disabled: false, filters },
+    { type: 'youtube', kind: 'youtube_video', id: 'video', disabled: false, filters },
+  ] };
+  vi.spyOn(api, 'get').mockResolvedValue({ rooms: [room], legacy: [] });
+  const post = vi.spyOn(api, 'post').mockResolvedValue({ restart_required: false });
+  try {
+    await act(async () => root.render(<LivestreamDashboard />));
+    const toggles = host.querySelectorAll<HTMLButtonElement>('[role="switch"]');
+    expect(toggles).toHaveLength(5);
+    expect(host.querySelectorAll('select[aria-label="gift priority"]')).toHaveLength(1);
+    act(() => toggles[0].click());
+    expect(toggles[0].getAttribute('aria-checked')).toBe('false');
+    const priority = host.querySelector<HTMLSelectElement>('select[aria-label="paid priority"]')!;
+    act(() => {
+      priority.value = 'low';
+      priority.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const fields = host.querySelectorAll('textarea');
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(fields[0], 'one\ntwo');
+      fields[0].dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => { window.dispatchEvent(new Event('cc:refresh')); });
+    expect(fields[1].value).toBe('old');
+    expect(post).not.toHaveBeenCalled();
+    await act(async () => fields[0].form!.requestSubmit());
+    expect(post).toHaveBeenCalledWith('/livestreams/rooms', {
+      action: 'filters', name: 'Studio', kind: 'twitch_channel', id: '42', filters: {
+        ...filters, blocked_terms: ['one', 'two'], chat: { ...filters.chat, disabled: true }, paid: { ...filters.paid, priority: 'low' },
+      },
+    });
+    expect(host.textContent).toContain('saved');
+    expect(host.textContent).not.toContain('restartRoom');
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
+});
+
 it('refreshes only the selected room input and preserves the queue and unsaved settings across polls', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const host = document.createElement('div');

@@ -1096,6 +1096,23 @@
     "roomMissing": "채팅방 ID 없음",
     "disabled": "비활성화됨",
     "configured": "설정됨",
+    "filters": {
+      "title": "채팅 필터",
+      "chat": "일반 채팅",
+      "respond": "답장하기",
+      "priority": "우선순위",
+      "high": "높음",
+      "normal": "보통",
+      "low": "낮음",
+      "blocked_terms": "차단 단어 (한 줄에 하나씩)",
+      "viewer_cooldown": "시청자별 대기 시간",
+      "duplicate_window": "중복 채팅 병합 시간",
+      "queue_capacity": "대기열 용량",
+      "hint": "대기 시간은 시청자와 메시지 유형별로 적용됩니다. 5s 또는 500ms를 입력하고 끄려면 0s를 입력하세요. 차단 단어는 모든 유형에 적용됩니다.",
+      "save": "필터 저장",
+      "saved": "필터를 저장하고 즉시 적용했습니다.",
+      "error": "차단 단어, 시간, 용량을 확인하세요. 연결이 변경된 경우 새로고침하세요."
+    },
     "monitor": {
       "connected": "연결됨",
       "connecting": "연결 중",

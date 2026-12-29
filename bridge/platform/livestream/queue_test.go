@@ -87,6 +87,57 @@ func TestQueueDropsOldestOrdinaryChatAndKeepsFIFO(t *testing.T) {
 	assertEmpty(t, queue)
 }
 
+func TestQueueCustomPriorityAndCooldown(t *testing.T) {
+	cfg, err := ParseQueueOptions("twitch", map[string]any{
+		"chat_priority": "normal", "paid_priority": "low", "gift_priority": "high", "queue_capacity": 3,
+		"paid_cooldown": "5s", "gift_cooldown": "2s", "viewer_cooldown": "0s",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := newTestQueue(t, cfg)
+	now := time.Now()
+	q.now = func() time.Time { return now }
+	chat := Message{ViewerID: "a", Text: "ordinary"}
+	paid := Message{ViewerID: "a", Text: "paid", Kind: PaidChat}
+	gift := Message{ViewerID: "a", Text: "gift", Kind: Gift}
+	assertPush(t, q, paid, Queued)
+	assertPush(t, q, chat, Queued)
+	assertPush(t, q, gift, Queued)
+	assertPush(t, q, paid, CoolingDown)
+	assertPush(t, q, gift, CoolingDown)
+	now = now.Add(2 * time.Second)
+	next := gift
+	next.Text = "second"
+	assertPush(t, q, next, QueuedAfterEviction)
+	now = now.Add(3 * time.Second)
+	assertPush(t, q, paid, Full)
+	got := q.snapshot()
+	if len(got) != 3 || got[0].Text != "gift" || got[1].Text != "second" || got[2].Text != "ordinary" {
+		t.Fatalf("monitor order %+v", got)
+	}
+	for _, m := range []Message{gift, next, chat} {
+		assertPop(t, q, Entry{Message: m, Count: 1})
+	}
+	assertPush(t, q, paid, Queued)
+}
+
+func TestQueueEqualPrioritiesFollowArrival(t *testing.T) {
+	q := newTestQueue(t, Config{Capacity: 3, Priority: [3]string{"normal", "normal", "normal"}})
+	messages := []Message{{ViewerID: "v", Text: "first"}, {ViewerID: "v", Kind: Gift}, {ViewerID: "v", Kind: PaidChat, Text: "third"}}
+	for _, m := range messages {
+		assertPush(t, q, m, Queued)
+	}
+	for _, m := range messages {
+		assertPop(t, q, Entry{Message: m, Count: 1})
+	}
+	for key, value := range map[string]any{"gift_priority": "invalid", "paid_disabled": "no", "chat_disabled": 1, "paid_cooldown": "-1s", "gift_cooldown": "later"} {
+		if _, err := ParseQueueOptions("test", map[string]any{key: value}); err == nil {
+			t.Errorf("accepted invalid %s", key)
+		}
+	}
+}
+
 func TestQueueConcurrentChatBurst(t *testing.T) {
 	const capacity = 8
 	const viewers = 100

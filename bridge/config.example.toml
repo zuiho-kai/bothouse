@@ -2380,6 +2380,14 @@ app_secret = "your-feishu-app-secret"
 # queue_capacity = 32
 # viewer_cooldown = "5s"
 # duplicate_window = "2s"
+# chat_disabled = false
+# chat_priority = "normal"  # low, normal, high
+# paid_disabled = false
+# paid_priority = "high"
+# paid_cooldown = "0s"
+# gift_disabled = false
+# gift_priority = "high"
+# gift_cooldown = "0s"
 
 # YouTube Live chat.
 # Set YOUTUBE_API_KEY in the bridge environment or set api_key below.
@@ -2394,3 +2402,8 @@ app_secret = "your-feishu-app-secret"
 # queue_capacity = 32
 # viewer_cooldown = "5s"
 # duplicate_window = "2s"
+# chat_disabled = false
+# chat_priority = "normal"  # low, normal, high
+# paid_disabled = false
+# paid_priority = "high"
+# paid_cooldown = "0s"

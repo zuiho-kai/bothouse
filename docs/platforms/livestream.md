@@ -4,6 +4,24 @@
 
 Open **Livestreams**, enter a room name and select **Create room**. Choose [Twitch](twitch.md) or [YouTube Live](youtube.md) in the room to authorize the connection, choose allowed viewers, test and save. Each room can have one of each source. Each input filters and queues its own chat. Both use the same model endpoint, public topic and pet stage. You can set up a room without a project or agent.
 
+### Edit chat filters
+
+Open **Livestreams**, choose a room and expand **Chat filters** under Twitch or YouTube. **Save filters** updates only that input and takes effect immediately. Use **Configure** to manage allowed viewers. Move legacy project connections into a room first.
+
+| Message type | Supported events | Default priority | Default viewer cooldown |
+| --- | --- | --- | --- |
+| Normal chat | Twitch and YouTube messages | Normal | 5s |
+| Paid chat | Twitch Cheers and YouTube Super Chats with text | High | 0s |
+| Gift | Twitch subscription gifts | High | 0s |
+
+All supported types start enabled. For a gifts-only Twitch session, turn off normal and paid chat. The viewer list and blocked terms apply to every type. Enter one blocked phrase per line. Matching ignores case and collapses spaces. Filtered messages receive no reply.
+
+Cooldown starts when a message enters the queue. Each viewer has a separate timer for each type. Use durations such as 500ms or 5s. Use 0s to disable the timer. Identical normal chat from the same viewer merges into a pending message within the repeat window (default 2s), before the cooldown check.
+
+High priority goes first, then normal, then low. Ties follow arrival order. A full queue (default 32 pending messages) admits a higher priority arrival by removing the oldest entry in the lowest tier. Normal chat can also replace the oldest normal chat at the same priority. Otherwise the new message is dropped.
+
+Saving reorders pending messages, removes newly blocked or disabled entries, and trims the lowest priority messages if capacity decreases. The current reply finishes uninterrupted.
+
 ### Monitor chat
 
 The dashboard updates every two seconds while visible. Select the platform in the room to edit its settings.

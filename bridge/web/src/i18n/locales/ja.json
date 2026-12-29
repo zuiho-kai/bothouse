@@ -1119,6 +1119,23 @@
     "roomMissing": "ルーム ID がありません",
     "disabled": "無効",
     "configured": "設定済み",
+    "filters": {
+      "title": "チャットフィルター",
+      "chat": "通常チャット",
+      "respond": "返信する",
+      "priority": "優先度",
+      "high": "高",
+      "normal": "通常",
+      "low": "低",
+      "blocked_terms": "ブロックする語句（1 行に 1 件）",
+      "viewer_cooldown": "視聴者ごとの待機時間",
+      "duplicate_window": "重複チャットをまとめる時間",
+      "queue_capacity": "キューの上限",
+      "hint": "待機時間は視聴者と種類ごとに設定します。5s や 500ms を指定し、無効にするには 0s を入力します。ブロック用語はすべての種類に適用されます。",
+      "save": "フィルターを保存",
+      "saved": "フィルターを保存し、すぐに適用しました。",
+      "error": "ブロック用語、時間、容量を確認してください。接続が変わった場合は更新してください。"
+    },
     "monitor": {
       "connected": "接続済み",
       "connecting": "接続中",

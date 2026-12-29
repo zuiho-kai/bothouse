@@ -10,10 +10,76 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/BurntSushi/toml"
 	"github.com/chenhg5/cc-connect/config"
 	"github.com/chenhg5/cc-connect/core"
 	"github.com/chenhg5/cc-connect/platform/livestream"
 )
+
+func TestLivestreamFilterEdit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	previous := config.ConfigPath
+	config.ConfigPath = path
+	t.Cleanup(func() { config.ConfigPath = previous })
+	const raw = `[[livestream_rooms]]
+name="studio"
+[[livestream_rooms.platforms]]
+type="twitch"
+[livestream_rooms.platforms.options]
+broadcaster_id="42"
+allow_from="7"
+access_token="${secret:fixture}"
+[[livestream_rooms.platforms]]
+type="youtube"
+[livestream_rooms.platforms.options]
+video_id="video"
+allow_from="all"
+`
+	if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := listRooms(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := before[0].Inputs[0].Filters
+	if f.QueueCapacity != 32 || f.Chat.Cooldown != "5s" || f.Gift.Priority != "high" || f.Paid.Cooldown != "0s" {
+		t.Fatal(f)
+	}
+	f.BlockedTerms = []string{"spam"}
+	f.Paid.Disabled = true
+	f.Gift.Cooldown = "7s"
+	f.Chat.Priority = "low"
+	f.QueueCapacity = 3
+	change := core.RoomEdit{Action: "filters", Name: "studio", Kind: "twitch_channel", ID: "41", Filters: f}
+	if config.UpdateLivestreamRoom(change, "") == nil {
+		t.Fatal("stale save")
+	}
+	change.ID = "42"
+	if err := config.UpdateLivestreamRoom(change, ""); err != nil {
+		t.Fatal(err)
+	}
+	after, err := listRooms(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := after[0].Inputs
+	if got[0].Filters.QueueCapacity != 3 || got[0].Filters.Chat.Priority != "low" || !got[0].Filters.Paid.Disabled || got[0].Filters.Gift.Cooldown != "7s" || got[0].Filters.BlockedTerms[0] != "spam" || got[1].Filters.Paid.Disabled || got[1].Filters.Chat.Priority != "normal" {
+		t.Fatal(got)
+	}
+	var saved config.Config
+	if _, err := toml.DecodeFile(path, &saved); err != nil {
+		t.Fatal(err)
+	}
+	opts := saved.LivestreamRooms[0].Platforms[0].Options
+	if opts["access_token"] != "${secret:fixture}" || opts["allow_from"] != "7" {
+		t.Fatal("changed access settings")
+	}
+	encoded, _ := json.Marshal(after)
+	if strings.Contains(string(encoded), "fixture") {
+		t.Fatal("leaked credentials")
+	}
+}
 
 type fakeRoomInput struct {
 	core.Platform

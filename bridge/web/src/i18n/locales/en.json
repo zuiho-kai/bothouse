@@ -1282,6 +1282,23 @@
     "roomMissing": "Room ID missing",
     "disabled": "Disabled",
     "configured": "Configured",
+    "filters": {
+      "title": "Chat filters",
+      "chat": "Normal chat",
+      "respond": "Reply to",
+      "priority": "Priority",
+      "high": "High",
+      "normal": "Normal",
+      "low": "Low",
+      "blocked_terms": "Blocked terms (one per line)",
+      "viewer_cooldown": "Viewer cooldown",
+      "duplicate_window": "Merge repeated chat within",
+      "queue_capacity": "Queue capacity",
+      "hint": "Cooldown applies per viewer and message type. Use 5s or 500ms, or 0s to turn it off. Blocked terms apply to all types.",
+      "save": "Save filters",
+      "saved": "Filters saved. Changes apply immediately.",
+      "error": "Check the blocked terms, durations and capacity. Refresh if the connection changed."
+    },
     "monitor": {
       "connected": "Connected",
       "connecting": "Connecting",

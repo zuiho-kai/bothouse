@@ -1096,6 +1096,23 @@
     "roomMissing": "Falta el ID de la sala",
     "disabled": "Desactivada",
     "configured": "Configurada",
+    "filters": {
+      "title": "Filtros del chat",
+      "chat": "Chat normal",
+      "respond": "Responder a",
+      "priority": "Prioridad",
+      "high": "Alta",
+      "normal": "Normal",
+      "low": "Baja",
+      "blocked_terms": "Términos bloqueados (uno por línea)",
+      "viewer_cooldown": "Espera por espectador",
+      "duplicate_window": "Combinar mensajes repetidos en",
+      "queue_capacity": "Capacidad de la cola",
+      "hint": "El tiempo de espera se aplica por espectador y tipo de mensaje. Usa 5s o 500ms, o 0s para desactivarlo. Los términos bloqueados se aplican a todos los tipos.",
+      "save": "Guardar filtros",
+      "saved": "Filtros guardados. Los cambios se aplican de inmediato.",
+      "error": "Revisa los términos, los tiempos y la capacidad. Actualiza si cambió la conexión."
+    },
     "monitor": {
       "connected": "Conectado",
       "connecting": "Conectando",

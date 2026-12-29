@@ -6,13 +6,52 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/net/http/httpguts"
 )
 
+type MessageRule struct {
+	Disabled bool   `json:"disabled"`
+	Priority string `json:"priority"`
+	Cooldown string `json:"cooldown"`
+}
+
+type RoomFilters struct {
+	BlockedTerms    []string    `json:"blocked_terms"`
+	DuplicateWindow string      `json:"duplicate_window"`
+	QueueCapacity   int         `json:"queue_capacity"`
+	Chat            MessageRule `json:"chat"`
+	Paid            MessageRule `json:"paid"`
+	Gift            MessageRule `json:"gift"`
+}
+
+func (f *RoomFilters) valid() bool {
+	if f.QueueCapacity < 1 || f.BlockedTerms == nil {
+		return false
+	}
+	for _, term := range f.BlockedTerms {
+		if strings.TrimSpace(term) == "" || strings.Contains(term, "${") || strings.ContainsAny(term, "\r\n") {
+			return false
+		}
+	}
+	for _, rule := range []MessageRule{f.Chat, f.Paid, f.Gift} {
+		if rule.Priority != "low" && rule.Priority != "normal" && rule.Priority != "high" {
+			return false
+		}
+	}
+	for _, window := range []string{f.Chat.Cooldown, f.Paid.Cooldown, f.Gift.Cooldown, f.DuplicateWindow} {
+		if d, err := time.ParseDuration(window); err != nil || d < 0 {
+			return false
+		}
+	}
+	return true
+}
+
 type RoomEdit struct {
+	Filters      *RoomFilters      `json:"filters,omitempty"`
 	Action       string            `json:"action"`
 	Name         string            `json:"name"`
 	Project      string            `json:"project"`
@@ -40,6 +79,7 @@ type RoomView struct {
 }
 
 type RoomInput struct {
+	Filters  *RoomFilters      `json:"filters,omitempty"`
 	Runtime  *LivestreamStatus `json:"runtime,omitempty"`
 	Type     string            `json:"type"`
 	ID       string            `json:"id"`
@@ -129,6 +169,11 @@ func (m *ManagementServer) handleRooms(w http.ResponseWriter, r *http.Request) {
 				mgmtError(w, 400, "missing connection")
 				return
 			}
+		case "filters":
+			if change.Filters == nil || change.ID == "" || change.Kind == "" || !change.Filters.valid() {
+				mgmtError(w, 400, "invalid message filters, priority, durations or queue capacity")
+				return
+			}
 		case "public", "test":
 			change.Model = strings.TrimSpace(change.Model)
 			change.ModelURL = strings.TrimSpace(change.ModelURL)
@@ -160,7 +205,13 @@ func (m *ManagementServer) handleRooms(w http.ResponseWriter, r *http.Request) {
 			mgmtError(w, 409, "could not update room, reload and check the name and connection")
 			return
 		}
-		mgmtJSON(w, 200, map[string]bool{"restart_required": true})
+		if change.Action == "filters" {
+			target := LivestreamTarget{Room: change.Name, Kind: change.Kind, ID: change.ID}
+			if listener, ok := m.rooms.Listeners[target].(interface{ ApplyLivestreamFilters(RoomFilters) }); ok {
+				listener.ApplyLivestreamFilters(*change.Filters)
+			}
+		}
+		mgmtJSON(w, 200, map[string]bool{"restart_required": change.Action != "filters"})
 	default:
 		mgmtError(w, 405, "GET or POST only")
 	}

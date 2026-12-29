@@ -8,6 +8,7 @@ import { RoomMonitor } from './RoomMonitor';
 import { Button, Card, Input, LoadingState, PageHeader } from '@/components/ui';
 import TwitchSetup from '../Setup/TwitchSetup';
 import YouTubeSetup from '../Setup/YouTubeSetup';
+import InputFilters from './InputFilters';
 import PublicModel from './PublicModel';
 
 const platforms = [
@@ -38,6 +39,8 @@ function RoomPanel({ room, reload, stale }: { room: Room; stale: boolean; reload
                 <ChevronRight size={16} aria-hidden />
               </button>
               {input && <RoomMonitor key={input.kind + ':' + input.id} room={{ ...input, room: room.name }} stale={stale} />}
+              {input?.filters && <InputFilters key={'filters:' + input.kind + ':' + input.id}
+                name={room.name} input={input} filters={input.filters} stale={stale} reload={reload} />}
             </div>
           );
         })}

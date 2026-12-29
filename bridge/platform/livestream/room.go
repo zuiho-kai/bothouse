@@ -27,8 +27,8 @@ type Room struct {
 
 	stdinPreview bool
 
-	// mu protects lifecycle and the status board. Queue operations take
-	// their own lock and run outside mu.
+	// mu protects lifecycle, queue settings and the status board. A live
+	// settings update takes mu before the queue lock.
 	mu          sync.Mutex
 	status      core.LivestreamStatus
 	queue       *Queue
@@ -92,6 +92,7 @@ func (r *Room) startLocked(parent context.Context, broadcast Broadcast) (<-chan 
 	if err != nil {
 		return nil, fmt.Errorf("%s chat queue: %w", r.Name(), err)
 	}
+	r.queue = queue
 	r.status = core.LivestreamStatus{Refreshes: r.status.Refreshes, State: "connecting", Capacity: queue.config.Capacity}
 	ctx, cancel := context.WithCancel(parent)
 	r.cancel = cancel
@@ -135,7 +136,12 @@ func (r *Room) run(ctx context.Context, queue *Queue, broadcast Broadcast) error
 			return err
 		}
 		previous = src.Room()
-		queue = newQueue(queue.config)
+		// A new broadcast gets an empty queue and fresh cooldowns. Keep the
+		// same queue so a concurrent filter save also applies to the next broadcast.
+		queue.mu.Lock()
+		queue.pending = nil
+		clear(queue.cooldownEnd)
+		queue.mu.Unlock()
 	}
 	return ctx.Err()
 }
