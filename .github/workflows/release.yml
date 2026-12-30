@@ -221,15 +221,30 @@ jobs:
           if [ "$RUNNER_OS" = macOS ]; then
             lipo -create build/bothouse-darwin-arm64/bothouse build/bothouse-darwin-amd64/bothouse \
               -output build/bothouse-universal
+            # Build the standalone WKWebView window helper (bridge/contrib/macos-window) so the main
+            # bridge binary does not link WebKit.framework.
+            export MACOSX_DEPLOYMENT_TARGET=13.0
+            for cpu in arm64 x86_64; do
+              clang -arch "$cpu" -O2 -fobjc-arc -framework Cocoa -framework WebKit \
+                -o "build/BothouseWindow-${cpu}" contrib/macos-window/main.m
+            done
+            lipo -create build/BothouseWindow-arm64 build/BothouseWindow-x86_64 \
+              -output build/BothouseWindow-universal
             # #1519: fail the release if either slice claims a newer macOS than the app declares.
             want=$(sed -n 's/.*<key>LSMinimumSystemVersion<\/key><string>\([0-9.]*\)<\/string>.*/\1/p' ../.github/release-check/package-dmg.sh)
-            for cpu in arm64 x86_64; do
-              minos=$(otool -arch "$cpu" -l build/bothouse-universal | awk '/LC_BUILD_VERSION/{f=1} f&&/minos/{print $2; exit}')
-              if [ -z "$want" ] || [ "$minos" != "$want" ]; then
-                echo "::error::bothouse $cpu slice has minos '${minos}', expected LSMinimumSystemVersion '${want}'; older Macs cannot load it (#1519)"
-                exit 1
-              fi
+            for bin in build/bothouse-universal build/BothouseWindow-universal; do
+              for cpu in arm64 x86_64; do
+                minos=$(otool -arch "$cpu" -l "$bin" | awk '/LC_BUILD_VERSION/{f=1} f&&/minos/{print $2; exit}')
+                if [ -z "$want" ] || [ "$minos" != "$want" ]; then
+                  echo "::error::$bin $cpu slice has minos '${minos}', expected LSMinimumSystemVersion '${want}'; older Macs cannot load it (#1519)"
+                  exit 1
+                fi
+              done
             done
+            if otool -L build/bothouse-universal | grep -E 'WebKit\.framework|JavaScriptCore\.framework'; then
+              echo "::error::bothouse-universal must not link WebKit or JavaScriptCore"
+              exit 1
+            fi
             # Sign the single binary before it is staged: the in-app update swaps only this file and
             # the guard verifies this signature on the running binary (bridge/core/update_sign.go).
             # package-dmg.sh then seals the .app, which re-signs this file with an Info.plist binding.
@@ -242,7 +257,7 @@ jobs:
             codesign --force --keychain "$keychain" --sign "$SIGN_HASH" --identifier "$SIGN_ID" build/bothouse-universal
             security lock-keychain "$keychain"
             codesign --verify "-R=identifier \"$SIGN_ID\" and certificate leaf = H\"$SIGN_HASH\"" build/bothouse-universal
-            ../.github/release-check/package-dmg.sh build/bothouse-universal ../dist/bothouse-mac.dmg "$TAG" build/dmg-stage
+            ../.github/release-check/package-dmg.sh build/bothouse-universal ../dist/bothouse-mac.dmg "$TAG" build/dmg-stage build/BothouseWindow-universal
           fi
           cd ../dist
           shasum -a 256 bothouse-* > SHA256SUMS
@@ -272,6 +287,13 @@ jobs:
           lipo -info "$mount/Bothouse.app/Contents/MacOS/bothouse"
           lipo "$mount/Bothouse.app/Contents/MacOS/bothouse" -verify_arch arm64
           lipo "$mount/Bothouse.app/Contents/MacOS/bothouse" -verify_arch x86_64
+          if otool -L "$mount/Bothouse.app/Contents/MacOS/bothouse" | grep -E 'WebKit\.framework|JavaScriptCore\.framework'; then
+            echo "bothouse must not link WebKit or JavaScriptCore" >&2
+            exit 1
+          fi
+          lipo -info "$mount/Bothouse.app/Contents/MacOS/BothouseWindow"
+          lipo "$mount/Bothouse.app/Contents/MacOS/BothouseWindow" -verify_arch arm64
+          lipo "$mount/Bothouse.app/Contents/MacOS/BothouseWindow" -verify_arch x86_64
           "$mount/Bothouse.app/Contents/MacOS/bothouse" --version
           # The .app is now the sealed artifact: package-dmg.sh signs the bundle, which binds
           # Contents/MacOS/bothouse to Contents/Info.plist, so a copy of that file outside the app

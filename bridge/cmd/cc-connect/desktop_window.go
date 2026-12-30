@@ -16,7 +16,8 @@ import (
 // window loads the panel's /desktop page (web/src/pages/Desktop/DesktopShell.tsx), whose sidebar
 // switches between the channels, the panel, device pairing and settings — the same pages a phone or
 // another computer opens in a browser, so there is one UI. The windows themselves are thin:
-// desktop_window_darwin.m (WKWebView) and contrib/webview2-window (WebView2, BothouseWindow.exe).
+// desktop_window_darwin.go + contrib/macos-window (WKWebView, BothouseWindow) and
+// contrib/webview2-window (WebView2, BothouseWindow.exe).
 
 var (
 	desktopMu     sync.Mutex

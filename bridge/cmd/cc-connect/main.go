@@ -1222,6 +1222,7 @@ func runMain() {
 		// BothouseWindow.exe that fell back to a new browser tab on every restart.
 		rememberDesktopWindowForRestart()
 	}
+	closeDesktopWindow()
 	if mgmtSrv != nil {
 		mgmtSrv.Stop()
 	}

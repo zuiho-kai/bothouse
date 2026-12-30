@@ -96,7 +96,7 @@ main() {
     for f in "$d"/.Bothouse.app.*; do add "$f"; done   # update leftovers (core/update_app.go)
     match "$d/Bothouse.app/"
   done
-  for n in bothouse cc-connect; do
+  for n in bothouse cc-connect BothouseWindow; do
     add "$INSTALL_DIR/$n"
     for f in "$INSTALL_DIR/$n".old* "$INSTALL_DIR/$n".failed-* "$INSTALL_DIR/$n".update-pending; do add "$f"; done
     match "$INSTALL_DIR/$n"

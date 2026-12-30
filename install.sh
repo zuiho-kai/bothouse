@@ -57,7 +57,7 @@ main() {
   # Agent sandboxes (DSH, some CLIs) often deny writes to the system temp dir; fall back to one under $HOME.
   tmp=$(mktemp -d 2>/dev/null) || { mkdir -p "$HOME/.cache" && tmp=$(mktemp -d "$HOME/.cache/bothouse-install.XXXXXX"); } || die "$(m "cannot create a temp dir (set TMPDIR to a writable dir and run this again)" "无法创建临时目录（请把 TMPDIR 设为可写目录后重新运行）")"
   asset=""
-  trap 'rm -f "$tmp/bothouse" "$tmp/SHA256SUMS" "$tmp/curl.err" 2>/dev/null; [ -n "$asset" ] && rm -f "$tmp/$asset"; rmdir "$tmp" 2>/dev/null || true' EXIT
+  trap 'rm -f "$tmp/bothouse" "$tmp/BothouseWindow" "$tmp/SHA256SUMS" "$tmp/curl.err" 2>/dev/null; [ -n "$asset" ] && rm -f "$tmp/$asset"; rmdir "$tmp" 2>/dev/null || true' EXIT
 
   # 1. which release: public API first; if that is unavailable (a 404 or a proxy), fall back to the logged-in gh
   tag="${BOTHOUSE_VERSION:-${CONEST_VERSION:-}}"  # CONEST_VERSION: old name, still honored
@@ -129,6 +129,9 @@ main() {
       hdiutil detach "$tmp/volume" >/dev/null
       die "$(m "Bothouse.app binary missing in $asset" "$asset 里没有 Bothouse.app 程序文件")"
     fi
+    if [ -f "$tmp/volume/Bothouse.app/Contents/MacOS/BothouseWindow" ]; then
+      cp "$tmp/volume/Bothouse.app/Contents/MacOS/BothouseWindow" "$tmp/BothouseWindow"
+    fi
     hdiutil detach "$tmp/volume" >/dev/null
     rmdir "$tmp/volume"
   else
@@ -137,6 +140,10 @@ main() {
   mkdir -p "$INSTALL_DIR"
   mv -f "$tmp/bothouse" "$INSTALL_DIR/bothouse"
   chmod 755 "$INSTALL_DIR/bothouse"
+  if [ -f "$tmp/BothouseWindow" ]; then
+    mv -f "$tmp/BothouseWindow" "$INSTALL_DIR/BothouseWindow"
+    chmod 755 "$INSTALL_DIR/BothouseWindow"
+  fi
   "$INSTALL_DIR/bothouse" --version >/dev/null || die "$(m "installed, but $INSTALL_DIR/bothouse does not run" "已安装，但 $INSTALL_DIR/bothouse 无法运行")"
 
   say "$(m "Installed" "已安装"): $INSTALL_DIR/bothouse ($tag)"
