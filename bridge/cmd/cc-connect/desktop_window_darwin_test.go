@@ -231,3 +231,31 @@ func TestSanitizeWindowURLStripsNewlines(t *testing.T) {
 		t.Fatalf("empty URL should produce bare SHOW")
 	}
 }
+
+func TestOldHelperExitDoesNotClearReplacementShownState(t *testing.T) {
+	resetDesktopWindowTestState(t)
+	oldProc := &darwinWindowProc{done: make(chan struct{})}
+	newProc := &darwinWindowProc{done: make(chan struct{})}
+	darwinWindowMu.Lock()
+	darwinWindow = newProc
+	darwinWindowMu.Unlock()
+	desktopMu.Lock()
+	desktopShown = true
+	desktopMu.Unlock()
+
+	clearDarwinWindowAndMarkClosed(oldProc)
+
+	darwinWindowMu.Lock()
+	cur := darwinWindow
+	darwinWindow = nil
+	darwinWindowMu.Unlock()
+	desktopMu.Lock()
+	shown := desktopShown
+	desktopMu.Unlock()
+	if cur != newProc {
+		t.Fatal("old helper exit cleared replacement handle")
+	}
+	if !shown {
+		t.Fatal("old helper exit cleared desktopShown owned by replacement helper")
+	}
+}

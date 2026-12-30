@@ -438,13 +438,28 @@ static BOOL bhAcquireSingleInstance(NSString *initialURL) {
 		return YES;
 	}
 	if (flock(lockFD, LOCK_EX | LOCK_NB) != 0) {
-		close(lockFD);
-		if (bhSendToExistingSocket(csock, initialURL)) {
+		if (gIPCMode) {
+			// A bridge-supervised helper receives its URL over stdin, so forwarding a bare SHOW
+			// and exiting 0 would drop the requested URL and leave the bridge without supervision.
+			// Wait briefly in case the previous helper is still releasing the lock during exit.
+			BOOL acquired = NO;
+			for (int i = 0; i < 30; i++) {
+				usleep(50 * 1000);
+				if (flock(lockFD, LOCK_EX | LOCK_NB) == 0) {
+					acquired = YES;
+					break;
+				}
+			}
+			if (!acquired) {
+				close(lockFD);
+				fprintf(stderr, "BothouseWindow: IPC lock already held by another instance\n");
+				exit(1);
+			}
+		} else {
+			close(lockFD);
+			bhSendToExistingSocket(csock, initialURL);
 			return NO;
 		}
-		// Existing owner did not accept yet (or exited between flock and connect);
-		// in --ipc mode the bridge supervises the single instance, otherwise keep going.
-		return gIPCMode;
 	}
 
 	gLockFD = lockFD;

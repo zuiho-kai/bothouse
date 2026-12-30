@@ -30,6 +30,7 @@ const windowHelperName = "BothouseWindow"
 
 var (
 	locateDesktopWindowExe = defaultLocateDesktopWindowExe
+	darwinLaunchMu         sync.Mutex
 	darwinWindowMu         sync.Mutex
 	darwinWindow           *darwinWindowProc
 )
@@ -121,22 +122,26 @@ func darwinWindowIPCDir() string {
 func openDesktopWindow(rawURL string, changed bool) error {
 	cleanURL := sanitizeWindowURL(rawURL)
 
+	// Serialize the nil-check, helper launch, and handle publication so concurrent callers
+	// reuse the first helper instead of spawning two processes that race on window.lock.
+	darwinLaunchMu.Lock()
+	defer darwinLaunchMu.Unlock()
+
 	darwinWindowMu.Lock()
 	proc := darwinWindow
+	darwinWindowMu.Unlock()
 	if proc != nil {
 		line := "SHOW\n"
 		if changed && cleanURL != "" {
 			line = formatShowCommand(cleanURL)
 		}
 		if err := proc.writeLine(line); err == nil {
-			darwinWindowMu.Unlock()
 			return nil
 		}
 		// Helper exited or closed stdin between calls; clear stale handle and relaunch.
 		proc.closeStdin()
-		darwinWindow = nil
+		clearDarwinWindowIfCurrent(proc)
 	}
-	darwinWindowMu.Unlock()
 
 	exe, err := locateDesktopWindowExe()
 	if err != nil {
@@ -203,8 +208,7 @@ func watchDarwinWindowStdout(proc *darwinWindowProc, r io.ReadCloser) {
 		case "QUIT":
 			requestDesktopShutdown()
 		case "CLOSED":
-			clearDarwinWindowIfCurrent(proc)
-			markDesktopWindowClosed()
+			clearDarwinWindowAndMarkClosed(proc)
 		}
 	}
 }
@@ -225,8 +229,7 @@ func waitDarwinWindowProc(proc *darwinWindowProc) {
 	if err != nil {
 		slog.Debug("desktop window exited with error", "error", err)
 	}
-	clearDarwinWindowIfCurrent(proc)
-	markDesktopWindowClosed()
+	clearDarwinWindowAndMarkClosed(proc)
 	close(proc.done)
 }
 
@@ -238,18 +241,33 @@ func clearDarwinWindowIfCurrent(proc *darwinWindowProc) {
 	darwinWindowMu.Unlock()
 }
 
+func clearDarwinWindowAndMarkClosed(proc *darwinWindowProc) {
+	darwinWindowMu.Lock()
+	isCurrent := darwinWindow == proc
+	if isCurrent {
+		darwinWindow = nil
+	}
+	darwinWindowMu.Unlock()
+	if isCurrent {
+		markDesktopWindowClosed()
+	}
+}
+
 func stopDarwinWindowProc(proc *darwinWindowProc) {
 	if proc == nil {
 		return
 	}
 	clearDarwinWindowIfCurrent(proc)
-	proc.sendQuitAndClose()
+	go proc.sendQuitAndClose()
+	timer := time.NewTimer(1500 * time.Millisecond)
+	defer timer.Stop()
 	select {
 	case <-proc.done:
-	case <-time.After(1500 * time.Millisecond):
-		if proc.cmd.Process != nil {
+	case <-timer.C:
+		if proc.cmd != nil && proc.cmd.Process != nil {
 			_ = proc.cmd.Process.Kill()
 		}
+		// Wait briefly for Wait() and any blocked writer to unwind once the child exits.
 		select {
 		case <-proc.done:
 		case <-time.After(500 * time.Millisecond):

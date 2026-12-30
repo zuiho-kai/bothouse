@@ -1192,6 +1192,7 @@ func runMain() {
 			clock.Close()
 			next.Close()
 		}
+		closeDesktopWindow()
 		instanceLock.Release()
 		dataDirLock.Release()
 		r := core.BeginRetire(cfg.DataDir, runningEngines)

@@ -130,7 +130,10 @@ main() {
       die "$(m "Bothouse.app binary missing in $asset" "$asset 里没有 Bothouse.app 程序文件")"
     fi
     if [ -f "$tmp/volume/Bothouse.app/Contents/MacOS/BothouseWindow" ]; then
-      cp "$tmp/volume/Bothouse.app/Contents/MacOS/BothouseWindow" "$tmp/BothouseWindow"
+      if ! cp "$tmp/volume/Bothouse.app/Contents/MacOS/BothouseWindow" "$tmp/BothouseWindow"; then
+        hdiutil detach "$tmp/volume" >/dev/null
+        die "$(m "failed to copy BothouseWindow from $asset" "无法从 $asset 复制 BothouseWindow")"
+      fi
     fi
     hdiutil detach "$tmp/volume" >/dev/null
     rmdir "$tmp/volume"
