@@ -1025,7 +1025,7 @@ func (e *Engine) Stop() error {
 		}
 	}
 	// #624 K4: agent sessions relays started themselves are not in states.
-	for i, as := range e.takeLiveRelaySessions() {
+	for i, as := range e.relaySessions.liveSessions() {
 		sessions[fmt.Sprintf("relay#%d", i)] = as
 	}
 	// Close in parallel under one budget; stragglers get their process group

@@ -119,9 +119,13 @@ func SessionRoles(dataDir string) map[string]string {
 				AgentSessionID      string   `json:"agent_session_id"`
 				PastAgentSessionIDs []string `json:"past_agent_session_ids"`
 			} `json:"sessions"`
+			PastAgentSessionIDs []string `json:"past_agent_session_ids"`
 		}
 		if json.Unmarshal(b, &snap) != nil {
 			continue
+		}
+		for _, id := range snap.PastAgentSessionIDs {
+			roles[id] = project
 		}
 		for _, s := range snap.Sessions {
 			for _, id := range append([]string{s.AgentSessionID}, s.PastAgentSessionIDs...) {

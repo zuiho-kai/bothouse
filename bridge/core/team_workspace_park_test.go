@@ -514,3 +514,200 @@ func TestWorkspaceReassignStopClearsFreeAtTurnEndAndAllowsNewClaim(t *testing.T)
 		t.Fatalf("claim on new workspace after stop-park = %v", err)
 	}
 }
+
+func TestWorkspaceParkResetsPeerRelaySessions(t *testing.T) {
+	lead, _, _ := exitFixture(t, nil)
+	lead.SetTeam(t.TempDir(), "lead", true)
+
+	peerAgent := &relayMemoryAgent{}
+	peer := NewEngine("peer", peerAgent, nil, "", LangEnglish)
+	t.Cleanup(peer.cancel)
+
+	rm := NewRelayManager("")
+	rm.RegisterEngine("lead", lead)
+	rm.RegisterEngine("peer", peer)
+	lead.SetRelayManager(rm)
+	peer.SetRelayManager(rm)
+
+	if err := lead.ClaimTeamWorkspace("discord:chatA", "ws1", "工作区1"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Same-task consecutive relays in the same workspace reuse the active relay session.
+	if _, err := peer.HandleRelay(context.Background(), "lead", "discord:ws1", "first"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := peer.HandleRelay(context.Background(), "lead", "discord:ws1", "second"); err != nil {
+		t.Fatal(err)
+	}
+	if _, r0 := peerAgent.turn(0); r0 != "" {
+		t.Fatalf("first relay resume = %q, want empty", r0)
+	}
+	if _, r1 := peerAgent.turn(1); r1 != "relay-ctx-1" {
+		t.Fatalf("second relay resume = %q, want %q", r1, "relay-ctx-1")
+	}
+
+	const (
+		directKey   = "discord:ws1"
+		relayKey    = "relay:lead:discord:ws1"
+		otherCaller = "relay:other:discord:ws1"
+		taskRelay   = "relay:lead:discord:ws1:task:t1:r1"
+		otherWS     = "relay:lead:discord:ws2"
+		parentChat  = "relay:lead:discord:chatA"
+		prefixTrap  = "relay:lead:discord:ws10"
+		nextOrder   = "relay:next:order-1:1"
+	)
+
+	relayOld := peer.sessions.GetOrCreateActive(relayKey)
+	relayOld.AddHistory("user", "old task context")
+	relayOld.SetHandoffFrom("old-transcript", "compact")
+	relayOld.mu.Lock()
+	relayOld.TurnCtx = &TurnCtxSent{Once: map[string]string{"k": "v"}}
+	relayOld.mu.Unlock()
+
+	seed := func(key, agentID string) string {
+		s := peer.sessions.GetOrCreateActive(key)
+		s.SetAgentSessionID(agentID, "test")
+		s.AddHistory("user", "ctx-"+key)
+		return s.ID
+	}
+	oldIDs := map[string]string{
+		directKey:   seed(directKey, "agent-direct"),
+		relayKey:    relayOld.ID,
+		otherCaller: seed(otherCaller, "agent-other"),
+		taskRelay:   seed(taskRelay, "agent-task"),
+		otherWS:     seed(otherWS, "agent-ws2"),
+		parentChat:  seed(parentChat, "agent-parent"),
+		prefixTrap:  seed(prefixTrap, "agent-ws10"),
+		nextOrder:   seed(nextOrder, "agent-next"),
+	}
+
+	freed, err := lead.ParkTeamWorkspace("discord:ws1")
+	if err != nil || !freed {
+		t.Fatalf("park = %v, %v; want freed", freed, err)
+	}
+
+	for _, key := range []string{directKey, relayKey, otherCaller, taskRelay} {
+		cur := peer.sessions.GetOrCreateActive(key)
+		if cur.ID == oldIDs[key] || cur.GetAgentSessionID() != "" || len(cur.GetHistory(0)) != 0 {
+			t.Fatalf("%s not reset: id=%s (old=%s) agent=%q history=%d",
+				key, cur.ID, oldIDs[key], cur.GetAgentSessionID(), len(cur.GetHistory(0)))
+		}
+		if from, _ := cur.TakeHandoffFrom(); from != "" {
+			t.Fatalf("%s inherited handoff %q", key, from)
+		}
+		cur.mu.Lock()
+		turnCtx := cur.TurnCtx
+		cur.mu.Unlock()
+		if turnCtx != nil {
+			t.Fatalf("%s kept TurnCtx %+v", key, turnCtx)
+		}
+	}
+
+	for key, wantAgent := range map[string]string{
+		otherWS:    "agent-ws2",
+		parentChat: "agent-parent",
+		prefixTrap: "agent-ws10",
+		nextOrder:  "agent-next",
+	} {
+		cur := peer.sessions.GetOrCreateActive(key)
+		if cur.ID != oldIDs[key] || cur.GetAgentSessionID() != wantAgent {
+			t.Fatalf("%s unexpectedly changed: id=%s (old=%s) agent=%q (want=%q)",
+				key, cur.ID, oldIDs[key], cur.GetAgentSessionID(), wantAgent)
+		}
+	}
+
+	// Repeated resets detach empty mappings too: an in-flight relay startup can still fill one.
+	cleanIDs := map[string]string{
+		relayKey:    peer.sessions.GetOrCreateActive(relayKey).ID,
+		otherCaller: peer.sessions.GetOrCreateActive(otherCaller).ID,
+		taskRelay:   peer.sessions.GetOrCreateActive(taskRelay).ID,
+	}
+	if n := peer.ResetTeamWorkspaceSessions("discord:ws1"); n != 4 {
+		t.Fatalf("second reset count = %d, want 4", n)
+	}
+	for key, wantID := range cleanIDs {
+		if got := peer.sessions.GetOrCreateActive(key).ID; got == wantID {
+			t.Fatalf("relay session %s retained its mapping on second reset: %s", key, got)
+		}
+	}
+
+	// A new task claiming the same workspace gets a fresh relay session on the peer.
+	if err := lead.ClaimTeamWorkspace("discord:chatB", "ws1", "工作区1"); err != nil {
+		t.Fatalf("claim by chatB = %v", err)
+	}
+	if _, err := peer.HandleRelay(context.Background(), "lead", "discord:ws1", "new task"); err != nil {
+		t.Fatal(err)
+	}
+	if _, r2 := peerAgent.turn(2); r2 != "" {
+		t.Fatalf("new task relay resume = %q, want empty", r2)
+	}
+}
+
+func TestWorkspaceDeferredParkResetsPeerRelaySessionsAtTurnEnd(t *testing.T) {
+	lead, _, _ := exitFixture(t, nil)
+	lead.SetTeam(t.TempDir(), "lead", true)
+
+	peer := NewEngine("peer", &relayMemoryAgent{}, nil, "", LangEnglish)
+	t.Cleanup(peer.cancel)
+
+	rm := NewRelayManager("")
+	rm.RegisterEngine("lead", lead)
+	rm.RegisterEngine("peer", peer)
+	lead.SetRelayManager(rm)
+	peer.SetRelayManager(rm)
+
+	if err := lead.ClaimTeamWorkspaceTask("discord:chatA", "ws1", "工作区1", "", "t", 7); err != nil {
+		t.Fatal(err)
+	}
+	relayKey := "relay:lead:discord:ws1"
+	s := peer.sessions.GetOrCreateActive(relayKey)
+	s.SetAgentSessionID("agent-relay-old", "test")
+	oldID := s.ID
+
+	end := beginTeamTurn(teamTurnFact{Chat: exitWSKey, Session: exitWSKey, Engine: lead.name, TaskID: 7})
+	freed, err := lead.ParkTeamWorkspaceWhy(exitWSKey, "", time.Time{}, "ask in turn", false)
+	if err != nil || freed {
+		t.Fatalf("deferred park = %v, %v; want paused without freeing", freed, err)
+	}
+	if cur := peer.sessions.GetOrCreateActive(relayKey); cur.ID != oldID || cur.GetAgentSessionID() != "agent-relay-old" {
+		t.Fatal("peer relay session reset while workspace turn was still running")
+	}
+
+	end()
+	lead.releaseReturnedWorkspace(exitWSKey)
+	if cur := peer.sessions.GetOrCreateActive(relayKey); cur.ID == oldID || cur.GetAgentSessionID() != "" {
+		t.Fatalf("peer relay session not reset after deferred release: id=%s (old=%s) agent=%q",
+			cur.ID, oldID, cur.GetAgentSessionID())
+	}
+}
+
+func TestWorkspaceResetRelaySessionQQGroup(t *testing.T) {
+	e := NewEngine("peer", &relayMemoryAgent{}, nil, "", LangEnglish)
+	t.Cleanup(e.cancel)
+
+	keys := []string{
+		"relay:lead:qq:g:12345",
+		"relay:lead:qq:12345:67890",
+		"relay:lead:qq:g:12345:task:t1",
+		"relay:lead:qq:g:99999",
+	}
+	oldIDs := make(map[string]string, len(keys))
+	for _, k := range keys {
+		s := e.sessions.GetOrCreateActive(k)
+		s.SetAgentSessionID("agent-"+k, "test")
+		oldIDs[k] = s.ID
+	}
+
+	if n := e.ResetTeamWorkspaceSessions("qq:g:12345"); n != 3 {
+		t.Fatalf("reset count = %d, want 3", n)
+	}
+	for _, k := range keys[:3] {
+		if cur := e.sessions.GetOrCreateActive(k); cur.ID == oldIDs[k] || cur.GetAgentSessionID() != "" {
+			t.Fatalf("%s not reset: id=%s (old=%s) agent=%q", k, cur.ID, oldIDs[k], cur.GetAgentSessionID())
+		}
+	}
+	if cur := e.sessions.GetOrCreateActive(keys[3]); cur.ID != oldIDs[keys[3]] || cur.GetAgentSessionID() != "agent-"+keys[3] {
+		t.Fatalf("unrelated QQ group relay session modified: %s", keys[3])
+	}
+}

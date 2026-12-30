@@ -1863,6 +1863,28 @@ type replyContext struct {
 	recordAgentReply func(string)
 }
 
+var _ core.SessionKeyParser = (*Platform)(nil)
+
+// ParseSessionKey extracts the bare group or user ID from QQ session keys
+// ("qq:g:<groupID>", "qq:<groupID>:<userID>", or "qq:<userID>").
+func (p *Platform) ParseSessionKey(sessionKey string) (string, bool) {
+	parts := strings.SplitN(sessionKey, ":", 3)
+	if len(parts) < 2 || parts[0] != "qq" {
+		return "", false
+	}
+	if len(parts) == 3 && parts[1] == "g" {
+		groupID, _, _ := strings.Cut(parts[2], ":")
+		if groupID == "" {
+			return "", false
+		}
+		return groupID, true
+	}
+	if parts[1] == "" {
+		return "", false
+	}
+	return parts[1], true
+}
+
 func (p *Platform) ReconstructReplyCtx(sessionKey string) (any, error) {
 	// qq:{userID}, qq:{groupID}:{userID} or qq:g:{groupID}
 	parts := strings.SplitN(sessionKey, ":", 3)

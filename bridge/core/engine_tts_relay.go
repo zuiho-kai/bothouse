@@ -83,12 +83,17 @@ func (e *Engine) platformForName(name string) Platform {
 }
 
 func (e *Engine) relayContextForSourceSessionKey(fromProject, sourceSessionKey string) (Agent, *SessionManager, string, error) {
-	platformName, chatID, err := parseSessionKeyParts(sourceSessionKey)
+	platformName, chatID, err := e.parseSessionKeyParts(sourceSessionKey)
 	if err != nil {
 		return nil, nil, "", fmt.Errorf("invalid source session key: %w", err)
 	}
 
-	relaySessionKey := relayConversationKey(fromProject, platformName, chatID)
+	// Routing uses the bare chat ID; conversation history also keeps group identity.
+	conversationChatID := chatID
+	if platformName != "relay" {
+		_, conversationChatID, _ = strings.Cut(chatOf(sourceSessionKey), ":")
+	}
+	relaySessionKey := relayConversationKey(fromProject, platformName, conversationChatID)
 	if !e.multiWorkspace || e.workspaceBindings == nil {
 		return e.agent, e.sessions, relaySessionKey, nil
 	}
@@ -171,6 +176,8 @@ func (e *Engine) handleTrackedRelay(ctx context.Context, fromProject, sourceSess
 		return "", err
 	}
 	session := sessions.GetOrCreateActive(relaySessionKey)
+	relayRunCtx, relayCancel := context.WithCancel(e.ctx)
+	run := e.relaySessions.begin(relayWorkspaceKey(relaySessionKey, ccSessionKey), relaySessionKey, session, relayCancel)
 	// The team's work key is the relay's role-event session key: the snapshot
 	// counts this one work item by that key, so its events must name it too.
 	teamKey, finishTeamWork := e.teamBeginRelay(fromProject, sourceSessionKey, ccSessionKey)
@@ -182,35 +189,46 @@ func (e *Engine) handleTrackedRelay(ctx context.Context, fromProject, sourceSess
 	draining := false
 	defer func() {
 		if !draining {
+			e.relaySessions.end(run)
 			finishTeamWork(teamOutcome)
 		}
 	}()
+	if sessions.ActiveSessionID(relaySessionKey) != session.ID {
+		teamOutcome = teamWorkFailed
+		return "", errRelayWorkspaceReset
+	}
 
 	var relayEnv []string
-	startCtx := e.ctx
+	startCtx := relayRunCtx
 	if !isolated {
 		relayEnv = append(e.roleSessionEnv(ccSessionKey), "CC_AGENT="+agent.Name())
 		e.applySessionModel(agent, relaySessionKey)
 		e.applySessionInstructions(agent, relaySessionKey)
-		startCtx = WithSessionSettings(e.ctx, e.sessionSettingsFor(ccSessionKey))
+		startCtx = WithSessionSettings(relayRunCtx, e.sessionSettingsFor(ccSessionKey))
 	}
 
-	// Use the engine context (not the relay timeout context) so that the
-	// agent process is not killed when the relay deadline fires. The relay
-	// timeout only controls how long we *wait* for the response.
+	// Use the relay run context (derived from engine context, cancelled on workspace
+	// reset, not on the caller wait timeout) so the agent process survives a wait
+	// timeout but stops when its workspace is reset.
 	resumeID := session.GetAgentSessionID()
 	agentSession, err := startWithSessionEnv(agent, relayEnv, func() (AgentSession, error) {
 		return agent.StartSession(startCtx, resumeID)
 	})
 	startedFresh := resumeID == ""
 	if err != nil {
+		if run.isStopped() {
+			teamOutcome = teamWorkFailed
+			return "", errRelayWorkspaceReset
+		}
 		// Resume failed — fall back to a fresh session so the relay is not
 		// permanently broken by a corrupted/stale session ID.
 		if resumeID != "" {
 			slog.Warn("relay: session resume failed, trying fresh session",
 				"relay_key", relaySessionKey, "error", err)
-			session.SetAgentSessionID("", agent.Name())
-			sessions.Save()
+			if !run.clearSessionID(sessions, agent.Name()) {
+				teamOutcome = teamWorkFailed
+				return "", errRelayWorkspaceReset
+			}
 			agentSession, err = startWithSessionEnv(agent, relayEnv, func() (AgentSession, error) {
 				return agent.StartSession(startCtx, "")
 			})
@@ -218,45 +236,38 @@ func (e *Engine) handleTrackedRelay(ctx context.Context, fromProject, sourceSess
 		}
 		if err != nil {
 			teamOutcome = teamWorkFailed
+			if run.isStopped() {
+				return "", errRelayWorkspaceReset
+			}
 			return "", fmt.Errorf("start relay session: %w", err)
 		}
+	}
+	if !run.attach(agentSession) {
+		teamOutcome = teamWorkFailed
+		return "", errRelayWorkspaceReset
 	}
 	// CLI pins and per-session overrides may differ from the admission model.
 	// Attribute events to the actual session and recheck before its first send.
 	turnScope := e.quotaScopeOfSession(agent, agentSession)
 	if until := e.quotaCoolingFor(turnScope); !until.IsZero() {
-		agentSession.Close()
+		run.closeSession()
 		return "", fmt.Errorf("engine %q quota cooling until %s", e.name, quotaCoolingWhen(until))
 	}
-	e.trackRelaySession(agentSession) // #624 K4: Stop closes relay sessions too
-	if startedFresh {
+	if startedFresh && !run.isStopped() {
 		// maomao fork: a relay context started without resume gets the target's MEMORY.md
 		// on its first turn too (memoryBlock), like the channel path (startInteractive).
 		session.MarkFreshContext()
 	}
 
 	saveRelaySessionID := func(id string, force bool) {
-		if id == "" {
-			return
-		}
-		changed := false
-		if force {
-			session.SetAgentSessionID(id, agent.Name())
-			changed = true
-		} else {
-			changed = session.CompareAndSetAgentSessionID(id, agent.Name())
-		}
-		if !changed {
-			return
-		}
-		pendingName := session.GetName()
-		if pendingName != "" && pendingName != "session" && pendingName != "default" {
-			sessions.SetSessionName(id, pendingName)
-		}
-		sessions.Save()
+		run.saveSessionID(sessions, agent.Name(), id, force)
 	}
 
 	saveRelaySessionID(agentSession.CurrentSessionID(), false)
+	if run.isStopped() {
+		teamOutcome = teamWorkFailed
+		return "", errRelayWorkspaceReset
+	}
 
 	// ACP Send waits for the whole turn, including permission responses.
 	// The sender owns this buffered completion channel so it can finish even
@@ -280,6 +291,12 @@ func (e *Engine) handleTrackedRelay(ctx context.Context, fromProject, sourceSess
 	}
 	sendResult := make(chan error, 1)
 	go func() {
+		select {
+		case <-run.stopCh:
+			sendResult <- errRelayWorkspaceReset
+			return
+		default:
+		}
 		if order, ok := ctx.Value(nativeOrderKey{}).(*nativeOrder); ok {
 			select {
 			case <-order.stop:
@@ -306,24 +323,33 @@ func (e *Engine) handleTrackedRelay(ctx context.Context, fromProject, sourceSess
 		if resultReceived && sendDone == nil {
 			slog.Info("relay: turn complete", "from", fromProject, "to", e.name, "response_len", len(response))
 			teamOutcome = teamWorkCompleted
-			agentSession.Close()
+			run.closeSession()
 			return response, nil
 		}
 		if events == nil && sendDone == nil {
 			break
 		}
 		select {
+		case <-run.stopCh:
+			run.closeSession()
+			teamOutcome = teamWorkFailed
+			return "", errRelayWorkspaceReset
 		case <-ctx.Done():
+			if run.isStopped() {
+				run.closeSession()
+				teamOutcome = teamWorkFailed
+				return "", errRelayWorkspaceReset
+			}
 			// Only the wait timed out. The drain now owns both outstanding
 			// Send completion and events; team work stays busy until it ends.
 			draining = true
-			go e.drainRelaySession(turnScope, context.WithoutCancel(ctx), agent, agentSession, session, sessions, agent.Name(), relaySessionKey, roleEventKey, finishTeamWork, events, sendDone, resultReceived, response, textParts, stop, nudge, completion)
+			go e.drainTrackedRelaySession(run, turnScope, context.WithoutCancel(ctx), agent, agentSession, session, sessions, agent.Name(), relaySessionKey, roleEventKey, finishTeamWork, events, sendDone, resultReceived, response, textParts, stop, nudge, completion)
 			if quiet {
 				return strings.Join(textParts, ""), &relayDrainingError{ctx.Err()}
 			}
 			return relayPartialResponseOrError(ctx.Err(), textParts, fromProject, e.name)
 		case <-e.ctx.Done():
-			agentSession.Close()
+			run.closeSession()
 			return "", e.ctx.Err()
 		case content, ok := <-nudge:
 			if !ok {
@@ -336,7 +362,7 @@ func (e *Engine) handleTrackedRelay(ctx context.Context, fromProject, sourceSess
 			injectRelayReminder(agent, agentSession, content)
 		case <-stop:
 			textParts, response, resultReceived = relayTakeBuffered(ctx, order, events, textParts, response, resultReceived)
-			agentSession.Close()
+			run.closeSession()
 			if resultReceived {
 				slog.Info("relay: watch stop after the result; recorded as done", "from", fromProject, "to", e.name)
 				teamOutcome = teamWorkCompleted
@@ -349,7 +375,10 @@ func (e *Engine) handleTrackedRelay(ctx context.Context, fromProject, sourceSess
 			sendDone = nil
 			if err != nil {
 				teamOutcome = teamWorkFailed
-				agentSession.Close()
+				run.closeSession()
+				if run.isStopped() {
+					return "", errRelayWorkspaceReset
+				}
 				return "", fmt.Errorf("send relay message: %w", err)
 			}
 		case event, ok := <-events:
@@ -394,7 +423,7 @@ func (e *Engine) handleTrackedRelay(ctx context.Context, fromProject, sourceSess
 					}
 					failed, _ := event.Metadata[MetaResultIsError].(bool)
 					if _, exhausted := QuotaExhaustedReset(event); exhausted || failed || event.Error != nil {
-						agentSession.Close()
+						run.closeSession()
 						teamOutcome = teamWorkFailed
 						return "", fmt.Errorf("next: unsuccessful terminal event")
 					}
@@ -410,7 +439,7 @@ func (e *Engine) handleTrackedRelay(ctx context.Context, fromProject, sourceSess
 				// Preserve Send errors even when the terminal event arrives first.
 				resultReceived = true
 			case EventError:
-				agentSession.Close()
+				run.closeSession()
 				teamOutcome = teamWorkFailed
 				if event.Error != nil {
 					if until, ok := e.quotaCoolingUntilFor(turnScope, event.Error.Error()); ok {
@@ -425,7 +454,7 @@ func (e *Engine) handleTrackedRelay(ctx context.Context, fromProject, sourceSess
 					Behavior:     "allow",
 					UpdatedInput: event.ToolInputRaw,
 				}); err != nil {
-					agentSession.Close()
+					run.closeSession()
 					teamOutcome = teamWorkFailed
 					return "", err
 				}
@@ -434,7 +463,11 @@ func (e *Engine) handleTrackedRelay(ctx context.Context, fromProject, sourceSess
 	}
 
 	// Event channel closed without EventResult.
-	agentSession.Close()
+	run.closeSession()
+	if run.isStopped() {
+		teamOutcome = teamWorkFailed
+		return "", errRelayWorkspaceReset
+	}
 
 	if ctx.Err() != nil {
 		if quiet {
@@ -540,9 +573,25 @@ var relayDrainSafety = 10 * time.Minute
 // safety timeout prevents the goroutine from leaking if the agent hangs; task
 // relays leave that to the ten-minute watch (stop and nudge).
 func (e *Engine) drainRelaySession(turnScope quotaScope, ctx context.Context, agent Agent, agentSession AgentSession, session *Session, sessions *SessionManager, agentName, relaySessionKey, roleEventKey string, finishTeamWork func(teamWorkOutcome), events <-chan Event, sendDone <-chan error, resultReceived bool, response string, textParts []string, stop <-chan struct{}, nudge <-chan string, completion []func(string, error)) {
+	e.drainTrackedRelaySession(nil, turnScope, ctx, agent, agentSession, session, sessions, agentName, relaySessionKey, roleEventKey, finishTeamWork, events, sendDone, resultReceived, response, textParts, stop, nudge, completion)
+}
+
+func (e *Engine) drainTrackedRelaySession(run *trackedRelay, turnScope quotaScope, ctx context.Context, agent Agent, agentSession AgentSession, session *Session, sessions *SessionManager, agentName, relaySessionKey, roleEventKey string, finishTeamWork func(teamWorkOutcome), events <-chan Event, sendDone <-chan error, resultReceived bool, response string, textParts []string, stop <-chan struct{}, nudge <-chan string, completion []func(string, error)) {
 	teamOutcome := teamWorkUnconfirmed
 	completionErr := fmt.Errorf("relay: background execution ended without a confirmed result")
+	var resetStop <-chan struct{}
+	closeSession := func() {
+		if run != nil {
+			run.closeSession()
+		} else if agentSession != nil {
+			agentSession.Close()
+		}
+	}
+	if run != nil {
+		resetStop = run.stopCh
+	}
 	defer func() {
+		e.relaySessions.end(run)
 		finishTeamWork(teamOutcome)
 		for _, complete := range completion {
 			if complete != nil {
@@ -566,21 +615,31 @@ func (e *Engine) drainRelaySession(turnScope quotaScope, ctx context.Context, ag
 				"relay_key", relaySessionKey)
 			teamOutcome = teamWorkCompleted
 			completionErr = nil
-			agentSession.Close()
+			closeSession()
 			return
 		}
 		if events == nil && sendDone == nil {
-			agentSession.Close()
+			if run.isStopped() {
+				teamOutcome, completionErr = teamWorkFailed, errRelayWorkspaceReset
+			}
+			closeSession()
 			return
 		}
 		select {
+		case <-resetStop:
+			closeSession()
+			teamOutcome, completionErr = teamWorkFailed, errRelayWorkspaceReset
+			return
 		case err := <-sendDone:
 			sendDone = nil
 			if err != nil {
 				slog.Warn("relay: background send failed", "relay_key", relaySessionKey, "error", err)
 				completionErr = err
+				if run.isStopped() {
+					completionErr = errRelayWorkspaceReset
+				}
 				teamOutcome = teamWorkFailed
-				agentSession.Close()
+				closeSession()
 				return
 			}
 		case content, ok := <-nudge:
@@ -588,7 +647,7 @@ func (e *Engine) drainRelaySession(turnScope quotaScope, ctx context.Context, ag
 				nudge = nil
 				continue
 			}
-			if resultReceived { // the turn already answered; do not start another one
+			if resultReceived || run.isStopped() { // the turn already answered or was reset
 				continue
 			}
 			injectRelayReminder(agent, agentSession, content)
@@ -599,8 +658,12 @@ func (e *Engine) drainRelaySession(turnScope quotaScope, ctx context.Context, ag
 				continue
 			}
 			if ev.SessionID != "" {
-				session.SetAgentSessionID(ev.SessionID, agentName)
-				sessions.Save()
+				if run != nil {
+					run.saveSessionID(sessions, agentName, ev.SessionID, true)
+				} else {
+					session.SetAgentSessionID(ev.SessionID, agentName)
+					sessions.Save()
+				}
 			}
 			e.observeQuotaEventFor(ev, relaySessionKey, agentSession, turnScope)
 			e.observeRoleAgentEvent(roleEventKey, ev, textParts)
@@ -622,20 +685,25 @@ func (e *Engine) drainRelaySession(turnScope quotaScope, ctx context.Context, ag
 				slog.Warn("relay: background drain got error",
 					"relay_key", relaySessionKey, "error", ev.Error)
 				teamOutcome = teamWorkFailed
-				agentSession.Close()
+				closeSession()
 				return
 			case EventPermissionRequest:
+				if run.isStopped() {
+					closeSession()
+					teamOutcome, completionErr = teamWorkFailed, errRelayWorkspaceReset
+					return
+				}
 				if err := respondTaskPermission(ctx, agentSession, ev.RequestID, PermissionResult{
 					Behavior: "allow", UpdatedInput: ev.ToolInputRaw,
 				}); err != nil {
 					completionErr, teamOutcome = err, teamWorkFailed
-					agentSession.Close()
+					closeSession()
 					return
 				}
 			}
 		case <-stop:
 			textParts, response, resultReceived = relayTakeBuffered(ctx, nil, events, textParts, response, resultReceived)
-			agentSession.Close()
+			closeSession()
 			if resultReceived {
 				teamOutcome, completionErr = teamWorkCompleted, nil
 				return
@@ -647,10 +715,10 @@ func (e *Engine) drainRelaySession(turnScope quotaScope, ctx context.Context, ag
 		case <-timeout:
 			slog.Warn("relay: background drain timed out, closing session",
 				"relay_key", relaySessionKey)
-			agentSession.Close()
+			closeSession()
 			return
 		case <-e.ctx.Done():
-			agentSession.Close()
+			closeSession()
 			return
 		}
 	}
