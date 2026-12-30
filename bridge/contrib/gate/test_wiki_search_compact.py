@@ -3,11 +3,13 @@ import array
 import gc
 import math
 import pathlib
+import sys
 import tempfile
 import unittest
 from unittest import mock
 import weakref
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import vector_search
 import wiki_search
 
