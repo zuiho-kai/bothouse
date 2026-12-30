@@ -495,9 +495,7 @@ func (s *Session) stripContinueSessionSentinel() {
 	s.mu.Unlock()
 }
 
-func (s *Session) ClearHistory() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *Session) clearHistoryLocked() {
 	s.History = nil
 	s.histSaved = 0
 	s.histDiskCount = 0
@@ -505,6 +503,12 @@ func (s *Session) ClearHistory() {
 	s.histDiskLast = nil
 	s.histDiskAssistantTimes = nil
 	s.histRewrite = true
+}
+
+func (s *Session) ClearHistory() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.clearHistoryLocked()
 }
 
 // HistoryLen returns the current number of history entries (disk + in-memory).
@@ -1096,7 +1100,7 @@ func (sm *SessionManager) removeSessionRecordLocked(id string) {
 func (sm *SessionManager) dropEmptySessionLocked(s *Session) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.busy || s.AgentSessionID != "" || len(s.History) != 0 || s.HandoffFrom != "" {
+	if s.busy || s.AgentSessionID != "" || s.histDiskCount+len(s.History) != 0 || s.HandoffFrom != "" {
 		return false
 	}
 	for _, id := range s.PastAgentSessionIDs {
@@ -1131,8 +1135,7 @@ func (sm *SessionManager) resetActiveSession(userKey string, expected *Session, 
 	cur.recordPastAgentSessionID()
 	cur.AgentSessionID = ""
 	cur.AgentType = ""
-	cur.History = nil
-	cur.histRewrite = true
+	cur.clearHistoryLocked()
 	cur.HandoffFrom = ""
 	cur.HandoffReason = ""
 	cur.handoffTaken = [2]string{}

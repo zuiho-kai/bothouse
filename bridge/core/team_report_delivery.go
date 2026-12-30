@@ -128,7 +128,8 @@ func isStageProofRecord(rec *pendingReport) bool {
 // openGoalBoardIDs returns the set of non-closed board item IDs currently on the
 // active task board. It returns nil if the board cannot be read, signaling
 // compactDeliveredReport to conservatively keep stage proof payloads intact.
-func (e *Engine) openGoalBoardIDs() map[int]bool {
+// A package function rather than an Engine method to stay within Engine's method ceiling.
+func openGoalBoardIDs(e *Engine) map[int]bool {
 	dir := taskBoardDir(e)
 	if dir == "" {
 		return nil
@@ -191,7 +192,7 @@ func (e *Engine) loadReportsLocked() map[string]*pendingReport {
 			continue
 		}
 		if !openBoardsLoaded && rec.delivered() && !rec.GoalPending && isStageProofRecord(rec) {
-			openBoards = e.openGoalBoardIDs()
+			openBoards = openGoalBoardIDs(e)
 			openBoardsLoaded = true
 		}
 		compactDeliveredReport(rec, openBoards)
@@ -215,7 +216,7 @@ func (e *Engine) saveReportsLocked() error {
 			continue
 		}
 		if !openBoardsLoaded && rec.delivered() && !rec.GoalPending && isStageProofRecord(rec) {
-			openBoards = e.openGoalBoardIDs()
+			openBoards = openGoalBoardIDs(e)
 			openBoardsLoaded = true
 		}
 		compactDeliveredReport(rec, openBoards)

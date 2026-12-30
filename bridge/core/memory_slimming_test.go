@@ -461,3 +461,52 @@ func TestCompactDeliveredReport(t *testing.T) {
 		t.Fatalf("closed-goal stage proof should compact Closure.Original, got len=%d", len(stageClosed.Closure.Original))
 	}
 }
+
+func TestResetActiveSessionAndDropEmptyRespectDiskFoldedHistory(t *testing.T) {
+	storePath := filepath.Join(t.TempDir(), "sessions.json")
+	sm := NewSessionManager(storePath)
+
+	s := sm.GetOrCreateActive("u1")
+	big := strings.Repeat("h", 40*1024)
+	s.AddHistory("user", big)
+	s.AddHistory("assistant", big)
+	sm.Save()
+
+	smReloaded := NewSessionManager(storePath)
+	reloaded := smReloaded.GetOrCreateActive("u1")
+	if reloaded.HistoryLen() != 2 || len(reloaded.History) != 0 {
+		t.Fatalf("expected disk-folded history (disk=2, mem=0), got total=%d mem=%d", reloaded.HistoryLen(), len(reloaded.History))
+	}
+
+	smReloaded.mu.Lock()
+	dropped := smReloaded.dropEmptySessionLocked(reloaded)
+	smReloaded.mu.Unlock()
+	if dropped {
+		t.Fatalf("dropEmptySessionLocked must not drop a session with disk-folded history")
+	}
+
+	if _, ok := smReloaded.resetActiveSession("u1", reloaded, "", true, true); !ok {
+		t.Fatalf("resetActiveSession failed")
+	}
+	if reloaded.HistoryLen() != 0 {
+		t.Fatalf("resetActiveSession should clear disk-folded history metadata, got %d", reloaded.HistoryLen())
+	}
+}
+
+func TestSessionRolesIncludesTopLevelPastAgentIDs(t *testing.T) {
+	dataDir := t.TempDir()
+	sessDir := filepath.Join(dataDir, "sessions")
+	if err := os.MkdirAll(sessDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	payload := `{"past_agent_session_ids":["past-top-1"],"sessions":{"s1":{"agent_session_id":"cur-1","past_agent_session_ids":["past-inner-1"]}}}`
+	if err := os.WriteFile(filepath.Join(sessDir, "alpha_0.json"), []byte(payload), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	roles := SessionRoles(dataDir)
+	for _, id := range []string{"past-top-1", "cur-1", "past-inner-1"} {
+		if roles[id] != "alpha" {
+			t.Fatalf("roles[%q] = %q, want %q", id, roles[id], "alpha")
+		}
+	}
+}
