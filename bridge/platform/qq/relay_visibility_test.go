@@ -64,3 +64,25 @@ func TestReconstructReplyCtxRelayGroupVisibility(t *testing.T) {
 		})
 	}
 }
+
+func TestPlatformQQParseSessionKey(t *testing.T) {
+	var parser core.SessionKeyParser = &Platform{}
+	for _, tc := range []struct {
+		key  string
+		want string
+		ok   bool
+	}{
+		{"qq:g:12345", "12345", true},
+		{"qq:g:12345:extra", "12345", true},
+		{"qq:12345:67890", "12345", true},
+		{"qq:12345", "12345", true},
+		{"qq:g:", "", false},
+		{"discord:12345", "", false},
+		{"invalid", "", false},
+	} {
+		got, ok := parser.ParseSessionKey(tc.key)
+		if got != tc.want || ok != tc.ok {
+			t.Errorf("ParseSessionKey(%q) = (%q, %v), want (%q, %v)", tc.key, got, ok, tc.want, tc.ok)
+		}
+	}
+}

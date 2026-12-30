@@ -274,7 +274,7 @@ func (rm *RelayManager) Send(ctx context.Context, req RelayRequest) (*RelayRespo
 	if req.Workspace != "" && req.TaskID == "" {
 		return nil, fmt.Errorf("relay: workspace requires a task dispatch (task_id and request_id)")
 	}
-	platform, chatID, err := parseSessionKeyParts(req.SessionKey)
+	platform, chatID, err := rm.parseSessionKeyParts(req.SessionKey)
 	if err != nil {
 		return nil, fmt.Errorf("relay: invalid session key: %w", err)
 	}
@@ -485,9 +485,13 @@ func (rm *RelayManager) relayContext(ctx context.Context) (context.Context, cont
 	return context.WithTimeout(ctx, timeout)
 }
 
+func isSessionKeyTypeTag(segment string) bool {
+	return len(segment) == 1 && segment[0] >= 'a' && segment[0] <= 'z'
+}
+
 func parseSessionKeyParts(sessionKey string) (platform, chatID string, err error) {
-	// Format: "platform:chatID:userID"
-	// Relay session format: "relay:sourceProject:chatID"
+	// Format: "platform:chatID:userID", "platform:<typeTag>:chatID[:userID]",
+	// or "relay:sourceProject:chatID".
 	parts := strings.SplitN(sessionKey, ":", 3)
 	if len(parts) < 2 {
 		return "", "", fmt.Errorf("invalid session key format: %q", sessionKey)
@@ -496,10 +500,64 @@ func parseSessionKeyParts(sessionKey string) (platform, chatID string, err error
 		// For relay sessions, chatID is the third part: "relay:sourceProject:chatID"
 		return parts[0], parts[2], nil
 	}
-	if parts[0] == "qq" && len(parts) == 3 && parts[1] == "g" {
+	if len(parts) == 3 && isSessionKeyTypeTag(parts[1]) {
 		return parts[0], extractChannelID(sessionKey), nil
 	}
 	return parts[0], parts[1], nil
+}
+
+func parseSessionKeyPartsForPlatform(p Platform, sessionKey string) (platform, chatID string, err error) {
+	parts := strings.SplitN(sessionKey, ":", 3)
+	if len(parts) < 2 {
+		return "", "", fmt.Errorf("invalid session key format: %q", sessionKey)
+	}
+	if parts[0] == "relay" && len(parts) == 3 {
+		return parts[0], parts[2], nil
+	}
+	if parser, ok := p.(SessionKeyParser); ok {
+		if parsedChat, handled := parser.ParseSessionKey(sessionKey); handled && parsedChat != "" {
+			return parts[0], parsedChat, nil
+		}
+	}
+	return parseSessionKeyParts(sessionKey)
+}
+
+func (e *Engine) parseSessionKeyParts(sessionKey string) (platform, chatID string, err error) {
+	if e == nil {
+		return parseSessionKeyParts(sessionKey)
+	}
+	plat, _, _ := strings.Cut(sessionKey, ":")
+	return parseSessionKeyPartsForPlatform(e.platformForName(plat), sessionKey)
+}
+
+func (rm *RelayManager) parseSessionKeyParts(sessionKey string) (platform, chatID string, err error) {
+	if rm == nil {
+		return parseSessionKeyParts(sessionKey)
+	}
+	plat, _, ok := strings.Cut(sessionKey, ":")
+	if !ok || plat == "relay" {
+		return parseSessionKeyParts(sessionKey)
+	}
+	var matched Platform
+	rm.mu.RLock()
+	for _, eng := range rm.engines {
+		if eng == nil {
+			continue
+		}
+		for _, p := range eng.platforms {
+			if strings.EqualFold(p.Name(), plat) {
+				if _, ok := p.(SessionKeyParser); ok {
+					matched = p
+					break
+				}
+			}
+		}
+		if matched != nil {
+			break
+		}
+	}
+	rm.mu.RUnlock()
+	return parseSessionKeyPartsForPlatform(matched, sessionKey)
 }
 
 // resolveGroupVisibilityKey computes the session key used for relay

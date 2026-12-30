@@ -69,7 +69,7 @@ func (e *Engine) externalTaskTarget(event ExternalTaskEvent) (*externalTaskTarge
 		return nil, errors.New("task executor paused, stopped or cooling")
 	}
 	key := taskCardSessionKey(task)
-	platformName, channel, err := parseSessionKeyParts(key)
+	platformName, channel, err := target.parseSessionKeyParts(key)
 	if err != nil {
 		return nil, err
 	}

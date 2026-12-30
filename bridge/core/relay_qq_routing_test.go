@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -12,6 +13,7 @@ func TestParseSessionKeyPartsRouting(t *testing.T) {
 		{"qq:g:12345", "qq", "12345"},
 		{"qq:12345:67890", "qq", "12345"},
 		{"qq:12345", "qq", "12345"},
+		{"dingtalk:g:cid123", "dingtalk", "cid123"},
 		{"discord:room:user", "discord", "room"},
 		{"feishu:room", "feishu", "room"},
 		{"relay:source:qq:g:12345", "relay", "qq:g:12345"},
@@ -106,5 +108,75 @@ func TestQQRelayConversationIsolation(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+type customKeyParserPlatform struct {
+	stubPlatformEngine
+	resolved map[string]string
+}
+
+func (p *customKeyParserPlatform) ResolveChannelName(id string) (string, error) {
+	if name, ok := p.resolved[id]; ok {
+		return name, nil
+	}
+	return id, nil
+}
+
+func (p *customKeyParserPlatform) ParseSessionKey(sessionKey string) (string, bool) {
+	parts := strings.Split(sessionKey, ":")
+	if len(parts) >= 3 && parts[0] == p.n && parts[1] == "room" {
+		return parts[2], true
+	}
+	return "", false
+}
+
+func TestSessionKeyParserCapability(t *testing.T) {
+	const sourceKey = "custom:room:98765:user42"
+	base := t.TempDir()
+	work := normalizeWorkspacePath(filepath.Join(base, "project"))
+	if err := os.MkdirAll(work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	p := &customKeyParserPlatform{
+		stubPlatformEngine: stubPlatformEngine{n: "custom"},
+		resolved:           map[string]string{"98765": "project"},
+	}
+	e := newTestEngineWithMultiWorkspaceAgent(t, base)
+	t.Cleanup(e.cancel)
+	e.platforms = []Platform{p}
+	peer := NewEngine("target", &relayMemoryAgent{}, nil, "", LangEnglish)
+	t.Cleanup(peer.cancel)
+
+	rm := NewRelayManager("")
+	rm.RegisterEngine(e.name, e)
+	rm.RegisterEngine("target", peer)
+	e.relayManager = rm
+
+	e.cmdBind(p, &Message{SessionKey: sourceKey}, []string{"target"})
+	if b := rm.GetBinding("98765"); b == nil || b.Bots[e.name] != e.name || b.Bots["target"] != "target" {
+		t.Fatalf("/bind did not use SessionKeyParser chat ID: %+v", b)
+	}
+	if _, err := rm.Send(context.Background(), RelayRequest{
+		From:       e.name,
+		To:         "target",
+		SessionKey: sourceKey,
+		Message:    "go",
+	}); err != nil {
+		t.Fatalf("relay send via SessionKeyParser failed: %v", err)
+	}
+
+	e.workspaceBindings.Bind("project:test", "custom:98765", "project", work)
+	_, wantSessions, err := e.getOrCreateWorkspaceAgent(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, gotSessions, _, err := e.relayContextForSourceSessionKey("source", sourceKey)
+	if err != nil {
+		t.Fatalf("relay workspace lookup via SessionKeyParser: %v", err)
+	}
+	if gotSessions != wantSessions {
+		t.Fatalf("relay workspace sessions = %p, want %p", gotSessions, wantSessions)
 	}
 }

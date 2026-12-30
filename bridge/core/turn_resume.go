@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -935,12 +936,205 @@ func (e *Engine) retryFreshOnResumeError(p Platform, msg Message, errMsg string,
 
 // ---- relay sessions (#8: sessions a relay starts are closed on stop too) ----
 
+// errRelayWorkspaceReset reports that a relay run was stopped because its
+// workspace session was reset (park, archive, handback, or stale release).
+var errRelayWorkspaceReset = errors.New("relay stopped: workspace session reset")
+
+type trackedRelay struct {
+	workspaceKey string
+	relayKey     string
+	session      *Session
+	cancel       context.CancelFunc
+	stopCh       chan struct{}
+	stopOnce     sync.Once
+
+	mu           sync.Mutex
+	stopped      bool
+	agentSession AgentSession
+}
+
+func (r *trackedRelay) isStopped() bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	stopped := r.stopped
+	r.mu.Unlock()
+	return stopped
+}
+
+// attach binds a started AgentSession to the tracked relay. If a workspace reset
+// already stopped this relay while StartSession was in flight, attach closes as
+// immediately and returns false so the caller aborts without sending.
+func (r *trackedRelay) attach(as AgentSession) bool {
+	if r == nil {
+		return true
+	}
+	r.mu.Lock()
+	if r.stopped {
+		r.mu.Unlock()
+		if as != nil {
+			as.Close()
+		}
+		return false
+	}
+	r.agentSession = as
+	r.mu.Unlock()
+	return true
+}
+
+// closeSession detaches and closes the current AgentSession once.
+func (r *trackedRelay) closeSession() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	as := r.agentSession
+	r.agentSession = nil
+	r.mu.Unlock()
+	if as != nil {
+		as.Close()
+	}
+}
+
+func (r *trackedRelay) stopAndTakeSession() AgentSession {
+	r.mu.Lock()
+	r.stopped = true
+	as := r.agentSession
+	r.agentSession = nil
+	r.mu.Unlock()
+	r.stopOnce.Do(func() { close(r.stopCh) })
+	if r.cancel != nil {
+		r.cancel()
+	}
+	return as
+}
+
+// saveSessionID persists an agent session ID only while this relay has not been
+// stopped by a workspace reset. Checking stopped and updating Session under r.mu
+// prevents a late startup from mutating the old Session after ResetTeamWorkspaceSessions
+// marks it stopped.
+func (r *trackedRelay) saveSessionID(sessions *SessionManager, agentName, id string, force bool) bool {
+	if id == "" || r == nil || r.session == nil {
+		return false
+	}
+	r.mu.Lock()
+	if r.stopped {
+		r.mu.Unlock()
+		return false
+	}
+	var changed bool
+	if force {
+		r.session.SetAgentSessionID(id, agentName)
+		changed = true
+	} else {
+		changed = r.session.CompareAndSetAgentSessionID(id, agentName)
+	}
+	r.mu.Unlock()
+	if !changed {
+		return false
+	}
+	if sessions != nil {
+		pendingName := r.session.GetName()
+		if pendingName != "" && pendingName != "session" && pendingName != "default" {
+			sessions.SetSessionName(id, pendingName)
+		}
+		sessions.Save()
+	}
+	return true
+}
+
+func (r *trackedRelay) clearSessionID(sessions *SessionManager, agentName string) bool {
+	if r == nil || r.session == nil {
+		return false
+	}
+	r.mu.Lock()
+	if r.stopped {
+		r.mu.Unlock()
+		return false
+	}
+	r.session.SetAgentSessionID("", agentName)
+	r.mu.Unlock()
+	if sessions != nil {
+		sessions.Save()
+	}
+	return true
+}
+
+func relayWorkspaceKey(relaySessionKey, ccSessionKey string) string {
+	ws := normIsoChat(relaySessionKey)
+	if !strings.Contains(ws, ":") && ccSessionKey != "" {
+		ws = normIsoChat(ccSessionKey)
+	}
+	return ws
+}
+
 type relaySessionSet struct {
 	orders   nativeOrders
 	mu       sync.Mutex
 	list     []AgentSession
+	runs     map[*trackedRelay]struct{}
 	nextWork uint64
 	work     map[string]activityRelay
+}
+
+func (e *Engine) beginTrackedRelay(workspaceKey, relayKey string, session *Session, cancel context.CancelFunc) *trackedRelay {
+	run := &trackedRelay{
+		workspaceKey: workspaceKey,
+		relayKey:     relayKey,
+		session:      session,
+		cancel:       cancel,
+		stopCh:       make(chan struct{}),
+	}
+	e.relaySessions.mu.Lock()
+	if e.relaySessions.runs == nil {
+		e.relaySessions.runs = make(map[*trackedRelay]struct{})
+	}
+	e.relaySessions.runs[run] = struct{}{}
+	e.relaySessions.mu.Unlock()
+	return run
+}
+
+func (e *Engine) endTrackedRelay(run *trackedRelay) {
+	if e == nil || run == nil {
+		return
+	}
+	e.relaySessions.mu.Lock()
+	delete(e.relaySessions.runs, run)
+	e.relaySessions.mu.Unlock()
+	run.closeSession()
+	if run.cancel != nil {
+		run.cancel()
+	}
+}
+
+// markWorkspaceRelaysStopped stops every starting, running, or draining relay
+// belonging to workspaceKey ("<platform>:<id>") and returns any live AgentSessions
+// grouped by relayKey so the caller can close them outside locks.
+func (e *Engine) markWorkspaceRelaysStopped(workspaceKey string) map[string][]AgentSession {
+	if e == nil || workspaceKey == "" {
+		return nil
+	}
+	var matched []*trackedRelay
+	e.relaySessions.mu.Lock()
+	for run := range e.relaySessions.runs {
+		if run.workspaceKey == workspaceKey {
+			matched = append(matched, run)
+			delete(e.relaySessions.runs, run)
+		}
+	}
+	e.relaySessions.mu.Unlock()
+
+	var live map[string][]AgentSession
+	for _, run := range matched {
+		if as := run.stopAndTakeSession(); as != nil {
+			if live == nil {
+				live = make(map[string][]AgentSession)
+			}
+			live[run.relayKey] = append(live[run.relayKey], as)
+		}
+	}
+	return live
 }
 
 // trackRelaySession registers an agent session a relay started itself (it is
@@ -965,14 +1159,26 @@ func (e *Engine) trackRelaySession(as AgentSession) {
 // clears the registry.
 func (e *Engine) takeLiveRelaySessions() []AgentSession {
 	e.relaySessions.mu.Lock()
-	defer e.relaySessions.mu.Unlock()
+	runs := make([]*trackedRelay, 0, len(e.relaySessions.runs))
+	for run := range e.relaySessions.runs {
+		runs = append(runs, run)
+	}
+	e.relaySessions.runs = nil
+	list := e.relaySessions.list
+	e.relaySessions.list = nil
+	e.relaySessions.mu.Unlock()
+
 	var out []AgentSession
-	for _, s := range e.relaySessions.list {
+	for _, run := range runs {
+		if as := run.stopAndTakeSession(); as != nil && as.Alive() {
+			out = append(out, as)
+		}
+	}
+	for _, s := range list {
 		if s.Alive() {
 			out = append(out, s)
 		}
 	}
-	e.relaySessions.list = nil
 	return out
 }
 

@@ -37,7 +37,7 @@ func (e *Engine) quotaReassignPick(session, title string, exclude ...string) (*E
 	var earliest time.Time
 	bound := map[string]bool{}
 	if rm := e.relayManager; rm != nil {
-		if _, chat, err := parseSessionKeyParts(session); err == nil {
+		if _, chat, err := e.parseSessionKeyParts(session); err == nil {
 			plat, _, _ := strings.Cut(session, ":")
 			if b := rm.EffectiveBindingFor(plat, chat, e.name); b != nil {
 				for k := range b.Bots {

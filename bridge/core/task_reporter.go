@@ -35,7 +35,7 @@ func (e *Engine) resolveTaskReporter(project, platform, session string) (TaskCar
 // workspace for a chat-channel source) and, for a cross-workspace dispatch, the
 // execution workspace too.
 func (rm *RelayManager) ResolveTaskReporter(source, project, platform, session string) (TaskCardPublisher, error) {
-	name, chat, err := parseSessionKeyParts(session)
+	name, chat, err := rm.parseSessionKeyParts(session)
 	if err != nil || name != platform {
 		return nil, errors.New("task reporter session platform mismatch")
 	}
@@ -91,7 +91,7 @@ func (e *Engine) taskReporterName(project, session string) string {
 
 // BoundBotName is the display name the channel binding gives project's bot, or "".
 func (rm *RelayManager) BoundBotName(project, session string) string {
-	_, chat, err := parseSessionKeyParts(session)
+	_, chat, err := rm.parseSessionKeyParts(session)
 	if err != nil {
 		return ""
 	}

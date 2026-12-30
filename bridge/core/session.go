@@ -936,12 +936,7 @@ func (sm *SessionManager) DeleteByAgentSessionID(agentSessionID string) int {
 }
 
 func (sm *SessionManager) deleteByIDLocked(id string) {
-	delete(sm.sessions, id)
-	if sm.storePath != "" {
-		if err := os.Remove(sessionHistoryPath(sm.storePath, id)); err != nil && !os.IsNotExist(err) {
-			slog.Warn("session: failed to remove history file", "session", id, "error", err)
-		}
-	}
+	sm.removeSessionRecordLocked(id)
 	for userKey, ids := range sm.userSessions {
 		for i, sid := range ids {
 			if sid == id {
@@ -953,6 +948,85 @@ func (sm *SessionManager) deleteByIDLocked(id string) {
 			sm.setActiveLocked(userKey, "")
 		}
 	}
+}
+
+func (sm *SessionManager) removeSessionRecordLocked(id string) {
+	delete(sm.sessions, id)
+	if sm.storePath != "" {
+		if err := os.Remove(sessionHistoryPath(sm.storePath, id)); err != nil && !os.IsNotExist(err) {
+			slog.Warn("session: failed to remove history file", "session", id, "error", err)
+		}
+	}
+}
+
+func (sm *SessionManager) isSupersededEmptySessionLocked(s *Session) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.AgentSessionID == "" && len(s.History) == 0 && s.HandoffFrom == ""
+}
+
+// resetActiveSession atomically clears and detaches userKey's active session
+// when it still matches expected and expectedAgentID. Superseded empty records
+// for userKey are removed so repeated resets keep retained sessions bounded.
+// When retire is true and no non-empty records remain for userKey, the key
+// itself is retired instead of creating a placeholder session; a subsequent
+// GetOrCreateActive allocates a fresh ID.
+func (sm *SessionManager) resetActiveSession(userKey string, expected *Session, expectedAgentID string, retire, save bool) (*Session, bool) {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+
+	cur := sm.sessions[sm.activeSession[userKey]]
+	if cur == nil || cur != expected {
+		return nil, false
+	}
+
+	cur.mu.Lock()
+	if cur.AgentSessionID != expectedAgentID {
+		cur.mu.Unlock()
+		return nil, false
+	}
+	cur.AgentSessionID = ""
+	cur.AgentType = ""
+	cur.History = nil
+	cur.histRewrite = true
+	cur.HandoffFrom = ""
+	cur.HandoffReason = ""
+	cur.handoffTaken = [2]string{}
+	cur.TurnCtx = nil
+	cur.clearApproveAllLocked()
+	cur.mu.Unlock()
+
+	ids := sm.userSessions[userKey]
+	kept := ids[:0]
+	for _, sid := range ids {
+		s := sm.sessions[sid]
+		if s == nil {
+			continue
+		}
+		if s == cur || sm.isSupersededEmptySessionLocked(s) {
+			sm.removeSessionRecordLocked(sid)
+			continue
+		}
+		kept = append(kept, sid)
+	}
+	if len(kept) == 0 {
+		delete(sm.userSessions, userKey)
+	} else {
+		sm.userSessions[userKey] = kept
+	}
+	sm.setActiveLocked(userKey, "")
+
+	var fresh *Session
+	if retire && len(kept) == 0 {
+		delete(sm.userMeta, userKey)
+		delete(sm.activation, userKey)
+	} else {
+		fresh = sm.createLocked(userKey, "")
+	}
+	if save {
+		sm.saveLocked()
+	}
+	return fresh, true
 }
 
 // Save persists current state to disk. Safe to call from outside (e.g. after message processing).

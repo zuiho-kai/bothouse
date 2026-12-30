@@ -2540,6 +2540,10 @@ func (e *Engine) TeamIdleWorkspaceNames(chat string) []string {
 	return out
 }
 
+func isTaskScopedRelayKey(k string) bool {
+	return strings.HasPrefix(k, "relay:") && strings.Contains(k, ":task:")
+}
+
 // ResetTeamWorkspaceSessions gives every session of this engine in workspace key
 // ("<platform>:<id>") — including peer relay sessions ("relay:<from>:<ws>" and
 // task-scoped variants) — a fresh, empty context: the running agent is stopped
@@ -2554,8 +2558,13 @@ func (e *Engine) ResetTeamWorkspaceSessions(key string) int {
 	// A persisted binding may outlive its loaded workspace after reaping or restart.
 	// Resolve it before taking the pool snapshot so its saved sessions are reset too.
 	e.sessionContextForKey(key)
+	// Stop live and starting relays for this workspace before snapshotting old
+	// agent session IDs so late startup completions cannot write into the old
+	// Session object and look like a replacement task during close.
+	stoppedRelays := e.markWorkspaceRelaysStopped(key)
 	n := 0
 	for _, sessions := range e.allSessionManagers() {
+		managerReset := 0
 		for _, k := range sessions.UserKeys() {
 			if normIsoChat(k) != key {
 				continue
@@ -2564,25 +2573,26 @@ func (e *Engine) ResetTeamWorkspaceSessions(key string) int {
 			e.dropPendingReset(k)
 			old := sessions.GetOrCreateActive(k)
 			oldID := old.GetAgentSessionID()
+			if live := stoppedRelays[k]; len(live) > 0 {
+				delete(stoppedRelays, k)
+				for _, as := range live {
+					e.closeAgentSessionWithTimeout(k, as)
+				}
+			}
 			e.cleanupInteractiveState(e.interactiveKeyForSessionKey(k))
 			// The close above can wait two minutes; a new task claimed in that window may
 			// already run in this session. Clearing it now would cut that task off and start a
 			// second process for it, so leave a session that changed while the old one closed.
-			if cur := sessions.GetOrCreateActive(k); cur != old || cur.GetAgentSessionID() != oldID {
+			fresh, ok := sessions.resetActiveSession(k, old, oldID, isTaskScopedRelayKey(k), false)
+			if !ok {
 				slog.Info("team workspace: session taken by a new turn while the old process closed, reset skipped",
-					"session_key", k, "old_agent_session", oldID, "agent_session", cur.GetAgentSessionID())
+					"session_key", k, "old_agent_session", oldID, "active_session", sessions.ActiveSessionID(k))
 				continue
 			}
-			old.SetAgentSessionID("", "")
-			old.ClearHistory()
-			old.TakeHandoffFrom()
-			// Even an empty relay can be waiting for StartSession to report its ID.
-			// Detach its mapping so that a late ID cannot reach the next task.
-			fresh := sessions.NewSession(k, "")
-			sessions.Save()
+			managerReset++
 			n++
 			// Relay sessions do not backfill platform channel messages.
-			if isRelay {
+			if isRelay || fresh == nil {
 				continue
 			}
 			// The next turn here (a handoff or a timer) reads the channel only from now on,
@@ -2595,6 +2605,14 @@ func (e *Engine) ResetTeamWorkspaceSessions(key string) int {
 					sessions.Save()
 				}
 			}(sessions, fresh)
+		}
+		if managerReset > 0 {
+			sessions.Save()
+		}
+	}
+	for relayKey, live := range stoppedRelays {
+		for _, as := range live {
+			e.closeAgentSessionWithTimeout(relayKey, as)
 		}
 	}
 	return n

@@ -5,10 +5,13 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -41,8 +44,8 @@ func TestWorkspaceResetRelayWhileStarting(t *testing.T) {
 	<-starting
 	n := e.ResetTeamWorkspaceSessions("discord:ws1")
 	close(agent.release)
-	if err := <-done; err != nil {
-		t.Fatal(err)
+	if err := <-done; !errors.Is(err, errRelayWorkspaceReset) {
+		t.Fatalf("stopped pending startup error = %v, want %v", err, errRelayWorkspaceReset)
 	}
 	if n != 1 {
 		t.Errorf("reset count during relay startup = %d, want 1", n)
@@ -50,8 +53,9 @@ func TestWorkspaceResetRelayWhileStarting(t *testing.T) {
 	if _, err := e.HandleRelay(context.Background(), "lead", "discord:ws1", "new task"); err != nil {
 		t.Fatal(err)
 	}
-	if _, resume := agent.turn(1); resume != "" {
-		t.Fatalf("new task resumed old starting relay %q", resume)
+	prompt, resume := agent.turn(0)
+	if !strings.Contains(prompt, "new task") || resume != "" {
+		t.Fatalf("first executed turn = (%q, %q), want new task with empty resume", prompt, resume)
 	}
 }
 
@@ -351,5 +355,323 @@ func assertWorkspaceArchiveSessions(t *testing.T, archive string, want map[strin
 	}
 	if len(want) != 0 {
 		t.Fatalf("relay conversations absent from archive: %v", want)
+	}
+}
+
+type blockingRelaySession struct {
+	id        string
+	events    chan Event
+	sent      chan string
+	closed    chan struct{}
+	closeOnce sync.Once
+	mu        sync.Mutex
+	alive     bool
+}
+
+func newBlockingRelaySession(id string) *blockingRelaySession {
+	return &blockingRelaySession{
+		id:     id,
+		events: make(chan Event, 8),
+		sent:   make(chan string, 4),
+		closed: make(chan struct{}),
+		alive:  true,
+	}
+}
+
+func (s *blockingRelaySession) Send(prompt, _ string, _ []ImageAttachment, _ []FileAttachment) error {
+	s.sent <- prompt
+	return nil
+}
+func (s *blockingRelaySession) RespondPermission(_ string, _ PermissionResult) error { return nil }
+func (s *blockingRelaySession) Events() <-chan Event                                 { return s.events }
+func (s *blockingRelaySession) CurrentSessionID() string                             { return s.id }
+func (s *blockingRelaySession) Alive() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.alive
+}
+func (s *blockingRelaySession) Close() error {
+	s.closeOnce.Do(func() {
+		s.mu.Lock()
+		s.alive = false
+		s.mu.Unlock()
+		close(s.events)
+		close(s.closed)
+	})
+	return nil
+}
+
+type scriptedRelayAgent struct {
+	mu      sync.Mutex
+	resumes []string
+	onStart func(ctx context.Context, call int, resume string) (AgentSession, error)
+}
+
+func (a *scriptedRelayAgent) Name() string { return "scripted" }
+func (a *scriptedRelayAgent) StartSession(ctx context.Context, resume string) (AgentSession, error) {
+	a.mu.Lock()
+	call := len(a.resumes)
+	a.resumes = append(a.resumes, resume)
+	fn := a.onStart
+	a.mu.Unlock()
+	return fn(ctx, call, resume)
+}
+func (a *scriptedRelayAgent) ListSessions(context.Context) ([]AgentSessionInfo, error) {
+	return nil, nil
+}
+func (a *scriptedRelayAgent) Stop() error { return nil }
+
+func (a *scriptedRelayAgent) resumeAt(i int) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.resumes[i]
+}
+
+func TestWorkspaceResetStopsRunningPlainRelay(t *testing.T) {
+	first := newBlockingRelaySession("running-old")
+	second := newBlockingRelaySession("running-new")
+	agent := &scriptedRelayAgent{
+		onStart: func(_ context.Context, call int, _ string) (AgentSession, error) {
+			if call == 0 {
+				return first, nil
+			}
+			second.events <- Event{Type: EventResult, Content: "fresh ok"}
+			return second, nil
+		},
+	}
+	e := NewEngine("peer", agent, nil, "", LangEnglish)
+	t.Cleanup(e.cancel)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := e.HandleRelay(context.Background(), "lead", "discord:ws1", "old work")
+		done <- err
+	}()
+
+	select {
+	case <-first.sent:
+	case <-time.After(time.Second):
+		t.Fatal("first relay did not send")
+	}
+
+	if n := e.ResetTeamWorkspaceSessions("discord:ws1"); n != 1 {
+		t.Fatalf("reset count = %d, want 1", n)
+	}
+
+	select {
+	case <-first.closed:
+	case <-time.After(time.Second):
+		t.Fatal("ResetTeamWorkspaceSessions did not close the running plain relay session")
+	}
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("stopped plain relay returned nil error")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("stopped plain relay did not exit after reset")
+	}
+
+	if _, err := e.HandleRelay(context.Background(), "lead", "discord:ws1", "new work"); err != nil {
+		t.Fatalf("new relay failed: %v", err)
+	}
+	if got := agent.resumeAt(1); got != "" {
+		t.Fatalf("new relay resumed %q after reset, want empty", got)
+	}
+}
+
+func TestWorkspaceResetStopsDrainingPlainRelay(t *testing.T) {
+	first := newBlockingRelaySession("draining-old")
+	second := newBlockingRelaySession("draining-new")
+	agent := &scriptedRelayAgent{
+		onStart: func(_ context.Context, call int, _ string) (AgentSession, error) {
+			if call == 0 {
+				return first, nil
+			}
+			second.events <- Event{Type: EventResult, Content: "fresh ok"}
+			return second, nil
+		},
+	}
+	e := NewEngine("peer", agent, nil, "", LangEnglish)
+	t.Cleanup(e.cancel)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+	_, _ = e.HandleRelay(ctx, "lead", "discord:ws1", "slow old work")
+
+	select {
+	case <-first.sent:
+	case <-time.After(time.Second):
+		t.Fatal("draining relay never sent")
+	}
+
+	if n := e.ResetTeamWorkspaceSessions("discord:ws1"); n != 1 {
+		t.Fatalf("reset count = %d, want 1", n)
+	}
+
+	select {
+	case <-first.closed:
+	case <-time.After(time.Second):
+		t.Fatal("ResetTeamWorkspaceSessions did not close the draining plain relay session")
+	}
+
+	if _, err := e.HandleRelay(context.Background(), "lead", "discord:ws1", "new work"); err != nil {
+		t.Fatalf("new relay failed: %v", err)
+	}
+	if got := agent.resumeAt(1); got != "" {
+		t.Fatalf("new relay resumed %q after draining reset, want empty", got)
+	}
+}
+
+func TestWorkspaceResetLateRelayStartupIDRace(t *testing.T) {
+	starting := make(chan struct{})
+	releaseStart := make(chan struct{})
+	first := newBlockingRelaySession("late-old-sid")
+	second := newBlockingRelaySession("fresh-sid")
+	agent := &scriptedRelayAgent{
+		onStart: func(_ context.Context, call int, _ string) (AgentSession, error) {
+			if call == 0 {
+				close(starting)
+				<-releaseStart
+				first.events <- Event{Type: EventResult, Content: "stale"}
+				return first, nil
+			}
+			second.events <- Event{Type: EventResult, Content: "fresh"}
+			return second, nil
+		},
+	}
+	e := NewEngine("peer", agent, nil, "", LangEnglish)
+	t.Cleanup(e.cancel)
+
+	const relayKey = "relay:lead:discord:ws1"
+	blocker := newBlockingCloseSession("blocker")
+	e.interactiveStates[relayKey] = &interactiveState{agent: agent, agentSession: blocker}
+
+	relayDone := make(chan error, 1)
+	go func() {
+		_, err := e.HandleRelay(context.Background(), "lead", "discord:ws1", "old task")
+		relayDone <- err
+	}()
+	<-starting
+
+	resetDone := make(chan int, 1)
+	go func() {
+		resetDone <- e.ResetTeamWorkspaceSessions("discord:ws1")
+	}()
+	// Reset has captured oldID == "" and is now blocked inside close.
+	<-blocker.closeStarted
+
+	// Release the old relay startup during the reset close window.
+	close(releaseStart)
+	select {
+	case <-relayDone:
+	case <-time.After(time.Second):
+		t.Fatal("old relay did not finish after release")
+	}
+
+	close(blocker.releaseClose)
+	if n := <-resetDone; n != 1 {
+		t.Fatalf("reset count = %d, want 1 (late startup must not skip reset)", n)
+	}
+
+	if _, err := e.HandleRelay(context.Background(), "lead", "discord:ws1", "new task"); err != nil {
+		t.Fatalf("next relay failed: %v", err)
+	}
+	if got := agent.resumeAt(1); got != "" {
+		t.Fatalf("next relay resumed late-startup session %q, want empty", got)
+	}
+}
+
+func TestWorkspaceResetBoundedSessionsAcrossRepeatedResets(t *testing.T) {
+	e := NewEngine("peer", &stubAgent{}, nil, "", LangEnglish)
+	t.Cleanup(e.cancel)
+
+	const (
+		directKey = "discord:ws1"
+		relayKey  = "relay:lead:discord:ws1"
+		rounds    = 20
+	)
+	for i := 0; i < rounds; i++ {
+		e.sessions.GetOrCreateActive(directKey).SetAgentSessionID(fmt.Sprintf("direct-%d", i), "test")
+		e.sessions.GetOrCreateActive(relayKey).SetAgentSessionID(fmt.Sprintf("relay-%d", i), "test")
+		taskKey := fmt.Sprintf("relay:lead:discord:ws1:task:t%d:r1", i)
+		e.sessions.GetOrCreateActive(taskKey).SetAgentSessionID(fmt.Sprintf("task-%d", i), "test")
+
+		if n := e.ResetTeamWorkspaceSessions("discord:ws1"); n != 3 {
+			t.Fatalf("round %d first reset = %d, want 3", i, n)
+		}
+		beforeSecond := e.sessions.ActiveSessionID(relayKey)
+		if n := e.ResetTeamWorkspaceSessions("discord:ws1"); n != 2 {
+			t.Fatalf("round %d second reset = %d, want 2 (retired task key must not accumulate)", i, n)
+		}
+		if afterSecond := e.sessions.ActiveSessionID(relayKey); afterSecond == beforeSecond {
+			t.Fatalf("round %d second reset did not detach empty relay mapping %q", i, beforeSecond)
+		}
+	}
+
+	if total := len(e.sessions.AllSessions()); total > 4 {
+		t.Fatalf("retained sessions after %d reset rounds = %d, want bounded <= 4", rounds, total)
+	}
+	for _, k := range e.sessions.UserKeys() {
+		if strings.Contains(k, ":task:") {
+			t.Fatalf("completed task-scoped relay key leaked after reset: %q", k)
+		}
+	}
+}
+
+func TestWorkspaceResetPreservesNewRelayDuringSlowClose(t *testing.T) {
+	oldSess := newBlockingCloseSession("old-relay-sid")
+	newSess := newBlockingRelaySession("replacement-relay-sid")
+	agent := &scriptedRelayAgent{
+		onStart: func(_ context.Context, call int, _ string) (AgentSession, error) {
+			if call == 0 {
+				return oldSess, nil
+			}
+			newSess.events <- Event{Type: EventResult, Content: "new ok"}
+			return newSess, nil
+		},
+	}
+	e := NewEngine("peer", agent, nil, "", LangEnglish)
+	t.Cleanup(e.cancel)
+
+	const relayKey = "relay:lead:discord:ws1"
+	oldDone := make(chan error, 1)
+	go func() {
+		_, err := e.HandleRelay(context.Background(), "lead", "discord:ws1", "old work")
+		oldDone <- err
+	}()
+	// Wait until the old relay is registered and has written its ID.
+	deadline := time.After(time.Second)
+	for e.sessions.GetOrCreateActive(relayKey).GetAgentSessionID() != "old-relay-sid" {
+		select {
+		case <-deadline:
+			t.Fatal("old relay did not record session ID")
+		default:
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+
+	resetDone := make(chan int, 1)
+	go func() {
+		resetDone <- e.ResetTeamWorkspaceSessions("discord:ws1")
+	}()
+	<-oldSess.closeStarted
+
+	// A replacement task claims the workspace during the slow close and replaces the session.
+	replacement := e.sessions.NewSession(relayKey, "")
+	if _, err := e.HandleRelay(context.Background(), "lead", "discord:ws1", "replacement work"); err != nil {
+		t.Fatalf("replacement relay failed: %v", err)
+	}
+	close(oldSess.releaseClose)
+
+	if n := <-resetDone; n != 0 {
+		t.Fatalf("reset count = %d, want 0 when replacement task took session during close", n)
+	}
+	if err := <-oldDone; !errors.Is(err, errRelayWorkspaceReset) {
+		t.Fatalf("old relay error = %v, want %v", err, errRelayWorkspaceReset)
+	}
+	if cur := e.sessions.GetOrCreateActive(relayKey); cur != replacement || cur.GetAgentSessionID() != "replacement-relay-sid" {
+		t.Fatalf("replacement session overwritten: cur=%p (want %p) agentID=%q", cur, replacement, cur.GetAgentSessionID())
 	}
 }

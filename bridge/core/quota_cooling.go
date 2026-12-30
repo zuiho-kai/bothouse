@@ -339,7 +339,7 @@ func (e *Engine) quotaCandidates(session string, reserved map[string]bool) []*En
 	if rm == nil {
 		return nil
 	}
-	_, chat, err := parseSessionKeyParts(session)
+	_, chat, err := e.parseSessionKeyParts(session)
 	if err != nil {
 		return nil
 	}

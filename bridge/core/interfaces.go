@@ -110,6 +110,15 @@ type RelayGroupVisibilityTarget interface {
 	RelayGroupVisibilityKey(callerSessionKey string) (groupSessionKey string, ok bool)
 }
 
+// SessionKeyParser is an optional interface for platforms whose session keys
+// encode extra routing segments (such as a type tag before the chat ID).
+// Returning (chatID, true) overrides the default parser for bindings,
+// workspaces, and relay routing; returning ("", false) falls back to the
+// default parser.
+type SessionKeyParser interface {
+	ParseSessionKey(sessionKey string) (chatID string, ok bool)
+}
+
 // MessageRecallDetector is an optional interface for platforms that can check
 // whether the message targeted by a reply context was recalled/deleted.
 type MessageRecallDetector interface {
