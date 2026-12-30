@@ -1,8 +1,9 @@
-import type { DesktopReplyEvent, ReplyPlaybackCue } from './reply-playback.ts';
+import type { DesktopReplyEvent, ReplyPlaybackCue, MirrorPose } from './reply-playback.ts';
 
 interface DesktopReplyPlayer {
   base: string;
   pet: string;
+  mirror?(pose: MirrorPose): void;
   play(cue: ReplyPlaybackCue, signal: AbortSignal): Promise<boolean>;
 }
 
@@ -21,7 +22,7 @@ export function waitForReplyDisplay(duration: number, signal: AbortSignal): Prom
 }
 
 /** Subscribe to the pet's private playback stream and acknowledge completed presentations. */
-export function startDesktopReplyPlayback({ base, pet, play }: DesktopReplyPlayer) {
+export function startDesktopReplyPlayback({ base, pet, play, mirror }: DesktopReplyPlayer) {
   const lifetime = new AbortController();
   let connection: AbortController | undefined;
   let active: { controller: AbortController; interruption?: Promise<void> } | undefined;
@@ -46,6 +47,7 @@ export function startDesktopReplyPlayback({ base, pet, play }: DesktopReplyPlaye
   }
 
   function handle(event: DesktopReplyEvent, current: AbortController): void {
+    if (event.type === 'mirror') return mirror?.(event.pose);
     if (event.type === 'interrupt') {
       cancelActive();
       return;
@@ -96,6 +98,7 @@ export function startDesktopReplyPlayback({ base, pet, play }: DesktopReplyPlaye
         // The queue releases a disconnected receiver; reconnect for future replies.
       } finally {
         current.abort();
+        mirror?.('idle');
         cancelActive();
         active = undefined;
       }

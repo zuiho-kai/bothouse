@@ -58,7 +58,7 @@ printf '%s\n' '{"viewer_id":"guest1","text":"收容所里的猫也会挑室友�
 
 `bothouse livestream-preview` accepts the same flags. Open the local stage and run the command with `--pet-port PORT --pet main`. Keep stdin open for successive JSON lines. After the operator starts the show, wait for `following stage transitions` on stderr before selecting a topic. `--topic` sets the initial topic. Each subsequent **Transition** replaces it for the next admitted chat and cancels the previous turn. Use a single line of up to 72 characters. An empty transition clears the topic. The stage does not replay past transitions to late subscribers.
 
-The host listens to `/live/events` for the selected pet and only posts `say` to `/live/cue`. One connected playback screen is sufficient. The host's observer subscription does not count as a playback screen. Stopping the show ends the preview. Restart the command after a disconnected event stream.
+The host listens to `/live/events` for the selected pet and posts generation and speech cues to `/live/cue`. One connected playback screen is sufficient. The host's observer subscription does not count as a playback screen. Stopping the show ends the preview. Restart the command after a disconnected event stream.
 
 The input accepts only `viewer_id` and `text` (up to 300 characters, under 4096 bytes per line). IDs in this local fixture are self-reported. Never expose stdin as an authenticated public adapter. Each request contains the operator's current public topic and one viewer turn. A multi-character turn also carries its public character name and the previous co-host reply, when present. Viewer identity, private chat history, project sessions, agents, tools and device commands stay outside the model request. Missing model settings, unavailable inference and tool-call responses fail explicitly. There is no fallback to a role or canned reply.
 
@@ -104,6 +104,12 @@ For a configured livestream room, set `public_pets = "main,other"` under its pla
 
 Start a multi-character stage through the authenticated cue API with `{"type":"start","pets":["main","other"]}`. A single `pet` on a start cue continues to select a single-character stage. `say` cues select the target pet, while interrupt, transition and stop apply to the whole public stage.
 
+## Pet activity
+
+After admission and character selection, the bridge sends a `thinking` cue with a pet ID and an opaque `turn` ID. The matching `say` carries that ID through queueing and speech synthesis. A generation error or cancellation sends `cancel` for that turn. An abandoned generation expires after 30 seconds. A stop, interruption, scene change or loss of the last playback screen clears activity. Manual `say` requests can still omit the turn ID.
+
+In **Local rehearsal**, enable **Mirror live animations on desktop pets (no extra audio)** to mirror public thinking and speech on matching desktop pets. This setting defaults to off for each host process. Changing it takes effect immediately. The authenticated control request is `{"type":"mirror","enabled":true}` at `/live/cue`. The private desktop stream receives only a pose for the selected pet. It can disconnect without blocking public playback.
+
 ## Reply playback queue API
 
 Twitch, YouTube, local preview and private user-chat replies share one playback FIFO across all participating pets. Each enqueue event carries its target `pet` and destination. The host dispatches the head entry to that pet's playback consumer and advances after the current entry finishes. Public replies use the active stage, which keeps its audio available until all participating playback screens finish or disconnect. Private replies use an authenticated desktop playback stream.
@@ -124,7 +130,7 @@ A successful request returns HTTP 200 with a queue receipt.
 
 The host accepts up to 10 waiting replies in addition to one active reply across all pets. Waiting replies expire after 60 seconds. If the queue is full, the API returns HTTP 429 with `reply-queue-full`. A stopped stage or a destination without a playback screen returns HTTP 409. An explicit stage interrupt, transition or stop clears the stage's public replies. Loss of a pet's last public playback screen clears that pet's public replies. When a delivered reply is interrupted, its consumer acknowledges that playback has stopped before the shared queue releases the slot. Private user replies continue in the same queue.
 
-Playback screens subscribe with `/live/events?pet=main&playback=1`. Each `say` event includes the selected `pet`, an audio URL and a receipt capability unique to that screen and reply. The screen posts `{"ack":"<capability>","played":true}` to `/live/played` after the audio ends, or `played:false` on a playback error. The host disconnects screens that fail to complete within 120 seconds. This capability only authorizes the associated playback receipt; stage controls still require the pet token. A late subscriber begins with the current stage actor for its selected pet and receives subsequent replies.
+Playback screens subscribe with `/live/events?pet=main&playback=1`. Each `say` event includes the selected `pet`, an audio URL and a receipt capability unique to that screen and reply. The screen posts `{"ack":"<capability>","played":true}` to `/live/played` after the audio ends, or `played:false` on a playback error. The host disconnects screens that fail to complete within 120 seconds. The same capability accepts speech changes such as `{"ack":"<capability>","seq":1,"speaking":true}` at that endpoint during playback. Each screen increments its sequence number for every change. Pose changes never release the playback slot. Stage controls still require the pet token. A late subscriber begins with the current stage actor for its selected pet and receives subsequent replies.
 
 ### Private user reply API
 

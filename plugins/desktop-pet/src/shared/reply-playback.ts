@@ -12,6 +12,7 @@ export interface DesktopReplyPresentation {
 
 export type DesktopReplyInput = { text: string } & DesktopReplyPresentation;
 export interface ReplyPlaybackInput {
+  turn?: string;
   pet: string;
   destination: ReplyDestination;
   text: string;
@@ -20,7 +21,7 @@ export interface ReplyPlaybackInput {
 export type DesktopReplyEnqueue = (
   pet: string,
   reply: DesktopReplyInput,
-) => { ok: true } | { ok: false; error: 'no-output' | 'reply-queue-full' };
+) => { ok: true } | { ok: false; error: 'no-output' | 'reply-queue-full' | 'stale-turn' };
 
 export interface ReplyPlaybackCue {
   type: 'say';
@@ -39,5 +40,10 @@ export interface ReplyPlaybackStatus {
   reason?: string;
 }
 
+export type MirrorPose = 'think' | 'talk' | 'idle';
 export type DesktopReplyEvent =
-  { type: 'ready'; pet: string } | { type: 'interrupt' } | ReplyPlaybackCue | ReplyPlaybackStatus;
+  | { type: 'mirror'; pose: MirrorPose }
+  | { type: 'ready'; pet: string }
+  | { type: 'interrupt' }
+  | ReplyPlaybackCue
+  | ReplyPlaybackStatus;

@@ -75,7 +75,9 @@ func runLivestreamPreview(args []string) {
 		}
 		defer stop()
 		ctx = stage
-		send = newLivePetClient(*port).sayLive
+		client := newLivePetClient(*port)
+		send = client.sayLive
+		options.Activity = client.stageActivity(options.Pet)
 		fmt.Fprintln(os.Stderr, "livestream-preview: following stage transitions")
 	}
 	if err := livestream.Preview(ctx, os.Stdin, options, send); err != nil && !errors.Is(err, context.Canceled) {
@@ -84,7 +86,7 @@ func runLivestreamPreview(args []string) {
 	}
 }
 
-func configuredLivestreamBroadcast(opts map[string]any) livestream.Broadcast {
+func configuredLivestreamStage(opts map[string]any) (livestream.Broadcast, livestream.StageActivity) {
 	var port int64
 	switch value := opts["public_pet_port"].(type) {
 	case int64:
@@ -93,7 +95,7 @@ func configuredLivestreamBroadcast(opts map[string]any) livestream.Broadcast {
 		port = int64(value)
 	}
 	if port < 1 || port > 65535 {
-		return nil
+		return nil, nil
 	}
 	pet, _ := opts["public_pet"].(string)
 	if pet == "" {
@@ -105,8 +107,8 @@ func configuredLivestreamBroadcast(opts map[string]any) livestream.Broadcast {
 		if target == "" {
 			target = pet
 		}
-		return client.sayLive(ctx, livestream.SayCue{Type: "say", Pet: target, Text: reply.Text})
-	}
+		return client.sayLive(ctx, livestream.SayCue{Type: "say", Pet: target, Text: reply.Text, Turn: reply.Turn})
+	}, client.stageActivity(pet)
 }
 
 func newLivePetClient(port int) *dshPetClient {
@@ -117,10 +119,28 @@ func newLivePetClient(port int) *dshPetClient {
 	return client
 }
 
+func (client *dshPetClient) stageActivity(defaultPet string) livestream.StageActivity {
+	return func(ctx context.Context, cue livestream.SayCue) error {
+		if cue.Type != "thinking" && cue.Type != "cancel" {
+			return errors.New("invalid stage activity")
+		}
+		if cue.Pet == "" {
+			cue.Pet = defaultPet
+		}
+		short, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		return client.sendStageCue(short, cue)
+	}
+}
+
 func (client *dshPetClient) sayLive(ctx context.Context, cue livestream.SayCue) error {
 	if cue.Type != "say" {
 		return errors.New("livestream preview accepts only say cues")
 	}
+	return client.sendStageCue(ctx, cue)
+}
+
+func (client *dshPetClient) sendStageCue(ctx context.Context, cue livestream.SayCue) error {
 	data, err := json.Marshal(cue)
 	if err != nil {
 		return fmt.Errorf("encode live cue: %w", err)
@@ -140,7 +160,7 @@ func (client *dshPetClient) sayLive(ctx context.Context, cue livestream.SayCue) 
 	if err := client.sendJSON(request, &receipt); err != nil {
 		return errors.New("local live cue failed: check the active preview, pet and voice service")
 	}
-	if !receipt.OK || receipt.Type != "say" || receipt.Pet != cue.Pet || receipt.Receivers < 1 {
+	if !receipt.OK || receipt.Type != cue.Type || receipt.Pet != cue.Pet || (cue.Type == "say" && receipt.Receivers < 1) {
 		return errors.New("local preview did not accept the reply for the selected pet")
 	}
 	return nil

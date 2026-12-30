@@ -16,6 +16,7 @@ type Options struct {
 
 	Model      LocalModel
 	Broadcast  Broadcast
+	Activity   StageActivity
 	Queue      Config
 	AllowAll   bool
 	Viewers    map[string]struct{}
@@ -29,6 +30,7 @@ func ParseOptions(platform string, opts map[string]any, validViewer func(string)
 	o := Options{
 		Queue: Config{Capacity: 32, ViewerCooldown: 5 * time.Second, DuplicateWindow: 2 * time.Second},
 	}
+	o.Activity, _ = opts["cc_livestream_activity"].(StageActivity)
 	o.Model.Name, _ = opts["public_model"].(string)
 	o.Model.URL, _ = opts["public_model_url"].(string)
 	o.Model.Headers, _ = opts["public_model_headers"].(map[string]string)

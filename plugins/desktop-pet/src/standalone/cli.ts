@@ -80,7 +80,7 @@ async function run(logger: StandaloneLogger, options: { port: number }): Promise
         animations: {
           idle,
           turn: turn ?? [],
-          events: { whisper: events?.whisper ?? [] },
+          events: { whisper: events?.whisper ?? [], workStatus: events?.workStatus?.slice(0, 1) ?? [] },
           clicks: [],
           drag: [],
           moves: { default: {}, actions: [] },

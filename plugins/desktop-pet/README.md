@@ -10,6 +10,8 @@ Right-click the desktop pet and choose **Menu language…** to open the language
 
 For **Local rehearsal** on Windows or Linux, install eSpeak NG or classic eSpeak and restart the desktop pet from a new terminal. The pet looks for `espeak` on PATH first, then `espeak-ng` if the first command is missing. You can keep the original executable name. On macOS the pet uses the built-in `say` command.
 
+In **Local rehearsal**, select **Mirror live animations on desktop pets (no extra audio)** to follow the live stage on floating pets with the same IDs. Mirroring starts off and lasts until you switch it off or restart the pet host. The stage alone plays live audio. The selected pet thinks while preparing its reply, then talks in sync with the audio. During ordinary desktop chat, silent replies and speech failures trigger a brief reaction when chat animations are enabled.
+
 To use the pet in OBS, add the transparent overlay as a **Browser Source**. The [OBS overlay guide](BOTHOUSE.md#obs-overlay) lists the URL and subtitle options.
 
 许可：代码 MIT；素材禁止商用；二创在公开渠道须署名（同上链接）。

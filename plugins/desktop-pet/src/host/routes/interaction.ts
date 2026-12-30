@@ -167,7 +167,7 @@ export async function handleInteractionRoutes(deps: PetRouteDeps, input: RouteIn
         text: d.text,
         ...pic,
         duration: d.duration,
-        anim: d.anim,
+        anim: d.anim && (o.chatReply !== true || cfg.main?.chatAnimationEnabled !== false),
         ...(o.chatReply === true ? { chatReply: true } : {}),
         ...(o.chatReply === true && typeof o.replyDetails === 'string' && o.replyDetails.trim()
           ? { replyDetails: o.replyDetails.trim() }

@@ -16,6 +16,7 @@ import (
 )
 
 type PublicReply struct {
+	Turn string
 	Text string
 	Pet  string
 }

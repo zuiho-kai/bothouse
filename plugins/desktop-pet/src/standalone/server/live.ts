@@ -53,15 +53,26 @@ export function createReplyPlaybackRoutes(
     }
     if (!input || typeof input !== 'object') return fail(400, 'invalid-cue');
     if (path === '/live/played' || path === '/replies/played') {
-      const { ack, played } = input as Record<string, unknown>;
+      const { ack, played, speaking, seq } = input as Record<string, unknown>;
+      if (
+        !desktop &&
+        typeof ack === 'string' &&
+        typeof speaking === 'boolean' &&
+        typeof seq === 'number' &&
+        Number.isSafeInteger(seq) &&
+        seq > 0
+      ) {
+        if (!queue.speech(ack, seq, speaking)) return fail(409, 'expired-playback-receipt');
+        return sendJson(res, 200, { ok: true });
+      }
       if (typeof ack !== 'string' || typeof played !== 'boolean') return fail(400, 'invalid-playback-receipt');
       if (!queue.acknowledge(destination, ack, played)) return fail(409, 'expired-playback-receipt');
       return sendJson(res, 200, { ok: true });
     }
-    const { type, pet = 'main', pets, text = '' } = input as Record<string, unknown>;
+    const { type, pet = 'main', pets, turn, mirror, enabled, text = '' } = input as Record<string, unknown>;
     if (typeof pet !== 'string' || !isValidPetId(pet)) return fail(400, 'invalid-pet');
-    const submit = (line: string) => {
-      const receipt = queue.enqueue({ pet, destination, text: line });
+    const submit = (line: string, turn?: string) => {
+      const receipt = queue.enqueue({ pet, destination, text: line, turn });
       if (!receipt.ok) return fail(receipt.error === 'reply-queue-full' ? 429 : 409, receipt.error);
       sendJson(res, 200, { ...receipt, type: 'say', pet });
     };
@@ -81,6 +92,10 @@ export function createReplyPlaybackRoutes(
       for (const id of actorIds) receivers += queue.broadcast(id, 'live', event);
       sendJson(res, 200, { ok: true, type, pet, receivers });
     };
+    if (type === 'mirror') {
+      if (typeof enabled === 'boolean') queue.setMirror(enabled);
+      return sendJson(res, 200, { ok: true, enabled: queue.mirrorEnabled() });
+    }
     if (type === 'start') {
       const ids = pets === undefined ? [pet] : pets;
       if (!Array.isArray(ids) || !ids.length || ids.some((id) => typeof id !== 'string' || !isValidPetId(id))) {
@@ -97,6 +112,7 @@ export function createReplyPlaybackRoutes(
         if (!selected.has(id)) queue.broadcast(id, 'live', { type: 'stop' });
       }
       actors = selected;
+      if (typeof mirror === 'boolean') queue.setMirror(mirror);
       let receivers = 0;
       for (const actor of actors.values()) receivers += queue.broadcast(actor.id, 'live', { type, actor });
       return sendJson(res, 200, { ok: true, type, pet, receivers });
@@ -109,7 +125,13 @@ export function createReplyPlaybackRoutes(
       return publish(type === 'transition' ? { type, text: text.trim() } : { type }, actorIds);
     }
     if (!actors.has(pet)) return fail(409, 'off-air');
+    if (turn !== undefined && (typeof turn !== 'string' || !turn || turn.length > 64)) return fail(400, 'invalid-turn');
+    if (type === 'thinking' || type === 'cancel') {
+      if (!turn) return fail(400, 'invalid-turn');
+      if (!queue.activity(pet, turn, type === 'thinking')) return fail(409, 'no-output');
+      return sendJson(res, 200, { ok: true, type, pet });
+    }
     if (type !== 'say' || !text.trim()) return fail(400, 'invalid-cue');
-    submit(text.trim());
+    submit(text.trim(), turn);
   };
 }

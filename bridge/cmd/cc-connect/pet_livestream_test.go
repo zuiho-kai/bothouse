@@ -83,12 +83,25 @@ func TestLivestreamPreviewEnqueuesSelectedPublicPets(t *testing.T) {
 	}))
 	defer model.Close()
 	targets := make(chan string, 4)
+	turns := make(map[string]string)
 	stage := httptest.NewServer(http.HandlerFunc(func(output http.ResponseWriter, request *http.Request) {
 		var cue livestream.SayCue
 		if err := json.NewDecoder(request.Body).Decode(&cue); err != nil {
 			t.Errorf("decode stage cue: %v", err)
 			output.WriteHeader(http.StatusBadRequest)
 			return
+		}
+		if cue.Type == "thinking" {
+			if cue.Turn == "" || cue.Text != "" {
+				t.Errorf("unexpected thinking payload %+v", cue)
+			}
+			turns[cue.Pet] = cue.Turn
+			targets <- "think:" + cue.Pet
+			json.NewEncoder(output).Encode(map[string]any{"ok": true, "type": "thinking", "pet": cue.Pet, "receivers": 1})
+			return
+		}
+		if cue.Turn == "" || cue.Turn != turns[cue.Pet] {
+			t.Error("missing or mismatched turn")
 		}
 		if request.URL.Path != "/live/cue" || cue.Type != "say" || cue.Text != "Public reply" {
 			t.Errorf("unexpected stage cue: %+v", cue)
@@ -103,6 +116,7 @@ func TestLivestreamPreviewEnqueuesSelectedPublicPets(t *testing.T) {
 	}}
 	input := io.NopCloser(strings.NewReader("{\"viewer_id\":\"first\",\"text\":\"@other @main discuss\"}\n{\"viewer_id\":\"second\",\"text\":\"@unknown hello\"}\n"))
 	client := newLivePetClient(stage.Listener.Addr().(*net.TCPAddr).Port)
+	options.Activity = client.stageActivity("main")
 	if err := livestream.Preview(t.Context(), input, options, client.sayLive); err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +124,7 @@ func TestLivestreamPreviewEnqueuesSelectedPublicPets(t *testing.T) {
 	for len(targets) > 0 {
 		got = append(got, <-targets)
 	}
-	if !slices.Equal(got, []string{"other", "main"}) {
+	if !slices.Equal(got, []string{"think:other", "other", "think:main", "main"}) {
 		t.Fatalf("stage enqueue targets = %v", got)
 	}
 }
@@ -164,10 +178,11 @@ func TestLivestreamKeepsListeningAfterHTTPFailures(t *testing.T) {
 	}))
 	defer stage.Close()
 	src := liveReplySource{stopped: make(chan struct{})}
+	broadcast, _ := configuredLivestreamStage(map[string]any{"public_pet_port": stage.Listener.Addr().(*net.TCPAddr).Port})
 	room := livestream.NewRoom(src, livestream.Options{
 		AllowAll: true, Queue: livestream.Config{Capacity: 3},
 		Model:     livestream.LocalModel{Name: "fixture", Port: model.Listener.Addr().(*net.TCPAddr).Port},
-		Broadcast: configuredLivestreamBroadcast(map[string]any{"public_pet_port": stage.Listener.Addr().(*net.TCPAddr).Port}),
+		Broadcast: broadcast,
 	})
 	if err := room.Start(nil); err != nil {
 		t.Fatal(err)

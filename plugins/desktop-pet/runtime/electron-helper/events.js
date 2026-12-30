@@ -31,7 +31,7 @@ PetSprite.prototype.onWorkTick = function onWorkTick(snapshot, tick) {
     // （loop=true），正常不触发 ended；这里不切动画，链就拿不到推进信号，
     // 宠物会卡在那段工作动画上。只改当前段：它结束后走 handleEnded → playIdle。
     // 睡觉时前台那段是睡姿循环：改掉它的 loop/onended 会既打断睡姿又把随机链拽回来，跳过。
-    if (!this.sleeping && S.poolIncludes(this.animations.events?.workStatus ?? [], this.anim)) {
+    if (!this.sleeping && !this.replyClip && S.poolIncludes(this.animations.events?.workStatus ?? [], this.anim)) {
       this.pending = null;
       const frontEl = this.front === 0 ? this.videoA : this.videoB;
       if (frontEl) {
@@ -94,7 +94,7 @@ PetSprite.prototype.onWorkTick = function onWorkTick(snapshot, tick) {
   this.renderBubble();
   // 睡觉：气泡与 workState 已经更新，动画不换——自动来源不该打断睡姿（睡姿循环归睡觉状态机）。
   if (this.sleeping) return;
-  if (!stateChanged && !terminal) return;
+  if (this.replyClip || (!stateChanged && !terminal)) return;
   this.stopMove();
   // 循环语义：终态播一遍回 idle；非终态多候选档位播一遍 → ended 轮换到下一候选；
   // 非终态单候选档位无限循环。
@@ -335,26 +335,45 @@ function applyBalanceLeaf(leaf) {
   }
 }
 
-/** Begin or release the talking loop as an audible chat reply progresses. */
-function replySpeechAnimation(sprite) {
-  const pool = sprite.animations.events?.whisper;
-  if (!pool?.length) return undefined;
-  let clip;
+// The work snapshot still advances while speech owns the sprite. On release
+// resume the latest state, unless an explicit interaction took over the clip.
+function replyBlocked(s) {
+  return s.sleeping || s.frozen || s.dragState.active || s.playback;
+}
+
+function updateReplyPose(s) {
+  const previous = s.replyClip;
+  const pose = s.replySpeaking ? 'talk' : s.mirrorPose;
+  s.replyClip = undefined;
+  if (replyBlocked(s)) return;
+  if (!pose || pose === 'idle') {
+    if (previous && s.anim === previous && !s.resumeWorkStatusAnim()) s.playOnce(S.pick(s.animations.idle, s.anim));
+    return;
+  }
+  const events = s.animations.events;
+  const slot =
+    pose === 'think' ? events?.workStatus?.[S.WORK_STATUS_INDEX.thinking] : S.pick(events?.whisper ?? [], s.anim);
+  if (!slot) return;
+  s.replyClip = S.pickSlot(slot, s.anim);
+  s.stopMove();
+  s.switchTo(s.replyClip, false);
+}
+
+function replySpeechAnimation(s) {
   return (speaking) => {
-    if (sprite.sleeping || sprite.frozen || sprite.dragState.active || sprite.playback) return;
-    if (speaking) {
-      clip = S.pickSlot(S.pick(pool, sprite.anim), sprite.anim);
-      if (!clip) return;
-      sprite.stopMove();
-      sprite.switchTo(clip, false);
-    } else if (clip && sprite.anim === clip) {
-      clip = undefined;
-      if (!sprite.resumeWorkStatusAnim()) sprite.playOnce(S.pick(sprite.animations.idle, sprite.anim));
-    }
+    s.replySpeaking = speaking;
+    updateReplyPose(s);
   };
 }
 
-/** 说话叶子 → 对应宠物播说话动画 + 气泡。`kind: 'clear'` = 收起气泡，其余 = 弹一个气泡。 */
+function replyReaction(s) {
+  if (replyBlocked(s) || s.replyClip) return;
+  const slot = S.pick(s.animations.events?.whisper ?? [], s.anim);
+  if (!slot) return;
+  s.stopMove();
+  s.playOnce(S.pickSlot(slot, s.anim));
+}
+
 let queuedReplySignal;
 
 async function playDesktopQueuedReply(cue, signal) {
@@ -374,7 +393,7 @@ async function playDesktopQueuedReply(cue, signal) {
       presentation.image,
       presentation.url,
       duration,
-      presentation.anim ?? false,
+      false,
       true,
       presentation.replyDetails,
       presentation.replyTo,
@@ -390,6 +409,7 @@ async function playDesktopQueuedReply(cue, signal) {
       const remaining = Math.max(0, duration - (Date.now() - began));
       if (remaining) s.applyWhisperHold({ kind: 'show', durationMs: remaining });
     }
+    if (presentation.anim !== false && !signal.aborted && !S.isVoiceInputActive()) replyReaction(s);
     await S.waitForReplyDisplay(Math.max(0, duration - (Date.now() - began)), signal);
     return presentation.voiceTo !== 'desktop' && !signal.aborted;
   } finally {
@@ -413,7 +433,7 @@ function applySayLeaf(petId, leaf) {
       said.image,
       said.url,
       said.duration,
-      said.anim,
+      said.chatReply ? false : said.anim,
       said.chatReply,
       said.replyDetails,
       said.replyTo,
@@ -422,7 +442,14 @@ function applySayLeaf(petId, leaf) {
     // 必须留在按 petId 过滤的循环里：每个窗口都收到全部叶子（全局计数器唤醒所有窗口），
     // 放到循环外会让没装这只宠物的窗口跟着一起念，N 只桌面宠物就是 N 份语音。
     const onSpeech = said.chatReply && said.voiceTo === 'desktop' ? replySpeechAnimation(s) : undefined;
-    S.playSayVoice(said, onSpeech);
+    const playback = S.playSayVoice(said, onSpeech);
+    if (said.chatReply && said.anim !== false) {
+      if (!onSpeech) replyReaction(s);
+      else
+        void playback.then((played) => {
+          if (!played && s.whisperText === said.text && !S.isVoiceInputActive()) replyReaction(s);
+        });
+    }
   }
 }
 
@@ -593,6 +620,11 @@ function startLoops() {
       base: 'dsh-pet-bridge://dsh-pet/replies',
       pet: sprites[0].pet.id,
       play: playDesktopQueuedReply,
+      mirror(pose) {
+        const s = sprites[0];
+        s.mirrorPose = pose;
+        if (!s.replySpeaking) updateReplyPose(s);
+      },
     });
     const unsubscribe = S.subscribeVoiceInput(() => replies.interrupt());
     window.addEventListener(

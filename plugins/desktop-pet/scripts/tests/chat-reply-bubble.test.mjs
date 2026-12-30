@@ -187,3 +187,58 @@ test('automatic chat speech animates this desktop pet and releases the talking c
   notify(true);
   assert.equal(pet.anim, 'user-action');
 });
+
+test('speech outranks work changes and silent desktop replies get one reaction', async () => {
+  class PetSprite {}
+  const clips = [];
+  const pet = Object.assign(new PetSprite(), {
+    pet: { id: 'main', workStatusEnabled: true },
+    dragState: { active: false },
+    anim: 'idle',
+    workTimer: null,
+    animations: { events: { whisper: ['talk'], workStatus: ['think', 'work'] }, idle: ['idle'] },
+    stopMove() {},
+    renderBubble() {},
+    applyWhisperHold() {},
+    switchTo(name) {
+      this.anim = name;
+      clips.push(name);
+    },
+    playOnce(name) {
+      this.switchTo(name);
+    },
+    resumeWorkStatusAnim() {
+      this.switchTo(this.workState === 'working' ? 'work' : 'idle');
+      return true;
+    },
+  });
+  const ctx = {
+    PetSprite,
+    sprites: [pet],
+    BUBBLE_DURATION_MS: 1000,
+    S: {
+      WORK_STATUS_INDEX: { thinking: 0, working: 1 },
+      pick: (v) => v[0],
+      pickSlot: (v) => v,
+      whisperBubbleView: () => ({}),
+      isVoiceInputActive: () => false,
+      playSayVoice: async () => false,
+      waitForReplyDisplay: async () => {},
+    },
+  };
+  runInNewContext(readFileSync(new URL('../../runtime/electron-helper/events.js', import.meta.url), 'utf8'), ctx);
+  const speech = ctx.replySpeechAnimation(pet);
+  pet.onWorkTick({ state: 'thinking' }, 1);
+  speech(true);
+  pet.onWorkTick({ state: 'working' }, 2);
+  assert.deepEqual(clips, ['think', 'talk']);
+  speech(false);
+  assert.equal(pet.anim, 'work');
+  for (const voiceTo of [undefined, 'desktop']) {
+    await ctx.playDesktopQueuedReply(
+      { text: 'sample', presentation: { anim: true, voiceTo } },
+      new AbortController().signal,
+    );
+  }
+  assert.deepEqual(clips, ['think', 'talk', 'work', 'talk', 'talk']);
+});

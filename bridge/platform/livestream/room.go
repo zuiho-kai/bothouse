@@ -2,6 +2,7 @@ package livestream
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -13,6 +14,9 @@ import (
 	"github.com/chenhg5/cc-connect/core"
 	"github.com/chenhg5/cc-connect/internal/livestage"
 )
+
+// StageActivity sends only a visual cue, never viewer text or model output.
+type StageActivity func(context.Context, SayCue) error
 
 type Broadcast func(context.Context, PublicReply) error
 
@@ -294,7 +298,7 @@ func (r *Room) dispatch(ctx context.Context, room string, queue *Queue, broadcas
 		r.status.Current = &current
 		r.mu.Unlock()
 		turn, topic, finish := livestage.Turn(ctx, r.options.Model.Topic)
-		err := broadcastTurn(turn, r.options.Model, topic, entry, pets, broadcast)
+		err := broadcastTurn(turn, r.options, topic, entry, pets, broadcast)
 		interrupted := turn.Err() != nil
 		finish()
 		r.finish(err, interrupted)
@@ -333,7 +337,8 @@ func (r *Room) publicTargets(text string) []string {
 	return targets
 }
 
-func broadcastTurn(ctx context.Context, model LocalModel, topic string, entry Entry, pets []string, broadcast Broadcast) error {
+func broadcastTurn(ctx context.Context, options Options, topic string, entry Entry, pets []string, broadcast Broadcast) error {
+	model := options.Model
 	if topic != model.Topic {
 		model.Topic = topic
 		if err := model.validate(); err != nil {
@@ -342,13 +347,35 @@ func broadcastTurn(ctx context.Context, model LocalModel, topic string, entry En
 	}
 	var previous PublicReply
 	for _, pet := range pets {
-		reply, err := model.answer(ctx, entry, pet, previous)
-		if err != nil || ctx.Err() != nil {
-			return err
+		turn := ""
+		if options.Activity != nil {
+			id := rand.Text()
+			if err := options.Activity(ctx, SayCue{Type: "thinking", Pet: pet, Turn: id}); err == nil {
+				turn = id
+			} else {
+				slog.Debug("livestream animation unavailable", "error", err)
+			}
 		}
-		reply.Pet = pet
-		if err := broadcast(ctx, reply); err != nil {
-			return fmt.Errorf("livestream public broadcast: %w", err)
+		reply, err := model.answer(ctx, entry, pet, previous)
+		if err == nil {
+			err = ctx.Err()
+		}
+		if err == nil {
+			reply.Pet, reply.Turn = pet, turn
+			if sendErr := broadcast(ctx, reply); sendErr != nil {
+				err = fmt.Errorf("livestream public broadcast: %w", sendErr)
+			}
+		}
+		if err != nil {
+			if turn != "" {
+				// A cancelled model request still needs to release its own pose.
+				cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+				if releaseErr := options.Activity(cleanup, SayCue{Type: "cancel", Pet: pet, Turn: turn}); releaseErr != nil {
+					slog.Debug("livestream animation release failed", "error", releaseErr)
+				}
+				cancel()
+			}
+			return err
 		}
 		previous = reply
 	}

@@ -72,12 +72,13 @@
 
 独立桌宠的设置页中，展开「本地试播」，填入绑定的桌宠 ID，点「打开 OBS 画面」后开播。OBS 浏览器源使用 `http://127.0.0.1:3080/live?pet=main`，端口以 `bothouse pet status` 为准。只采集这个浏览器源的画面和音频，避免采集整台电脑的声音。普通浏览器禁止自动播放时，在画面内点击「点击播放声音」。本地开播不会连接推流平台。
 
-桥端向同一回环地址 `POST /live/cue`，使用已有 `X-DSH-Pet-Token` 请求头和 `application/json`。授权控制端负责开停播和选择角色。嘉宾答复只取审核通过的公开文本，桥端固定 `type` 为 `say`，固定目标 `pet`，禁止透传观众给的控制对象、私聊或工作记录。公开画面地址不带凭据。
+桥端向同一回环地址 `POST /live/cue`，使用已有 `X-DSH-Pet-Token` 请求头和 `application/json`。授权控制端负责开停播和选择角色。嘉宾答复只取审核通过的公开文本，桥端按目标 `pet` 发送 `thinking`、`say` 或 `cancel`，禁止透传观众给的控制对象、私聊或工作记录。公开画面地址不带凭据。
 
 | 请求体示例 | 作用 |
 | --- | --- |
 | `{"type":"start","pet":"main"}` | 开启一个本地舞台，换角色时关闭旧画面 |
 | `{"type":"start","pets":["main","other"]}` | 多角色同台，OBS 地址使用 `/live?pets=main,other` |
+| `{"type":"mirror","enabled":true}` | Mirror public poses on matching desktop pets until disabled or the host restarts |
 | `{"type":"say","pet":"main","text":"Welcome!"}` | Queue the next line for speech, subtitles and animation after the current line completes |
 | `{"type":"interrupt"}` | 取消合成，立即停音、清字幕，回到待机 |
 | `{"type":"transition","text":"观众提问"}` | 打断并转场，可选公开标题 |

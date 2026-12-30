@@ -429,7 +429,7 @@ export function createChatMemory(deps: ChatMemoryInput) {
           text: generated.text,
           ...(generated.image ? { image: generated.image } : {}),
           // 带动作时显式关掉碎碎念动画：气泡照弹，但不把刚点播的动作顶掉
-          ...(generated.action !== undefined ? { anim: false } : {}),
+          ...(generated.action !== undefined || found.conf.chatAnimationEnabled === false ? { anim: false } : {}),
           ...(replyVoiceTo ? { voiceTo: replyVoiceTo } : {}),
         };
         const enqueue = ctx.queueDesktopReply as DesktopReplyEnqueue | undefined;

@@ -57,6 +57,7 @@ func validViewerID(id string) bool {
 }
 
 type PreviewOptions struct {
+	Activity      StageActivity
 	AllowFrom     string
 	Pet           string
 	Pets          string
@@ -67,7 +68,8 @@ type PreviewOptions struct {
 type SayCue struct {
 	Type string `json:"type"`
 	Pet  string `json:"pet"`
-	Text string `json:"text"`
+	Text string `json:"text,omitempty"`
+	Turn string `json:"turn,omitempty"`
 }
 
 type livePreviewSource struct {
@@ -105,6 +107,7 @@ func Preview(ctx context.Context, input io.ReadCloser, preview PreviewOptions, s
 		preview.Pet = "main"
 	}
 	options.Model = preview.Model
+	options.Activity = preview.Activity
 	if send == nil {
 		return fmt.Errorf("preview: public broadcast required")
 	}
@@ -115,7 +118,7 @@ func Preview(ctx context.Context, input io.ReadCloser, preview PreviewOptions, s
 		if pet == "" {
 			pet = preview.Pet
 		}
-		return send(ctx, SayCue{Type: "say", Pet: pet, Text: reply.Text})
+		return send(ctx, SayCue{Type: "say", Pet: pet, Text: reply.Text, Turn: reply.Turn})
 	})
 	if cause := context.Cause(ctx); cause != nil {
 		return cause
