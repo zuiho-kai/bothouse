@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -71,7 +72,7 @@ func measureContextEnvelope(t *testing.T, enforce bool) {
 		text := fmt.Sprintf("接着做 %d", step)
 		engine.ReceiveMessage(platform, &Message{SessionKey: key, Platform: "discord", ChannelID: "200", MessageID: fmt.Sprint(900 + step), UserID: who, UserName: who, Content: text, Mentioned: true, ReplyCtx: key})
 		prompt := inputPrompt(t, receiver)
-		background := strings.Replace(prompt, text, "", 1)
+		background := fixedPaths(strings.Replace(prompt, text, "", 1))
 		cost := sealTokens(background)
 		t.Logf("envelope step=%d chars=%d tokens=%d", step, utf8.RuneCountInString(background), cost)
 		if enforce {
@@ -94,6 +95,14 @@ func measureContextEnvelope(t *testing.T, enforce bool) {
 		inputDone(receiver, "ok")
 		inputWait(t, func() bool { return !session.Busy() })
 	}
+}
+
+var randomTempName = regexp.MustCompile(`(go-build|conest-test-home-)\d+`)
+
+// fixedPaths drops the random digits of the test binary's and test home's temp
+// dirs. Their number varies per run, so the same prompt would differ in size.
+func fixedPaths(prompt string) string {
+	return randomTempName.ReplaceAllString(prompt, "$1")
 }
 
 func measureContextUsage(t *testing.T, enforce bool) {
@@ -124,7 +133,7 @@ func measureContextUsage(t *testing.T, enforce bool) {
 	session := engine.sessions.GetOrCreateActive(key)
 	session.SetLastSeenMsgID("100")
 	back, _, ok := engine.channelBackfill(history, &Message{ChannelID: "200", MessageID: "200"}, session)
-	logCost("history", back)
+	logCost("history", fixedPaths(back))
 	if !ok || !strings.Contains(back, "108 ") || enforce && utf8.RuneCountInString(back) > 4000 {
 		t.Error("history unavailable, missing latest message or oversized")
 	}
