@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -536,6 +537,8 @@ type sessionSnapshot struct {
 	PastIDTracking bool                 `json:"past_id_tracking,omitempty"` // true once PastAgentSessionIDs is supported
 	LegacyData     bool                 `json:"legacy_data,omitempty"`      // true while pre-fix sessions exist
 	Version        int                  `json:"version,omitempty"`          // schema version for migration detection
+	// PastAgentSessionIDs keeps the agent session IDs of records a workspace reset removed.
+	PastAgentSessionIDs []string `json:"past_agent_session_ids,omitempty"`
 }
 
 // SessionManager supports multiple named sessions per user with active-session tracking.
@@ -551,7 +554,8 @@ type SessionManager struct {
 	sessionNames  map[string]string    // agent session ID → custom name
 	userMeta      map[string]*UserMeta // sessionKey → display info
 	counter       int64
-	storePath     string // empty = no persistence
+	storePath     string   // empty = no persistence
+	pastAgentIDs  []string // agent session IDs of removed records (resetActiveSession)
 
 	// legacyData is true when sessions were loaded from a snapshot that
 	// predates PastAgentSessionIDs tracking. In this state, many sessions
@@ -868,6 +872,9 @@ func (sm *SessionManager) KnownAgentSessionIDs() map[string]struct{} {
 		}
 		s.mu.Unlock()
 	}
+	for _, past := range sm.pastAgentIDs {
+		ids[past] = struct{}{}
+	}
 	return ids
 }
 
@@ -959,10 +966,22 @@ func (sm *SessionManager) removeSessionRecordLocked(id string) {
 	}
 }
 
-func (sm *SessionManager) isSupersededEmptySessionLocked(s *Session) bool {
+// dropEmptySessionLocked removes s when it holds no conversation and no turn is
+// running in it (a starting side run has no agent ID yet). Its past agent IDs
+// stay with the manager: usage import and /list go by them.
+func (sm *SessionManager) dropEmptySessionLocked(s *Session) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.AgentSessionID == "" && len(s.History) == 0 && s.HandoffFrom == ""
+	if s.busy || s.AgentSessionID != "" || len(s.History) != 0 || s.HandoffFrom != "" {
+		return false
+	}
+	for _, id := range s.PastAgentSessionIDs {
+		if !slices.Contains(sm.pastAgentIDs, id) {
+			sm.pastAgentIDs = append(sm.pastAgentIDs, id)
+		}
+	}
+	sm.removeSessionRecordLocked(s.ID)
+	return true
 }
 
 // resetActiveSession atomically clears and detaches userKey's active session
@@ -985,6 +1004,7 @@ func (sm *SessionManager) resetActiveSession(userKey string, expected *Session, 
 		cur.mu.Unlock()
 		return nil, false
 	}
+	cur.recordPastAgentSessionID()
 	cur.AgentSessionID = ""
 	cur.AgentType = ""
 	cur.History = nil
@@ -1000,11 +1020,7 @@ func (sm *SessionManager) resetActiveSession(userKey string, expected *Session, 
 	kept := ids[:0]
 	for _, sid := range ids {
 		s := sm.sessions[sid]
-		if s == nil {
-			continue
-		}
-		if s == cur || sm.isSupersededEmptySessionLocked(s) {
-			sm.removeSessionRecordLocked(sid)
+		if s == nil || sm.dropEmptySessionLocked(s) {
 			continue
 		}
 		kept = append(kept, sid)
@@ -1100,6 +1116,8 @@ func (sm *SessionManager) saveLocked() {
 		PastIDTracking: true,
 		LegacyData:     sm.legacyData,
 		Version:        snapshotVersion,
+
+		PastAgentSessionIDs: sm.pastAgentIDs,
 	}
 	data, err := json.MarshalIndent(snap, "", "  ")
 	if err != nil {
@@ -1211,6 +1229,7 @@ func (sm *SessionManager) load() {
 	sm.sessionNames = snap.SessionNames
 	sm.userMeta = snap.UserMeta
 	sm.counter = snap.Counter
+	sm.pastAgentIDs = snap.PastAgentSessionIDs
 	if snap.Version >= snapshotVersion {
 		sm.legacyData = snap.LegacyData
 	} else {

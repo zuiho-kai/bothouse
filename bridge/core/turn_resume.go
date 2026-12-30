@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -947,6 +949,7 @@ type trackedRelay struct {
 	cancel       context.CancelFunc
 	stopCh       chan struct{}
 	stopOnce     sync.Once
+	closeOnce    sync.Once
 
 	mu           sync.Mutex
 	stopped      bool
@@ -963,48 +966,41 @@ func (r *trackedRelay) isStopped() bool {
 	return stopped
 }
 
-// attach binds a started AgentSession to the tracked relay. If a workspace reset
-// already stopped this relay while StartSession was in flight, attach closes as
-// immediately and returns false so the caller aborts without sending.
+// attach binds a started AgentSession to the tracked relay. It returns false when
+// a workspace reset already stopped this relay while StartSession was in flight:
+// the caller must return without sending, and relaySessionSet.end closes the session.
 func (r *trackedRelay) attach(as AgentSession) bool {
-	if r == nil {
-		return true
-	}
 	r.mu.Lock()
-	if r.stopped {
-		r.mu.Unlock()
-		if as != nil {
-			as.Close()
-		}
-		return false
-	}
+	defer r.mu.Unlock()
 	r.agentSession = as
-	r.mu.Unlock()
-	return true
+	return !r.stopped
 }
 
-// closeSession detaches and closes the current AgentSession once.
-func (r *trackedRelay) closeSession() {
-	if r == nil {
-		return
-	}
+func (r *trackedRelay) liveSession() AgentSession {
 	r.mu.Lock()
-	as := r.agentSession
-	r.agentSession = nil
-	r.mu.Unlock()
-	if as != nil {
-		as.Close()
+	defer r.mu.Unlock()
+	return r.agentSession
+}
+
+// closeSession closes the AgentSession once; later and concurrent callers wait
+// for that close. The session stays attached meanwhile so Engine.Stop still
+// finds it and can force-kill it.
+func (r *trackedRelay) closeSession() {
+	if as := r.liveSession(); as != nil {
+		r.closeOnce.Do(func() { as.Close() })
 	}
 }
 
-func (r *trackedRelay) stopAndTakeSession() AgentSession {
+// stop marks the relay stopped and returns its AgentSession, if it has one. Only
+// a pending startup is cancelled here: a started process runs under the same
+// context, and cancelling it would kill the process before Close ends it cleanly.
+func (r *trackedRelay) stop() AgentSession {
 	r.mu.Lock()
 	r.stopped = true
 	as := r.agentSession
-	r.agentSession = nil
 	r.mu.Unlock()
 	r.stopOnce.Do(func() { close(r.stopCh) })
-	if r.cancel != nil {
+	if as == nil {
 		r.cancel()
 	}
 	return as
@@ -1072,13 +1068,12 @@ func relayWorkspaceKey(relaySessionKey, ccSessionKey string) string {
 type relaySessionSet struct {
 	orders   nativeOrders
 	mu       sync.Mutex
-	list     []AgentSession
 	runs     map[*trackedRelay]struct{}
 	nextWork uint64
 	work     map[string]activityRelay
 }
 
-func (e *Engine) beginTrackedRelay(workspaceKey, relayKey string, session *Session, cancel context.CancelFunc) *trackedRelay {
+func (set *relaySessionSet) begin(workspaceKey, relayKey string, session *Session, cancel context.CancelFunc) *trackedRelay {
 	run := &trackedRelay{
 		workspaceKey: workspaceKey,
 		relayKey:     relayKey,
@@ -1086,97 +1081,81 @@ func (e *Engine) beginTrackedRelay(workspaceKey, relayKey string, session *Sessi
 		cancel:       cancel,
 		stopCh:       make(chan struct{}),
 	}
-	e.relaySessions.mu.Lock()
-	if e.relaySessions.runs == nil {
-		e.relaySessions.runs = make(map[*trackedRelay]struct{})
+	set.mu.Lock()
+	if set.runs == nil {
+		set.runs = make(map[*trackedRelay]struct{})
 	}
-	e.relaySessions.runs[run] = struct{}{}
-	e.relaySessions.mu.Unlock()
+	set.runs[run] = struct{}{}
+	set.mu.Unlock()
 	return run
 }
 
-func (e *Engine) endTrackedRelay(run *trackedRelay) {
-	if e == nil || run == nil {
+func (set *relaySessionSet) end(run *trackedRelay) {
+	if run == nil {
 		return
 	}
-	e.relaySessions.mu.Lock()
-	delete(e.relaySessions.runs, run)
-	e.relaySessions.mu.Unlock()
 	run.closeSession()
-	if run.cancel != nil {
-		run.cancel()
-	}
+	run.cancel()
+	set.mu.Lock()
+	delete(set.runs, run)
+	set.mu.Unlock()
 }
 
-// markWorkspaceRelaysStopped stops every starting, running, or draining relay
-// belonging to workspaceKey ("<platform>:<id>") and returns any live AgentSessions
-// grouped by relayKey so the caller can close them outside locks.
-func (e *Engine) markWorkspaceRelaysStopped(workspaceKey string) map[string][]AgentSession {
-	if e == nil || workspaceKey == "" {
-		return nil
-	}
-	var matched []*trackedRelay
-	e.relaySessions.mu.Lock()
-	for run := range e.relaySessions.runs {
-		if run.workspaceKey == workspaceKey {
-			matched = append(matched, run)
-			delete(e.relaySessions.runs, run)
-		}
-	}
-	e.relaySessions.mu.Unlock()
-
-	var live map[string][]AgentSession
-	for _, run := range matched {
-		if as := run.stopAndTakeSession(); as != nil {
-			if live == nil {
-				live = make(map[string][]AgentSession)
-			}
-			live[run.relayKey] = append(live[run.relayKey], as)
+// stopWorkspace stops every starting, running, or draining relay belonging
+// to workspaceKey ("<platform>:<id>") and returns those with a session to close.
+func (set *relaySessionSet) stopWorkspace(workspaceKey string) []*trackedRelay {
+	var live []*trackedRelay
+	for _, run := range set.all() {
+		if run.workspaceKey == workspaceKey && run.stop() != nil {
+			live = append(live, run)
 		}
 	}
 	return live
 }
 
-// trackRelaySession registers an agent session a relay started itself (it is
-// not in interactiveStates), so Stop closes it under the same budget and hard
-// kill. Dead ones are dropped as new ones come.
-func (e *Engine) trackRelaySession(as AgentSession) {
-	if as == nil {
-		return
-	}
-	e.relaySessions.mu.Lock()
-	defer e.relaySessions.mu.Unlock()
-	live := e.relaySessions.list[:0]
-	for _, s := range e.relaySessions.list {
-		if s != as && s.Alive() {
-			live = append(live, s)
-		}
-	}
-	e.relaySessions.list = append(live, as)
+func (set *relaySessionSet) all() []*trackedRelay {
+	set.mu.Lock()
+	defer set.mu.Unlock()
+	return slices.Collect(maps.Keys(set.runs))
 }
 
-// takeLiveRelaySessions returns the registered relay sessions still alive and
-// clears the registry.
-func (e *Engine) takeLiveRelaySessions() []AgentSession {
-	e.relaySessions.mu.Lock()
-	runs := make([]*trackedRelay, 0, len(e.relaySessions.runs))
-	for run := range e.relaySessions.runs {
-		runs = append(runs, run)
-	}
-	e.relaySessions.runs = nil
-	list := e.relaySessions.list
-	e.relaySessions.list = nil
-	e.relaySessions.mu.Unlock()
+// closeStopped waits for a stopped relay's session to close, within the
+// usual close budget; past it, cancelling the context ends the process.
+func (r *trackedRelay) closeStopped(e *Engine) {
+	e.closeAgentSessionBy(r.relayKey, r.liveSession(), nil, func() error {
+		r.closeSession()
+		return nil
+	})
+	r.cancel()
+}
 
-	var out []AgentSession
-	for _, run := range runs {
-		if as := run.stopAndTakeSession(); as != nil && as.Alive() {
-			out = append(out, as)
-		}
+// relayStopSession lets Engine.Stop join a close its relay already began:
+// some adapters cannot be closed twice.
+type relayStopSession struct {
+	AgentSession
+	run *trackedRelay
+}
+
+func (s relayStopSession) Close() error {
+	s.run.closeSession()
+	return nil
+}
+
+func (s relayStopSession) ForceKill() error {
+	if fk, ok := s.AgentSession.(AgentSessionForceKiller); ok {
+		return fk.ForceKill()
 	}
-	for _, s := range list {
-		if s.Alive() {
-			out = append(out, s)
+	return errors.New("relay session has no force kill")
+}
+
+// liveSessions returns the sessions relays started themselves (they are
+// not in interactiveStates), so Stop closes them under the same budget and hard
+// kill, including those their relay is already closing.
+func (set *relaySessionSet) liveSessions() []AgentSession {
+	var out []AgentSession
+	for _, run := range set.all() {
+		if as := run.liveSession(); as != nil {
+			out = append(out, relayStopSession{as, run})
 		}
 	}
 	return out

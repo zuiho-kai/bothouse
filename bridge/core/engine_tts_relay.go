@@ -177,7 +177,7 @@ func (e *Engine) handleTrackedRelay(ctx context.Context, fromProject, sourceSess
 	}
 	session := sessions.GetOrCreateActive(relaySessionKey)
 	relayRunCtx, relayCancel := context.WithCancel(e.ctx)
-	run := e.beginTrackedRelay(relayWorkspaceKey(relaySessionKey, ccSessionKey), relaySessionKey, session, relayCancel)
+	run := e.relaySessions.begin(relayWorkspaceKey(relaySessionKey, ccSessionKey), relaySessionKey, session, relayCancel)
 	// The team's work key is the relay's role-event session key: the snapshot
 	// counts this one work item by that key, so its events must name it too.
 	teamKey, finishTeamWork := e.teamBeginRelay(fromProject, sourceSessionKey, ccSessionKey)
@@ -189,7 +189,7 @@ func (e *Engine) handleTrackedRelay(ctx context.Context, fromProject, sourceSess
 	draining := false
 	defer func() {
 		if !draining {
-			e.endTrackedRelay(run)
+			e.relaySessions.end(run)
 			finishTeamWork(teamOutcome)
 		}
 	}()
@@ -591,7 +591,7 @@ func (e *Engine) drainTrackedRelaySession(run *trackedRelay, turnScope quotaScop
 		resetStop = run.stopCh
 	}
 	defer func() {
-		e.endTrackedRelay(run)
+		e.relaySessions.end(run)
 		finishTeamWork(teamOutcome)
 		for _, complete := range completion {
 			if complete != nil {

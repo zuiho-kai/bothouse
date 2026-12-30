@@ -134,8 +134,8 @@ func TestWorkspaceResetRelayKeepsNewSessionDuringClose(t *testing.T) {
 	fresh := e.sessions.NewSession(key, "")
 	fresh.SetAgentSessionID("new-task", "test")
 	close(old.releaseClose)
-	if n := <-done; n != 0 {
-		t.Fatalf("reset count = %d, want 0 after active session replacement", n)
+	if n := <-done; n != 1 {
+		t.Fatalf("reset count = %d, want 1 for the old session", n)
 	}
 	if cur := e.sessions.GetOrCreateActive(key); cur != fresh || cur.GetAgentSessionID() != "new-task" {
 		t.Fatal("reset replaced the new task's session after closing the old one")
@@ -617,61 +617,5 @@ func TestWorkspaceResetBoundedSessionsAcrossRepeatedResets(t *testing.T) {
 		if strings.Contains(k, ":task:") {
 			t.Fatalf("completed task-scoped relay key leaked after reset: %q", k)
 		}
-	}
-}
-
-func TestWorkspaceResetPreservesNewRelayDuringSlowClose(t *testing.T) {
-	oldSess := newBlockingCloseSession("old-relay-sid")
-	newSess := newBlockingRelaySession("replacement-relay-sid")
-	agent := &scriptedRelayAgent{
-		onStart: func(_ context.Context, call int, _ string) (AgentSession, error) {
-			if call == 0 {
-				return oldSess, nil
-			}
-			newSess.events <- Event{Type: EventResult, Content: "new ok"}
-			return newSess, nil
-		},
-	}
-	e := NewEngine("peer", agent, nil, "", LangEnglish)
-	t.Cleanup(e.cancel)
-
-	const relayKey = "relay:lead:discord:ws1"
-	oldDone := make(chan error, 1)
-	go func() {
-		_, err := e.HandleRelay(context.Background(), "lead", "discord:ws1", "old work")
-		oldDone <- err
-	}()
-	// Wait until the old relay is registered and has written its ID.
-	deadline := time.After(time.Second)
-	for e.sessions.GetOrCreateActive(relayKey).GetAgentSessionID() != "old-relay-sid" {
-		select {
-		case <-deadline:
-			t.Fatal("old relay did not record session ID")
-		default:
-			time.Sleep(5 * time.Millisecond)
-		}
-	}
-
-	resetDone := make(chan int, 1)
-	go func() {
-		resetDone <- e.ResetTeamWorkspaceSessions("discord:ws1")
-	}()
-	<-oldSess.closeStarted
-
-	// A replacement task claims the workspace during the slow close and replaces the session.
-	replacement := e.sessions.NewSession(relayKey, "")
-	if _, err := e.HandleRelay(context.Background(), "lead", "discord:ws1", "replacement work"); err != nil {
-		t.Fatalf("replacement relay failed: %v", err)
-	}
-	close(oldSess.releaseClose)
-
-	if n := <-resetDone; n != 0 {
-		t.Fatalf("reset count = %d, want 0 when replacement task took session during close", n)
-	}
-	if err := <-oldDone; !errors.Is(err, errRelayWorkspaceReset) {
-		t.Fatalf("old relay error = %v, want %v", err, errRelayWorkspaceReset)
-	}
-	if cur := e.sessions.GetOrCreateActive(relayKey); cur != replacement || cur.GetAgentSessionID() != "replacement-relay-sid" {
-		t.Fatalf("replacement session overwritten: cur=%p (want %p) agentID=%q", cur, replacement, cur.GetAgentSessionID())
 	}
 }
