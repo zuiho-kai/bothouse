@@ -462,6 +462,7 @@ func (m *ManagementServer) buildHandler(mux *http.ServeMux) http.Handler {
 	// System
 	mux.HandleFunc(prefix+"/version", m.handlePublicVersion)
 	mux.HandleFunc(prefix+"/status", m.wrap(m.handleStatus))
+	m.registerDebugRoutes(mux, prefix)
 	mux.HandleFunc(prefix+"/next", m.wrap(m.handleNext))
 	mux.HandleFunc(prefix+"/next/verdict", m.wrap(m.handleNext))
 	mux.HandleFunc(prefix+"/next/revisions", m.wrap(m.handleNext))
@@ -1644,21 +1645,16 @@ func (m *ManagementServer) handleProjectSessions(w http.ResponseWriter, r *http.
 		stored := e.sessions.AllSessions()
 		sessions := make([]map[string]any, 0, len(stored))
 		for _, s := range stored {
-			s.mu.Lock()
-			histCount := len(s.History)
+			histCount, last := s.HistorySummary()
 			var lastMsg map[string]any
-			if histCount > 0 {
-				last := s.History[histCount-1]
-				preview := last.Content
-				if r := []rune(preview); len(r) > 200 {
-					preview = string(r[:200])
-				}
+			if last != nil {
 				lastMsg = map[string]any{
 					"role":      last.Role,
-					"content":   preview,
+					"content":   last.Content,
 					"timestamp": last.Timestamp,
 				}
 			}
+			s.mu.Lock()
 			info := map[string]any{
 				"id":            s.ID,
 				"name":          s.Name,
@@ -1764,19 +1760,12 @@ func (m *ManagementServer) handleProjectSessionDetail(w http.ResponseWriter, r *
 		_, live := e.interactiveStates[sessionKey]
 		e.interactiveMu.Unlock()
 
-		s.mu.Lock()
-		end := len(s.History)
-		if before >= 0 {
-			if before > end {
-				s.mu.Unlock()
-				mgmtError(w, http.StatusConflict, "history changed; reload the session")
-				return
-			}
-			end = before
+		histJSON, start, histCount, outOfRange := s.GetHistoryPage(histLimit, before)
+		if outOfRange {
+			mgmtError(w, http.StatusConflict, "history changed; reload the session")
+			return
 		}
-		start := max(0, end-histLimit)
-		histJSON := make([]HistoryEntry, end-start)
-		copy(histJSON, s.History[start:end])
+		s.mu.Lock()
 		data := map[string]any{
 			"id":                s.ID,
 			"name":              s.Name,
@@ -1786,7 +1775,7 @@ func (m *ManagementServer) handleProjectSessionDetail(w http.ResponseWriter, r *
 			"active":            activeID == s.ID,
 			"active_session_id": activeID,
 			"live":              live,
-			"history_count":     len(s.History),
+			"history_count":     histCount,
 			"created_at":        s.CreatedAt,
 			"updated_at":        s.UpdatedAt,
 			"history":           histJSON,

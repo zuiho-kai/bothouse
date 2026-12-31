@@ -176,20 +176,36 @@ func (s *DSHUsageSource) ReadUsage(path, sid string, st *UsageFileState) ([]Usag
 	if !strings.HasSuffix(path, ".zstd") {
 		return readUsageLines(path, dshOwnLines{s, own}, sid, st)
 	}
-	buf, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
-	if int64(len(buf)) == st.Offset {
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	size := info.Size()
+	if size == st.Offset {
 		return nil, nil
 	}
-	if !zstdFrameBoundary(buf, st.Offset) {
+	if size < st.Offset || !zstdFrameBoundaryAt(f, st.Offset) {
 		// The file was rewritten (shorter, or the offset is no longer where a
 		// frame starts): read it again from the start; record keys make that
 		// idempotent.
 		st.Offset = 0
 	}
-	return readDSHFrames(buf, st, own)
+	if st.Offset == size {
+		return nil, nil
+	}
+	if _, err := f.Seek(st.Offset, io.SeekStart); err != nil {
+		return nil, err
+	}
+	tail, err := io.ReadAll(io.LimitReader(f, size-st.Offset))
+	if err != nil {
+		return nil, err
+	}
+	return readDSHFramesTail(tail, st, own)
 }
 
 // zstdFrameBoundary reports whether off is where a frame of b starts (or its end).
@@ -208,15 +224,115 @@ func zstdFrameBoundary(b []byte, off int64) bool {
 	return int64(p) == off
 }
 
-// readDSHFrames decodes the complete frames after st.Offset. It stops, without
-// error, at a frame still being written or a broken one; st.Offset only moves
-// past frames whose decoded text ends a line.
-func readDSHFrames(file []byte, st *UsageFileState, own string) ([]UsageRecord, error) {
+// zstdFrameBoundaryAt reports whether off is on a zstd frame boundary in rs
+// without loading frame payloads into memory.
+func zstdFrameBoundaryAt(rs io.ReadSeeker, off int64) bool {
+	if off == 0 {
+		return true
+	}
+	if off < 0 {
+		return false
+	}
+	if _, err := rs.Seek(0, io.SeekStart); err != nil {
+		return false
+	}
+	var pos int64
+	var hdr [14]byte
+	for pos < off {
+		n, _, err := zstdFrameLenSeek(rs, &hdr)
+		if err != nil || n <= 0 {
+			return false
+		}
+		pos += n
+	}
+	return pos == off
+}
+
+// zstdFrameLenSeek advances rs over one complete zstd frame by seeking past
+// block payloads, returning the frame byte length.
+func zstdFrameLenSeek(rs io.ReadSeeker, scratch *[14]byte) (int64, bool, error) {
+	const u32 = 4
+	if _, err := io.ReadFull(rs, scratch[:u32]); err != nil {
+		return 0, false, err
+	}
+	magic := binary.LittleEndian.Uint32(scratch[:u32])
+	if magic&zstdSkipMagicMask == zstdSkipMagic {
+		if _, err := io.ReadFull(rs, scratch[:u32]); err != nil {
+			return 0, true, err
+		}
+		skipLen := int64(binary.LittleEndian.Uint32(scratch[:u32]))
+		if _, err := rs.Seek(skipLen, io.SeekCurrent); err != nil {
+			return 0, true, err
+		}
+		return 2*u32 + skipLen, true, nil
+	}
+	if magic != zstdMagic {
+		return 0, false, errZstdNotFrame
+	}
+	if _, err := io.ReadFull(rs, scratch[:1]); err != nil {
+		return 0, false, err
+	}
+	fhd := scratch[0]
+	var q int64 = u32 + 1
+	single := int64((fhd >> 5) & 1)
+	headerExtra := int64(0)
+	if single == 0 {
+		headerExtra++
+	}
+	headerExtra += int64(zstdDictIDLen[fhd&3])
+	if fcs := fhd >> 6; fcs == 0 {
+		headerExtra += single
+	} else {
+		headerExtra += int64(zstdFCSLen[fcs])
+	}
+	if headerExtra > 0 {
+		if _, err := rs.Seek(headerExtra, io.SeekCurrent); err != nil {
+			return 0, false, err
+		}
+		q += headerExtra
+	}
+	for {
+		if _, err := io.ReadFull(rs, scratch[:zstdBlockHdrLen]); err != nil {
+			return 0, false, err
+		}
+		q += zstdBlockHdrLen
+		h := int(scratch[0]) | int(scratch[1])<<8 | int(scratch[2])<<16
+		var blockData int64
+		switch (h >> 1) & 3 {
+		case zstdBlockRLE:
+			blockData = 1
+		case zstdBlockReserved:
+			return 0, false, errZstdBadFrame
+		default:
+			blockData = int64(h >> 3)
+		}
+		if blockData > 0 {
+			if _, err := rs.Seek(blockData, io.SeekCurrent); err != nil {
+				return 0, false, err
+			}
+			q += blockData
+		}
+		if h&1 == 1 {
+			break
+		}
+	}
+	if fhd>>2&1 == 1 {
+		if _, err := rs.Seek(zstdChecksumLen, io.SeekCurrent); err != nil {
+			return 0, false, err
+		}
+		q += zstdChecksumLen
+	}
+	return q, false, nil
+}
+
+// readDSHFramesTail decodes complete frames from buf (the unread tail starting
+// at st.Offset). It stops, without error, at a frame still being written or a
+// broken one; st.Offset only moves past frames whose decoded text ends a line.
+func readDSHFramesTail(buf []byte, st *UsageFileState, own string) ([]UsageRecord, error) {
 	dec, err := dshDecoder()
 	if err != nil {
 		return nil, err
 	}
-	buf := file[st.Offset:]
 	var out []UsageRecord
 	var pending []byte
 	done := 0 // bytes of buf already added to st.Offset
@@ -249,15 +365,100 @@ func readDSHFrames(file []byte, st *UsageFileState, own string) ([]UsageRecord, 
 	return out, nil
 }
 
-// dshFirstLine returns the first line of a DSH log, decoding only the frames it needs.
+// readNextZstdFrame reads one complete zstd frame from r without reading the
+// rest of the file. Skippable frames are discarded without buffering.
+func readNextZstdFrame(r *bufio.Reader) (frame []byte, skip bool, err error) {
+	const u32 = 4
+	var head [u32]byte
+	if _, err := io.ReadFull(r, head[:]); err != nil {
+		return nil, false, err
+	}
+	magic := binary.LittleEndian.Uint32(head[:])
+	if magic&zstdSkipMagicMask == zstdSkipMagic {
+		var szBuf [u32]byte
+		if _, err := io.ReadFull(r, szBuf[:]); err != nil {
+			return nil, true, err
+		}
+		n := int64(binary.LittleEndian.Uint32(szBuf[:]))
+		if _, err := io.CopyN(io.Discard, r, n); err != nil {
+			return nil, true, err
+		}
+		return nil, true, nil
+	}
+	if magic != zstdMagic {
+		return nil, false, errZstdNotFrame
+	}
+	var buf bytes.Buffer
+	buf.Write(head[:])
+	fhd, err := r.ReadByte()
+	if err != nil {
+		return nil, false, err
+	}
+	buf.WriteByte(fhd)
+	single := int(fhd>>5) & 1
+	headerExtra := 0
+	if single == 0 {
+		headerExtra++
+	}
+	headerExtra += zstdDictIDLen[fhd&3]
+	if fcs := fhd >> 6; fcs == 0 {
+		headerExtra += single
+	} else {
+		headerExtra += zstdFCSLen[fcs]
+	}
+	if headerExtra > 0 {
+		var extra [14]byte
+		if _, err := io.ReadFull(r, extra[:headerExtra]); err != nil {
+			return nil, false, err
+		}
+		buf.Write(extra[:headerExtra])
+	}
+	var bh [zstdBlockHdrLen]byte
+	for {
+		if _, err := io.ReadFull(r, bh[:]); err != nil {
+			return nil, false, err
+		}
+		buf.Write(bh[:])
+		h := int(bh[0]) | int(bh[1])<<8 | int(bh[2])<<16
+		var blockData int64
+		switch (h >> 1) & 3 {
+		case zstdBlockRLE:
+			blockData = 1
+		case zstdBlockReserved:
+			return nil, false, errZstdBadFrame
+		default:
+			blockData = int64(h >> 3)
+		}
+		if blockData > 0 {
+			if _, err := io.CopyN(&buf, r, blockData); err != nil {
+				return nil, false, err
+			}
+		}
+		if h&1 == 1 {
+			break
+		}
+	}
+	if fhd>>2&1 == 1 {
+		var csum [zstdChecksumLen]byte
+		if _, err := io.ReadFull(r, csum[:]); err != nil {
+			return nil, false, err
+		}
+		buf.Write(csum[:])
+	}
+	return buf.Bytes(), false, nil
+}
+
+// dshFirstLine returns the first line of a DSH log, reading and decoding only
+// the leading frames needed to reach the first newline.
 func dshFirstLine(path string) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
+	r := bufio.NewReaderSize(f, 8*1024)
 	if !strings.HasSuffix(path, ".zstd") {
-		line, err := bufio.NewReader(f).ReadBytes('\n')
+		line, err := r.ReadBytes('\n')
 		if err != nil {
 			return nil, err // no complete first line yet
 		}
@@ -267,27 +468,22 @@ func dshFirstLine(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	b, err := io.ReadAll(f)
-	if err != nil {
-		return nil, err
-	}
 	var out []byte
-	for p := 0; p < len(b); {
-		n, skip, err := zstdFrameLen(b[p:])
-		if err != nil || n == 0 {
+	for {
+		frame, skip, err := readNextZstdFrame(r)
+		if err != nil {
 			return nil, errZstdBadFrame
 		}
-		if !skip {
-			if out, err = dec.DecodeAll(b[p:p+n], out); err != nil {
-				return nil, err
-			}
-			if i := bytes.IndexByte(out, '\n'); i >= 0 {
-				return out[:i], nil
-			}
+		if skip {
+			continue
 		}
-		p += n
+		if out, err = dec.DecodeAll(frame, out); err != nil {
+			return nil, err
+		}
+		if i := bytes.IndexByte(out, '\n'); i >= 0 {
+			return out[:i], nil
+		}
 	}
-	return nil, errZstdBadFrame
 }
 
 var (

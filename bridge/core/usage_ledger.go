@@ -75,6 +75,7 @@ type UsageLedger struct {
 	mu     sync.Mutex // serializes writers only; readers rely on atomic rename
 	dir    string
 	prices map[string]TokenPrice
+	turns  usageTurnsCache
 }
 
 // UsagePricesWithDefaults returns the built-in rates (defaultUsagePrices) overlaid
@@ -359,8 +360,16 @@ func (l *UsageLedger) writeDay(date string, day usageDay) error {
 	}
 	return os.Rename(tmp, filepath.Join(l.dir, date+".json"))
 }
+type usageAggKey struct {
+	date   string
+	hour   int
+	role   string
+	model  string
+	member string
+}
+
 func (l *UsageLedger) aggregate(records []UsageRecord, group string) []UsageAggregate {
-	buckets := map[string]*UsageAggregate{}
+	buckets := map[usageAggKey]*UsageAggregate{}
 	for _, r := range records {
 		b := UsageAggregate{Hour: -1}
 		switch group {
@@ -380,8 +389,7 @@ func (l *UsageLedger) aggregate(records []UsageRecord, group string) []UsageAggr
 			b.Role = r.Role
 			b.Model = r.Model
 		}
-		keyBytes, _ := json.Marshal(b)
-		key := string(keyBytes)
+		key := usageAggKey{date: b.Date, hour: b.Hour, role: b.Role, model: b.Model, member: b.Member}
 		dst := buckets[key]
 		if dst == nil {
 			dst = &b
@@ -406,14 +414,9 @@ func (l *UsageLedger) aggregate(records []UsageRecord, group string) []UsageAggr
 			dst.Unpriced++
 		}
 	}
-	keys := make([]string, 0, len(buckets))
-	for k := range buckets {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	out := make([]UsageAggregate, 0, len(keys))
-	for _, k := range keys {
-		out = append(out, *buckets[k])
+	out := make([]UsageAggregate, 0, len(buckets))
+	for _, v := range buckets {
+		out = append(out, *v)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		a, b := out[i], out[j]
@@ -426,15 +429,23 @@ func (l *UsageLedger) aggregate(records []UsageRecord, group string) []UsageAggr
 		if a.Role != b.Role {
 			return a.Role < b.Role
 		}
-		return a.Model < b.Model
+		if a.Model != b.Model {
+			return a.Model < b.Model
+		}
+		return a.Member < b.Member
 	})
 	return out
 }
 
 func (l *UsageLedger) QueryMember(from, to time.Time, group, role, model, member string) ([]UsageAggregate, error) {
-	turns, err := readUsageTurns(filepath.Join(l.dir, "turns"))
-	if err != nil {
-		return nil, err
+	needTurns := group == "members" || member != ""
+	var turns map[string][]usageTurn
+	if needTurns {
+		var err error
+		turns, err = l.turns.load(filepath.Join(l.dir, "turns"))
+		if err != nil {
+			return nil, err
+		}
 	}
 	records := []UsageRecord{}
 	// Step over calendar days, not over 24-hour spans from the clock time of
@@ -450,10 +461,13 @@ func (l *UsageLedger) QueryMember(from, to time.Time, group, role, model, member
 		}
 		for _, r := range day.Records {
 			if r.Model != syntheticModel && (role == "" || role == r.Role) && (model == "" || model == r.Model) {
-				r.Member = usageMember(r, turns)
-				if member == "" || member == r.Member {
-					records = append(records, r)
+				if needTurns {
+					r.Member = usageMember(r, turns)
+					if member != "" && member != r.Member {
+						continue
+					}
 				}
+				records = append(records, r)
 			}
 		}
 	}

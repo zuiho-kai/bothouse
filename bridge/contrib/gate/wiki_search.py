@@ -5,7 +5,7 @@
 
     python3 wiki_search.py <wiki 目录> <查询>
 """
-import collections, datetime, math, os, re, sys
+import array, collections, datetime, math, os, re, sys
 from pathlib import Path
 
 TOP = 10  # 来源：原 search.py，作者回放评测测的是「前 10 行含目标页」
@@ -63,27 +63,39 @@ def load_synonyms(root):
 
 def _bm25_index(docs):
     """页级 BM25 打分表（docs = {页: [词]}），同 search.py 的 _bm25_index。"""
-    n = max(len(docs), 1)
-    lens = {k: len(v) for k, v in docs.items()}
-    avg = sum(lens.values()) / n or 1
-    inv = collections.defaultdict(list)
-    for k, tl in docs.items():
-        for t, c in collections.Counter(tl).items():
-            inv[t].append((k, c))
-    idf = {t: math.log(1 + (n - len(p) + 0.5) / (len(p) + 0.5)) for t, p in inv.items()}
-    return lens, avg, inv, idf
+    pages = [sys.intern(k) for k in docs]
+    n = max(len(pages), 1)
+    lens = array.array("I", (len(docs[k]) for k in pages))
+    avg = sum(lens) / n or 1
+    inv = {}
+    for pid, k in enumerate(pages):
+        for t, c in collections.Counter(docs[k]).items():
+            it = sys.intern(t)
+            p = inv.get(it)
+            if p is None:
+                p = array.array("I")
+                inv[it] = p
+            p.append(pid)
+            p.append(c)
+    idf = {t: math.log(1 + (n - (len(p) >> 1) + 0.5) / ((len(p) >> 1) + 0.5)) for t, p in inv.items()}
+    return pages, lens, avg, inv, idf
 
 
 def _bm25_scores(bdata, tokens):
     """用页级 BM25 打分表给每页打分 {页: 分}（同 search.py 的 _bm25_scores）。"""
-    lens, avg, inv, idf = bdata
+    pages, lens, avg, inv, idf = bdata
     sc = collections.defaultdict(float)
     for t in tokens:
-        ti = idf.get(t, 0)
-        for k, c in inv.get(t, ()):
-            dl = lens[k]
-            sc[k] += ti * c * (K1 + 1) / (c + K1 * (1 - B + B * dl / avg))
-    return sc
+        p = inv.get(t)
+        if not p:
+            continue
+        ti = idf[t]
+        for j in range(0, len(p), 2):
+            pid = p[j]
+            c = p[j + 1]
+            dl = lens[pid]
+            sc[pid] += ti * c * (K1 + 1) / (c + K1 * (1 - B + B * dl / avg))
+    return {pages[pid]: s for pid, s in sc.items()}
 
 
 def lead_age(line, today=None):
@@ -158,6 +170,7 @@ class Index:
         heads, raw = {}, []
         page_meta, page_doc = {}, {}
         for rel, txt in _pages(Path(root)):
+            rel = sys.intern(rel)
             start = 0
             if txt and txt[0] == "---":
                 for j in range(1, len(txt)):
@@ -173,7 +186,7 @@ class Index:
             for k in range(start, len(txt)):
                 mk = re.match(r"##\s+(.*)", txt[k])
                 if mk:
-                    sec = re.sub(r"[（(].*", "", mk.group(1)).strip()
+                    sec = sys.intern(re.sub(r"[（(].*", "", mk.group(1)).strip())
                 if len(txt[k].strip()) >= MIN_LINE:
                     i = len(raw)
                     raw.append((rel, k + 1, txt[k]))
@@ -183,19 +196,24 @@ class Index:
         for rel, ln, line in raw:
             m = _TAG.search(line)
             if m:
-                th = m.group(1)
+                th = sys.intern(m.group(1))
                 if m.group(2) or m.group(3):
                     th_text[th] = f"{m.group(2) or ''} {m.group(3) or ''}".strip()
-                body = line[:m.start()]
             else:
-                th, body = "page:" + rel, line
+                th = sys.intern("page:" + rel)
                 th_text.setdefault(th, heads.get(rel, ""))
             self.thread.append(th)
-            self.lines.append((rel, ln, line, toks(body)))
+            self.lines.append((rel, ln, line))
         self._meta_bm25 = _bm25_index(page_meta)
         self._doc_bm25 = _bm25_index(page_doc)
         self.synonyms = load_synonyms(root)
         self._stats(th_text)
+
+    @staticmethod
+    def _line_body_toks(line):
+        m = _TAG.search(line)
+        body = line[:m.start()] if m else line
+        return toks(body)
 
     def _stats(self, th_text):
         """self.lines、self.thread 定好后算打分表（行的 BM25 + 帖字段 BM25）。"""
@@ -203,27 +221,54 @@ class Index:
         today = datetime.date.today()
         self.decay = [decay(l[2], today) for l in self.lines]
         n = max(len(self.lines), 1)
-        self.avg = sum(len(l[3]) for l in self.lines) / n or 1
-        df = collections.Counter(t for l in self.lines for t in set(l[3]))
-        self.idf = {t: math.log(1 + (n - c + .5) / (c + .5)) for t, c in df.items()}
-        self.inv = collections.defaultdict(list)
+        line_lens = array.array("I")
+        inv = {}
+        total_len = 0
         for i, l in enumerate(self.lines):
-            for t, c in collections.Counter(l[3]).items():
-                self.inv[t].append((i, c))
+            tl = self._line_body_toks(l[2])
+            dl = len(tl)
+            line_lens.append(dl)
+            total_len += dl
+            for t, c in collections.Counter(tl).items():
+                it = sys.intern(t)
+                p = inv.get(it)
+                if p is None:
+                    p = array.array("I")
+                    inv[it] = p
+                p.append(i)
+                p.append(c)
+        self._line_lens = line_lens
+        self.avg = total_len / n or 1
+        self.idf = {t: math.log(1 + (n - (len(p) >> 1) + .5) / ((len(p) >> 1) + .5)) for t, p in inv.items()}
+        self.inv = inv
         # 帖字段：同一套 BM25（K1、B），文档 = 帖标题 + 帖说明
-        self.floors = collections.defaultdict(list)
+        floors = collections.defaultdict(lambda: array.array("I"))
         for i, th in enumerate(self.thread):
-            self.floors[th].append(i)
-        tt = {th: toks(th_text.get(th, "")) for th in self.floors}
-        tn = max(len(tt), 1)
-        self.tavg = sum(len(v) for v in tt.values()) / tn or 1
-        self.tlen = {th: len(v) for th, v in tt.items()}
-        tdf = collections.Counter(t for v in tt.values() for t in set(v))
-        self.tidf = {t: math.log(1 + (tn - c + .5) / (c + .5)) for t, c in tdf.items()}
-        self.tinv = collections.defaultdict(list)
-        for th, v in tt.items():
+            floors[th].append(i)
+        self.floors = dict(floors)
+        tids = list(self.floors.keys())
+        self._tids = tids
+        tn = max(len(tids), 1)
+        tlen = array.array("I")
+        tinv = {}
+        t_total = 0
+        for tid, th in enumerate(tids):
+            v = toks(th_text.get(th, ""))
+            dl = len(v)
+            tlen.append(dl)
+            t_total += dl
             for t, c in collections.Counter(v).items():
-                self.tinv[t].append((th, c))
+                it = sys.intern(t)
+                p = tinv.get(it)
+                if p is None:
+                    p = array.array("I")
+                    tinv[it] = p
+                p.append(tid)
+                p.append(c)
+        self.tavg = t_total / tn or 1
+        self.tlen = tlen
+        self.tidf = {t: math.log(1 + (tn - (len(p) >> 1) + .5) / ((len(p) >> 1) + .5)) for t, p in tinv.items()}
+        self.tinv = tinv
 
     def subset(self, keep):
         """只含 keep（{(页, 行号)}）这些行的子索引，帖归属和帖标题沿用本索引；同一套构建，字段不会漏（#2556：
@@ -249,18 +294,35 @@ class Index:
         """逐行 BM25 分 {行下标: 分}（正文 + 帖标题/说明，乘日期降分）。"""
         sc = collections.defaultdict(float)
         qt = self.expand(query) if hasattr(self, "synonyms") else set(toks(query))
+        line_lens = self._line_lens
+        avg = self.avg
         for t in qt:
-            for i, c in self.inv.get(t, ()):
-                dl = len(self.lines[i][3])
-                sc[i] += self.idf[t] * c * (K1 + 1) / (c + K1 * (1 - B + B * dl / self.avg))
+            p = self.inv.get(t)
+            if not p:
+                continue
+            ti = self.idf[t]
+            for j in range(0, len(p), 2):
+                i = p[j]
+                c = p[j + 1]
+                dl = line_lens[i]
+                sc[i] += ti * c * (K1 + 1) / (c + K1 * (1 - B + B * dl / avg))
         body = set(sc)  # 正文命中的楼
         ts = collections.defaultdict(float)
+        tlen = self.tlen
+        tavg = self.tavg
         for t in qt:
-            for th, c in self.tinv.get(t, ()):
-                dl = self.tlen[th]
-                ts[th] += self.tidf[t] * c * (K1 + 1) / (c + K1 * (1 - B + B * dl / self.tavg))
-        for th, s in ts.items():
-            for i in self.floors[th]:
+            p = self.tinv.get(t)
+            if not p:
+                continue
+            ti = self.tidf[t]
+            for j in range(0, len(p), 2):
+                tid = p[j]
+                c = p[j + 1]
+                dl = tlen[tid]
+                ts[tid] += ti * c * (K1 + 1) / (c + K1 * (1 - B + B * dl / tavg))
+        tids = self._tids
+        for tid, s in ts.items():
+            for i in self.floors[tids[tid]]:
                 sc[i] += s
         for i in sc:
             sc[i] *= self.decay[i]

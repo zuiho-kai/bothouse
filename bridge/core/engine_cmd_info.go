@@ -172,7 +172,7 @@ func (e *Engine) cmdCurrent(p Platform, msg *Message) {
 			agentID = e.i18n.T(MsgSessionNotStarted)
 		}
 		displayName := e.currentSessionDisplayName(agent, sessions, agentID)
-		e.reply(p, msg.ReplyCtx, fmt.Sprintf(e.i18n.T(MsgCurrentSession), displayName, agentID, len(s.History)))
+		e.reply(p, msg.ReplyCtx, fmt.Sprintf(e.i18n.T(MsgCurrentSession), displayName, agentID, s.HistoryLen()))
 		return
 	}
 
@@ -225,7 +225,7 @@ func (e *Engine) cmdStatus(p Platform, msg *Message) {
 		if sessionDisplayName == "" {
 			sessionDisplayName = s.Name
 		}
-		sessionStr := e.i18n.Tf(MsgStatusSession, sessionDisplayName, len(s.History))
+		sessionStr := e.i18n.Tf(MsgStatusSession, sessionDisplayName, s.HistoryLen())
 
 		var cronStr string
 		if e.cronScheduler != nil {
@@ -699,7 +699,7 @@ func (e *Engine) renderStatusCard(sessionKey string, userID string) *Card {
 	if sessionDisplayName == "" {
 		sessionDisplayName = s.GetName()
 	}
-	sessionStr := e.i18n.Tf(MsgStatusSession, sessionDisplayName, len(s.History))
+	sessionStr := e.i18n.Tf(MsgStatusSession, sessionDisplayName, s.HistoryLen())
 
 	var cronStr string
 	if e.cronScheduler != nil {

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // ContinueSession is a sentinel value for AgentSessionID that tells the agent
@@ -33,14 +34,23 @@ type Session struct {
 	// in-memory active provider does not). Empty means "no explicit choice
 	// — use whatever the agent's default is".
 	ActiveProvider string `json:"active_provider,omitempty"`
-	// History is kept in memory in full and stored in the session's own append-only file
-	// (session_history.go), not in the store file. The JSON tag only reads store files written by
-	// an older bridge, for the one-time migration.
+	// History holds in-memory entries (all entries for non-persisted sessions, or
+	// recent/unflushed entries for persisted sessions whose older entries live on
+	// disk in histPath). The JSON tag only reads store files written by an older
+	// bridge, for the one-time migration.
 	History []HistoryEntry `json:"history,omitempty"`
-	// histSaved is how many History entries are already in the history file; histRewrite is set
-	// when History changed other than by appending (clear, merge), so the file is replaced.
-	histSaved   int
-	histRewrite bool
+	// histSaved is how many entries of History are already in the history file;
+	// histRewrite is set when History changed other than by appending (clear, merge).
+	// histDisk* hold lightweight metadata for entries already folded to disk so
+	// hot paths (reply counts, token estimates, session list previews) never load
+	// full history bodies into RAM.
+	histSaved              int
+	histRewrite            bool
+	histPath               string
+	histDiskCount          int
+	histDiskRunes          int
+	histDiskLast           *HistoryEntry
+	histDiskAssistantTimes []time.Time
 	// Successful external text sends awaiting delivery to this conversation's model.
 	PendingOutbound []ChannelHistoryMessage `json:"pending_outbound,omitempty"`
 	CreatedAt       time.Time               `json:"created_at"`
@@ -485,31 +495,149 @@ func (s *Session) stripContinueSessionSentinel() {
 	s.mu.Unlock()
 }
 
-func (s *Session) ClearHistory() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *Session) clearHistoryLocked() {
 	s.History = nil
+	s.histSaved = 0
+	s.histDiskCount = 0
+	s.histDiskRunes = 0
+	s.histDiskLast = nil
+	s.histDiskAssistantTimes = nil
 	s.histRewrite = true
 }
 
-// HistoryLen returns the current number of history entries.
+func (s *Session) ClearHistory() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.clearHistoryLocked()
+}
+
+// HistoryLen returns the current number of history entries (disk + in-memory).
 func (s *Session) HistoryLen() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return len(s.History)
+	return s.histDiskCount + len(s.History)
+}
+
+// HistorySummary returns the total history count and a lightweight preview copy
+// of the most recent entry (nil when empty) without reading disk history.
+func (s *Session) HistorySummary() (int, *HistoryEntry) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	total := s.histDiskCount + len(s.History)
+	if len(s.History) > 0 {
+		return total, previewHistoryEntry(s.History[len(s.History)-1])
+	}
+	if s.histDiskLast != nil {
+		cp := *s.histDiskLast
+		return total, &cp
+	}
+	return total, nil
+}
+
+// AssistantReplyTimes returns the local timestamps of all assistant turns in
+// this session without allocating or loading full message contents.
+func (s *Session) AssistantReplyTimes() []time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]time.Time, 0, len(s.histDiskAssistantTimes))
+	for _, ts := range s.histDiskAssistantTimes {
+		out = append(out, ts.In(time.Local))
+	}
+	for _, h := range s.History {
+		if h.Role == "assistant" {
+			out = append(out, h.Timestamp.In(time.Local))
+		}
+	}
+	return out
+}
+
+// EstimateHistoryTokens returns the rune-based token estimate for the full
+// session history plus pendingAssistant without loading disk history.
+func (s *Session) EstimateHistoryTokens(pendingAssistant string) int {
+	s.mu.Lock()
+	count := s.histDiskRunes
+	for _, h := range s.History {
+		count += utf8.RuneCountInString(h.Content)
+	}
+	s.mu.Unlock()
+	if pendingAssistant != "" {
+		count += utf8.RuneCountInString(pendingAssistant)
+	}
+	if count == 0 {
+		return 0
+	}
+	return (count + 3) / 4
+}
+
+func (s *Session) lastHistoryTimestampLocked() time.Time {
+	if n := len(s.History); n > 0 {
+		return s.History[n-1].Timestamp
+	}
+	if s.histDiskLast != nil {
+		return s.histDiskLast.Timestamp
+	}
+	return time.Time{}
 }
 
 // GetHistory returns the last n entries. If n <= 0, returns all.
 func (s *Session) GetHistory(n int) []HistoryEntry {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	total := len(s.History)
+	total := s.histDiskCount + len(s.History)
 	if n <= 0 || n > total {
 		n = total
 	}
+	if n == 0 {
+		return []HistoryEntry{}
+	}
+	if n <= len(s.History) {
+		out := make([]HistoryEntry, n)
+		copy(out, s.History[len(s.History)-n:])
+		return out
+	}
+	all := s.fullHistoryLocked()
+	if n > len(all) {
+		n = len(all)
+	}
 	out := make([]HistoryEntry, n)
-	copy(out, s.History[total-n:])
+	copy(out, all[len(all)-n:])
 	return out
+}
+
+// GetHistoryPage returns a paginated slice ending at before (or total when
+// before < 0) with at most limit entries, along with start index and total count.
+func (s *Session) GetHistoryPage(limit, before int) (entries []HistoryEntry, start, total int, outOfRange bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	total = s.histDiskCount + len(s.History)
+	end := total
+	if before >= 0 {
+		if before > end {
+			return nil, 0, total, true
+		}
+		end = before
+	}
+	start = max(0, end-limit)
+	if start == end {
+		return []HistoryEntry{}, start, total, false
+	}
+	if start >= s.histDiskCount {
+		memStart := start - s.histDiskCount
+		memEnd := end - s.histDiskCount
+		out := make([]HistoryEntry, memEnd-memStart)
+		copy(out, s.History[memStart:memEnd])
+		return out, start, total, false
+	}
+	all := s.fullHistoryLocked()
+	if end > len(all) {
+		end = len(all)
+	}
+	if start > end {
+		start = end
+	}
+	out := make([]HistoryEntry, end-start)
+	copy(out, all[start:end])
+	return out, start, total, false
 }
 
 // UserMeta stores human-readable display info for a session key.
@@ -833,8 +961,8 @@ func (sm *SessionManager) latestActiveSession() (string, *Session, time.Time) {
 		if session.LastUserActivity.After(at) {
 			at = session.LastUserActivity
 		}
-		if n := len(session.History); n > 0 && session.History[n-1].Timestamp.After(at) {
-			at = session.History[n-1].Timestamp
+		if ts := session.lastHistoryTimestampLocked(); ts.After(at) {
+			at = ts
 		}
 		session.mu.Unlock()
 		if at.After(latestAt) || at.Equal(latestAt) && (key == "" || sessionKey < key) {
@@ -972,7 +1100,7 @@ func (sm *SessionManager) removeSessionRecordLocked(id string) {
 func (sm *SessionManager) dropEmptySessionLocked(s *Session) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.busy || s.AgentSessionID != "" || len(s.History) != 0 || s.HandoffFrom != "" {
+	if s.busy || s.AgentSessionID != "" || s.histDiskCount+len(s.History) != 0 || s.HandoffFrom != "" {
 		return false
 	}
 	for _, id := range s.PastAgentSessionIDs {
@@ -1007,8 +1135,7 @@ func (sm *SessionManager) resetActiveSession(userKey string, expected *Session, 
 	cur.recordPastAgentSessionID()
 	cur.AgentSessionID = ""
 	cur.AgentType = ""
-	cur.History = nil
-	cur.histRewrite = true
+	cur.clearHistoryLocked()
 	cur.HandoffFrom = ""
 	cur.HandoffReason = ""
 	cur.handoffTaken = [2]string{}
@@ -1389,7 +1516,7 @@ func (sm *SessionManager) PruneDuplicateSessions(mergeHistory bool) PruneResult 
 		var keep *Session
 		for _, s := range sessions {
 			s.mu.Lock()
-			hasHistory := len(s.History) > 0
+			hasHistory := s.histDiskCount+len(s.History) > 0
 			s.mu.Unlock()
 			if hasHistory {
 				keep = s
@@ -1409,8 +1536,8 @@ func (sm *SessionManager) PruneDuplicateSessions(mergeHistory bool) PruneResult 
 			}
 
 			old.mu.Lock()
-			hasHistory := len(old.History) > 0
-			oldHistoryLen := len(old.History)
+			oldHistoryLen := old.histDiskCount + len(old.History)
+			hasHistory := oldHistoryLen > 0
 			old.mu.Unlock()
 
 			// When not merging: only remove empty sessions
@@ -1426,10 +1553,16 @@ func (sm *SessionManager) PruneDuplicateSessions(mergeHistory bool) PruneResult 
 				// Use SliceStable so that entries with equal timestamps
 				// preserve their original relative order — relevant for
 				// IM platforms that timestamp at second precision.
-				keep.History = append(keep.History, old.History...)
-				sort.SliceStable(keep.History, func(i, j int) bool {
-					return keep.History[i].Timestamp.Before(keep.History[j].Timestamp)
+				merged := append(keep.fullHistoryLocked(), old.fullHistoryLocked()...)
+				sort.SliceStable(merged, func(i, j int) bool {
+					return merged[i].Timestamp.Before(merged[j].Timestamp)
 				})
+				keep.History = merged
+				keep.histSaved = 0
+				keep.histDiskCount = 0
+				keep.histDiskRunes = 0
+				keep.histDiskLast = nil
+				keep.histDiskAssistantTimes = nil
 				keep.histRewrite = true // reordered, not appended
 				result.MergedHistory += oldHistoryLen
 				old.mu.Unlock()
@@ -1480,7 +1613,7 @@ func (sm *SessionManager) PruneEmptySessions() int {
 	removed := 0
 	for _, s := range sm.sessions {
 		s.mu.Lock()
-		isEmpty := len(s.History) == 0
+		isEmpty := s.histDiskCount+len(s.History) == 0
 		s.mu.Unlock()
 
 		if isEmpty {

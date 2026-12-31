@@ -1282,7 +1282,7 @@ func (bs *BridgeServer) handleSessions(w http.ResponseWriter, r *http.Request) {
 			list[i] = map[string]any{
 				"id":            s.ID,
 				"name":          s.GetName(),
-				"history_count": len(s.History),
+				"history_count": s.HistoryLen(),
 			}
 		}
 
