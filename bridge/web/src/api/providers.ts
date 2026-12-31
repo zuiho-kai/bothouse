@@ -69,7 +69,12 @@ export const listProviders = (project: string) =>
 export const addProvider = (project: string, body: any) => api.post(`/projects/${project}/providers`, body);
 export const removeProvider = (project: string, provider: string) => api.delete(`/projects/${project}/providers/${provider}`);
 export const activateProvider = (project: string, provider: string) => api.post(`/projects/${project}/providers/${provider}/activate`);
-export const listModels = (project: string) => api.get<{ models: string[]; current: string }>(`/projects/${encodeURIComponent(project)}/models`);
+// refresh asks the agent for a fresh catalog instead of the one cached from its last handshake.
+export const listModels = (project: string, options?: { refresh?: boolean }) =>
+  api.get<{ models: string[]; current: string }>(
+    `/projects/${encodeURIComponent(project)}/models`,
+    options?.refresh ? { refresh: '1' } : undefined,
+  );
 export const setModel = (project: string, model: string) => api.post<{ model: string; message: string }>(`/projects/${encodeURIComponent(project)}/model`, { model });
 
 // Project provider_refs APIs

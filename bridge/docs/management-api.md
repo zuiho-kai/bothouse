@@ -996,6 +996,11 @@ Switches the active provider.
 
 Lists available models for the project's agent type.
 
+`?refresh=1` asks an agent that supports `core.ModelRefresher` (ACP: a fresh session
+handshake) for its current catalog instead of the one remembered from its last session.
+The regular call stays cheap and may answer from that cache. A refresh that fails returns
+an error (`502`) rather than the old list.
+
 **Response:**
 
 ```json

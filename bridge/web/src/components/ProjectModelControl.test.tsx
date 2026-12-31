@@ -10,7 +10,9 @@ const mocks = vi.hoisted(() => ({ listModels: vi.fn(), setModel: vi.fn() }));
 vi.mock('@/api/providers', () => ({ listModels: mocks.listModels, setModel: mocks.setModel }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string, fallback?: string) => fallback ?? key,
+    t: (key: string, fallback?: string, vars?: Record<string, unknown>) =>
+      (fallback ?? key).replace(/\{\{(\w+)\}\}/g, (match, name: string) =>
+        vars && name in vars ? String(vars[name]) : match),
     i18n: { language: 'zh', changeLanguage: vi.fn() },
   }),
 }));
@@ -275,6 +277,39 @@ describe('project model shortlist', () => {
     await click(button('重新读取模型'));
     expect(radio('gpt-4.1').checked).toBe(true);
     expect(container!.textContent).not.toContain('projects.modelListEmpty');
+  });
+
+  it('asks the server for a fresh catalog, shows progress and reports the reloaded count', async () => {
+    await mount();
+    expect(mocks.listModels).toHaveBeenCalledWith('coder');
+    let finish!: (result: { models: string[]; current: string }) => void;
+    mocks.listModels.mockImplementationOnce((_project: string, options?: { refresh?: boolean }) => {
+      expect(options).toEqual({ refresh: true });
+      return new Promise(resolve => { finish = resolve; });
+    });
+
+    await click(button('重新读取模型'));
+    expect(button('正在重新读取…')?.disabled).toBe(true);
+    expect(container!.textContent).toContain('正在重新读取…');
+    // The picker stays usable-looking while the fresh handshake runs; it is not emptied first.
+    expect(visibleModels()).toEqual(backend.models);
+
+    await act(async () => finish({ models: ['gpt-4.1-mini', 'gpt-4.1', 'gpt-4.1-pro', 'gpt-new'], current: 'gpt-4.1-mini' }));
+    await act(async () => {});
+    expect(checkbox('gpt-new').checked).toBe(true);
+    expect(container!.textContent).toContain('已从引擎重新读取模型（共 4 个）');
+    expect(button('重新读取模型')?.disabled).toBe(false);
+  });
+
+  it('reports a failed refresh and keeps showing the previous list', async () => {
+    await mount();
+    mocks.listModels.mockRejectedValueOnce(new Error('handshake timed out'));
+
+    await click(button('重新读取模型'));
+    await act(async () => {});
+    expect(container!.textContent).toContain('重新读取模型失败：handshake timed out');
+    expect(visibleModels()).toEqual(backend.models);
+    expect(button('重新读取模型')?.disabled).toBe(false);
   });
 
   it('ignores a late model-list response after switching roles', async () => {

@@ -671,6 +671,14 @@ type ModelSwitcher interface {
 	AvailableModels(ctx context.Context) []ModelOption
 }
 
+// ModelRefresher is an optional interface for agents whose AvailableModels may answer from
+// a cache. RefreshModels asks the agent again (for example a fresh ACP handshake) and
+// returns the catalog it reports now. The settings page's reload button uses it; other
+// callers keep the cheap AvailableModels path.
+type ModelRefresher interface {
+	RefreshModels(ctx context.Context) ([]ModelOption, error)
+}
+
 // ReasoningEffortSwitcher is an optional interface for agents that support
 // runtime switching of reasoning effort.
 type ReasoningEffortSwitcher interface {

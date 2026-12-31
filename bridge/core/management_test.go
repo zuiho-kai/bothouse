@@ -51,6 +51,86 @@ func (a *inheritedDefaultModelAgent) DefaultModel(context.Context) string {
 	return a.defaultModel
 }
 
+type refreshingModelAgent struct {
+	stubModelModeAgent
+	fresh   []ModelOption
+	err     error
+	calls   int
+	lastCtx context.Context
+}
+
+func (a *refreshingModelAgent) RefreshModels(ctx context.Context) ([]ModelOption, error) {
+	a.calls++
+	a.lastCtx = ctx
+	if a.err != nil {
+		return nil, a.err
+	}
+	return a.fresh, nil
+}
+
+func TestMgmt_ProjectModels_RefreshAsksTheAgentForItsCurrentCatalog(t *testing.T) {
+	agent := &refreshingModelAgent{
+		stubModelModeAgent: stubModelModeAgent{model: "old"},
+		fresh:              []ModelOption{{Name: "new-model"}},
+	}
+	e := NewEngine("test-project", agent, nil, "", LangEnglish)
+	t.Cleanup(func() { e.Stop() })
+
+	mgmt := NewManagementServer(0, "tok", nil)
+	mgmt.RegisterEngine("test-project", e)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/projects/", mgmt.wrap(mgmt.handleProjectRoutes))
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	r := mgmtGet(t, ts.URL+"/api/v1/projects/test-project/models?refresh=1", "tok")
+	if !r.OK {
+		t.Fatalf("refresh failed: %s", r.Error)
+	}
+	if agent.calls != 1 {
+		t.Fatalf("RefreshModels calls = %d, want 1", agent.calls)
+	}
+	var data struct {
+		Models  []string `json:"models"`
+		Current string   `json:"current"`
+	}
+	if err := json.Unmarshal(r.Data, &data); err != nil {
+		t.Fatal(err)
+	}
+	if len(data.Models) != 1 || data.Models[0] != "new-model" || data.Current != "old" {
+		t.Fatalf("refresh answer = %+v", data)
+	}
+	if deadline, ok := agent.lastCtx.Deadline(); !ok || time.Until(deadline) < 10*time.Second {
+		t.Fatal("refresh context needs room for a handshake, not the 10s cached-list budget")
+	}
+
+	// The plain list still answers from AvailableModels and never refreshes.
+	if r := mgmtGet(t, ts.URL+"/api/v1/projects/test-project/models", "tok"); !r.OK {
+		t.Fatalf("list failed: %s", r.Error)
+	}
+	if agent.calls != 1 {
+		t.Fatalf("plain list called RefreshModels: calls = %d", agent.calls)
+	}
+}
+
+func TestMgmt_ProjectModels_RefreshFailureIsReported(t *testing.T) {
+	agent := &refreshingModelAgent{err: errors.New("agent did not answer")}
+	e := NewEngine("test-project", agent, nil, "", LangEnglish)
+	t.Cleanup(func() { e.Stop() })
+
+	mgmt := NewManagementServer(0, "tok", nil)
+	mgmt.RegisterEngine("test-project", e)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/projects/", mgmt.wrap(mgmt.handleProjectRoutes))
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	r := mgmtGet(t, ts.URL+"/api/v1/projects/test-project/models?refresh=1", "tok")
+	if r.OK || !strings.Contains(r.Error, "agent did not answer") {
+		t.Fatalf("failed refresh answered %+v, want the agent's error", r)
+	}
+}
+
 // testManagementServer creates a ManagementServer with a test engine and returns an httptest.Server.
 func testManagementServer(t *testing.T, token string) (*ManagementServer, *httptest.Server, *Engine) {
 	t.Helper()

@@ -3,6 +3,7 @@ package acp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"strings"
 
@@ -344,7 +345,7 @@ func (a *Agent) AvailableModels(ctx context.Context) []core.ModelOption {
 	if len(cached) > 0 {
 		return cached
 	}
-	s, err := a.StartSession(ctx, "")
+	s, err := a.startSession(probeOnly(ctx), "", false)
 	if err != nil {
 		slog.Warn("acp: could not probe available models", "error", err)
 		return nil
@@ -355,10 +356,44 @@ func (a *Agent) AvailableModels(ctx context.Context) []core.ModelOption {
 	return append([]core.ModelOption(nil), a.modelOptions...)
 }
 
+// probeOnly marks a throwaway handshake that only reads what the server advertises. A probe
+// must not select a model or effort: that would change the server's own state behind the
+// user's back. startSessionWithEnv skips those calls when it sees this marker.
+type probeOnlyKey struct{}
+
+func probeOnly(ctx context.Context) context.Context {
+	return context.WithValue(ctx, probeOnlyKey{}, true)
+}
+
+func isProbeOnly(ctx context.Context) bool {
+	_, ok := ctx.Value(probeOnlyKey{}).(bool)
+	return ok
+}
+
+// RefreshModels asks the server for its model catalog again on a fresh session. AvailableModels
+// answers from the last handshake for the rest of the process's life, so a provider or model
+// added in the agent's own settings never appears in a picker until restart. The settings
+// page's reload button uses this; a failed probe reports the error instead of the stale cache.
+func (a *Agent) RefreshModels(ctx context.Context) ([]core.ModelOption, error) {
+	session, err := a.startSession(probeOnly(ctx), "", false)
+	if err != nil {
+		return nil, err
+	}
+	defer session.Close()
+	s := session.(*acpSession)
+	s.modelMu.RLock()
+	models := append([]core.ModelOption(nil), s.modelInfo.models...)
+	s.modelMu.RUnlock()
+	if len(models) == 0 {
+		return nil, fmt.Errorf("acp: the agent reported no selectable models")
+	}
+	return models, nil
+}
+
 // ProbeModelValues reads a fresh catalog, keeping the opaque model values from the ACP server.
 // The channel picker needs DSH's provider/model pairs, which AvailableModels exposes as user-facing IDs.
 func (a *Agent) ProbeModelValues(ctx context.Context) ([]core.ModelOption, error) {
-	session, err := a.StartSession(ctx, "")
+	session, err := a.startSession(probeOnly(ctx), "", false)
 	if err != nil {
 		return nil, err
 	}
@@ -401,6 +436,7 @@ func (a *Agent) AvailableReasoningEfforts() []string {
 
 var (
 	_ core.ModelSwitcher           = (*Agent)(nil)
+	_ core.ModelRefresher          = (*Agent)(nil)
 	_ core.ReasoningEffortSwitcher = (*Agent)(nil)
 )
 
