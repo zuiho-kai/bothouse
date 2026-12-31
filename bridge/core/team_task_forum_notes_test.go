@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/chenhg5/cc-connect/core/team"
 )
@@ -84,8 +85,9 @@ func TestTaskForumCardAvoidsRepeatedFullFileAlloc(t *testing.T) {
 		_ = f.Close()
 		_ = taskForumCard(appendItem, TaskForumTagRunning, "在做", 1900)
 	})
-	if avgGrowing > 128<<10 {
-		t.Errorf("appending 2 MiB log file allocated %d B/call (want <= 128 KiB)", avgGrowing)
+	// Room for one prefix buffer per call: under -race sync.Pool drops buffers at random.
+	if avgGrowing > 2*taskForumNotesMaxScanBytes {
+		t.Errorf("appending 2 MiB log file allocated %d B/call (want <= %d)", avgGrowing, 2*taskForumNotesMaxScanBytes)
 	}
 }
 
@@ -189,6 +191,18 @@ func TestTaskForumCardSectionParsingParity(t *testing.T) {
 			name:    "long_single_line_before_sections",
 			content: "# Preamble\n" + strings.Repeat("x", 96<<10) + "\n## 总目标\nGoal after long line\n## 用户原话\nQuote after long line\n",
 		},
+		{
+			name:    "heading_marker_and_title_on_separate_lines",
+			content: "## \n总目标\ngoal\n##\n\n用户原话\nquote\n",
+		},
+		{
+			name:    "heading_padded_past_32KiB",
+			content: "## 总目标" + strings.Repeat(" ", 32<<10) + "\ngoal\n## 用户原话\nquote\n",
+		},
+		{
+			name:    "blank_lines_past_section_cap_before_body",
+			content: "## 总目标\n" + strings.Repeat("\n", taskForumNotesMaxSectionBytes) + "goal\n## 用户原话\nquote\n",
+		},
 	}
 
 	dir := t.TempDir()
@@ -197,6 +211,13 @@ func TestTaskForumCardSectionParsingParity(t *testing.T) {
 			p := filepath.Join(dir, fmt.Sprintf("case-%d.md", i))
 			if err := os.WriteFile(p, []byte(tc.content), 0o600); err != nil {
 				t.Fatal(err)
+			}
+			gotGoal, gotOriginal := readTaskForumNotes(p)
+			if want := notesSection(tc.content, "总目标"); gotGoal != want {
+				t.Errorf("goal = %q, want %q", gotGoal, want)
+			}
+			if want := notesSection(tc.content, "用户原话"); gotOriginal != want {
+				t.Errorf("original = %q, want %q", gotOriginal, want)
 			}
 			it := teamTaskBoardItem{
 				ID:     300 + i,
@@ -293,8 +314,90 @@ func TestTaskForumNotesCacheBounds(t *testing.T) {
 	}
 }
 
+// TestTaskForumNotesCacheByteBudgetEvictsLRU keeps the entry limit out of reach so only
+// the byte budget can evict, and checks that the least recently used path goes first.
+func TestTaskForumNotesCacheByteBudgetEvictsLRU(t *testing.T) {
+	dir := t.TempDir()
+	cache := newTaskForumNotesCache(100, 3*(len(dir)+320))
+	paths := make([]string, 4)
+	for i := range paths {
+		paths[i] = filepath.Join(dir, fmt.Sprintf("n-%d.md", i))
+		if err := os.WriteFile(paths[i], []byte("## 总目标\n"+strings.Repeat("a", 300)+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, i := range []int{0, 1, 2, 0, 3} { // 0 is used again, so 1 is the oldest when 3 arrives
+		cache.read(paths[i])
+	}
+	if entries, total := cache.stats(); entries != 3 || total > cache.maxBytes {
+		t.Fatalf("entries=%d bytes=%d, want 3 entries within %d bytes", entries, total, cache.maxBytes)
+	}
+	if _, ok := cache.entries[paths[1]]; ok {
+		t.Fatal("least recently used path was kept")
+	}
+}
+
+// TestTaskForumNotesReadErrorIsNotCached: a failed read must not stand in for the file's
+// content once reads work again, since size, mtime and file identity never changed.
+func TestTaskForumNotesReadErrorIsNotCached(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "task.md")
+	if err := os.WriteFile(p, []byte("## 总目标\ngoal\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cache := newTaskForumNotesCache(4, 2048)
+	// A write-only handle opens and stats fine, then fails on Read with a non-EOF error.
+	cache.open = func(path string) (*os.File, error) { return os.OpenFile(path, os.O_WRONLY, 0) }
+	if goal, _ := cache.read(p); goal != "" {
+		t.Fatalf("goal from a failed read = %q", goal)
+	}
+	if entries, _ := cache.stats(); entries != 0 {
+		t.Errorf("failed read left %d cache entries", entries)
+	}
+	cache.open = os.Open
+	if goal, _ := cache.read(p); goal != "goal" {
+		t.Fatalf("goal after reads recovered = %q, want %q", goal, "goal")
+	}
+}
+
+// TestTaskForumNotesSameSizeRewriteWithRestoredMtime: an in-place rewrite that keeps size,
+// mtime and inode is still visible through the change time.
+func TestTaskForumNotesSameSizeRewriteWithRestoredMtime(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("os.FileInfo carries no change time on Windows")
+	}
+	p := filepath.Join(t.TempDir(), "task.md")
+	mtime := time.Now().Add(-time.Minute).Truncate(time.Second)
+	cache := newTaskForumNotesCache(4, 2048)
+	for _, want := range []string{"alpha", "bravo"} {
+		if err := os.WriteFile(p, []byte("## 总目标\n"+want+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+		if goal, _ := cache.read(p); goal != want {
+			t.Fatalf("goal = %q, want %q", goal, want)
+		}
+		time.Sleep(20 * time.Millisecond) // coarse kernel timestamps tick every few ms
+	}
+}
+
+// TestReadNotesOversizedKeepsPrefix: exit checks must still see the requirements at the top
+// of an oversized handoff; an empty result would pass as "no requirements".
+func TestReadNotesOversizedKeepsPrefix(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "big.md")
+	head := "## 用户原话\nkeep me\n"
+	if err := os.WriteFile(p, []byte(head+strings.Repeat("字", maxNotesFileBytes/3+1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := readNotes(p)
+	if !strings.HasPrefix(got, head) || len(got) > maxNotesFileBytes || !utf8.ValidString(got) {
+		t.Fatalf("got %d bytes (valid UTF-8: %v), want a valid prefix of at most %d", len(got), utf8.ValidString(got), maxNotesFileBytes)
+	}
+}
+
 // TestReadNotesProtectsAgainstHugeAndBinaryFiles ensures readNotes skips
-// oversized files and binary payloads while preserving normal markdown notes.
+// binary payloads of any size while preserving normal markdown notes.
 func TestReadNotesProtectsAgainstHugeAndBinaryFiles(t *testing.T) {
 	dir := t.TempDir()
 
@@ -325,7 +428,7 @@ func TestReadNotesProtectsAgainstHugeAndBinaryFiles(t *testing.T) {
 	}
 	_ = f.Close()
 	if got := readNotes(huge); got != "" {
-		t.Fatalf("oversized file should return empty notes, got %d bytes", len(got))
+		t.Fatalf("oversized binary file should return empty notes, got %d bytes", len(got))
 	}
 }
 
@@ -335,20 +438,20 @@ func TestScanTaskForumNotesUTF8Truncation(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "utf8.md")
 	// Construct a section slightly larger than taskForumNotesMaxSectionBytes with
-	// 3-byte Chinese runes offset by 1 ASCII byte so the cut falls mid-rune.
-	body := "x" + strings.Repeat("字", taskForumNotesMaxSectionBytes/3+20)
+	// 3-byte Chinese runes offset by 2 ASCII bytes so the cut falls mid-rune.
+	body := "xx" + strings.Repeat("字", taskForumNotesMaxSectionBytes/3+20)
 	if err := os.WriteFile(p, []byte("## 用户原话\n"+body+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, orig := scanTaskForumNotesFile(p)
+	_, orig := readTaskForumNotes(p)
 	if orig == "" {
 		t.Fatal("expected non-empty truncated section")
 	}
 	if len(orig) > taskForumNotesMaxSectionBytes {
 		t.Fatalf("section length %d exceeds cap %d", len(orig), taskForumNotesMaxSectionBytes)
 	}
-	if r := []rune(orig); r[len(r)-1] == '\uFFFD' {
-		t.Fatalf("truncated section ended with replacement rune")
+	if !utf8.ValidString(orig) {
+		t.Fatal("truncated section is not valid UTF-8")
 	}
 }
 

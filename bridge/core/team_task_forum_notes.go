@@ -1,9 +1,10 @@
 package core
 
 import (
-	"bufio"
 	"bytes"
+	"errors"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,9 +26,6 @@ const (
 	// keeps well above any renderable content while capping retained memory.
 	taskForumNotesMaxSectionBytes = 64 << 10 // 64 KiB
 
-	// taskForumNotesReadBufBytes is the pooled reader buffer size for streaming scans.
-	taskForumNotesReadBufBytes = 32 << 10 // 32 KiB
-
 	// taskForumNotesCacheMaxEntries and taskForumNotesCacheMaxBytes bound the
 	// process-wide stat cache so closed or rotated paths cannot grow memory.
 	taskForumNotesCacheMaxEntries = 256
@@ -38,23 +36,24 @@ var (
 	taskForumGoalHeadingBytes     = []byte("总目标")
 	taskForumOriginalHeadingBytes = []byte("用户原话")
 
-	taskForumNotesReaderPool = sync.Pool{
+	// taskForumNotesBufPool holds prefix buffers; the extra byte tells a cut file from a whole one.
+	taskForumNotesBufPool = sync.Pool{
 		New: func() any {
-			return bufio.NewReaderSize(nil, taskForumNotesReadBufBytes)
+			b := make([]byte, taskForumNotesMaxScanBytes+1)
+			return &b
 		},
 	}
 
 	taskForumNotesCacheInst = newTaskForumNotesCache(taskForumNotesCacheMaxEntries, taskForumNotesCacheMaxBytes)
 
-	// taskForumNotesReadBytes counts actual file bytes read by scanTaskForumNotesFile
+	// taskForumNotesReadBytes counts actual file bytes read by scanTaskForumNotes
 	// for benchmark and regression verification.
 	taskForumNotesReadBytes atomic.Int64
 )
 
 type taskForumNotesEntry struct {
 	info     os.FileInfo
-	size     int64
-	modNano  int64
+	stamp    boardFileStamp
 	goal     string
 	original string
 	bytes    int
@@ -63,6 +62,7 @@ type taskForumNotesEntry struct {
 
 type taskForumNotesCache struct {
 	mu         sync.Mutex
+	open       func(string) (*os.File, error)
 	maxEntries int
 	maxBytes   int
 	totalBytes int
@@ -72,6 +72,7 @@ type taskForumNotesCache struct {
 
 func newTaskForumNotesCache(maxEntries, maxBytes int) *taskForumNotesCache {
 	return &taskForumNotesCache{
+		open:       os.Open,
 		maxEntries: maxEntries,
 		maxBytes:   maxBytes,
 		entries:    make(map[string]*taskForumNotesEntry),
@@ -95,11 +96,10 @@ func (c *taskForumNotesCache) stats() (entries, totalBytes int) {
 }
 
 func (c *taskForumNotesCache) lookup(path string, info os.FileInfo) (goal, original string, hit bool) {
-	size := info.Size()
-	modNano := info.ModTime().UnixNano()
+	stamp := newFileStamp(info)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if e, ok := c.entries[path]; ok && e.size == size && e.modNano == modNano && os.SameFile(e.info, info) {
+	if e, ok := c.entries[path]; ok && e.stamp == stamp && os.SameFile(e.info, info) {
 		c.clock++
 		e.lastUsed = c.clock
 		return e.goal, e.original, true
@@ -109,7 +109,6 @@ func (c *taskForumNotesCache) lookup(path string, info os.FileInfo) (goal, origi
 
 func (c *taskForumNotesCache) store(path string, info os.FileInfo, goal, original string) {
 	entryBytes := len(path) + len(goal) + len(original)
-	modNano := info.ModTime().UnixNano()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if old, ok := c.entries[path]; ok {
@@ -122,8 +121,7 @@ func (c *taskForumNotesCache) store(path string, info os.FileInfo, goal, origina
 	c.clock++
 	c.entries[path] = &taskForumNotesEntry{
 		info:     info,
-		size:     info.Size(),
-		modNano:  modNano,
+		stamp:    newFileStamp(info),
 		goal:     goal,
 		original: original,
 		bytes:    entryBytes,
@@ -150,7 +148,7 @@ func (c *taskForumNotesCache) store(path string, info os.FileInfo, goal, origina
 }
 
 // readTaskForumNotes returns the "总目标" and "用户原话" sections from a board
-// item's Where file using a bounded stat cache and streaming prefix scan.
+// item's Where file using a bounded stat cache and a bounded prefix read.
 func readTaskForumNotes(where string) (goal, original string) {
 	return taskForumNotesCacheInst.read(where)
 }
@@ -168,8 +166,10 @@ func (c *taskForumNotesCache) read(where string) (goal, original string) {
 	if goal, original, hit := c.lookup(path, info); hit {
 		return goal, original
 	}
-	goal, original, scannedInfo, ok := scanTaskForumNotesFileWithInfo(path)
-	if !ok {
+	goal, original, scannedInfo, err := c.scan(path)
+	if err != nil {
+		// Not cached: the stamp would still match once reads work again.
+		slog.Warn("task forum: cannot read the notes file", "path", path, "error", err)
 		c.delete(path)
 		return "", ""
 	}
@@ -177,172 +177,44 @@ func (c *taskForumNotesCache) read(where string) (goal, original string) {
 	return goal, original
 }
 
-type notesCountingReader struct {
-	r io.Reader
-	n int64
-}
-
-func (cr *notesCountingReader) Read(p []byte) (int, error) {
-	n, err := cr.r.Read(p)
-	cr.n += int64(n)
-	return n, err
-}
-
-func isASCIIWhitespace(b byte) bool {
-	return b == ' ' || b == '\t' || b == '\r' || b == '\n' || b == '\f'
-}
-
-func appendCappedSection(b *strings.Builder, chunk []byte, limit int) {
-	if len(chunk) == 0 || b.Len() >= limit {
-		return
-	}
-	rem := limit - b.Len()
-	if len(chunk) > rem {
-		chunk = chunk[:rem]
-	}
-	b.Write(chunk)
-}
-
-func trimIncompleteUTF8Tail(s string) string {
-	for len(s) > 0 {
-		r, size := utf8.DecodeLastRuneInString(s)
-		if r != utf8.RuneError || size != 1 {
-			break
-		}
-		// Only drop trailing bytes that could be a truncated multi-byte UTF-8 sequence.
-		if s[len(s)-1] < utf8.RuneSelf {
-			break
-		}
-		s = s[:len(s)-1]
-	}
-	return s
-}
-
-// scanTaskForumNotesFile streams at most taskForumNotesMaxScanBytes from path
-// with a pooled buffer, stopping early once both target sections finish or a
-// NUL byte indicates binary data.
-func scanTaskForumNotesFile(path string) (goal, original string) {
-	goal, original, _, _ = scanTaskForumNotesFileWithInfo(path)
-	return goal, original
-}
-
-func scanTaskForumNotesFileWithInfo(path string) (goal, original string, info os.FileInfo, ok bool) {
-	f, err := os.Open(path)
+// scan reads at most taskForumNotesMaxScanBytes of path and extracts both sections with
+// notesSection, so cards and other notes readers agree on what a section is.
+func (c *taskForumNotesCache) scan(path string) (goal, original string, info os.FileInfo, err error) {
+	f, err := c.open(path)
 	if err != nil {
-		return "", "", nil, false
+		return "", "", nil, err
 	}
 	defer f.Close()
-	info, err = f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
-		return "", "", nil, false
+	if info, err = f.Stat(); err != nil {
+		return "", "", nil, err
 	}
-
-	cr := notesCountingReader{r: io.LimitReader(f, taskForumNotesMaxScanBytes)}
-	defer func() {
-		if cr.n > 0 {
-			taskForumNotesReadBytes.Add(cr.n)
-		}
-	}()
-
-	br := taskForumNotesReaderPool.Get().(*bufio.Reader)
-	br.Reset(&cr)
-	defer func() {
-		br.Reset(nil)
-		taskForumNotesReaderPool.Put(br)
-	}()
-
-	const (
-		secNone = iota
-		secGoal
-		secOriginal
-	)
-
-	var (
-		goalBuf, origBuf strings.Builder
-		seenGoal         bool
-		seenOrig         bool
-		current          = secNone
-		lineNum          = 0
-		lineHasMore      = false
-	)
-
-	for {
-		chunk, readErr := br.ReadSlice('\n')
-		if len(chunk) > 0 {
-			if bytes.IndexByte(chunk, 0) >= 0 {
-				return "", "", info, true
-			}
-			isFull := readErr == bufio.ErrBufferFull
-			if !lineHasMore {
-				isHeading := len(chunk) >= 3 && chunk[0] == '#' && chunk[1] == '#' && isASCIIWhitespace(chunk[2])
-				if isHeading {
-					if current == secGoal {
-						seenGoal = true
-					} else if current == secOriginal {
-						seenOrig = true
-					}
-					if seenGoal && seenOrig {
-						break
-					}
-					current = secNone
-					if !isFull {
-						title := bytes.TrimSpace(chunk[2:])
-						if !seenGoal && bytes.Equal(title, taskForumGoalHeadingBytes) {
-							current = secGoal
-						} else if !seenOrig && bytes.Equal(title, taskForumOriginalHeadingBytes) {
-							current = secOriginal
-						}
-					}
-					lineHasMore = isFull
-					if !isFull {
-						lineNum++
-					}
-					if readErr != nil && !isFull {
-						break
-					}
-					continue
-				}
-				if lineNum == 0 && !isFull {
-					title := bytes.TrimSpace(chunk)
-					if bytes.Equal(title, taskForumGoalHeadingBytes) {
-						current = secGoal
-						lineNum++
-						if readErr != nil {
-							break
-						}
-						continue
-					}
-					if bytes.Equal(title, taskForumOriginalHeadingBytes) {
-						current = secOriginal
-						lineNum++
-						if readErr != nil {
-							break
-						}
-						continue
-					}
-				}
-			}
-			switch current {
-			case secGoal:
-				appendCappedSection(&goalBuf, chunk, taskForumNotesMaxSectionBytes)
-			case secOriginal:
-				appendCappedSection(&origBuf, chunk, taskForumNotesMaxSectionBytes)
-			}
-			lineHasMore = isFull
-			if !isFull {
-				lineNum++
-			}
-		}
-		if readErr != nil && readErr != bufio.ErrBufferFull {
-			break
-		}
+	bufp := taskForumNotesBufPool.Get().(*[]byte)
+	defer taskForumNotesBufPool.Put(bufp)
+	n, err := io.ReadFull(f, *bufp)
+	taskForumNotesReadBytes.Add(int64(n))
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return "", "", nil, err
 	}
+	prefix := cutAtRune((*bufp)[:n], taskForumNotesMaxScanBytes)
+	// Logs and media name neither section; skip copying the prefix for them.
+	if !bytes.Contains(prefix, taskForumGoalHeadingBytes) && !bytes.Contains(prefix, taskForumOriginalHeadingBytes) {
+		return "", "", info, nil
+	}
+	notes := string(prefix)
+	// Cloned, or a cached section would keep the whole prefix alive.
+	section := func(head []byte) string {
+		return strings.Clone(cutAtRune(notesSection(notes, string(head)), taskForumNotesMaxSectionBytes))
+	}
+	return section(taskForumGoalHeadingBytes), section(taskForumOriginalHeadingBytes), info, nil
+}
 
-	if goalBuf.Len() > 0 {
-		goal = strings.TrimSpace(trimIncompleteUTF8Tail(goalBuf.String()))
+// cutAtRune returns at most limit bytes of s without splitting a UTF-8 sequence.
+func cutAtRune[T ~string | ~[]byte](s T, limit int) T {
+	if len(s) <= limit {
+		return s
 	}
-	if origBuf.Len() > 0 {
-		original = strings.TrimSpace(trimIncompleteUTF8Tail(origBuf.String()))
+	for limit > 0 && !utf8.RuneStart(s[limit]) {
+		limit--
 	}
-	return goal, original, info, true
+	return s[:limit]
 }
