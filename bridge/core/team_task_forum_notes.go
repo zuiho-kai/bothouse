@@ -36,7 +36,8 @@ var (
 	taskForumGoalHeadingBytes     = []byte("总目标")
 	taskForumOriginalHeadingBytes = []byte("用户原话")
 
-	// taskForumNotesBufPool holds prefix buffers; the extra byte tells a cut file from a whole one.
+	// taskForumNotesBufPool holds prefix buffers with one extra byte so cutAtRune
+	// can inspect the boundary byte when a file exceeds taskForumNotesMaxScanBytes.
 	taskForumNotesBufPool = sync.Pool{
 		New: func() any {
 			b := make([]byte, taskForumNotesMaxScanBytes+1)
@@ -198,6 +199,9 @@ func (c *taskForumNotesCache) scan(path string) (goal, original string, info os.
 	prefix := cutAtRune((*bufp)[:n], taskForumNotesMaxScanBytes)
 	// Logs and media name neither section; skip copying the prefix for them.
 	if !bytes.Contains(prefix, taskForumGoalHeadingBytes) && !bytes.Contains(prefix, taskForumOriginalHeadingBytes) {
+		return "", "", info, nil
+	}
+	if bytes.IndexByte(prefix, 0) >= 0 {
 		return "", "", info, nil
 	}
 	notes := string(prefix)

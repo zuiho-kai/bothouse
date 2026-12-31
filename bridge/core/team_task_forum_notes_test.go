@@ -288,6 +288,54 @@ func TestTaskForumCardBinaryAndConcurrentAccess(t *testing.T) {
 	wg.Wait()
 }
 
+// TestTaskForumNotesRejectsBinaryWithHeading ensures a binary file containing
+// NUL bytes is rejected even when it happens to embed matching section headings.
+func TestTaskForumNotesRejectsBinaryWithHeading(t *testing.T) {
+	dir := t.TempDir()
+	cases := []struct {
+		name    string
+		payload []byte
+	}{
+		{
+			name:    "nul_before_heading",
+			payload: []byte("\x00\x00\x00\x18ftyp\n## 总目标\nleaked goal\n## 用户原话\n- leaked quote\n"),
+		},
+		{
+			name:    "nul_after_heading",
+			payload: []byte("## 总目标\nleaked goal\n## 用户原话\n- leaked quote\n\x00binary tail\n"),
+		},
+		{
+			name:    "nul_past_8kib_probe",
+			payload: append([]byte("## 总目标\nleaked goal\n"+strings.Repeat("a", 9<<10)), 0x00, 'b', 'i', 'n'),
+		},
+	}
+
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(dir, fmt.Sprintf("bin-heading-%d.bin", i))
+			if err := os.WriteFile(p, tc.payload, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			goal, original := readTaskForumNotes(p)
+			if goal != "" || original != "" {
+				t.Fatalf("readTaskForumNotes returned goal=%q original=%q for binary file, want empty", goal, original)
+			}
+			it := teamTaskBoardItem{
+				ID:     450 + i,
+				What:   "binary fallback",
+				Where:  p,
+				Status: "在做",
+				Who:    "bot",
+				Chat:   "discord:111",
+			}
+			card := taskForumCard(it, TaskForumTagRunning, "在做", 1900)
+			if !strings.Contains(card, "**目标**：binary fallback\n") || strings.Contains(card, "leaked") || strings.Contains(card, "**原话**") {
+				t.Fatalf("unexpected card for binary file with heading:\n%s", card)
+			}
+		})
+	}
+}
+
 // TestTaskForumNotesCacheBounds verifies that both entry count and total byte
 // limits evict least-recently-used paths so cache memory stays strictly bounded.
 func TestTaskForumNotesCacheBounds(t *testing.T) {
