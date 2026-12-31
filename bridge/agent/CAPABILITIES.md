@@ -322,6 +322,17 @@ CLI 的登录目录可以指向别处（Claude Code 的 CLAUDE_CONFIG_DIR、Code
 - acp, antigravity, claudecode, codex, copilot, cursor, devin, dsh, gemini, iflow, kimi, opencode, pi, qoder: 有
 - reasonix, tmux: 没有：适配器没接这项（这个 CLI 自己能不能做没核）
 
+## ModelRefresher
+
+可选模型的清单可能来自上一次会话握手的内存缓存；这一步重新向 agent 要一份当前清单（ACP 起一个一次性会话握手，不选模型、不改 effort）。管理 API 的 `?refresh=1` 在有这项能力时走它，失败返回错误。
+
+退路：管理页「重新读取模型」只调 AvailableModels，可能仍是进程内的旧缓存；没有这项能力的 agent 收到 refresh=1 时也回 AvailableModels。
+
+出处：core/management.go:2125（handleProjectModels），core/interfaces.go:678，agent/acp/models.go:377
+
+- acp, devin, dsh: 有
+- antigravity, claudecode, codex, copilot, cursor, gemini, iflow, kimi, opencode, pi, qoder, reasonix, tmux: 没有：适配器没接这项（清单仍走现有 AvailableModels）
+
 ## ModelUsageReporter
 
 按「这条回复用的那个模型」查额度用量（不同模型可能共用不同额度桶），用于回复页脚、额度冷却探测、额度归属判断。
