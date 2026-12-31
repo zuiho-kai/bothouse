@@ -25,7 +25,7 @@ export function ProjectModelControl({ controller, onSaved, roleName, sessionMode
   const [notice, setNotice] = useState('');
   const {
     info, choice, choose, enabled, setCandidates, saving, saveError, saved, pending, dirty,
-    requestSave, confirmChange, cancelChange, reload,
+    requestSave, confirmChange, cancelChange, refreshing, refreshNotice, refresh,
   } = controller;
 
   if (info.status === 'loading') {
@@ -36,15 +36,16 @@ export function ProjectModelControl({ controller, onSaved, roleName, sessionMode
       <div className="space-y-2">
         <p className="text-sm text-ink-soft">{info.status === 'error' ? t('projects.modelUnavailable') : t('projects.modelListEmpty')}</p>
         {info.status === 'error' ? <p className="mt-1 text-xs text-ink-mute break-all">{info.error}</p> : info.current && <p>{t('projects.modelNow')}: {info.current}</p>}
+        {refreshNotice && !refreshNotice.ok && <p role="alert" className="mt-1 text-sm text-red-600 dark:text-red-400">{t('projects.modelReloadFailed', '重新读取模型失败：')}{refreshNotice.text}</p>}
         <div className="flex flex-wrap gap-3">
-          <Button size="sm" variant="secondary" onClick={reload}>{t('projects.modelReload', '重新读取模型')}</Button>
+          <Button size="sm" variant="secondary" loading={refreshing} onClick={() => refresh()}>{t('projects.modelReload', '重新读取模型')}</Button>
           <a className="mt-1 inline-block text-sm text-accent-text underline" href={withBase('/providers')}>{t('globalProviders.add')}</a>
         </div>
       </div>
     );
   }
 
-  const locked = saving || pending !== null;
+  const locked = saving || pending !== null || refreshing;
   const term = query.trim().toLowerCase();
   const visible = info.models.filter(model =>
     (!onlyShortlist || enabled.includes(model)) && (!term || model.toLowerCase().includes(term)));
@@ -87,10 +88,18 @@ export function ProjectModelControl({ controller, onSaved, roleName, sessionMode
             {t('projects.modelSessionNow', '会话报告的模型')}: <span className="font-mono text-ink">{sessionModel}</span>
           </span>
         )}
-        <Button size="sm" variant="ghost" className="-mr-1 h-7 px-2" disabled={locked} onClick={() => { setQuery(''); setOnlyShortlist(false); setNotice(''); reload(); }}>
-          {t('projects.modelReload', '重新读取模型')}
+        <Button size="sm" variant="ghost" className="-mr-1 h-7 px-2" loading={refreshing} disabled={locked} onClick={() => { setQuery(''); setOnlyShortlist(false); setNotice(''); refresh(); }}>
+          {refreshing ? t('projects.modelReloading', '正在重新读取…') : t('projects.modelReload', '重新读取模型')}
         </Button>
       </div>
+
+      {refreshNotice && (
+        <p role={refreshNotice.ok ? 'status' : 'alert'} className={refreshNotice.ok ? 'text-xs text-ink-soft' : 'text-sm text-red-600 dark:text-red-400'}>
+          {refreshNotice.ok
+            ? t('projects.modelReloaded', '已从引擎重新读取模型（共 {{n}} 个）', { n: refreshNotice.count })
+            : `${t('projects.modelReloadFailed', '重新读取模型失败：')}${refreshNotice.text}`}
+        </p>
+      )}
 
       <div className="flex flex-wrap items-center gap-2">
         <input

@@ -78,6 +78,30 @@ func TestProbeModelValuesPreservesDSHRoute(t *testing.T) {
 	}
 }
 
+func TestRefreshModelsReadsTheFreshCatalog(t *testing.T) {
+	record := filepath.Join(t.TempDir(), "requests.jsonl")
+	a := &Agent{
+		cmd: os.Args[0], args: []string{"-test.run=^TestScopedModelACPProcess$"}, workDir: t.TempDir(),
+		extraEnv: []string{"ACP_SCOPED_MODEL_RECORD=" + record, "ACP_SCOPED_MODEL_DSH=1"},
+		// What the last session told us: the list AvailableModels would keep answering with.
+		modelOptions: []core.ModelOption{{Name: "stale-model"}},
+		model:        "stale-model",
+	}
+	models, err := a.RefreshModels(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(models) != 1 || models[0].Name != "sol" || models[0].Alias != "Sol" {
+		t.Fatalf("RefreshModels returned the cached catalog: %+v", models)
+	}
+	if a.GetModel() != "stale-model" {
+		t.Fatalf("a refresh changed the agent's model: %q", a.GetModel())
+	}
+	if _, err := os.Stat(record); !os.IsNotExist(err) {
+		t.Fatalf("the refresh probe selected a model: %v", err)
+	}
+}
+
 func TestSessionModelContextUsesACPSelectionRequests(t *testing.T) {
 	record := filepath.Join(t.TempDir(), "requests.jsonl")
 	a := &Agent{cmd: os.Args[0], args: []string{"-test.run=^TestScopedModelACPProcess$"}, workDir: t.TempDir(), model: "astra", effort: "medium", extraEnv: []string{"ACP_SCOPED_MODEL_RECORD=" + record}}

@@ -335,6 +335,9 @@ func (a *Agent) startSessionWithEnv(ctx context.Context, sessionID string, stric
 	}
 
 	model, effort = core.SessionModelAndEffort(ctx, model, effort)
+	if isProbeOnly(ctx) {
+		model, effort = "", "" // a catalog probe selects nothing on the server
+	}
 
 	cfg := acpSessionConfig{
 		command:         command,

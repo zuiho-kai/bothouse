@@ -2121,9 +2121,29 @@ func (m *ManagementServer) handleProjectModels(w http.ResponseWriter, r *http.Re
 		mgmtError(w, http.StatusBadRequest, "agent does not support model switching")
 		return
 	}
-	fetchCtx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	timeout := 10 * time.Second
+	refresh := r.URL.Query().Get("refresh") == "1"
+	if refresh {
+		// A fresh probe starts the agent process and completes a handshake.
+		timeout = 45 * time.Second
+	}
+	fetchCtx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
-	models := ms.AvailableModels(fetchCtx)
+	var models []ModelOption
+	if refresh {
+		if refresher, ok := e.agent.(ModelRefresher); ok {
+			fresh, err := refresher.RefreshModels(fetchCtx)
+			if err != nil {
+				mgmtError(w, http.StatusBadGateway, err.Error())
+				return
+			}
+			models = fresh
+		} else {
+			models = ms.AvailableModels(fetchCtx) // no fresh probe: the agent's own list is all there is
+		}
+	} else {
+		models = ms.AvailableModels(fetchCtx)
+	}
 	names := make([]string, len(models))
 	for i, m := range models {
 		names[i] = m.Name

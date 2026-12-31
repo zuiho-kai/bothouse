@@ -46,7 +46,8 @@ export function useProjectModels(project: string | undefined) {
   const [saveError, setSaveError] = useState('');
   const [saved, setSaved] = useState<ModelSaveKind>('');
   const [pending, setPending] = useState<PendingModelChange | null>(null);
-  const [reloadKey, setReloadKey] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshNotice, setRefreshNotice] = useState<{ ok: boolean; text: string; count?: number } | null>(null);
   const projectRef = useRef(project);
   const busyRef = useRef(false);
   const loadRef = useRef(0);
@@ -83,9 +84,32 @@ export function useProjectModels(project: string | undefined) {
       setInfo({ status: 'error', models: [], current: '', error: errorMessage(e) });
     });
     return () => { loadRef.current += 1; };
-  }, [project, reloadKey, applyLoaded]);
+  }, [project, applyLoaded]);
 
-  const reload = useCallback(() => { setReloadKey(key => key + 1); }, []);
+  // Re-ask the agent for its current catalog without dropping the list first, so a slow
+  // handshake does not blank the picker and a failed probe can say so instead of leaving the
+  // old list in place without a word. The initial load stays on the cheap cached path.
+  const refresh = useCallback(async () => {
+    if (!project || busyRef.current) return;
+    const p = project;
+    busyRef.current = true;
+    setRefreshing(true);
+    setRefreshNotice(null);
+    try {
+      const result = await listModels(p, { refresh: true });
+      if (projectRef.current !== p) return;
+      applyLoaded(p, result);
+      setSaveError('');
+      setSaved('');
+      setRefreshNotice({ ok: true, text: '', count: uniqueModels(result.models).length });
+    } catch (e: unknown) {
+      if (projectRef.current !== p) return;
+      setRefreshNotice({ ok: false, text: errorMessage(e) });
+    } finally {
+      busyRef.current = false;
+      setRefreshing(false);
+    }
+  }, [project, applyLoaded]);
 
   const choose = useCallback((model: string) => {
     setChoice(model);
@@ -227,7 +251,7 @@ export function useProjectModels(project: string | undefined) {
 
   return {
     info, choice, choose, enabled, setCandidates, saving, saveError, saved, pending, dirty,
-    requestSave, confirmChange, cancelChange, reload,
+    requestSave, confirmChange, cancelChange, refreshing, refreshNotice, refresh,
   };
 }
 
