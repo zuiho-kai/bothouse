@@ -461,8 +461,8 @@ func taskForumCard(it teamTaskBoardItem, tag, sentence string, limit int) string
 		nowParts = append(nowParts, it.Where)
 	}
 	now := strings.Join(nowParts, " · ")
-	notes := readNotes(it.Where)
-	goal := firstNonEmpty(notesSection(notes, "总目标"), boardLabel(it.What))
+	goalSection, originalSection := readTaskForumNotes(it.Where)
+	goal := firstNonEmpty(goalSection, boardLabel(it.What))
 	src := ""
 	if chat := taskForumChat(it); chat != "" {
 		src = "来源 " + teamChatRef(chat, "") + " · "
@@ -514,7 +514,7 @@ func taskForumCard(it teamTaskBoardItem, tag, sentence string, limit int) string
 		}
 	}
 	original := ""
-	if words := notesSection(notes, "用户原话"); words != "" {
+	if words := originalSection; words != "" {
 		words = taskForumQuotes(words, it.speakerNames, it.quoteWho)
 		original = "**原话**：\n> " + strings.ReplaceAll(strings.TrimSpace(words), "\n", "\n> ") + "\n"
 		room := budget - runeLen(head+ask+current+result+target+foot)

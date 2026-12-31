@@ -47,13 +47,17 @@ func statBoardFile(path string) (boardFileStamp, error) {
 		}
 		return boardFileStamp{}, err
 	}
+	return newFileStamp(fi), nil
+}
+
+func newFileStamp(fi os.FileInfo) boardFileStamp {
 	stamp := boardFileStamp{
 		exists:  true,
 		size:    fi.Size(),
 		modNano: fi.ModTime().UnixNano(),
 	}
 	fillPlatformFileStamp(&stamp, fi)
-	return stamp, nil
+	return stamp
 }
 
 type rawRowSpan struct {
