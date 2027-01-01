@@ -156,7 +156,7 @@ func TestReviewFixSwapParseOutcomeAndPrompts(t *testing.T) {
 		rec.StageFixCommit = "a1b2c3d"
 		rec.StageSwapNote = "修复边界空指针"
 		swapPrompt := rec.stageReviewPrompt(item)
-		for _, want := range []string{"[阶段身份互换复核]", "reviewerA", "a1b2c3d", "修复边界空指针", "增量 diff", "增量复核通过", "需求分歧"} {
+		for _, want := range []string{"[阶段身份互换复核]", "reviewerA", "a1b2c3d", "修复边界空指针", "登记的非本次修复人", "增量 diff", "增量复核通过", "需求分歧"} {
 			if !strings.Contains(swapPrompt, want) {
 				t.Fatalf("swap stageReviewPrompt missing %q:\n%s", want, swapPrompt)
 			}
@@ -764,6 +764,14 @@ func TestReviewFixSwapI18nAllFiveLanguages(t *testing.T) {
 }
 
 func TestReviewFixSwapParseBacktickCommitAndVerdictSummarySeparation(t *testing.T) {
+	t.Run("only a complete commit field supplies the fix", func(t *testing.T) {
+		for _, detail := range []string{"摘要：旧提交：deadbeef", "提交：deadbeef?", "提交：`deadbeef`oops", "示例：`提交：deadbeef`", "引用「提交：deadbeef」", "提交：TBD，摘要：提交：deadbeef"} {
+			if kind, commit, _ := parseStageReviewOutcome("成果：已修待互换复核（" + detail + "）"); kind != "invalid_fix" || commit != "" {
+				t.Errorf("%q supplied an invalid fix: %s %s", detail, kind, commit)
+			}
+		}
+	})
+
 	t.Run("inline backtick SHA in structured commit field is preserved", func(t *testing.T) {
 		kind, commit, note := parseStageReviewOutcome("成果：已修待互换复核（提交：`deadbeef`，摘要：修复默认值）")
 		if kind != "fixed" || commit != "deadbeef" || note != "修复默认值" {
@@ -887,6 +895,14 @@ func TestReviewFixSwapCustomLimitAndCapLatestFixer(t *testing.T) {
 }
 
 func TestReviewFixSwapPersistedCountSurvivesNewStageAndRebind(t *testing.T) {
+	t.Run("a persisted resolution replaces stale attribution as a pair", func(t *testing.T) {
+		rec := &followRecord{StageFixAuthor: "old", StageFixCommit: "111aaaa", StageSwapCount: 1}
+		reconcileFollowSwapState(teamTaskBoardItem{SwapState: "resolved", SwapCount: 2, FixAuthor: "new", FixCommit: "222bbbb"}, rec)
+		if rec.StageFixAuthor != "new" || rec.StageFixCommit != "222bbbb" || rec.StageSwapCount != 2 {
+			t.Fatalf("inconsistent resolved attribution: %+v", rec)
+		}
+	})
+
 	t.Run("persisted swap_count=2 without reset-count is enforced after new stage clears local counter", func(t *testing.T) {
 		r := newFollowRig(t, t.TempDir(), t.TempDir(), followFlowBase(), "lead", "lead", "worker", "reviewerA")
 		step := teamTaskBoardItem{
@@ -921,7 +937,7 @@ func TestReviewFixSwapPersistedCountSurvivesNewStageAndRebind(t *testing.T) {
 			Chat: "room:main", SK: "room:main", Who: "工作区1worker", Dispatcher: "lead",
 			Bound: "b754-v2", ClosureOriginal: "reset count card", GoalVersion: 2,
 			OriginalAuthor: "worker", FixAuthor: "worker", FixCommit: "2222222",
-			SwapCount:  0, SwapLimit: 2, SwapState: "resolved",
+			SwapCount: 0, SwapLimit: 2, SwapState: "resolved",
 			ReturnedAt: r.base.Add(-2 * time.Minute),
 		}
 		r.board(step)
@@ -1220,7 +1236,7 @@ func TestReviewFixSwapTaskReviewLinkedAuthorityAndRegisteredVerifierPriority(t *
 	}
 	silent := true
 	prepJob := &TimerJob{
-		ID: taskReviewJobID(dir, reviewCard, reviewerB.name, "returned"),
+		ID:      taskReviewJobID(dir, reviewCard, reviewerB.name, "returned"),
 		Project: reviewerB.name, SessionKey: "room:chat", ScheduledAt: now, CreatedAt: now, Silent: &silent,
 		TaskReview: &taskReviewRef{Board: reviewCard.ID, ReturnedAt: now, Stage: "returned"},
 	}
@@ -1347,6 +1363,26 @@ func TestReviewFixSwapLinkedChainFreshnessPendingSyncAndIsolation(t *testing.T) 
 		SwapUpdatedAt: "2027-01-01T12:00:00.500001+00:00",
 	}
 	writeReviewBoard(t, lead, localNewer)
+	t.Run("a return is not a newer swap when the commit is an archived predecessor", func(t *testing.T) {
+		archived := doneRoot
+		archived.FixCommits = []string{"222bbbb", "111aaaa"}
+		archived.SwapCount = 2
+		d := t.TempDir()
+		data, err := json.Marshal(archived)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, "board-done.jsonl"), append(data, '\n'), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		stale := localNewer
+		stale.SwapUpdatedAt = ""
+		stale.ReturnedAt = time.Date(2027, 1, 2, 0, 0, 0, 0, time.UTC)
+		stale.SwapCount = 1
+		if got := resolveTaskReviewSwapItem(d, stale); got.FixAuthor != archived.FixAuthor {
+			t.Fatalf("stale mirror selected: %+v", got)
+		}
+	})
 	resolved := resolveTaskReviewSwapItem(dir, localNewer)
 	if resolved.FixAuthor != "reviewerB" || resolved.FixCommit != "222bbbb" {
 		t.Fatalf("expected fractional-second local update to beat earlier Z archived timestamp, got %+v", resolved)
@@ -1410,7 +1446,7 @@ func TestReviewFixSwapLinkedChainFreshnessPendingSyncAndIsolation(t *testing.T) 
 	}
 	silent := true
 	leafJob := &TimerJob{
-		ID: taskReviewJobID(dir, leafActive, worker.name, "returned"),
+		ID:      taskReviewJobID(dir, leafActive, worker.name, "returned"),
 		Project: worker.name, SessionKey: "room:chat", ScheduledAt: now, CreatedAt: now, Silent: &silent,
 		TaskReview: ref,
 	}
@@ -1447,7 +1483,7 @@ func TestReviewFixSwapLinkedChainFreshnessPendingSyncAndIsolation(t *testing.T) 
 	}
 	pubRef := &taskReviewRef{Board: publicReview.ID, ReturnedAt: now, Stage: "returned", SwapState: "awaiting_author_verify", SwapCount: 1}
 	deniedJob := &TimerJob{
-		ID: taskReviewJobID(dir, publicReview, reviewerA.name, "returned"),
+		ID:      taskReviewJobID(dir, publicReview, reviewerA.name, "returned"),
 		Project: reviewerA.name, SessionKey: "room:chat", ScheduledAt: now, CreatedAt: now, Silent: &silent,
 		TaskReview: pubRef,
 	}

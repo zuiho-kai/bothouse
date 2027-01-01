@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -366,24 +367,42 @@ type taskReviewSwapResolution struct {
 	sourceChat string
 }
 
-func taskReviewSwapFreshness(it teamTaskBoardItem) (time.Time, bool) {
-	if raw := strings.TrimSpace(it.SwapUpdatedAt); raw != "" {
-		if ts, err := time.Parse(time.RFC3339Nano, raw); err == nil {
-			return ts.UTC(), true
-		}
-		if ts, err := time.Parse(time.RFC3339, raw); err == nil {
-			return ts.UTC(), true
+// A later handback of a mirror does not make its old commit a new fix.
+func archivedSwapSupersedes(local, archived teamTaskBoardItem) bool {
+	latest := archived.ReturnedAt
+	for _, raw := range []string{archived.SwapUpdatedAt, archived.ReviewAccepted} {
+		if ts, err := time.Parse(time.RFC3339Nano, raw); err == nil && ts.After(latest) {
+			latest = ts
 		}
 	}
-	if !it.ReturnedAt.IsZero() {
-		return it.ReturnedAt.UTC(), true
+	updated, _ := time.Parse(time.RFC3339Nano, local.SwapUpdatedAt)
+	if !latest.IsZero() && updated.After(latest) {
+		return false
 	}
-	return time.Time{}, false
+	known := local.FixCommit != "" && (local.FixCommit == archived.FixCommit || slices.Contains(archived.FixCommits, local.FixCommit))
+	if local.FixCommit != "" && !known && (slices.Contains(local.FixCommits, local.FixCommit) || (!latest.IsZero() && local.ReturnedAt.After(latest))) {
+		return false
+	}
+	historyLen := func(it teamTaskBoardItem) int {
+		n := len(it.FixCommits)
+		if it.FixCommit != "" && !slices.Contains(it.FixCommits, it.FixCommit) {
+			n++
+		}
+		return n
+	}
+	if archived.SwapCount > local.SwapCount || archived.SwapCount == local.SwapCount && historyLen(archived) > historyLen(local) {
+		return true
+	}
+	if archived.SwapCount == local.SwapCount && historyLen(archived) == historyLen(local) && local.SwapState == "awaiting_author_verify" && (archived.SwapState == "resolved" || archived.SwapState == "escalated") {
+		return true
+	}
+	return known && archived.FixCommit != "" && local.FixCommit != archived.FixCommit
 }
 
 func hasPendingStageSwapSyncInChain(dir string, ids []int) bool {
+	pending := readPendingStageSwapSyncs(dir)
 	for _, id := range ids {
-		if id > 0 && hasPendingStageSwapSync(dir, id) {
+		if _, ok := pending[id]; ok {
 			return true
 		}
 	}
@@ -420,7 +439,9 @@ func resolveTaskReviewSwapAuthority(dir string, it teamTaskBoardItem) taskReview
 		if doneByID == nil {
 			doneByID = map[int]teamTaskBoardItem{}
 			for _, r := range readTeamTaskBoardFile(dir, "board-done.jsonl") {
-				doneByID[r.ID] = r
+				if r.AutoPruned == "" {
+					doneByID[r.ID] = r
+				}
 			}
 		}
 		if r, ok := doneByID[id]; ok {
@@ -454,30 +475,17 @@ func resolveTaskReviewSwapAuthority(dir string, it teamTaskBoardItem) taskReview
 		cur = nxt
 	}
 	var chosen *hop
-	for i := len(chain) - 1; i >= 0; i-- {
-		if hasTaskReviewSwapGuard(chain[i].item) {
-			chosen = &chain[i]
-			break
+	for i := range chain {
+		h := &chain[i]
+		if !hasTaskReviewSwapGuard(h.item) {
+			continue
+		}
+		if chosen == nil || h.active || archivedSwapSupersedes(chosen.item, h.item) {
+			chosen = h
 		}
 	}
 	if chosen == nil {
 		return res
-	}
-	if !chosen.active {
-		var deepestActive *hop
-		for i := len(chain) - 1; i >= 0; i-- {
-			if chain[i].active && hasTaskReviewSwapGuard(chain[i].item) {
-				deepestActive = &chain[i]
-				break
-			}
-		}
-		if deepestActive != nil {
-			activeTS, activeOK := taskReviewSwapFreshness(deepestActive.item)
-			archTS, archOK := taskReviewSwapFreshness(chosen.item)
-			if activeOK && (!archOK || activeTS.After(archTS)) {
-				chosen = deepestActive
-			}
-		}
 	}
 	if chosen.item.ID != it.ID {
 		res.sourceChat = strings.TrimSpace(chosen.item.Chat)

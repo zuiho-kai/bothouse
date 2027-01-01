@@ -3229,7 +3229,7 @@ def _has_swap_guard(item):
     if not isinstance(item, dict):
         return False
     state = item.get("swap_state")
-    if state == "escalated":
+    if state in ("escalated", "resolved"):
         return True
     return bool(state in _SWAP_GUARD_STATES and str(item.get("fix_author") or "").strip())
 
@@ -3349,11 +3349,15 @@ def _archived_target_supersedes(cur, target):
 def resolve_review_fix_item(item, active_rows=None, done_rows=None):
     """Resolve the single authoritative swap-guard item across linked review_target / swap_target cards."""
     chain = _collect_review_fix_chain(item, active_rows=active_rows, done_rows=done_rows)
+    return _review_fix_authority(chain)
+
+
+def _review_fix_authority(chain):
     if not chain:
         return {}
     guarded = [(idx, row, is_active) for idx, (row, is_active) in enumerate(chain) if _has_swap_guard(row)]
     if not guarded:
-        return item
+        return chain[0][0]
     if len(guarded) == 1:
         return guarded[0][1]
 
@@ -3379,16 +3383,8 @@ def is_self_review_fix(item, viewer, active_rows=None, done_rows=None):
     return actor_matches(auth.get("fix_author"), viewer)
 
 
-def _pending_stage_swap_sync_for(item, auth=None):
-    """Return unreconciled PendingSwapSync from goal-follow.json if board state has not caught up yet."""
-    ids = []
-    for row in (auth, item):
-        if isinstance(row, dict) and row.get("id") is not None:
-            key = str(row["id"])
-            if key not in ids:
-                ids.append(key)
-    if not ids:
-        return None
+def _pending_stage_swap_sync_for(chain):
+    """Compare each queued update to its own board row, including unguarded hops."""
     follow_path = _path("goal-follow.json")
     try:
         if not os.path.exists(follow_path):
@@ -3399,8 +3395,8 @@ def _pending_stage_swap_sync_for(item, auth=None):
         return None
     if not isinstance(book, dict):
         return None
-    ref_row = auth if isinstance(auth, dict) and auth else (item if isinstance(item, dict) else {})
-    for key in ids:
+    for ref_row, _ in chain:
+        key = str(ref_row.get("id"))
         rec = book.get(key)
         if not isinstance(rec, dict):
             continue
@@ -3421,8 +3417,11 @@ def _pending_stage_swap_sync_for(item, auth=None):
 def _check_review_fix_pass_allowed(item, viewer=None, active_rows=None, done_rows=None):
     """Reject approval while sync is pending or escalated, and reject self-approval when fix_author attempts to pass their own review-fix commit."""
     who = (viewer if viewer is not None else os.environ.get("CC_PROJECT", "")).strip()
-    auth = resolve_review_fix_item(item, active_rows=active_rows, done_rows=done_rows)
-    pending_sync = _pending_stage_swap_sync_for(item, auth)
+    chain = _collect_review_fix_chain(item, active_rows, done_rows)
+    if len(chain) > 1:
+        _check_linked_write_scope((row for row, _ in chain), item, tool="board")
+    auth = _review_fix_authority(chain)
+    pending_sync = _pending_stage_swap_sync_for(chain)
     if pending_sync is not None:
         card_id, pending = pending_sync
         raise ValueError(
@@ -3457,7 +3456,7 @@ def _check_review_fix_pass_allowed(item, viewer=None, active_rows=None, done_row
 def _resolve_review_fix_chain_state(hit, active_rows, done_rows):
     """Resolve full acyclic chain, authoritative guard row, and deepest active target row."""
     chain = _collect_review_fix_chain(hit, active_rows=active_rows, done_rows=done_rows)
-    auth_guard = resolve_review_fix_item(hit, active_rows=active_rows, done_rows=done_rows)
+    auth_guard = _review_fix_authority(chain)
     active_chain = [row for row, is_active in chain if is_active]
     active_target = active_chain[-1] if active_chain else hit
     return chain, auth_guard, active_target
@@ -3510,73 +3509,26 @@ def rollback_review_fix(mutation_set):
         return False
     with _locked():
         cur = _read_locked()
-        by_id = {r.get("id"): idx for idx, r in enumerate(cur) if isinstance(r, dict)}
-        # If any row in this mutation set already recorded a newer handback/cleanup (e.g. workspace exit
-        # ran board.returned() on the server before a transport failure), never strip the swap guard.
+        by_id = {row["id"]: row for row in cur}
+        # A rebind, recorded handback or superseding decision invalidates the entire snapshot.
+        version = {"bound", "goal_version", "halted", "ws", "guard", "returned_at", "relay_returns",
+                   "swap_updated_at", "swap_state", "swap_count", "fix_author", "fix_commit"}
+        missing = object()
         for entry in mutation_set:
-            if not isinstance(entry, dict):
-                continue
-            rid = entry.get("id")
-            after = entry.get("after")
-            if rid in by_id and isinstance(after, dict):
-                cur_row = cur[by_id[rid]]
-                if (
-                    cur_row.get("returned_at") != after.get("returned_at")
-                    or (after.get("ws") and not cur_row.get("ws"))
-                    or (after.get("guard") and not cur_row.get("guard"))
-                    or cur_row.get("relay_returns") != after.get("relay_returns")
-                ):
-                    return False
-
-        changed = False
-        for entry in mutation_set:
-            if not isinstance(entry, dict):
-                continue
-            rid = entry.get("id")
-            before = entry.get("before")
-            after = entry.get("after")
-            if rid not in by_id or not isinstance(before, dict) or not isinstance(after, dict):
-                continue
-            idx = by_id[rid]
-            current = cur[idx]
-            if current == after:
-                cur[idx] = copy.deepcopy(before)
-                changed = True
-                continue
-            if (
-                current.get("swap_updated_at") != after.get("swap_updated_at")
-                or current.get("swap_state") != after.get("swap_state")
-                or current.get("swap_count") != after.get("swap_count")
-                or current.get("fix_commit") != after.get("fix_commit")
-                or current.get("returned_at") != after.get("returned_at")
-                or current.get("bound") != after.get("bound")
-                or current.get("goal_version") != after.get("goal_version")
-                or current.get("halted") != after.get("halted")
-            ):
-                continue
-            updated = dict(current)
-            row_changed = False
-            for k in set(before.keys()) | set(after.keys()):
-                had_before = k in before
-                had_after = k in after
-                if had_before == had_after and before.get(k) == after.get(k):
-                    continue
-                if had_after:
-                    if k in updated and updated[k] == after[k]:
-                        if had_before:
-                            updated[k] = copy.deepcopy(before[k])
-                        else:
-                            updated.pop(k, None)
-                        row_changed = True
-                elif k not in updated and had_before:
-                    updated[k] = copy.deepcopy(before[k])
-                    row_changed = True
-            if row_changed:
-                cur[idx] = updated
-                changed = True
-        if changed:
-            _write(cur)
-        return changed
+            row = by_id.get(entry["id"])
+            if row is None:
+                return False
+            before, after = entry["before"], entry["after"]
+            changed = {k for k in before.keys() | after.keys() if before.get(k, missing) != after.get(k, missing)}
+            if any(row.get(k, missing) != after.get(k, missing) for k in version | changed):
+                return False
+            for key in changed:
+                if key in before:
+                    row[key] = before[key]
+                else:
+                    row.pop(key, None)
+        _write(cur)
+        return True
 
 
 def review_resolve(nid, note, by=None, reset_count=False):
@@ -3619,9 +3571,7 @@ def review_resolve(nid, note, by=None, reset_count=False):
             chain_active_ids,
             include_predicate=lambda r: r.get("swap_state") == "escalated" or r.get("swap_target") == target_id,
         )
-        scope_rows = [hit, target_hit, *mirrors]
-        if seed_from_archived is not None:
-            scope_rows.append(seed_from_archived)
+        scope_rows = [row for row, _ in chain] + mirrors
         _check_linked_write_scope(scope_rows, hit, tool="board review-resolve")
 
         fix_author = str((seed_from_archived or target_hit).get("fix_author") or "").strip()
@@ -3748,9 +3698,7 @@ def review_fix(nid, by, commit=None, original_author=None, note=None, drift=Fals
             chain_active_ids,
             include_predicate=lambda r: bool(r.get("swap_state") or r.get("fix_author") or r.get("swap_target") == target_id),
         )
-        scope_rows = [hit, auth_hit, *mirrors]
-        if archived_tail is not None:
-            scope_rows.append(archived_tail)
+        scope_rows = [row for row, _ in chain] + mirrors
         _check_linked_write_scope(scope_rows, hit, tool="board review-fix")
 
         if isinstance(auth_guard, dict) and auth_guard.get("swap_state") == "escalated":

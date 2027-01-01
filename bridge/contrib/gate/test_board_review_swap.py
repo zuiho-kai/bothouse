@@ -1152,6 +1152,13 @@ class ReviewSwapUnitTest(unittest.TestCase):
         self.assertIn("无权", r_a.stderr)
         self.assertEqual(self._rows(), before_a)
 
+        before_a[0].update(swap_state="escalated", swap_note="private decision")
+        self._seed(*before_a)
+        rejected = self._cli("accepted", "231", project="reviewer-b")
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertNotIn("private decision", rejected.stderr)
+        self.assertEqual(self._rows(), before_a)
+
         # Case B: public target has an isolated mirror; both review-fix and review-resolve reject without partial write.
         self._seed(
             {
@@ -1252,6 +1259,30 @@ class ReviewSwapUnitTest(unittest.TestCase):
         rows = {r["id"]: r for r in self._rows()}
         self.assertEqual((rows[250]["fix_author"], rows[250]["fix_commit"]), ("author-a", "222bbbb"))
         self.assertEqual((rows[251]["fix_author"], rows[251]["fix_commit"]), ("author-a", "222bbbb"))
+
+    def test_rollback_rejects_partial_snapshot_after_mirror_rebind(self):
+        self._seed(dict(id=20, executor="author-a"), dict(id=21, swap_target=20, bound="first"))
+        result = self.board.review_fix(20, by="reviewer-b", commit="abc1234")
+        rows = self._rows()
+        rows[1]["bound"] = "next"
+        self._seed(*rows)
+        self.assertFalse(self.board.rollback_review_fix(result["rollback"]))
+        self.assertEqual(self._rows(), rows)
+
+    def test_pending_middle_blocks_leaf_approval_before_first_fix(self):
+        self._seed(dict(id=20), dict(id=21, review_target=20), dict(id=22, review_target=21))
+        pending = dict(swap_state="escalated", swap_count=0)
+        (self.board_dir / "goal-follow.json").write_text(json.dumps({"21": {"PendingSwapSync": pending}}))
+        result = self._cli("accepted", "22")
+        self.assertIn("待同步写板", result.stderr)
+        self.assertEqual(len(self._rows()), 3)
+
+    def test_archived_initial_drift_stays_resolved_without_fixer(self):
+        archived = dict(id=20, swap_state="escalated", swap_updated_at="2025-02-01T00:00:00Z")
+        (self.board_dir / "board-done.jsonl").write_text(json.dumps(archived) + "\n")
+        self._seed(dict(id=21, review_target=20))
+        self.board.review_resolve(21, "continue", by="lead-c")
+        self.assertEqual(self.board.resolve_review_fix_item(self._rows()[0])["swap_state"], "resolved")
 
     def test_pending_stage_swap_sync_blocks_board_approval(self):
         self._seed(

@@ -719,10 +719,8 @@ func reconcileFollowSwapState(item teamTaskBoardItem, record *followRecord) {
 			record.StageSwapEscalated = true
 		}
 	}
-	if strings.TrimSpace(record.StageFixAuthor) == "" && strings.TrimSpace(item.FixAuthor) != "" {
+	if item.SwapState == "resolved" || strings.TrimSpace(item.FixAuthor) != "" {
 		record.StageFixAuthor = strings.TrimSpace(item.FixAuthor)
-	}
-	if strings.TrimSpace(record.StageFixCommit) == "" && strings.TrimSpace(item.FixCommit) != "" {
 		record.StageFixCommit = strings.TrimSpace(item.FixCommit)
 	}
 	if strings.TrimSpace(record.StageOriginalAuthor) == "" && strings.TrimSpace(item.OriginalAuthor) != "" {
@@ -828,14 +826,6 @@ func readPendingStageSwapSyncs(dir string) map[int]stageSwapPendingSync {
 		}
 	}
 	return out
-}
-
-func hasPendingStageSwapSync(dir string, id int) bool {
-	if dir == "" || id <= 0 {
-		return false
-	}
-	_, ok := readPendingStageSwapSyncs(dir)[id]
-	return ok
 }
 
 func flushPendingStageSwapSync(dir string, id int, now time.Time) (bool, error) {
@@ -1025,7 +1015,7 @@ var (
 	stageOutcomePassNegRe     = regexp.MustCompile(`(?i)(?:未|不|非|NOT\s+)\s*(?:PASS\b|通过|放行)`)
 	stageOutcomeExplicitRe    = regexp.MustCompile(`^成果\s*[:：]\s*`)
 	stageOutcomeDetailCutRe   = regexp.MustCompile(`[（(]|提交\s*[:：]|摘要\s*[:：]`)
-	stageOutcomeCommitRe      = regexp.MustCompile("提交\\s*[:：]\\s*`?([0-9A-Za-z._/-]{4,64})`?")
+	stageOutcomeCommitRe      = regexp.MustCompile(`^提交\s*[:：]\s*([^\s，,。；;）)]+)(?:[\s，,。；;）)]|$)`)
 	stageOutcomeValidCommitRe = regexp.MustCompile(`^[0-9a-fA-F]{4,40}$`)
 	stageOutcomeSummaryRe     = regexp.MustCompile(`摘要\s*[:：]\s*([^）)\n]+)`)
 	stageOutcomeSkipPrefixRe  = regexp.MustCompile(`^(?:>|＞|引用|原话|示例|例如|比如)`)
@@ -1048,16 +1038,28 @@ func isValidStageFixCommit(commit string) bool {
 }
 
 func extractStageCommitFromLines(rawLines []string) string {
-	for _, rawLine := range rawLines {
-		for _, m := range stageOutcomeCommitRe.FindAllStringSubmatch(rawLine, -1) {
-			if len(m) < 2 {
+	// Read the field immediately after the verdict or on its own line. Narrative,
+	// quoted examples and summaries are never a substitute for a missing commit.
+	for i, line := range rawLines {
+		if i == 0 {
+			loc := stageOutcomeFixedRe.FindStringIndex(line)
+			if loc == nil {
+				return ""
+			}
+			line = strings.TrimLeft(line[loc[1]:], " （(，,：:；;\t")
+			if line == "" {
 				continue
 			}
-			cand := strings.TrimRight(strings.TrimSpace(m[1]), "，,。）);；`")
-			if isValidStageFixCommit(cand) {
-				return cand
-			}
 		}
+		m := stageOutcomeCommitRe.FindStringSubmatch(line)
+		if m == nil {
+			return ""
+		}
+		value := m[1]
+		if len(value) >= 2 && value[0] == '`' && value[len(value)-1] == '`' {
+			value = value[1 : len(value)-1]
+		}
+		return value
 	}
 	return ""
 }
@@ -1187,7 +1189,7 @@ func (record *followRecord) stageReviewPrompt(item teamTaskBoardItem) string {
 		fixCommit := firstNonEmpty(strings.TrimSpace(record.StageFixCommit), "-")
 		swapNote := firstNonEmpty(strings.TrimSpace(record.StageSwapNote), "见修复提交说明")
 		return fmt.Sprintf("[阶段身份互换复核] 本频道任务板 #%d【%s】复审人 %s 已追加修复提交 %s（%s），负责人 %s。\n"+
-			"现身份互换由原作者（若原作者不可用则由非本次修复人）仅核对本次增量 diff：确认符合原始需求、无需求漂移且无新引入回归，不要触发全量返工或二轮全量复审，也严禁修复人自审。\n"+
+			"现身份互换由登记的非本次修复人（首轮通常是原作者）仅核对本次增量 diff：确认符合原始需求、无需求漂移且无新引入回归，不要触发全量返工或二轮全量复审，也严禁修复人自审。\n"+
 			"复核完成后必须按行输出以下之一：\n"+
 			"- 成果：PASS（增量复核通过，可合入）\n"+
 			"- 成果：需求分歧（说明偏离点，交由主角色或真人拍板）\n"+

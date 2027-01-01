@@ -770,7 +770,7 @@ def back(argv):
         if swap_res is not None:
             rolled = board.rollback_review_fix(swap_res.get("rollback"))
             if not rolled:
-                die(f"#{nid} 交回返回异常（{_bridge.why(r)}），但任务板已记录交回，保留复审修复门禁未回滚，请先核对板状态")
+                die(f"#{nid} 交回返回异常（{_bridge.why(r)}），关联任务已变化，未回滚本次登记，请先核对交回记录与板状态")
         die(f"#{nid} 没交成：{_bridge.why(r)}")
     if swap_res is not None:
         target_part = f"（目标 #{swap_res['target_id']}）" if swap_res.get("target_id") and swap_res["target_id"] != int(nid) else ""
