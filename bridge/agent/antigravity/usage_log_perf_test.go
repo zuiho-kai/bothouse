@@ -42,26 +42,6 @@ func setupAgyBrainFixture(tb testing.TB, count int) (dir, activeSID string) {
 			tb.Fatal(err)
 		}
 	}
-	writeGenMetadata(tb.(*testing.T), dir, activeSID, genMeta(agyModelOne, 24556, 1320))
-	return dir, activeSID
-}
-
-func setupAgyBrainBenchFixture(b *testing.B, count int) (dir, activeSID string) {
-	b.Helper()
-	dir = b.TempDir()
-	for i := 0; i < count; i++ {
-		sid := fmt.Sprintf("11111111-2222-3333-4444-%012d", i)
-		if i == 0 {
-			activeSID = sid
-		}
-		p := agyTranscript(dir, sid)
-		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-			b.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte(agyResp1+"\n"), 0o600); err != nil {
-			b.Fatal(err)
-		}
-	}
 	return dir, activeSID
 }
 
@@ -145,9 +125,10 @@ func TestUsageLogAntigravityFilesCacheInvalidation(t *testing.T) {
 // specific active session IDs.
 func TestUsageLogAntigravityTurnSpendUsesDirectLookup(t *testing.T) {
 	dir, activeSID := setupAgyBrainFixture(t, 400)
+	writeGenMetadata(t, dir, activeSID, genMeta(agyModelOne, 24556, 1320))
 	src := &UsageLogSource{Dir: dir}
 	dataDir := t.TempDir()
-	appendLines(t, filepath.Join(dataDir, "sessions", "gjiang_12345678.json"),
+	appendLines(t, filepath.Join(dataDir, "sessions", "worker_12345678.json"),
 		`{"sessions":{"s1":{"id":"s1","agent_session_id":"`+activeSID+`"}}}`)
 	ledger := core.NewUsageLedger(dataDir, nil)
 	im := core.NewUsageImporter(dataDir, ledger, src)
@@ -165,7 +146,7 @@ func TestUsageLogAntigravityTurnSpendUsesDirectLookup(t *testing.T) {
 }
 
 func BenchmarkUsageLogAntigravityFilesSteady(b *testing.B) {
-	dir, _ := setupAgyBrainBenchFixture(b, 500)
+	dir, _ := setupAgyBrainFixture(b, 500)
 	src := &UsageLogSource{Dir: dir}
 	if _, err := src.Files(); err != nil {
 		b.Fatal(err)
@@ -177,5 +158,23 @@ func BenchmarkUsageLogAntigravityFilesSteady(b *testing.B) {
 		if err != nil || len(files) != 500 {
 			b.Fatalf("len=%d err=%v", len(files), err)
 		}
+	}
+}
+
+func TestUsageImportMovedTranscript(t *testing.T) {
+	dir, sid := setupAgyBrainFixture(t, 1)
+	data := t.TempDir()
+	appendLines(t, filepath.Join(data, "sessions", "worker_12345678.json"), `{"sessions":{"s1":{"agent_session_id":"`+sid+`"}}}`)
+	src := &UsageLogSource{Dir: dir}
+	im := core.NewUsageImporter(data, core.NewUsageLedger(data, nil), src)
+	if err := im.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	path := agyTranscript(dir, sid)
+	if err := os.Rename(path, path+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := im.Sync(); err != nil {
+		t.Fatalf("moved transcript: %v", err)
 	}
 }

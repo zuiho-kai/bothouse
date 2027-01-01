@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -77,7 +78,7 @@ func setupUsagePerfFixtures(tb testing.TB, dshSlugs, dshPerSlug, codexDays, code
 		tb.Fatal(err)
 	}
 	sessJSON := fmt.Sprintf(`{"sessions":{"s1":{"agent_session_id":%q},"s2":{"agent_session_id":%q},"s3":{"agent_session_id":%q}}}`, activeDSH, activeCodex, activeClaude)
-	if err := os.WriteFile(filepath.Join(dataDir, "sessions", "gjiang_a1b2c3d4.json"), []byte(sessJSON), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dataDir, "sessions", "worker_a1b2c3d4.json"), []byte(sessJSON), 0o600); err != nil {
 		tb.Fatal(err)
 	}
 	return
@@ -334,5 +335,96 @@ func BenchmarkUsageImporterSyncUnchanged(b *testing.B) {
 		if err := im.Sync(); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+func TestUsageImportDotProject(t *testing.T) {
+	data, projects := t.TempDir(), t.TempDir()
+	writeSessionStore(t, data, ".worker_12345678.json", claudeSID)
+	writeLines(t, filepath.Join(projects, "project", claudeSID+".jsonl"), claudeLine1)
+	ledger := NewUsageLedger(data, nil)
+	if err := NewUsageImporter(data, ledger, ClaudeCodeUsageSource{Dir: projects}).Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if rows := usageRows(t, ledger, "roles"); len(rows) != 1 || rows[0].Role != ".worker" {
+		t.Fatalf("dot project not imported: %+v", rows)
+	}
+}
+
+func TestUsageImportDSHCompressionSwitch(t *testing.T) {
+	data, home := t.TempDir(), t.TempDir()
+	writeSessionStore(t, data, "worker_12345678.json", dshSID)
+	compressed := dshLog(home, dshSubSID)
+	plain := filepath.Join(filepath.Dir(compressed), "session.v4.jsonl")
+	writeLines(t, plain, dshSubHdr, dshMsg1)
+	ledger := NewUsageLedger(data, nil)
+	src := &DSHUsageSource{Homes: []string{home}}
+	im := NewUsageImporter(data, ledger, src)
+	if err := im.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	appendFrame(t, compressed, dshSubHdr+"\n"+dshMsg2+"\n")
+	if err := im.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if rows := usageRows(t, ledger, "roles"); len(rows) != 1 || rows[0].Responses != 2 {
+		t.Errorf("missed subagent log: %+v", rows)
+	}
+	if files, err := src.FilesForSessions(map[string]bool{dshSID: true}); err != nil || len(files) != 2 {
+		t.Errorf("missing parent log must not hide child: %v %v", files, err)
+	}
+	if err := os.Rename(plain, plain+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := im.Sync(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUsageImportEqualSizeReplacement(t *testing.T) {
+	data, projects := t.TempDir(), t.TempDir()
+	writeSessionStore(t, data, "worker_12345678.json", claudeSID)
+	log := filepath.Join(projects, "project", claudeSID+".jsonl")
+	writeLines(t, log, claudeLine2)
+	ledger := NewUsageLedger(data, nil)
+	im := NewUsageImporter(data, ledger, ClaudeCodeUsageSource{Dir: projects})
+	if err := im.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	next := strings.Replace(claudeLine2, "msg_2", "msg_3", 1)
+	if err := AtomicWriteFile(log, []byte(next+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := im.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if rows := usageRows(t, ledger, "roles"); len(rows) != 1 || rows[0].Responses != 2 {
+		t.Fatalf("missed replacement: %+v", rows)
+	}
+}
+
+func TestUsageCodexLocatorNewDayAndArchive(t *testing.T) {
+	src := CodexUsageSource{Home: t.TempDir()}
+	ids := map[string]bool{codexSID: true}
+	year := filepath.Join(src.Home, "sessions", "2026")
+	writeLines(t, filepath.Join(year, "10", "01", "rollout-other.jsonl"), codexTurnCtx)
+	if files, err := src.FilesForSessions(ids); err != nil || len(files) != 0 {
+		t.Fatalf("initial files: %v %v", files, err)
+	}
+	name := "rollout-x-" + codexSID + ".jsonl"
+	path := filepath.Join(year, "10", "02", name)
+	writeLines(t, path, codexTurnCtx, codexTokenOne)
+	if files, err := src.FilesForSessions(ids); err != nil || len(files) != 1 || files[0] != path {
+		t.Fatalf("new day: %v %v", files, err)
+	}
+	archive := filepath.Join(src.Home, "archived_sessions", name)
+	if err := os.MkdirAll(filepath.Dir(archive), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path, archive); err != nil {
+		t.Fatal(err)
+	}
+	if files, err := src.FilesForSessions(ids); err != nil || len(files) != 1 || files[0] != archive {
+		t.Fatalf("archive: %v %v", files, err)
 	}
 }

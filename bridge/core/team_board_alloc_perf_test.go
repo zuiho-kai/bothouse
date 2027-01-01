@@ -384,3 +384,25 @@ func BenchmarkTaskIndexLabelSteady(b *testing.B) {
 		_ = taskIndexLabel("task status [tag] (v1) @worker_1 *active*", 80)
 	}
 }
+
+func TestReadTeamFilesStatusNamedLikeMetadata(t *testing.T) {
+	dir, now := t.TempDir(), time.Now()
+	raw, err := json.Marshal(teamFile{Project: "goal-follow", Updated: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := AtomicWriteFile(filepath.Join(dir, "goal-follow.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := readTeamFiles(dir, now); len(got) != 1 {
+		t.Fatalf("status hidden by filename: %v", got)
+	}
+}
+
+func TestBoardDepsClosedOutsideOpen(t *testing.T) {
+	closed := map[int]bool{1: true, 2: true}
+	open := map[int]bool{2: true}
+	if !boardDepsClosedOutsideOpen([]int{0, 1}, closed, open) || boardDepsClosedOutsideOpen([]int{2}, closed, open) || !closed[2] {
+		t.Fatal("zero sentinel or reopened dependency changed readiness")
+	}
+}

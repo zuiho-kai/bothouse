@@ -54,7 +54,7 @@ type dshHomeCache struct {
 	sessionDirs   map[string]string   // sessionDirName -> full session dir path
 	allFiles      []string            // cached list of log paths
 	byRoot        map[string][]string // root session ID -> log paths (root + subagents)
-	unresolved    map[string]string   // log path -> own sessionDirName whose header wasn't ready
+	unresolved    map[string]string   // log path -> last known ancestor while a header is missing
 	gen           uint64
 }
 
@@ -92,7 +92,7 @@ func (s *DSHUsageSource) uniqueHomes() []string {
 	return homes
 }
 
-func (s *DSHUsageSource) refreshHomeLocked(home string) (*dshHomeCache, error) {
+func (s *DSHUsageSource) refreshHomeLocked(home string, all bool) (*dshHomeCache, error) {
 	if s.homesCache == nil {
 		s.homesCache = map[string]*dshHomeCache{}
 	}
@@ -137,9 +137,6 @@ func (s *DSHUsageSource) refreshHomeLocked(home string) (*dshHomeCache, error) {
 		present := make(map[string]struct{}, len(entries))
 		for _, e := range entries {
 			name := e.Name()
-			if len(name) == 0 || name[0] == '.' {
-				continue
-			}
 			present[name] = struct{}{}
 			if hc.slugs[name] == nil {
 				hc.slugs[name] = &dshSlugCache{
@@ -184,9 +181,6 @@ func (s *DSHUsageSource) refreshHomeLocked(home string) (*dshHomeCache, error) {
 			nextPending := map[string]struct{}{}
 			for _, e := range entries {
 				sid := e.Name()
-				if len(sid) == 0 || sid[0] == '.' {
-					continue
-				}
 				sessDir := filepath.Join(slugDir, sid)
 				sessStamp, sErr := StatFileStamp(sessDir)
 				if prev, ok := sc.sessions[sid]; ok && len(prev) > 0 && sErr == nil && sessStamp.Exists() && sc.sessionStamps[sid] == sessStamp {
@@ -194,6 +188,7 @@ func (s *DSHUsageSource) refreshHomeLocked(home string) (*dshHomeCache, error) {
 					nextStamps[sid] = sessStamp
 					continue
 				}
+				delete(s.parents, filepath.Join(sessionsDir, sid))
 				matched := dshSessionLogFiles(sessDir)
 				if len(matched) > 0 {
 					nextSessions[sid] = matched
@@ -211,6 +206,13 @@ func (s *DSHUsageSource) refreshHomeLocked(home string) (*dshHomeCache, error) {
 			sc.loaded = true
 			changed = true
 			continue
+		}
+		if all {
+			for sid := range sc.sessions {
+				if s.refreshSessionDirLocked(hc, sid) {
+					changed = true
+				}
+			}
 		}
 		for sid := range sc.pending {
 			sessDir := filepath.Join(slugDir, sid)
@@ -231,10 +233,14 @@ func (s *DSHUsageSource) refreshHomeLocked(home string) (*dshHomeCache, error) {
 	}
 
 	if len(hc.unresolved) > 0 {
-		for p, own := range hc.unresolved {
-			if root, ok := s.resolveRootLocked(sessionsDir, own, filepath.Dir(p), hc.sessionDirs); ok {
+		for p := range hc.unresolved {
+			dir := filepath.Dir(p)
+			root, ok := s.resolveRootLocked(sessionsDir, filepath.Base(dir), dir, hc.sessionDirs)
+			if ok {
 				hc.byRoot[root] = append(hc.byRoot[root], p)
 				delete(hc.unresolved, p)
+			} else {
+				hc.unresolved[p] = root
 			}
 		}
 	}
@@ -264,7 +270,7 @@ func (s *DSHUsageSource) rebuildHomeIndexesLocked(hc *dshHomeCache, sessionsDir 
 		if root, ok := s.resolveRootLocked(sessionsDir, own, dir, hc.sessionDirs); ok {
 			hc.byRoot[root] = append(hc.byRoot[root], p)
 		} else {
-			hc.unresolved[p] = own
+			hc.unresolved[p] = root
 		}
 	}
 	hc.gen++
@@ -284,6 +290,7 @@ func (s *DSHUsageSource) refreshSessionDirLocked(hc *dshHomeCache, sid string) b
 	if err == nil && sessStamp.Exists() && sc.sessionStamps[sid] == sessStamp {
 		return false
 	}
+	delete(s.parents, filepath.Join(filepath.Dir(filepath.Dir(sessDir)), sid))
 	matched := dshSessionLogFiles(sessDir)
 	if len(matched) > 0 {
 		sc.sessions[sid] = matched
@@ -311,7 +318,7 @@ func (s *DSHUsageSource) Files() ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(homes) == 1 {
-		hc, err := s.refreshHomeLocked(homes[0])
+		hc, err := s.refreshHomeLocked(homes[0], true)
 		if err != nil {
 			return nil, err
 		}
@@ -320,7 +327,7 @@ func (s *DSHUsageSource) Files() ([]string, error) {
 	var gen uint64
 	caches := make([]*dshHomeCache, 0, len(homes))
 	for _, h := range homes {
-		hc, err := s.refreshHomeLocked(h)
+		hc, err := s.refreshHomeLocked(h, true)
 		if err != nil {
 			return nil, err
 		}
@@ -356,7 +363,7 @@ func (s *DSHUsageSource) FilesForSessions(ids map[string]bool) ([]string, error)
 	defer s.mu.Unlock()
 	var out []string
 	for _, h := range homes {
-		hc, err := s.refreshHomeLocked(h)
+		hc, err := s.refreshHomeLocked(h, false)
 		if err != nil {
 			return nil, err
 		}
@@ -374,6 +381,11 @@ func (s *DSHUsageSource) FilesForSessions(ids map[string]bool) ([]string, error)
 				}
 			}
 		}
+		for p, root := range hc.unresolved {
+			if ids[root] && s.refreshSessionDirLocked(hc, filepath.Base(filepath.Dir(p))) {
+				rebuilt = true
+			}
+		}
 		if rebuilt {
 			s.rebuildHomeIndexesLocked(hc, filepath.Join(h, "sessions"))
 		}
@@ -383,8 +395,8 @@ func (s *DSHUsageSource) FilesForSessions(ids map[string]bool) ([]string, error)
 			}
 			out = append(out, hc.byRoot[id]...)
 		}
-		for p, own := range hc.unresolved {
-			if ids[own] {
+		for p, root := range hc.unresolved {
+			if ids[root] {
 				out = append(out, p)
 			}
 		}
@@ -436,6 +448,9 @@ func (s *DSHUsageSource) parentOfLocked(sessions, id, dir string, sessionDirs ma
 	}
 	if dir == "" && sessionDirs != nil {
 		dir = sessionDirs[id]
+		if dir == "" {
+			return "", false
+		}
 	}
 	if dir == "" {
 		m, _ := filepath.Glob(filepath.Join(sessions, "*", id))
@@ -525,6 +540,7 @@ func (s *DSHUsageSource) ReadUsage(path, sid string, st *UsageFileState) ([]Usag
 	if err != nil {
 		return nil, err
 	}
+	st.observe(info)
 	if info.Size() == st.Offset {
 		return nil, nil
 	}

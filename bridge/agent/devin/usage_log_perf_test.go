@@ -90,3 +90,22 @@ func BenchmarkUsageLogDevinFilesSteady(b *testing.B) {
 		}
 	}
 }
+
+func TestUsageLogDevinLocatorWAL(t *testing.T) {
+	dir := t.TempDir()
+	db := openTestDB(t, dir)
+	defer db.Close()
+	if _, err := db.Exec("PRAGMA journal_mode=WAL"); err != nil {
+		t.Fatal(err)
+	}
+	addNode(t, db, devinSID, devinRespA1, devinDay)
+	src := &UsageLogSource{Dir: dir}
+	if files, err := src.Files(); err != nil || len(files) != 1 {
+		t.Fatalf("initial files: %v, %v", files, err)
+	}
+	addNode(t, db, devinSIDUnown, devinOther, devinDay)
+	files, err := src.FilesForSessions(map[string]bool{devinSIDUnown: true})
+	if err != nil || len(files) != 1 || src.SessionID(files[0]) != devinSIDUnown {
+		t.Fatalf("new WAL session: %v, %v", files, err)
+	}
+}

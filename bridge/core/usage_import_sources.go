@@ -105,9 +105,6 @@ func (ent *claudeDirCacheEntry) refreshProjNamesLocked(dir string) (bool, error)
 	names := make([]string, 0, len(entries))
 	for _, e := range entries {
 		name := e.Name()
-		if len(name) == 0 || name[0] == '.' {
-			continue
-		}
 		present[name] = struct{}{}
 		names = append(names, name)
 		if ent.projs[name] == nil {
@@ -167,9 +164,6 @@ func (s ClaudeCodeUsageSource) Files() ([]string, error) {
 			nextSubs := map[string]*claudeSubCache{}
 			for _, e := range entries {
 				name := e.Name()
-				if len(name) == 0 || name[0] == '.' {
-					continue
-				}
 				if strings.HasSuffix(name, ".jsonl") {
 					mainFiles = append(mainFiles, filepath.Join(projDir, name))
 					continue
@@ -208,7 +202,7 @@ func (s ClaudeCodeUsageSource) Files() ([]string, error) {
 				var files []string
 				for _, e := range entries {
 					name := e.Name()
-					if len(name) == 0 || name[0] == '.' || !strings.HasSuffix(name, ".jsonl") {
+					if !strings.HasSuffix(name, ".jsonl") {
 						continue
 					}
 					files = append(files, filepath.Join(subDir, name))
@@ -243,6 +237,21 @@ func (s ClaudeCodeUsageSource) FilesForSessions(ids map[string]bool) ([]string, 
 	if s.Dir == "" || len(ids) == 0 {
 		return nil, nil
 	}
+	// Bulk imports can own thousands of IDs across many projects. Walk the
+	// cached project index once instead of probing every ID in every project.
+	if len(ids) > 1 {
+		files, err := s.Files()
+		if err != nil {
+			return nil, err
+		}
+		var matches []string
+		for _, path := range files {
+			if ids[s.SessionID(path)] {
+				matches = append(matches, path)
+			}
+		}
+		return matches, nil
+	}
 	ent := claudeUsageCache.entryFor(s.Dir)
 	ent.mu.Lock()
 	changed, err := ent.refreshProjNamesLocked(s.Dir)
@@ -271,7 +280,7 @@ func (s ClaudeCodeUsageSource) FilesForSessions(ids map[string]bool) ([]string, 
 			if entries, err := os.ReadDir(subDir); err == nil {
 				for _, e := range entries {
 					name := e.Name()
-					if len(name) == 0 || name[0] == '.' || !strings.HasSuffix(name, ".jsonl") {
+					if !strings.HasSuffix(name, ".jsonl") {
 						continue
 					}
 					out = append(out, filepath.Join(subDir, name))
@@ -446,9 +455,6 @@ func (ent *codexHomeCacheEntry) refreshLocked(home string, src CodexUsageSource)
 				present := make(map[string]struct{}, len(entries))
 				for _, e := range entries {
 					name := e.Name()
-					if len(name) == 0 || name[0] == '.' {
-						continue
-					}
 					present[name] = struct{}{}
 					if ent.years[name] == nil {
 						ent.years[name] = &codexYearCache{months: map[string]*codexMonthCache{}}
@@ -485,9 +491,6 @@ func (ent *codexHomeCacheEntry) refreshLocked(home string, src CodexUsageSource)
 				present := make(map[string]struct{}, len(entries))
 				for _, e := range entries {
 					name := e.Name()
-					if len(name) == 0 || name[0] == '.' {
-						continue
-					}
 					present[name] = struct{}{}
 					if yc.months[name] == nil {
 						yc.months[name] = &codexMonthCache{days: map[string]*codexDayCache{}}
@@ -523,9 +526,6 @@ func (ent *codexHomeCacheEntry) refreshLocked(home string, src CodexUsageSource)
 					present := make(map[string]struct{}, len(entries))
 					for _, e := range entries {
 						name := e.Name()
-						if len(name) == 0 || name[0] == '.' {
-							continue
-						}
 						present[name] = struct{}{}
 						if mc.days[name] == nil {
 							mc.days[name] = &codexDayCache{}

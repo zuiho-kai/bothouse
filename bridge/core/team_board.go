@@ -272,7 +272,7 @@ func dispatchReadySteps(lead *Engine, items []teamTaskBoardItem) bool {
 
 func boardDepsClosedOutsideOpen(deps []int, closed, openIDs map[int]bool) bool {
 	for _, d := range deps {
-		if openIDs[d] || !closed[d] {
+		if d != 0 && (openIDs[d] || !closed[d]) {
 			return false
 		}
 	}
@@ -723,7 +723,7 @@ func (c *teamFilesDirCacheStore) entryFor(dir string) *teamFilesDirCacheEntry {
 
 func isTeamBridgeMetaJSON(name string) bool {
 	switch name {
-	case taskForumFile, "goal-follow.json", "milestone-cards.json", "task_forum_quotes.json":
+	case taskForumFile, "goal-follow.json", "milestone-cards.json", taskForumQuoteCacheFile:
 		return true
 	}
 	return false
@@ -751,7 +751,7 @@ func readTeamFiles(dir string, now time.Time) []teamFile {
 		present := make(map[string]struct{}, len(entries))
 		for _, e := range entries {
 			name := e.Name()
-			if len(name) == 0 || !strings.HasSuffix(name, teamStatusFileExt) || isTeamBridgeMetaJSON(name) {
+			if !strings.HasSuffix(name, teamStatusFileExt) {
 				continue
 			}
 			p := filepath.Join(cleanDir, name)
@@ -777,12 +777,28 @@ func readTeamFiles(dir string, now time.Time) []teamFile {
 		}
 		cached := ent.files[path]
 		if cached == nil || cached.stamp != fStamp {
+			cached = &teamStatusFileCached{stamp: fStamp}
+			// A project can share a metadata basename. The status writer emits
+			// project first, so inspect the first key before reading a large file.
+			if isTeamBridgeMetaJSON(filepath.Base(path)) {
+				f, err := os.Open(path)
+				if err != nil {
+					continue
+				}
+				dec := json.NewDecoder(f)
+				_, err = dec.Token()
+				key, keyErr := dec.Token()
+				f.Close()
+				if err == nil && keyErr == nil && key != "project" {
+					ent.files[path] = cached
+					continue
+				}
+			}
 			raw, rErr := os.ReadFile(path)
 			if rErr != nil {
 				delete(ent.files, path)
 				continue
 			}
-			cached = &teamStatusFileCached{stamp: fStamp}
 			var f teamFile
 			if json.Unmarshal(raw, &f) == nil && !f.Updated.IsZero() {
 				cached.file = f

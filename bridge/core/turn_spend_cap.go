@@ -150,6 +150,7 @@ func (m *turnSpendMeter) read(ids map[string]bool, skipExisting bool) float64 {
 				m.srcFiles[i][f] = struct{}{}
 				if skipExisting {
 					if fi, err := os.Stat(f); err == nil {
+						st.observe(fi)
 						st.Offset = fi.Size()
 					}
 					continue
