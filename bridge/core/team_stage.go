@@ -336,7 +336,22 @@ func queueReportStage(e *Engine, report *pendingReport, stage MsgKey) {
 	event.queue(report.Platform + ":" + report.Chat)
 }
 
+func (event stageEvent) sameIdentity(other stageEvent) bool {
+	return event.workspace == other.workspace &&
+		event.claim == other.claim &&
+		event.report == other.report &&
+		event.stage == other.stage
+}
+
 func (event stageEvent) queue(chat string) {
+	event.enqueue(chat, false)
+}
+
+func (event stageEvent) requeue(chat string) {
+	event.enqueue(chat, true)
+}
+
+func (event stageEvent) enqueue(chat string, retry bool) {
 	if !event.engine.progressOn.Load() || chat == "" || event.engine.dataDir == "" || !strings.HasPrefix(chat, event.platform.Name()+":") {
 		return
 	}
@@ -353,12 +368,22 @@ func (event stageEvent) queue(chat string) {
 		if prev.report != "" && event.report == "" {
 			return
 		}
-		if event.sentParts == 0 && prev.sentParts > 0 {
-			event.sentKey = prev.sentKey
-			event.sentParts = prev.sentParts
-			event.frozenLine = prev.frozenLine
-			event.frozenFacts = slices.Clone(prev.frozenFacts)
-			event.retried = prev.retried
+		if retry && !event.sameIdentity(prev) {
+			return
+		}
+		if event.sameIdentity(prev) {
+			if retry && event.sentParts == 0 && prev.sentParts == 0 {
+				prev.retried = prev.retried || event.retried
+				batch[event.board] = prev
+				return
+			}
+			if event.sentParts == 0 && prev.sentParts > 0 {
+				event.sentKey = prev.sentKey
+				event.sentParts = prev.sentParts
+				event.frozenLine = prev.frozenLine
+				event.frozenFacts = slices.Clone(prev.frozenFacts)
+				event.retried = event.retried || prev.retried
+			}
 		}
 	}
 	batch[event.board] = event
@@ -540,10 +565,10 @@ func flushStages(group stageGroup) {
 						}
 						if !event.retried {
 							event.retried = true
-							event.queue(group.chat)
+							event.requeue(group.chat)
 						}
 					} else {
-						event.queue(group.chat)
+						event.requeue(group.chat)
 					}
 				}
 			}

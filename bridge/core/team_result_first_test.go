@@ -926,4 +926,122 @@ func TestFlushStagesPartialMultiPartRetryDoesNotDuplicateAcceptedParts(t *testin
 			}
 		}
 	})
+
+	t.Run("waiting-report-replaces-partial-workspace-retry", func(t *testing.T) {
+		engine, base := reportFixture(t)
+		platform := &reportStagePartPlatform{
+			reportTestPlatform: base,
+			parts: &failingStagePartPlatform{
+				progressTestPlatform: newProgressPlatform(),
+				splitOn:              "；",
+				failOnce:             map[int]bool{2: true},
+			},
+		}
+		initHeldFixture(t, engine, platform)
+		engine.i18n.SetLang(LangChinese)
+		engine.SetProactiveProgress(true)
+		chat := "discord:chat1"
+		group := stageGroup{engine.dataDir, chat}
+		if err := engine.ClaimTeamWorkspaceTask(chat, "ws1", "工作区1", "", "collect samples", 46); err != nil {
+			t.Fatal(err)
+		}
+		engine.taskPoster().post(engine.ctx, platform, exitWSKey, taskPostStage, "11项隔离回归通过；性能提升明显。")
+		flushStages(group)
+		if platform.parts.calls != 2 || len(platform.parts.sent) != 1 {
+			t.Fatalf("expected partial first flush (calls=%d sent=%+v)", platform.parts.calls, platform.parts.sent)
+		}
+
+		exitByCommand(t, engine, exitWSKey, "#46 28 份样本已收齐，还没结论；卡在管理员授权。\n\n细节：\n等外部：卡在管理员授权\n再看：2h")
+		stageQueue.Lock()
+		next := stageQueue.groups[group][46]
+		stageQueue.Unlock()
+		if next.report == "" || !next.current(chat) {
+			t.Fatalf("expected current waiting report event queued, got %+v", next)
+		}
+		flushStages(group)
+		flushStages(group)
+
+		var buf strings.Builder
+		for _, d := range platform.parts.sent {
+			buf.WriteString(d.text)
+		}
+		if !strings.Contains(buf.String(), "管理员授权") {
+			t.Fatalf("waiting report blocker was not delivered; sent=%+v", platform.parts.sent)
+		}
+		if strings.Contains(buf.String(), "性能提升明显") {
+			t.Fatalf("stale workspace tail should not replace waiting report; sent=%+v", platform.parts.sent)
+		}
+		if !postedWithin(engine, "stage:"+chat, 46, next.claim+string(next.stage), exitHeadlineDedup) {
+			t.Fatalf("expected waiting report to be marked posted after delivery")
+		}
+	})
+
+	t.Run("requeue-does-not-overwrite-newer-different-identity-event", func(t *testing.T) {
+		engine, _, _, _ := heldFixture(t)
+		platform := newProgressPlatform()
+		engine.SetProactiveProgress(true)
+		chat := "discord:chat1"
+		group := stageGroup{engine.dataDir, chat}
+
+		newer := stageEvent{
+			engine:   engine,
+			platform: platform,
+			board:    46,
+			report:   "rep-new",
+			claim:    "t2",
+			stage:    MsgStageAuthorization,
+		}
+		newer.queue(chat)
+
+		olderRetry := stageEvent{
+			engine:     engine,
+			platform:   platform,
+			board:      46,
+			workspace:  "discord:ws1",
+			claim:      "c1",
+			sentKey:    "stage:old",
+			sentParts:  1,
+			frozenLine: "【任务甲】旧进展",
+			retried:    true,
+		}
+		olderRetry.requeue(chat)
+
+		stageQueue.Lock()
+		got := stageQueue.groups[group][46]
+		delete(stageQueue.groups, group)
+		stageQueue.Unlock()
+		if !got.sameIdentity(newer) || got.sentParts != 0 || got.frozenLine != "" {
+			t.Fatalf("requeue corrupted newer report event: got=%+v", got)
+		}
+
+		newerClaim := stageEvent{
+			engine:    engine,
+			platform:  platform,
+			board:     46,
+			workspace: "discord:ws2",
+			claim:     "c2",
+		}
+		newerClaim.queue(chat)
+		olderRetry.requeue(chat)
+		stageQueue.Lock()
+		gotClaim := stageQueue.groups[group][46]
+		delete(stageQueue.groups, group)
+		stageQueue.Unlock()
+		if !gotClaim.sameIdentity(newerClaim) || gotClaim.sentParts != 0 || gotClaim.frozenLine != "" {
+			t.Fatalf("requeue corrupted newer workspace claim: got=%+v", gotClaim)
+		}
+	})
+}
+
+type reportStagePartPlatform struct {
+	*reportTestPlatform
+	parts *failingStagePartPlatform
+}
+
+func (p *reportStagePartPlatform) PrepareTaskText(s string) []string {
+	return p.parts.PrepareTaskText(s)
+}
+
+func (p *reportStagePartPlatform) SendTaskTextPart(ctx context.Context, chat, key, body string) (string, error) {
+	return p.parts.SendTaskTextPart(ctx, chat, key, body)
 }
