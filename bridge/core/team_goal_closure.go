@@ -62,6 +62,7 @@ type goalReceipt struct {
 	Reviewer         string   `json:"reviewer"`
 	Report           string   `json:"report"`
 	Coverage         string   `json:"coverage"`
+	Unverified       string   `json:"unverified,omitempty"`
 	Posted           bool     `json:"posted"`
 }
 
@@ -86,6 +87,7 @@ func (receipt *goalReceipt) UnmarshalJSON(data []byte) error {
 		Reviewer         string   `json:"reviewer"`
 		Report           string   `json:"report"`
 		Coverage         string   `json:"coverage"`
+		Unverified       string   `json:"unverified,omitempty"`
 		Posted           bool     `json:"posted"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
@@ -108,6 +110,7 @@ func (receipt *goalReceipt) UnmarshalJSON(data []byte) error {
 		Reviewer:         raw.Reviewer,
 		Report:           raw.Report,
 		Coverage:         raw.Coverage,
+		Unverified:       raw.Unverified,
 		Posted:           raw.Posted,
 	}
 	return nil
@@ -587,8 +590,23 @@ func checkGoalDecision(owner *Engine, report *pendingReport, by, caller, verdict
 	if decision.Result == "final" && (unverified != "" || !boardDepsClosed(receipt.Deps, closedBoardIDs(taskBoardDir(owner)), report.Board)) {
 		return errors.New("仍有未核实项或未完成的前置任务")
 	}
-	receipt.goalDecision, receipt.Reviewer, receipt.Coverage = *decision, reviewer, verdict
+	receipt.goalDecision, receipt.Reviewer, receipt.Coverage, receipt.Unverified = *decision, reviewer, verdict, strings.TrimSpace(unverified)
 	return signStageReceipt(owner, report, &receipt)
+}
+
+// signedStageVerdict reconstructs the complete signed verdict for a goal receipt,
+// preserving any recorded unverified scope from the receipt or persisted task verdict.
+func signedStageVerdict(dataDir string, report *pendingReport) string {
+	if report == nil || report.Closure == nil {
+		return ""
+	}
+	if strings.TrimSpace(report.Closure.Unverified) != "" {
+		return formatStoredVerdict(report.Closure.Coverage, report.Closure.Unverified)
+	}
+	if prev, ok := taskVerdictSince(dataDir, report.Board, report.CreatedAt); ok && prev.Action != "reject" && strings.TrimSpace(prev.Verdict) != "" {
+		return prev.Verdict
+	}
+	return report.Closure.Coverage
 }
 
 // signStageReceipt puts a decided receipt on the report, unless it would post a conclusion that

@@ -562,3 +562,63 @@ func TestStageInboxOpensDeliveredRecordWithoutPublicConclusion(t *testing.T) {
 		t.Fatalf("delivered record did not open: %+v", inbox)
 	}
 }
+
+// Completing a signed stage pass with a public conclusion must preserve the original
+// verdict's recorded unverified scope instead of clearing it on the persisted task verdict.
+func TestSignedStageConclusionPreservesOriginalUnverified(t *testing.T) {
+	engine, platform, rec := stageReleaseFixture(t, "证据在 /private/legacy/out.log，修复已提交。")
+	engine.teamExit.mu.Lock()
+	saved := engine.loadReportsLocked()[rec.Key]
+	saved.Closure.goalDecision = goalDecision{Result: "stage", Required: []string{"R1", "隔离"}, Stages: map[string]string{"隔离": "已有证据"}, Remaining: "实际入口验收"}
+	saved.Closure.Reviewer, saved.Closure.Coverage = "first-judge", "隔离证据已核"
+	if err := engine.saveReportsLocked(); err != nil {
+		engine.teamExit.mu.Unlock()
+		t.Fatal(err)
+	}
+	engine.teamExit.mu.Unlock()
+	origVerdict := formatStoredVerdict("隔离证据已核", "实际入口待后续验证")
+	recordTaskVerdict(engine.dataDir, 46, "stage", origVerdict, time.Now())
+
+	engine.noteScheduledTurn(rec.JobID, "discord:chat1")
+	engine.setTurnModel("discord:chat1", "judge")
+	fixed := "修复已提交，隔离检查通过，未上线。"
+	if response := stagePassCall(t, engine, fixed); response.Code != http.StatusOK {
+		t.Fatalf("conclusion refused: %d %q", response.Code, response.Body.String())
+	}
+	if posts := platform.sentTo("discord:chat1"); len(posts) != 1 || !strings.Contains(posts[0], fixed) {
+		t.Fatalf("want one post with conclusion: %q", posts)
+	}
+	tv, ok := taskVerdictSince(engine.dataDir, 46, rec.CreatedAt)
+	if !ok || tv.Verdict != origVerdict {
+		t.Fatalf("persisted task verdict lost unverified scope: got=%q want=%q", tv.Verdict, origVerdict)
+	}
+	engine.teamExit.mu.Lock()
+	done := engine.loadReportsLocked()[rec.Key]
+	engine.teamExit.mu.Unlock()
+	if done == nil || done.Verdict != origVerdict {
+		t.Fatalf("delivered report verdict lost unverified scope: got=%q want=%q", done.Verdict, origVerdict)
+	}
+}
+
+// Inbox rendering removes only the structural result section (【做了什么】), leaving a
+// 【背景】 section intact even when its wording repeats the conclusion text.
+func TestStageInboxPreservesBackgroundMatchingConclusion(t *testing.T) {
+	engine, _, rec := stageReleaseFixture(t, "已完成隔离回归。")
+	engine.teamExit.mu.Lock()
+	saved := engine.loadReportsLocked()[rec.Key]
+	saved.Body = "#46 背景：已完成隔离回归。\n已完成隔离回归。\n要你做的：没有。\n\n细节：隔离验收证据已核对。"
+	saved.Headline = "背景：已完成隔离回归。\n已完成隔离回归。\n要你做的：没有。"
+	saved.Closure.goalDecision = goalDecision{Result: "stage", Required: []string{"R1"}, Stages: map[string]string{"R1": "已有证据"}, Remaining: "实际入口验收"}
+	saved.Verdict, saved.DeliveredAt = "已核", time.Now()
+	engine.teamExit.mu.Unlock()
+	inbox := inboxReports([]*Engine{engine})
+	if len(inbox) != 1 {
+		t.Fatalf("want one inbox item: %+v", inbox)
+	}
+	if !strings.Contains(inbox[0].Text, "背景：已完成隔离回归。") {
+		t.Fatalf("inbox deleted background text matching conclusion: %q", inbox[0].Text)
+	}
+	if strings.Count(inbox[0].Text, "已完成隔离回归。") != 2 {
+		t.Fatalf("inbox should keep top conclusion and background once each, removing only the result line: %q", inbox[0].Text)
+	}
+}

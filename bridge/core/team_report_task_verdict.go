@@ -137,7 +137,7 @@ func (e *Engine) settleFromTaskVerdict(key string) bool {
 		if goalReviewOpen(&cp) || cp.Closure.Coverage == "" {
 			return false
 		}
-		v.Action, v.Verdict, ok = "pass", cp.Closure.Coverage, true
+		v.Action, v.Verdict, ok = "pass", signedStageVerdict(e.dataDir, &cp), true
 	}
 	if !ok {
 		return false

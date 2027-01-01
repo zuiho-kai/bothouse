@@ -95,11 +95,7 @@ func inboxReports(engines []*Engine) []inboxItem {
 			kind, text, at := "result", rec.Body, rec.DeliveredAt
 			if rec.Closure != nil && rec.Closure.Result == "stage" {
 				summary, detail := team.ExitSplit(rec.Body)
-				result := reportResultSummary(rec.Headline)
-				if strings.Contains(summary, "【做了什么】"+result) {
-					result = "【做了什么】" + result
-				}
-				summary = strings.TrimSpace(strings.Replace(summary, result, "", 1))
+				summary = stripStageSummaryResult(summary)
 				// A record delivered without a public conclusion still opens, with its stage and details.
 				conclusion, _ := stageConclusion(&rec)
 				text = stageAcceptanceText(engine.i18n, conclusion, rec.Closure.Remaining)
@@ -130,4 +126,79 @@ func inboxReports(engines []*Engine) []inboxItem {
 		return out[left].At > out[right].At
 	})
 	return out
+}
+
+// stripStageSummaryResult removes only the structural result line from a report summary
+// (the done line after 背景：/【背景】 in a structured report, or the first conclusion line
+// in a thin report), preserving original labels and leaving 背景： intact even when its
+// wording repeats the conclusion text.
+func stripStageSummaryResult(summary string) string {
+	lines := strings.Split(summary, "\n")
+	hasBg := false
+	for _, l := range lines {
+		t := strings.TrimSpace(l)
+		if strings.HasPrefix(t, "背景：") || strings.HasPrefix(t, "【背景】") {
+			hasBg = true
+			break
+		}
+	}
+	var kept []string
+	afterBg, removed, inGive := false, false, false
+	var giveBlock team.GiveBlock
+	for _, l := range lines {
+		t := strings.TrimSpace(l)
+		if t == "" {
+			inGive = false
+			continue
+		}
+		if !removed && strings.HasPrefix(t, "【做了什么】") {
+			removed, inGive = true, false
+			continue
+		}
+		labeled := false
+		for _, lb := range exitPartLabels {
+			if strings.HasPrefix(t, lb.from) {
+				rest := strings.TrimPrefix(t, lb.from)
+				labeled = true
+				afterBg = lb.from == "背景："
+				inGive = lb.from == "给你的："
+				if inGive {
+					giveBlock = team.NewGiveBlock(rest)
+				}
+				break
+			}
+		}
+		if labeled {
+			kept = append(kept, l)
+			continue
+		}
+		if strings.HasPrefix(t, "【背景】") {
+			afterBg, inGive = true, false
+			kept = append(kept, l)
+			continue
+		}
+		if strings.HasPrefix(t, "【") {
+			afterBg, inGive = false, false
+			kept = append(kept, l)
+			continue
+		}
+		if inGive && len(kept) > 0 && giveBlock.Accept(t) {
+			kept = append(kept, l)
+			continue
+		}
+		inGive = false
+		if !removed {
+			if hasBg {
+				if afterBg {
+					removed = true
+					continue
+				}
+			} else if !strings.HasPrefix(t, exitPrefix) {
+				removed = true
+				continue
+			}
+		}
+		kept = append(kept, l)
+	}
+	return strings.TrimSpace(strings.Join(kept, "\n"))
 }

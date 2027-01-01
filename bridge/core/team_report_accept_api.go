@@ -99,6 +99,7 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 		// #2032: a verdict that admits it did not check the work, says the user's goal was not met,
 		// or hands the decision to someone else cannot close the task. Refuse before the verdict is
 		// recorded, so the lead's turn must finish the check, ask the question or send the work back.
+		signedVerdict := ""
 		if rec != nil && rec.Closure != nil {
 			signed := awaitsStageConclusion(rec)
 			if err := checkGoalDecision(owner, rec, req.By, req.Session, req.Verdict, req.Unverified, req.Closure); err != nil {
@@ -106,13 +107,17 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 				return
 			}
 			if signed {
-				req.Verdict, req.Unverified = rec.Closure.Coverage, "" // the signed verdict stands
+				signedVerdict = signedStageVerdict(owner.dataDir, rec) // the signed verdict stands
 			}
 		} else if why := verdictGateProblemWithScope(rec, req.Verdict, req.ScopeChecked, req.Unverified); why != "" {
 			http.Error(w, why, http.StatusConflict)
 			return
 		}
-		storedVerdict = formatStoredVerdict(req.Verdict, req.Unverified)
+		if signedVerdict != "" {
+			storedVerdict = signedVerdict
+		} else {
+			storedVerdict = formatStoredVerdict(req.Verdict, req.Unverified)
+		}
 		if req.Carried && len(req.DocumentPaths) > 0 {
 			if rec == nil {
 				for _, engine := range engines {

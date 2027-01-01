@@ -475,3 +475,75 @@ func TestWorkspaceStageCodeBlockFactDoesNotTrigger(t *testing.T) {
 		t.Fatalf("code block fact triggered a stage post: %q", posts)
 	}
 }
+
+// Skipped sentences on the same line (such as "原话：..." or quoted internal discussion)
+// must never ride along when an earlier sentence establishes a public stage fact.
+func TestWorkspaceStageLineDoesNotLeakSkippedSentence(t *testing.T) {
+	for _, test := range []struct {
+		name, input, leak string
+	}{
+		{"internal-quote-suffix", "修复已合并。原话：内部讨论内容", "内部讨论内容"},
+		{"quoted-block-suffix", "修复已合并。「内部引用内容」", "内部引用内容"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			post, _ := workspaceFactPost(t, test.input)
+			if !strings.Contains(post, "修复已合并") {
+				t.Fatalf("expected merged progress in stage post: %q", post)
+			}
+			if strings.Contains(post, test.leak) || strings.Contains(post, "原话") {
+				t.Fatalf("skipped sentence leaked into public stage post: %q", post)
+			}
+		})
+	}
+}
+
+// If a pending textless stage fact receives its public result text while the earlier
+// textless delivery is already in flight, settling the old delivery must not drop the
+// newly attached conclusion text.
+func TestStageProgressSettleKeepsConcurrentlyAddedText(t *testing.T) {
+	engine, platform, _, _ := heldFixture(t)
+	engine.i18n.SetLang(LangChinese)
+	engine.SetProactiveProgress(true)
+	chat := "discord:chat1"
+	if err := engine.ClaimTeamWorkspaceTask(chat, "ws1", "工作区1", "", "concurrent stage", 46); err != nil {
+		t.Fatal(err)
+	}
+	ws := "discord:ws1"
+	handoff, ok := engine.workspaceHandoffByID(ws, teamHandoffID(engine.workspaceOpenHandoffs(ws)[0]))
+	if !ok {
+		t.Fatal("missing open handoff")
+	}
+	now := time.Now()
+	queueWorkspaceFacts(engine, platform, ws, handoff, []stageFact{{Stage: MsgStageMerged}}, now)
+	inFlight := stageEvent{
+		engine:    engine,
+		platform:  platform,
+		board:     46,
+		workspace: ws,
+		claim:     teamHandoffID(handoff),
+		facts:     []stageFact{{Stage: MsgStageMerged}},
+	}
+	// Simulate new factual text arriving for the same stage while the textless delivery is in flight.
+	wantText := "修复已合并，11 项隔离回归通过"
+	queueWorkspaceFacts(engine, platform, ws, handoff, []stageFact{{Stage: MsgStageMerged, Text: wantText}}, now.Add(time.Second))
+	// Old textless delivery finishes and settles.
+	inFlight.settle(handoff, true)
+
+	updated, ok := engine.workspaceHandoffByID(ws, teamHandoffID(handoff))
+	if !ok || updated.Stages == nil {
+		t.Fatalf("missing updated stages: %+v", updated)
+	}
+	if len(updated.Stages.Pending) != 1 || updated.Stages.Pending[0].Text != wantText {
+		t.Fatalf("concurrently added text was dropped on settle: pending=%+v", updated.Stages.Pending)
+	}
+	// Follow-up flush delivers the enriched conclusion and clears Pending.
+	flushStages(stageGroup{engine.dataDir, chat})
+	posts := platform.sentTo(chat)
+	if len(posts) != 1 || !strings.Contains(posts[0], wantText) {
+		t.Fatalf("enriched stage text was not delivered after settle: %q", posts)
+	}
+	after, _ := engine.workspaceHandoffByID(ws, teamHandoffID(handoff))
+	if after.Stages != nil && len(after.Stages.Pending) != 0 {
+		t.Fatalf("pending stages not cleared after delivering enriched text: %+v", after.Stages.Pending)
+	}
+}

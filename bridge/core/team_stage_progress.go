@@ -171,7 +171,9 @@ func (event stageEvent) settle(handoff TeamHandoff, received bool) {
 	_, err := newHandoffWatch(event.engine).updateHandoff(event.workspace, handoff, func(current *TeamHandoff) {
 		stages := *current.Stages
 		stages.Pending = slices.DeleteFunc(slices.Clone(stages.Pending), func(fact stageFact) bool {
-			return slices.ContainsFunc(event.facts, func(delivered stageFact) bool { return sameStageFact(delivered, fact) })
+			return slices.ContainsFunc(event.facts, func(delivered stageFact) bool {
+				return sameStageFact(delivered, fact) && (fact.Text == "" || delivered.Text == fact.Text)
+			})
 		})
 		if received {
 			stages.Sent = append(slices.Clone(stages.Sent), event.facts...)

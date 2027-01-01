@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -93,6 +94,40 @@ func stripCodePreservingNewlines(text string) string {
 	return out.String()
 }
 
+type stageSentence struct {
+	scan, orig string
+}
+
+// splitStageSentences splits a scanned line and its original line in lockstep at
+// top-level sentence terminators (outside quotes/code that blankPreservingNewlines
+// already replaced rune-for-rune with spaces).
+func splitStageSentences(scanLine, origLine string) []stageSentence {
+	scanRunes := []rune(scanLine)
+	origRunes := []rune(origLine)
+	if len(scanRunes) != len(origRunes) {
+		return nil
+	}
+	var out []stageSentence
+	start := 0
+	for i, r := range scanRunes {
+		if !strings.ContainsRune("。；！", r) {
+			continue
+		}
+		out = append(out, stageSentence{
+			scan: strings.TrimSpace(string(scanRunes[start:i])),
+			orig: strings.TrimSpace(string(origRunes[start : i+1])),
+		})
+		start = i + 1
+	}
+	if start < len(scanRunes) {
+		out = append(out, stageSentence{
+			scan: strings.TrimSpace(string(scanRunes[start:])),
+			orig: strings.TrimSpace(string(origRunes[start:])),
+		})
+	}
+	return out
+}
+
 func workspaceFacts(text string) []stageFact {
 	scan := followQuoted.ReplaceAllStringFunc(stripCodePreservingNewlines(text), blankPreservingNewlines)
 	if stageInternal.MatchString(firstPlainLine(scan)) {
@@ -100,15 +135,23 @@ func workspaceFacts(text string) []stageFact {
 	}
 	originalLines := strings.Split(text, "\n")
 	var facts []stageFact
-	for index, line := range strings.Split(scan, "\n") {
-		line = strings.TrimSpace(line)
+	for index, rawLine := range strings.Split(scan, "\n") {
+		line := strings.TrimSpace(rawLine)
 		if line == "" || stageInternal.MatchString(line) {
 			continue
 		}
-		result := publicResultText(originalLines[index])
-		for _, part := range strings.FieldsFunc(line, func(ch rune) bool { return strings.ContainsRune("。；！", ch) }) {
-			part = strings.TrimSpace(part)
-			if followSkip.MatchString(part) || stageInternal.MatchString(part) {
+		sentences := splitStageSentences(rawLine, originalLines[index])
+		var keptOrig []string
+		for _, sentence := range sentences {
+			if sentence.scan == "" || followSkip.MatchString(sentence.scan) || stageInternal.MatchString(sentence.scan) {
+				continue
+			}
+			keptOrig = append(keptOrig, sentence.orig)
+		}
+		result := publicResultText(strings.Join(keptOrig, ""))
+		for _, sentence := range sentences {
+			part := sentence.scan
+			if part == "" || followSkip.MatchString(part) || stageInternal.MatchString(part) {
 				continue
 			}
 			for _, clause := range strings.FieldsFunc(part, func(ch rune) bool { return ch == '，' || ch == ',' }) {
@@ -356,7 +399,7 @@ func flushStages(group stageGroup) {
 		if hasMilestoneCard(taskBoardDir(engine), goalOfStepIn(items, board), owner) {
 			if event.report == "" {
 				if handoff, found := engine.workspaceHandoffByID(event.workspace, event.claim); found && handoff.Chat == owner && handoff.Stages != nil {
-					event.facts = handoff.Stages.Pending
+					event.facts = slices.Clone(handoff.Stages.Pending)
 					event.settle(handoff, false)
 				}
 			} else {
@@ -370,7 +413,7 @@ func flushStages(group stageGroup) {
 			if !found || handoff.Stages == nil || len(handoff.Stages.Pending) == 0 {
 				continue
 			}
-			event.facts = handoff.Stages.Pending
+			event.facts = slices.Clone(handoff.Stages.Pending)
 			if event.facts[0].quiet() && !event.blocked(handoff) {
 				event.settle(handoff, false)
 				continue
