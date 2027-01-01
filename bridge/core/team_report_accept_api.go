@@ -100,9 +100,13 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 		// or hands the decision to someone else cannot close the task. Refuse before the verdict is
 		// recorded, so the lead's turn must finish the check, ask the question or send the work back.
 		if rec != nil && rec.Closure != nil {
+			signed := awaitsStageConclusion(rec)
 			if err := checkGoalDecision(owner, rec, req.By, req.Session, req.Verdict, req.Unverified, req.Closure); err != nil {
 				http.Error(w, err.Error(), http.StatusConflict)
 				return
+			}
+			if signed {
+				req.Verdict, req.Unverified = rec.Closure.Coverage, "" // the signed verdict stands
 			}
 		} else if why := verdictGateProblemWithScope(rec, req.Verdict, req.ScopeChecked, req.Unverified); why != "" {
 			http.Error(w, why, http.StatusConflict)

@@ -75,7 +75,7 @@ Follow the team-mode rule on scaling review to the change; where this machine's 
 
 ## 7. Assigning long tasks
 
-For longer tasks (>10 min or multi-stage), post an ETA and first checkpoint at kickoff, post a one-line "done / running / remaining" update at each milestone, and speak up proactively if stalled (event-driven, never add idle polling timers).
+For longer tasks (>10 min or multi-stage), post an ETA and first checkpoint at kickoff, post a one-line "public result and impact / running / remaining" update at each milestone (without a conclusion, say how far it got and where it is blocked; distinguish research, isolated verification, merging and live deployment), and speak up proactively if stalled (event-driven, never add idle polling timers).
 Start background commands with bgrun; chain follow-ups that need no judgement (compress after render, merge after CI) with `--then "<cmd>"` so the program runs them without waking a model; wait on another run with `--after <run id>` instead of a hand-written exit-file loop. To queue for a machine or a lock, use `--until "<check that exits 0 when it is your turn>"`: nothing wakes while waiting and it starts when its turn comes; do not write your own polling wait scripts or timers that look every few minutes.
 If the wait is under 5 minutes, use a normal sub-agent; if it is 5 to 60 minutes, use a long-task agent, run the command in the background and continue from the completion notice.
 If it is over an hour, start it in the background, write the log and result paths, hand off and stop; start a new agent when the result is in. While waiting, do not poll and do not sit idle.

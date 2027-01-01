@@ -698,37 +698,51 @@ const (
 
 // Automatic task card (public_progress_auto.go).
 const (
-	MsgPublicAutoTitle        MsgKey = "MsgPublicAutoTitle"
-	MsgStageMerged            MsgKey = "MsgStageMerged"
-	MsgGoalCardLabels         MsgKey = "MsgGoalCardLabels"
-	MsgGoalStalled            MsgKey = "MsgGoalStalled"
-	MsgGoalNoProgress         MsgKey = "MsgGoalNoProgress"
-	MsgGoalAwaitTasks         MsgKey = "MsgGoalAwaitTasks"
-	MsgGoalAwaitLead          MsgKey = "MsgGoalAwaitLead"
-	MsgGoalResumeTask         MsgKey = "MsgGoalResumeTask"
-	MsgGoalUnmeasured         MsgKey = "MsgGoalUnmeasured"
-	MsgGoalConfirm            MsgKey = "MsgGoalConfirm"
-	MsgGoalAuto               MsgKey = "MsgGoalAuto"
-	MsgStageInstalled         MsgKey = "MsgStageInstalled"
-	MsgStageEffective         MsgKey = "MsgStageEffective"
-	MsgStageRegression        MsgKey = "MsgStageRegression"
-	MsgStageCounted           MsgKey = "MsgStageCounted"
-	MsgStageIsolated          MsgKey = "MsgStageIsolated"
-	MsgStageVerified          MsgKey = "MsgStageVerified"
-	MsgStageIndependentPass   MsgKey = "MsgStageIndependentPass"
-	MsgStageStalled           MsgKey = "MsgStageStalled"
-	MsgStageQueued            MsgKey = "MsgStageQueued"
-	MsgStageResumed           MsgKey = "MsgStageResumed"
-	MsgStageNeedEffect        MsgKey = "MsgStageNeedEffect"
-	MsgStageNeedCheck         MsgKey = "MsgStageNeedCheck"
-	MsgStageNeedReturn        MsgKey = "MsgStageNeedReturn"
-	MsgStageBuildFailed       MsgKey = "MsgStageBuildFailed"
-	MsgStageCheckFailed       MsgKey = "MsgStageCheckFailed"
-	MsgStageAuthorization     MsgKey = "MsgStageAuthorization"
-	MsgStageConnection        MsgKey = "MsgStageConnection"
-	MsgStageDraft             MsgKey = "MsgStageDraft"
-	MsgStageBlocked           MsgKey = "MsgStageBlocked"
-	MsgStageReview            MsgKey = "MsgStageReview"
+	MsgPublicAutoTitle      MsgKey = "MsgPublicAutoTitle"
+	MsgStageMerged          MsgKey = "MsgStageMerged"
+	MsgGoalCardLabels       MsgKey = "MsgGoalCardLabels"
+	MsgGoalStalled          MsgKey = "MsgGoalStalled"
+	MsgGoalNoProgress       MsgKey = "MsgGoalNoProgress"
+	MsgGoalAwaitTasks       MsgKey = "MsgGoalAwaitTasks"
+	MsgGoalAwaitLead        MsgKey = "MsgGoalAwaitLead"
+	MsgGoalResumeTask       MsgKey = "MsgGoalResumeTask"
+	MsgGoalUnmeasured       MsgKey = "MsgGoalUnmeasured"
+	MsgGoalConfirm          MsgKey = "MsgGoalConfirm"
+	MsgGoalAuto             MsgKey = "MsgGoalAuto"
+	MsgStageInstalled       MsgKey = "MsgStageInstalled"
+	MsgStageEffective       MsgKey = "MsgStageEffective"
+	MsgStageRegression      MsgKey = "MsgStageRegression"
+	MsgStageCounted         MsgKey = "MsgStageCounted"
+	MsgStageIsolated        MsgKey = "MsgStageIsolated"
+	MsgStageVerified        MsgKey = "MsgStageVerified"
+	MsgStageIndependentPass MsgKey = "MsgStageIndependentPass"
+	MsgStageStalled         MsgKey = "MsgStageStalled"
+	MsgStageQueued          MsgKey = "MsgStageQueued"
+	MsgStageResumed         MsgKey = "MsgStageResumed"
+	MsgStageNeedEffect      MsgKey = "MsgStageNeedEffect"
+	MsgStageNeedCheck       MsgKey = "MsgStageNeedCheck"
+	MsgStageNeedReturn      MsgKey = "MsgStageNeedReturn"
+	MsgStageBuildFailed     MsgKey = "MsgStageBuildFailed"
+	MsgStageCheckFailed     MsgKey = "MsgStageCheckFailed"
+	MsgStageAuthorization   MsgKey = "MsgStageAuthorization"
+	MsgStageConnection      MsgKey = "MsgStageConnection"
+	MsgStageDraft           MsgKey = "MsgStageDraft"
+	MsgStageBlocked         MsgKey = "MsgStageBlocked"
+	MsgStageReview          MsgKey = "MsgStageReview"
+	MsgStageReportSays      MsgKey = "MsgStageReportSays"
+	MsgStageAccepted        MsgKey = "stage_accepted"
+
+	MsgStageConclusionRefused    MsgKey = "stage_conclusion_refused"
+	MsgStageConclusionOnly       MsgKey = "stage_conclusion_only"
+	MsgStageConclusionEmpty      MsgKey = "stage_conclusion_empty"
+	MsgStageConclusionCredential MsgKey = "stage_conclusion_credential"
+	MsgStageConclusionAddress    MsgKey = "stage_conclusion_address"
+	MsgStageConclusionPath       MsgKey = "stage_conclusion_path"
+	MsgStageConclusionVariable   MsgKey = "stage_conclusion_variable"
+	MsgStageConclusionToolLine   MsgKey = "stage_conclusion_tool_line"
+	MsgStageConclusionTooLong    MsgKey = "stage_conclusion_too_long"
+
+	MsgStageRemaining         MsgKey = "stage_remaining"
 	MsgWholeReport            MsgKey = "MsgWholeReport"
 	MsgStageRework            MsgKey = "MsgStageRework"
 	MsgStageProgressDetail    MsgKey = "MsgStageProgressDetail"
@@ -1599,6 +1613,8 @@ var messages = map[MsgKey]map[Language]string{
 	MsgGoalConfirm:          {LangChinese: "确认里程碑", LangTraditionalChinese: "確認里程碑", LangEnglish: "Confirm milestones", LangJapanese: "マイルストーンを確認", LangSpanish: "Confirmar hitos"},
 	MsgStageInstalled:       {LangEnglish: "Installed locally.", LangChinese: "已安装到本机。"},
 	MsgStageEffective:       {LangEnglish: "The new version is active locally.", LangChinese: "新版已在本机生效。"},
+	MsgStageAccepted:        {LangEnglish: "Stage accepted.", LangChinese: "阶段通过。", LangTraditionalChinese: "階段通過。", LangJapanese: "この段階の確認が完了しました。", LangSpanish: "Etapa aceptada."},
+	MsgStageRemaining:       {LangEnglish: "Remaining: %s", LangChinese: "待办：%s", LangTraditionalChinese: "待辦：%s", LangJapanese: "残りの作業：%s", LangSpanish: "Pendiente: %s"},
 	MsgStageRegression:      {LangEnglish: "Regression checks passed.", LangChinese: "回归检查已通过。"},
 	MsgStageCounted:         {LangEnglish: "%d checks passed.", LangChinese: "%d 项检查通过。"},
 	MsgStageVerified:        {LangEnglish: "The hands-on check passed.", LangChinese: "实测已通过。"},
@@ -1616,6 +1632,76 @@ var messages = map[MsgKey]map[Language]string{
 	MsgStageDraft:           {LangEnglish: "Draft ready for checking.", LangChinese: "已有初稿，还要核对内容。"},
 	MsgStageBlocked:         {LangEnglish: "Blocked by an outside dependency. Work will continue when it clears.", LangChinese: "卡在外部条件，恢复后会继续处理。"},
 	MsgStageReview:          {LangEnglish: "The result is ready for a check.", LangChinese: "结果已准备好，可以核对了。"},
+	MsgStageReportSays: {
+		LangEnglish:            "The handback reports: %s",
+		LangChinese:            "交回说：%s",
+		LangTraditionalChinese: "交回說：%s",
+		LangJapanese:           "作業報告では：%s",
+		LangSpanish:            "La entrega reporta: %s",
+	},
+	MsgStageConclusionRefused: {
+		LangEnglish:            "The stage conclusion cannot be posted: %s. The report stays held. Check the result, add \"conclusion\":\"one or two public-safe sentences\" to --closure, then pass it again.",
+		LangChinese:            "阶段结论不能发到频道：%s。交回保持待验，请核对成果后在 --closure 里加 \"conclusion\":\"一两句可公开的结论\"，再放行一次。",
+		LangTraditionalChinese: "階段結論不能發到頻道：%s。交回保持待驗，請核對成果後在 --closure 裡加 \"conclusion\":\"一兩句可公開的結論\"，再放行一次。",
+		LangJapanese:           "段階の結論を投稿できません：%s。報告は保留のままです。成果を確認し、--closure に \"conclusion\":\"公開できる結論を一、二文\" を追加して、もう一度承認してください。",
+		LangSpanish:            "La conclusión de la etapa no se puede publicar: %s. La entrega sigue retenida. Comprueba el resultado, añade \"conclusion\":\"una o dos frases aptas para público\" a --closure y apruébala de nuevo.",
+	},
+	MsgStageConclusionOnly: {
+		LangEnglish:            "This stage is already signed; only its public conclusion can be added, with result \"stage\".",
+		LangChinese:            "这次阶段验收已签字，只能用 result \"stage\" 补公开结论。",
+		LangTraditionalChinese: "這次階段驗收已簽字，只能用 result \"stage\" 補公開結論。",
+		LangJapanese:           "この段階は承認済みです。追加できるのは result \"stage\" での公開用の結論だけです。",
+		LangSpanish:            "Esta etapa ya está firmada; solo se puede añadir su conclusión pública, con result \"stage\".",
+	},
+	MsgStageConclusionEmpty: {
+		LangEnglish:            "no conclusion is stated",
+		LangChinese:            "没有写明结论",
+		LangTraditionalChinese: "沒有寫明結論",
+		LangJapanese:           "結論が書かれていません",
+		LangSpanish:            "no se indica ninguna conclusión",
+	},
+	MsgStageConclusionCredential: {
+		LangEnglish:            "it contains a key, token or other credential",
+		LangChinese:            "含密钥、令牌等凭据内容",
+		LangTraditionalChinese: "含金鑰、權杖等憑證內容",
+		LangJapanese:           "キーやトークンなどの認証情報が含まれています",
+		LangSpanish:            "contiene una clave, un token u otra credencial",
+	},
+	MsgStageConclusionAddress: {
+		LangEnglish:            "it contains an email address, a login or an @ mention (write a commit reference as dir/branch@hash)",
+		LangChinese:            "含邮箱、登录名或 @ 提及（提交引用写成 分支/名@提交号）",
+		LangTraditionalChinese: "含信箱、登入名稱或 @ 提及（提交引用寫成 分支/名@提交號）",
+		LangJapanese:           "メールアドレス、ログイン名、または @ メンションが含まれています（コミット参照は dir/branch@hash と書きます）",
+		LangSpanish:            "contiene un correo, un usuario o una mención con @ (escribe las referencias a commits como dir/rama@hash)",
+	},
+	MsgStageConclusionPath: {
+		LangEnglish:            "it contains a link, a local path or an absolute path",
+		LangChinese:            "含链接、本机路径或绝对路径",
+		LangTraditionalChinese: "含連結、本機路徑或絕對路徑",
+		LangJapanese:           "リンク、ローカルパス、または絶対パスが含まれています",
+		LangSpanish:            "contiene un enlace, una ruta local o una ruta absoluta",
+	},
+	MsgStageConclusionVariable: {
+		LangEnglish:            "it contains a $ variable",
+		LangChinese:            "含 $ 变量",
+		LangTraditionalChinese: "含 $ 變數",
+		LangJapanese:           "$ 変数が含まれています",
+		LangSpanish:            "contiene una variable con $",
+	},
+	MsgStageConclusionToolLine: {
+		LangEnglish:            "it starts as a tool record or a quote, not a conclusion",
+		LangChinese:            "以工具记录或引用开头，不是结论",
+		LangTraditionalChinese: "以工具記錄或引用開頭，不是結論",
+		LangJapanese:           "ツールの記録または引用で始まっており、結論ではありません",
+		LangSpanish:            "empieza como un registro de herramienta o una cita, no como una conclusión",
+	},
+	MsgStageConclusionTooLong: {
+		LangEnglish:            "it has %d characters; the limit is %d",
+		LangChinese:            "有 %d 字，超过 %d 字上限",
+		LangTraditionalChinese: "有 %d 字，超過 %d 字上限",
+		LangJapanese:           "%d 文字あり、上限の %d 文字を超えています",
+		LangSpanish:            "tiene %d caracteres; el límite es %d",
+	},
 	MsgWholeReport: {
 		LangChinese:            "整件任务已完成。%s\n之前：%s\n现在：%s\n验收：%s\n生效范围：%s",
 		LangEnglish:            "Task complete. %s\nBefore: %s\nNow: %s\nVerified: %s\nRollout: %s",
