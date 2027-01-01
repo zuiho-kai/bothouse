@@ -286,6 +286,8 @@ type stageEvent struct {
 	retried      bool
 	sentKey      string
 	sentParts    int
+	frozenLine   string
+	frozenFacts  []stageFact
 }
 
 type stageGroup struct{ dir, chat string }
@@ -354,6 +356,9 @@ func (event stageEvent) queue(chat string) {
 		if event.sentParts == 0 && prev.sentParts > 0 {
 			event.sentKey = prev.sentKey
 			event.sentParts = prev.sentParts
+			event.frozenLine = prev.frozenLine
+			event.frozenFacts = slices.Clone(prev.frozenFacts)
+			event.retried = prev.retried
 		}
 	}
 	batch[event.board] = event
@@ -456,6 +461,13 @@ func flushStages(group stageGroup) {
 			}
 			continue
 		}
+		if event.sentParts > 0 && event.frozenLine != "" {
+			event.facts = slices.Clone(event.frozenFacts)
+			lines = append(lines, event.frozenLine)
+			keys = append(keys, event.sentKey)
+			sent = append(sent, event)
+			continue
+		}
 		var text string
 		if event.report == "" {
 			handoff, found := engine.workspaceHandoffByID(event.workspace, event.claim)
@@ -510,7 +522,8 @@ func flushStages(group stageGroup) {
 	for chunkIdx, chunk := range chunks {
 		batchKey := "stage:" + followKey(group.chat, chunk.keys)
 		startPart := 0
-		if len(chunk.events) == 1 && chunk.events[0].sentKey == batchKey && chunk.events[0].sentParts > 0 {
+		if len(chunk.events) == 1 && chunk.events[0].sentParts > 0 && chunk.events[0].sentKey != "" {
+			batchKey = chunk.events[0].sentKey
 			startPart = chunk.events[0].sentParts
 		}
 		deliveredParts, err := chunk.events[0].deliverParts(group.chat, batchKey, strings.Join(chunk.lines, "\n"), startPart)
@@ -518,12 +531,18 @@ func flushStages(group stageGroup) {
 			slog.Warn("stage: delivery failed", "chat", group.chat, "error", err)
 			for i := chunkIdx; i < len(chunks); i++ {
 				for _, event := range chunks[i].events {
-					if i == chunkIdx && len(chunks[i].events) == 1 && deliveredParts > 0 {
-						event.sentKey = batchKey
-						event.sentParts = deliveredParts
-					}
-					if !event.retried {
-						event.retried = true
+					if i == chunkIdx {
+						if len(chunks[i].events) == 1 && deliveredParts > 0 {
+							event.sentKey = batchKey
+							event.sentParts = deliveredParts
+							event.frozenLine = chunks[i].lines[0]
+							event.frozenFacts = slices.Clone(event.facts)
+						}
+						if !event.retried {
+							event.retried = true
+							event.queue(group.chat)
+						}
+					} else {
 						event.queue(group.chat)
 					}
 				}
@@ -533,7 +552,15 @@ func flushStages(group stageGroup) {
 		for _, event := range chunk.events {
 			if event.report == "" {
 				if handoff, found := event.engine.workspaceHandoffByID(event.workspace, event.claim); found && handoff.Chat == group.chat {
-					event.settle(handoff, true)
+					if event.settle(handoff, true) {
+						stageEvent{
+							engine:    event.engine,
+							platform:  event.platform,
+							board:     event.board,
+							workspace: event.workspace,
+							claim:     event.claim,
+						}.queue(group.chat)
+					}
 				} else {
 					slog.Warn("stage: handoff unavailable for receipt", "board", event.board)
 				}

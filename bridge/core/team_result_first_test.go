@@ -833,4 +833,97 @@ func TestFlushStagesPartialMultiPartRetryDoesNotDuplicateAcceptedParts(t *testin
 			t.Fatalf("expected each part delivered once (part0=%d part1=%d board47=%d), sent=%+v", part0Count, part1Count, board47Count, platform.sent)
 		}
 	})
+
+	t.Run("same-board-new-fact-during-partial-retry", func(t *testing.T) {
+		engine, _, _, baseItem := heldFixture(t)
+		platform := &failingStagePartPlatform{
+			progressTestPlatform: newProgressPlatform(),
+			splitOn:              "；",
+			failOnce:             map[int]bool{2: true},
+		}
+		engine.i18n.SetLang(LangChinese)
+		engine.SetProactiveProgress(true)
+		chat := "discord:chat1"
+		group := stageGroup{engine.dataDir, chat}
+		b46 := *baseItem
+		b46.ID, b46.Short = 46, "任务甲"
+		writeReviewBoard(t, engine, b46)
+		if err := engine.ClaimTeamWorkspaceTask(chat, "ws1", "工作区1", "", "task one", 46); err != nil {
+			t.Fatal(err)
+		}
+		engine.taskPoster().post(engine.ctx, platform, "discord:ws1", taskPostStage, "11项隔离回归通过；性能提升明显。")
+		flushStages(group)
+		// Same board receives a brand-new stage fact before the partial retry fires.
+		engine.taskPoster().post(engine.ctx, platform, "discord:ws1", taskPostStage, "改动已合入。")
+		flushStages(group)
+		flushStages(group)
+
+		part0Count := 0
+		part1Count := 0
+		mergedCount := 0
+		for _, d := range platform.sent {
+			if strings.Contains(d.text, "11项隔离回归通过") {
+				part0Count++
+			}
+			if strings.Contains(d.text, "性能提升明显") {
+				part1Count++
+			}
+			if strings.Contains(d.text, "改动已合入") {
+				mergedCount++
+			}
+		}
+		if part0Count != 1 || part1Count != 1 || mergedCount != 1 {
+			t.Fatalf("expected part0=1 part1=1 merged=1, got part0=%d part1=%d merged=%d (sent=%+v)", part0Count, part1Count, mergedCount, platform.sent)
+		}
+	})
+
+	t.Run("unsent-chunk-keeps-retry-budget", func(t *testing.T) {
+		engine, _, _, baseItem := heldFixture(t)
+		platform := &failingStagePartPlatform{
+			progressTestPlatform: newProgressPlatform(),
+			maxLines:             1,
+			failOnce:             map[int]bool{2: true, 4: true},
+		}
+		engine.i18n.SetLang(LangChinese)
+		engine.SetProactiveProgress(true)
+		chat := "discord:chat1"
+		group := stageGroup{engine.dataDir, chat}
+		b46, b47, b48 := *baseItem, *baseItem, *baseItem
+		b46.ID, b46.Short = 46, "任务甲"
+		b47.ID, b47.Short = 47, "任务乙"
+		b48.ID, b48.Short = 48, "任务丙"
+		writeReviewBoard(t, engine, b46, b47, b48)
+		if err := engine.ClaimTeamWorkspaceTask(chat, "ws1", "工作区1", "", "task one", 46); err != nil {
+			t.Fatal(err)
+		}
+		if err := engine.ClaimTeamWorkspaceTask(chat, "ws2", "工作区2", "", "task two", 47); err != nil {
+			t.Fatal(err)
+		}
+		if err := engine.ClaimTeamWorkspaceTask(chat, "ws3", "工作区3", "", "task three", 48); err != nil {
+			t.Fatal(err)
+		}
+		engine.taskPoster().post(engine.ctx, platform, "discord:ws1", taskPostStage, "11项隔离回归通过。")
+		engine.taskPoster().post(engine.ctx, platform, "discord:ws2", taskPostStage, "12项隔离回归通过。")
+		engine.taskPoster().post(engine.ctx, platform, "discord:ws3", taskPostStage, "13项隔离回归通过。")
+		// Flush 1: board 46 succeeds (call 1), board 47 fails (call 2), board 48 not yet attempted.
+		flushStages(group)
+		// Flush 2: board 47 retry succeeds (call 3), board 48 first attempt fails (call 4).
+		flushStages(group)
+		// Flush 3: board 48 retry succeeds (call 5).
+		flushStages(group)
+
+		count := map[string]int{}
+		for _, d := range platform.sent {
+			for _, tag := range []string{"【任务甲】", "【任务乙】", "【任务丙】"} {
+				if strings.Contains(d.text, tag) {
+					count[tag]++
+				}
+			}
+		}
+		for _, tag := range []string{"【任务甲】", "【任务乙】", "【任务丙】"} {
+			if count[tag] != 1 {
+				t.Fatalf("expected %s delivered exactly once, got %d (sent=%+v)", tag, count[tag], platform.sent)
+			}
+		}
+	})
 }
