@@ -2,6 +2,7 @@ package core
 
 import (
 	"log/slog"
+	"os"
 	"strings"
 	"time"
 )
@@ -114,6 +115,14 @@ func (sm *SessionManager) PruneStaleSessions(opts StalePruneOptions) StalePruneR
 		if busy {
 			report.KeptBusy++
 			continue
+		}
+
+		// History is flushed out of memory to a per-session file on save/load;
+		// check disk before treating a no-SID record as history-free.
+		if !hasHistory && !hasAgentID && !hasHandoff && sm.storePath != "" {
+			if info, err := os.Stat(sessionHistoryPath(sm.storePath, id)); err == nil && info.Size() > 0 {
+				hasHistory = true
+			}
 		}
 
 		if isActive {

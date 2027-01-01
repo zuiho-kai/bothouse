@@ -210,3 +210,27 @@ func TestSessionManagerSave_LegacyAutoClearAndFlushFastPath(t *testing.T) {
 		t.Fatal("clean history file should not be rewritten on unrelated Save()")
 	}
 }
+
+func TestPruneStaleSessions_KeepsReloadedSessionWithDiskHistory(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sessions.json")
+	sm := NewSessionManager(path)
+
+	s := sm.NewSession("discord:hist-disk", "hist-only")
+	s.AddHistory("user", "keep this on disk")
+	sm.NewSession("discord:hist-disk", "current")
+	sm.Save()
+
+	// Reload so in-memory s.History is empty while the flushed .jsonl remains on disk.
+	reloaded := NewSessionManager(path)
+	rep := reloaded.PruneStaleSessions(StalePruneOptions{})
+	if rep.RemovedTotal() != 0 || rep.KeptInactiveResumable != 1 {
+		t.Fatalf("expected session with flushed disk history to be kept, got report=%+v", rep)
+	}
+	if reloaded.FindByID(s.ID) == nil {
+		t.Fatalf("session %s with flushed disk history was pruned", s.ID)
+	}
+	if _, err := os.Stat(sessionHistoryPath(path, s.ID)); err != nil {
+		t.Fatalf("expected flushed history file to remain, err=%v", err)
+	}
+}
