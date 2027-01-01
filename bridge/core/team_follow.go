@@ -533,16 +533,9 @@ func manualReviewStatus(e *Engine, items []teamTaskBoardItem, target teamTaskBoa
 		stageReqAt = record.StageRequestedAt
 		swapPending = record.StageSwapPending
 	}
-	swapCutoff := stageReqAt
-	if swapPending {
-		if swapAt, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(target.SwapUpdatedAt)); err == nil {
-			if swapCutoff.IsZero() || (boardHasNewerSwapFix(target, record) && swapAt.After(swapCutoff)) {
-				swapCutoff = swapAt
-			}
-		}
-	}
+	swapCutoff := swapManualReviewCutoff(target, record, stageReqAt)
 	fromPriorRound := func(other teamTaskBoardItem) bool {
-		if record != nil && record.ManualReviewID > 0 && other.ID == record.ManualReviewID && (record.ManualReviewBound == "" || other.Bound == record.ManualReviewBound) {
+		if record != nil && record.ManualReviewID > 0 && other.ID == record.ManualReviewID && (record.ManualReviewBound == "" || other.Bound == record.ManualReviewBound) && !boardHasNewerSwapFix(target, record) {
 			return false
 		}
 		if record != nil && len(record.IgnoredManualReviews) > 0 {
@@ -564,10 +557,10 @@ func manualReviewStatus(e *Engine, items []teamTaskBoardItem, target teamTaskBoa
 		if other.ReturnedAt.IsZero() {
 			return false
 		}
-		if !stageReqAt.IsZero() && !other.ReturnedAt.After(stageReqAt) {
+		if swapPending && !swapCutoff.IsZero() && !other.ReturnedAt.After(swapCutoff) {
 			return true
 		}
-		if swapPending && !swapCutoff.IsZero() && !other.ReturnedAt.After(swapCutoff) {
+		if !swapPending && !stageReqAt.IsZero() && !other.ReturnedAt.After(stageReqAt) {
 			return true
 		}
 		if !target.ReturnedAt.IsZero() && other.ReturnedAt.Before(target.ReturnedAt) {
@@ -772,19 +765,66 @@ func reconcileFollowSwapState(item teamTaskBoardItem, record *followRecord) {
 // boardHasNewerSwapFix reports whether the board holds an unverified fix registered after the
 // record's current round was dispatched (board review-fix does not touch the follow record).
 func boardHasNewerSwapFix(item teamTaskBoardItem, record *followRecord) bool {
-	return record.PendingSwapSync == nil && item.SwapState == "awaiting_author_verify" &&
+	return record != nil && record.PendingSwapSync == nil && item.SwapState == "awaiting_author_verify" &&
 		(item.SwapCount != record.StageSwapCount || !strings.EqualFold(strings.TrimSpace(item.FixAuthor), record.StageFixAuthor) ||
 			strings.TrimSpace(item.FixCommit) != record.StageFixCommit)
 }
 
-// openSwapRound starts incremental verification of the recorded fix. Jobs and manual reviews
-// from before now looked at older code, so neither can conclude this round.
-func (record *followRecord) openSwapRound(items []teamTaskBoardItem, target teamTaskBoardItem, now time.Time) {
-	if record.ManualReviewID > 0 {
-		if record.IgnoredManualReviews == nil {
-			record.IgnoredManualReviews = map[int]string{}
+// swapManualReviewCutoff is the earliest instant a manual review may start and still
+// belong to the current swap round. A fix registered on the board before the automatic
+// report arrives is already the code under review, so the cutoff is the registration time.
+func swapManualReviewCutoff(item teamTaskBoardItem, record *followRecord, fallback time.Time) time.Time {
+	cutoff := fallback
+	if record == nil {
+		return cutoff
+	}
+	swapAt, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(item.SwapUpdatedAt))
+	if err != nil || swapAt.IsZero() {
+		return cutoff
+	}
+	if boardHasNewerSwapFix(item, record) {
+		if cutoff.IsZero() || swapAt.After(cutoff) {
+			return swapAt
 		}
-		record.IgnoredManualReviews[record.ManualReviewID] = record.ManualReviewBound
+		return cutoff
+	}
+	if item.SwapState == "awaiting_author_verify" && strings.TrimSpace(item.FixCommit) != "" &&
+		sameStageFixCommit(item.FixCommit, record.StageFixCommit) &&
+		item.SwapCount == record.StageSwapCount && (cutoff.IsZero() || swapAt.Before(cutoff)) {
+		return swapAt
+	}
+	return cutoff
+}
+
+func ignoreManualReviewAtCutoff(other teamTaskBoardItem, cutoff time.Time) bool {
+	if start := manualReviewStartTime(other); !start.IsZero() && !cutoff.IsZero() && start.After(cutoff) {
+		return false
+	}
+	return true
+}
+
+// openSwapRound starts incremental verification of the recorded fix. Jobs and manual reviews
+// from before the fix looked at older code, so neither can conclude this round.
+func (record *followRecord) openSwapRound(items []teamTaskBoardItem, target teamTaskBoardItem, now time.Time) {
+	record.StageSwapPending = true
+	cutoff := swapManualReviewCutoff(target, record, now)
+	if cutoff.IsZero() {
+		cutoff = now
+	}
+	if record.ManualReviewID > 0 {
+		ignoreTracked := true
+		for _, other := range items {
+			if other.ID == record.ManualReviewID {
+				ignoreTracked = ignoreManualReviewAtCutoff(other, cutoff)
+				break
+			}
+		}
+		if ignoreTracked {
+			if record.IgnoredManualReviews == nil {
+				record.IgnoredManualReviews = map[int]string{}
+			}
+			record.IgnoredManualReviews[record.ManualReviewID] = record.ManualReviewBound
+		}
 	}
 	targetChat := teamChatKey(firstNonEmpty(target.Chat, target.SK))
 	for _, other := range items {
@@ -795,6 +835,9 @@ func (record *followRecord) openSwapRound(items []teamTaskBoardItem, target team
 			continue
 		}
 		if reviewTargetOf(other) != target.ID {
+			continue
+		}
+		if !ignoreManualReviewAtCutoff(other, cutoff) {
 			continue
 		}
 		if record.IgnoredManualReviews == nil {
@@ -1994,6 +2037,12 @@ func followPass(e *Engine, items []teamTaskBoardItem, now time.Time) {
 			chat := firstNonEmpty(item.Chat, item.SK)
 			if record.StageReview && record.Pending != "" && stageReviewJobActive(e, record, chat) {
 				continue
+			}
+			if record.StageReview && boardHasNewerSwapFix(item, record) {
+				record.StageSwapNote = strings.TrimSpace(item.SwapNote)
+				reconcileFollowSwapState(item, record)
+				record.openSwapRound(items, item, now)
+				changed = true
 			}
 			if record.StageReview && record.ReviewAssignee == "" {
 				mState, mID, mBound := manualReviewStatus(e, items, item, record, now)

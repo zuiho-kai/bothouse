@@ -297,6 +297,95 @@ func TestReviewFixSwapIgnoresActivePreRoundManualReviewAndLateReturn(t *testing.
 	})
 }
 
+func TestReviewFixSwapTrackedManualReviewDoesNotCloseNewerBoardFix(t *testing.T) {
+	r, _, job := swapRoundRig(t, teamTaskBoardItem{ID: 801, SwapLimit: 2})
+	r.at(3)
+	r.answer(job, "成果：已修待互换复核（提交：deadbeef，摘要：fix）")
+
+	items := readTeamTaskBoard(r.dir)
+	var curStep teamTaskBoardItem
+	for _, it := range items {
+		if it.ID == 801 {
+			curStep = it
+			break
+		}
+	}
+	manual := teamTaskBoardItem{
+		ID: 802, What: "incremental manual review", Status: "在做", Chat: "room:main", SK: "room:main",
+		Who: "工作区2worker", Dispatcher: "lead", TaskKind: "review", ReviewTarget: 801,
+		WS: "room:ws2", Bound: r.base.Add(4 * time.Minute).Format(time.RFC3339Nano),
+	}
+	r.board(curStep, manual)
+	r.pass(4)
+	rec := r.record(801)
+	if rec.ManualReviewID != 802 || rec.StageReviewDone || !rec.StageSwapPending {
+		t.Fatalf("post-round manual review should be adopted: %+v", rec)
+	}
+
+	items = readTeamTaskBoard(r.dir)
+	for _, it := range items {
+		if it.ID == 801 {
+			curStep = it
+			break
+		}
+	}
+	r.at(5)
+	curStep.OriginalAuthor, curStep.FixAuthor, curStep.Reviewer = "worker", "worker", "reviewerA"
+	curStep.FixCommit, curStep.FixCommits = "cafebabe", []string{"deadbeef", "cafebabe"}
+	curStep.SwapCount, curStep.SwapState = 2, "awaiting_author_verify"
+	curStep.SwapUpdatedAt = r.now.UTC().Format(time.RFC3339Nano)
+	r.board(curStep, manual)
+	r.pass(5)
+	rec = r.record(801)
+	if rec.StageReviewDone || !rec.StageReview || !rec.StageSwapPending {
+		t.Fatalf("newer board fix must keep verification pending while the old manual review is still active: %+v", rec)
+	}
+
+	manual.WS = ""
+	manual.Status = "已交回"
+	manual.ReturnedAt = r.base.Add(6 * time.Minute)
+	r.board(curStep, manual)
+	r.pass(6)
+	rec = r.record(801)
+	if rec.StageReviewDone || !rec.StageSwapPending || rec.StageFixCommit != "cafebabe" {
+		t.Fatalf("tracked manual review of the previous fix closed the newer board fix: %+v", rec)
+	}
+}
+
+func TestReviewFixSwapKeepsManualReviewStartedAfterRegisteredFix(t *testing.T) {
+	r, step, job := swapRoundRig(t, teamTaskBoardItem{ID: 803})
+	r.at(2)
+	step = registerSwapFix(r, step, "deadbeef")
+
+	manual := teamTaskBoardItem{
+		ID: 804, What: "incremental manual review", Status: "在做", Chat: "room:main", SK: "room:main",
+		Who: "工作区2worker", Dispatcher: "lead", TaskKind: "review", ReviewTarget: 803,
+		WS: "room:ws2", Bound: r.base.Add(4 * time.Minute).Format(time.RFC3339Nano),
+	}
+	r.board(step, manual)
+	r.at(5)
+	r.answer(job, "成果：已修待互换复核（提交：deadbeef，摘要：fix）")
+	rec := r.record(803)
+	if ignored, ok := rec.IgnoredManualReviews[804]; ok && ignored == manual.Bound {
+		t.Fatalf("manual review started after the registered fix was ignored: %+v", rec)
+	}
+	r.pass(6)
+	rec = r.record(803)
+	if rec.ManualReviewID != 804 || rec.StageReviewDone || !rec.StageReview || !rec.StageSwapPending {
+		t.Fatalf("manual review started after the registered fix must stay valid: %+v", rec)
+	}
+
+	manual.WS = ""
+	manual.Status = "已交回"
+	manual.ReturnedAt = r.base.Add(7 * time.Minute)
+	r.board(step, manual)
+	r.pass(7)
+	rec = r.record(803)
+	if !rec.StageReviewDone || rec.StageSwapPending {
+		t.Fatalf("manual review started after the registered fix must be able to conclude: %+v", rec)
+	}
+}
+
 func TestReviewFixSwapStageReleaseKeepsPendingVerification(t *testing.T) {
 	_, _, job := swapRoundRig(t, teamTaskBoardItem{
 		ID: 785, OriginalAuthor: "worker", FixAuthor: "reviewerA", Reviewer: "worker",
