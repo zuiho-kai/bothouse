@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
@@ -556,6 +557,7 @@ type SessionManager struct {
 	counter       int64
 	storePath     string   // empty = no persistence
 	pastAgentIDs  []string // agent session IDs of removed records (resetActiveSession)
+	saveBuf       []byte   // reusable compact snapshot encoding buffer, guarded by mu
 
 	// legacyData is true when sessions were loaded from a snapshot that
 	// predates PastAgentSessionIDs tracking. In this state, many sessions
@@ -966,6 +968,13 @@ func (sm *SessionManager) removeSessionRecordLocked(id string) {
 	}
 }
 
+func (sm *SessionManager) recordPastAgentIDLocked(id string) {
+	if id == "" || id == ContinueSession || slices.Contains(sm.pastAgentIDs, id) {
+		return
+	}
+	sm.pastAgentIDs = append(sm.pastAgentIDs, id)
+}
+
 // dropEmptySessionLocked removes s when it holds no conversation and no turn is
 // running in it (a starting side run has no agent ID yet). Its past agent IDs
 // stay with the manager: usage import and /list go by them.
@@ -976,12 +985,34 @@ func (sm *SessionManager) dropEmptySessionLocked(s *Session) bool {
 		return false
 	}
 	for _, id := range s.PastAgentSessionIDs {
-		if !slices.Contains(sm.pastAgentIDs, id) {
-			sm.pastAgentIDs = append(sm.pastAgentIDs, id)
-		}
+		sm.recordPastAgentIDLocked(id)
 	}
 	sm.removeSessionRecordLocked(s.ID)
 	return true
+}
+
+// pruneEmptyUserSessionsLocked removes inactive sessions for userKey that hold no
+// conversation and have no running turn, keeping their past agent session IDs.
+func (sm *SessionManager) pruneEmptyUserSessionsLocked(userKey string) {
+	active := sm.activeSession[userKey]
+	ids := sm.userSessions[userKey]
+	kept := ids[:0]
+	for _, sid := range ids {
+		if sid == active {
+			kept = append(kept, sid)
+			continue
+		}
+		s := sm.sessions[sid]
+		if s == nil || sm.dropEmptySessionLocked(s) {
+			continue
+		}
+		kept = append(kept, sid)
+	}
+	if len(kept) == 0 {
+		delete(sm.userSessions, userKey)
+	} else {
+		sm.userSessions[userKey] = kept
+	}
 }
 
 // resetActiveSession atomically clears and detaches userKey's active session
@@ -1016,21 +1047,9 @@ func (sm *SessionManager) resetActiveSession(userKey string, expected *Session, 
 	cur.clearApproveAllLocked()
 	cur.mu.Unlock()
 
-	ids := sm.userSessions[userKey]
-	kept := ids[:0]
-	for _, sid := range ids {
-		s := sm.sessions[sid]
-		if s == nil || sm.dropEmptySessionLocked(s) {
-			continue
-		}
-		kept = append(kept, sid)
-	}
-	if len(kept) == 0 {
-		delete(sm.userSessions, userKey)
-	} else {
-		sm.userSessions[userKey] = kept
-	}
 	sm.setActiveLocked(userKey, "")
+	sm.pruneEmptyUserSessionsLocked(userKey)
+	kept := sm.userSessions[userKey]
 
 	var fresh *Session
 	if retire && len(kept) == 0 {
@@ -1054,14 +1073,160 @@ func (sm *SessionManager) Save() {
 	sm.saveLocked()
 }
 
+func trimTrailingNewline(buf *bytes.Buffer) {
+	b := buf.Bytes()
+	if n := len(b); n > 0 && b[n-1] == '\n' {
+		buf.Truncate(n - 1)
+	}
+}
+
+func needsJSONEscape(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x20 || c == '"' || c == '\\' || c >= 0x80 {
+			return true
+		}
+	}
+	return false
+}
+
+func appendJSONString(buf *bytes.Buffer, enc *json.Encoder, s string) error {
+	if !needsJSONEscape(s) {
+		buf.WriteByte('"')
+		buf.WriteString(s)
+		buf.WriteByte('"')
+		return nil
+	}
+	if err := enc.Encode(s); err != nil {
+		return err
+	}
+	trimTrailingNewline(buf)
+	return nil
+}
+
+func appendJSONTime(buf *bytes.Buffer, t time.Time) {
+	var scratch [64]byte
+	b := append(scratch[:0], '"')
+	b = t.AppendFormat(b, time.RFC3339Nano)
+	b = append(b, '"')
+	buf.Write(b)
+}
+
+func appendJSONStringField(buf *bytes.Buffer, enc *json.Encoder, key, val string, omitempty bool) error {
+	if omitempty && val == "" {
+		return nil
+	}
+	buf.WriteString(`,"`)
+	buf.WriteString(key)
+	buf.WriteString(`":`)
+	return appendJSONString(buf, enc, val)
+}
+
+func appendSessionDiskJSON(buf *bytes.Buffer, enc *json.Encoder, s *Session, agentSID string) error {
+	buf.WriteString(`{"id":`)
+	if err := appendJSONString(buf, enc, s.ID); err != nil {
+		return err
+	}
+	if err := appendJSONStringField(buf, enc, "name", s.Name, false); err != nil {
+		return err
+	}
+	if err := appendJSONStringField(buf, enc, "agent_session_id", agentSID, false); err != nil {
+		return err
+	}
+	if err := appendJSONStringField(buf, enc, "agent_type", s.AgentType, true); err != nil {
+		return err
+	}
+	if len(s.PastAgentSessionIDs) > 0 {
+		buf.WriteString(`,"past_agent_session_ids":[`)
+		for i, pid := range s.PastAgentSessionIDs {
+			if i > 0 {
+				buf.WriteByte(',')
+			}
+			if err := appendJSONString(buf, enc, pid); err != nil {
+				return err
+			}
+		}
+		buf.WriteByte(']')
+	}
+	if err := appendJSONStringField(buf, enc, "last_model", s.LastModel, true); err != nil {
+		return err
+	}
+	if err := appendJSONStringField(buf, enc, "active_provider", s.ActiveProvider, true); err != nil {
+		return err
+	}
+	if len(s.PendingOutbound) > 0 {
+		buf.WriteString(`,"pending_outbound":`)
+		if err := enc.Encode(s.PendingOutbound); err != nil {
+			return err
+		}
+		trimTrailingNewline(buf)
+	}
+	buf.WriteString(`,"created_at":`)
+	appendJSONTime(buf, s.CreatedAt)
+	buf.WriteString(`,"updated_at":`)
+	appendJSONTime(buf, s.UpdatedAt)
+	if err := appendJSONStringField(buf, enc, "last_seen_msg_id", s.LastSeenMsgID, true); err != nil {
+		return err
+	}
+	if s.Side {
+		buf.WriteString(`,"side":true`)
+	}
+	if s.TurnCtx != nil {
+		buf.WriteString(`,"turn_ctx":`)
+		if err := enc.Encode(s.TurnCtx); err != nil {
+			return err
+		}
+		trimTrailingNewline(buf)
+	}
+	if err := appendJSONStringField(buf, enc, "handoff_from", s.HandoffFrom, true); err != nil {
+		return err
+	}
+	if err := appendJSONStringField(buf, enc, "handoff_reason", s.HandoffReason, true); err != nil {
+		return err
+	}
+	if s.ContextWindow != 0 {
+		var num [32]byte
+		buf.WriteString(`,"context_window":`)
+		buf.Write(fmt.Appendf(num[:0], "%d", s.ContextWindow))
+	}
+	if err := appendJSONStringField(buf, enc, "context_window_of", s.ContextWindowOf, true); err != nil {
+		return err
+	}
+	if err := appendJSONStringField(buf, enc, "task_handoff", s.TaskHandoff, true); err != nil {
+		return err
+	}
+	buf.WriteByte('}')
+	return nil
+}
+
 func (sm *SessionManager) saveLocked() {
 	if sm.storePath == "" {
 		return
 	}
 
-	// Build a deep-copy snapshot to avoid racing with concurrent Session mutations.
-	snapSessions := make(map[string]*Session, len(sm.sessions))
+	buf := bytes.NewBuffer(sm.saveBuf[:0])
+	enc := json.NewEncoder(buf)
+	enc.SetEscapeHTML(false)
+
+	buf.WriteString(`{"sessions":{`)
+	allTracked := sm.legacyData
+	first := true
 	for id, s := range sm.sessions {
+		if !first {
+			buf.WriteByte(',')
+		}
+		first = false
+		if err := appendJSONString(buf, enc, id); err != nil {
+			slog.Error("session: failed to marshal session id", "session", id, "error", err)
+			return
+		}
+		buf.WriteByte(':')
+		if s == nil {
+			buf.WriteString("null")
+			allTracked = false
+			continue
+		}
+
 		s.mu.Lock()
 		agentSID := s.AgentSessionID
 		if agentSID == ContinueSession {
@@ -1069,60 +1234,63 @@ func (sm *SessionManager) saveLocked() {
 			s.AgentSessionID = ""
 		}
 		s.flushHistoryLocked(sm.storePath, id) // history goes to the session's own file, not the snapshot
-		snapSessions[id] = &Session{
-			ID:                  s.ID,
-			Name:                s.Name,
-			AgentSessionID:      agentSID,
-			AgentType:           s.AgentType,
-			PastAgentSessionIDs: append([]string(nil), s.PastAgentSessionIDs...),
-			LastModel:           s.LastModel,
-			PendingOutbound:     append([]ChannelHistoryMessage(nil), s.PendingOutbound...),
-			CreatedAt:           s.CreatedAt,
-			UpdatedAt:           s.UpdatedAt,
-			ActiveProvider:      s.ActiveProvider,
-			LastSeenMsgID:       s.LastSeenMsgID,
-			TurnCtx:             s.TurnCtx.clone(),
-			HandoffFrom:         s.HandoffFrom,
-			HandoffReason:       s.HandoffReason,
-			ContextWindow:       s.ContextWindow,
-			ContextWindowOf:     s.ContextWindowOf,
-			TaskHandoff:         s.TaskHandoff,
+		if allTracked && agentSID == "" && len(s.PastAgentSessionIDs) == 0 {
+			allTracked = false
 		}
+		err := appendSessionDiskJSON(buf, enc, s, agentSID)
 		s.mu.Unlock()
+		if err != nil {
+			slog.Error("session: failed to marshal session", "session", id, "error", err)
+			return
+		}
 	}
 
 	// Auto-clear legacyData once every session has at least one tracked ID.
-	if sm.legacyData {
-		allTracked := true
-		for _, s := range snapSessions {
-			if s.AgentSessionID == "" && len(s.PastAgentSessionIDs) == 0 {
-				allTracked = false
-				break
-			}
-		}
-		if allTracked {
-			sm.legacyData = false
-			slog.Info("session: legacy data migration complete, filtering re-enabled")
-		}
+	if sm.legacyData && allTracked {
+		sm.legacyData = false
+		slog.Info("session: legacy data migration complete, filtering re-enabled")
 	}
 
-	snap := sessionSnapshot{
-		Sessions:       snapSessions,
-		ActiveSession:  sm.activeSession,
-		UserSessions:   sm.userSessions,
-		Counter:        sm.counter,
-		SessionNames:   sm.sessionNames,
-		UserMeta:       sm.userMeta,
-		PastIDTracking: true,
-		LegacyData:     sm.legacyData,
-		Version:        snapshotVersion,
-
-		PastAgentSessionIDs: sm.pastAgentIDs,
+	encodeField := func(name string, v any) bool {
+		buf.WriteString(`,"`)
+		buf.WriteString(name)
+		buf.WriteString(`":`)
+		if err := enc.Encode(v); err != nil {
+			slog.Error("session: failed to marshal field", "field", name, "error", err)
+			return false
+		}
+		trimTrailingNewline(buf)
+		return true
 	}
-	data, err := json.MarshalIndent(snap, "", "  ")
-	if err != nil {
-		slog.Error("session: failed to marshal", "error", err)
+	buf.WriteByte('}')
+	if !encodeField("active_session", sm.activeSession) ||
+		!encodeField("user_sessions", sm.userSessions) ||
+		!encodeField("counter", sm.counter) {
 		return
+	}
+	if len(sm.sessionNames) > 0 && !encodeField("session_names", sm.sessionNames) {
+		return
+	}
+	if len(sm.userMeta) > 0 && !encodeField("user_meta", sm.userMeta) {
+		return
+	}
+	buf.WriteString(`,"past_id_tracking":true`)
+	if sm.legacyData {
+		buf.WriteString(`,"legacy_data":true`)
+	}
+	if !encodeField("version", snapshotVersion) {
+		return
+	}
+	if len(sm.pastAgentIDs) > 0 && !encodeField("past_agent_session_ids", sm.pastAgentIDs) {
+		return
+	}
+	buf.WriteByte('}')
+
+	data := buf.Bytes()
+	if cap(data) > 64<<10 && cap(data) > len(data)*2 {
+		sm.saveBuf = make([]byte, 0, len(data))
+	} else {
+		sm.saveBuf = data[:0]
 	}
 	if err := os.MkdirAll(filepath.Dir(sm.storePath), 0o755); err != nil {
 		slog.Error("session: failed to create dir", "error", err)

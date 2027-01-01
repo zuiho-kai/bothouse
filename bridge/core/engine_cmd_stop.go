@@ -56,14 +56,17 @@ func (e *Engine) cmdCancel(p Platform, msg *Message) {
 		slog.Debug("cmdCancel: no execution to stop, proceeding with new session", "session_key", msg.SessionKey)
 	}
 
-	// Clear old session's agent session ID so it cannot be resumed
-	old := sessions.GetOrCreateActive(msg.SessionKey)
-	old.SetAgentSessionID("", "")
-	old.ClearHistory()
-	sessions.Save()
-
-	// Create a new session (like /new)
-	sessions.NewSession(msg.SessionKey, "")
+	// Clear old session's agent session ID so it cannot be resumed, drop superseded
+	// empty records (keeping past agent IDs), and open a fresh session in one save.
+	sessions.mu.Lock()
+	if old := sessions.sessions[sessions.activeSession[msg.SessionKey]]; old != nil {
+		old.SetAgentSessionID("", "")
+		old.ClearHistory()
+	}
+	sessions.createLocked(msg.SessionKey, "")
+	sessions.pruneEmptyUserSessionsLocked(msg.SessionKey)
+	sessions.saveLocked()
+	sessions.mu.Unlock()
 
 	e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSessionCancelled))
 }

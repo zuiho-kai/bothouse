@@ -138,6 +138,9 @@ func rewriteSessionHistoryFile(path string, entries []HistoryEntry) error {
 // since the last flush are appended; after a clear or a merge the file is replaced. s.mu must be held.
 // On failure nothing is marked saved, so the next save tries again.
 func (s *Session) flushHistoryLocked(storePath, id string) {
+	if !s.histRewrite && len(s.History) == s.histSaved {
+		return
+	}
 	path := sessionHistoryPath(storePath, id)
 	var err error
 	if s.histRewrite || len(s.History) < s.histSaved {

@@ -670,13 +670,13 @@ func (e *Engine) startFreshSession(sessions *SessionManager, interactiveKey, ses
 // seals into fresh after releasing sm.mu (empty when there is none).
 func (sessions *SessionManager) finishNewSessionLocked(agent Agent, sessionKey, name, handoffReason string) (fresh *Session, sealFrom string) {
 	old := sessions.sessions[sessions.activeSession[sessionKey]]
-	if old == nil {
-		old = sessions.createLocked(sessionKey, "default")
+	var oldAgentID, pendingFrom, pendingReason string
+	if old != nil {
+		oldAgentID = old.GetAgentSessionID()
+		pendingFrom, pendingReason = old.TakeHandoffFrom() // /new twice before a turn
+		old.SetAgentSessionID("", "")
+		old.ClearHistory()
 	}
-	oldAgentID := old.GetAgentSessionID()
-	pendingFrom, pendingReason := old.TakeHandoffFrom() // /new twice before a turn
-	old.SetAgentSessionID("", "")
-	old.ClearHistory()
 
 	fresh = sessions.createLocked(sessionKey, name)
 	// maomao fork: the fresh context inherits the old transcript's tail. The
@@ -690,6 +690,7 @@ func (sessions *SessionManager) finishNewSessionLocked(agent Agent, sessionKey, 
 			fresh.SetHandoffFrom(pendingFrom, pendingReason)
 		}
 	}
+	sessions.pruneEmptyUserSessionsLocked(sessionKey)
 	sessions.saveLocked()
 	return fresh, sealFrom
 }
