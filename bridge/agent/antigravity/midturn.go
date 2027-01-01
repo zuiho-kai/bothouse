@@ -16,8 +16,10 @@ import (
 // inbox hook (antigravityhook.Inbox) instead of waiting in the queue for the next turn.
 
 var (
-	_ core.MidTurnSender = (*antigravitySession)(nil)
-	_ core.MidTurnSender = (*streamSession)(nil)
+	_ core.MidTurnSender             = (*antigravitySession)(nil)
+	_ core.MidTurnSender             = (*streamSession)(nil)
+	_ core.MidTurnUndeliveredDrainer = (*antigravitySession)(nil)
+	_ core.MidTurnUndeliveredDrainer = (*streamSession)(nil)
 )
 
 // SupportsMidTurnInput (core gate): agy turns take mid-turn input through the inbox hook. A session
@@ -139,20 +141,30 @@ func (as *antigravitySession) openInbox() {
 
 // putMidTurn writes one mid-turn message (attachments saved like a turn's, without the turn's
 // standing instructions: the running turn's prompt carried them).
-func (as *antigravitySession) putMidTurn(prompt string, images []core.ImageAttachment, files []core.FileAttachment) error {
+func (as *antigravitySession) putMidTurn(prompt, messageID string, images []core.ImageAttachment, files []core.FileAttachment) error {
 	if as.inbox == nil {
 		return fmt.Errorf("antigravity: mid-turn input unavailable")
 	}
 	text, saved, _ := as.attachRefs(prompt, images, files)
 	core.ArchiveAttachments(append([]string(nil), saved...))
-	if err := as.inbox.Put(text); err != nil {
+	if err := as.inbox.PutWithID(messageID, text); err != nil {
 		return fmt.Errorf("antigravity: mid-turn input: %w", err)
 	}
 	return nil
 }
 
+// DrainUndeliveredMidTurn (core.MidTurnUndeliveredDrainer) returns message IDs accepted by
+// SendMidTurn that remained unread in the inbox when the session closed.
+func (as *antigravitySession) DrainUndeliveredMidTurn() []string {
+	as.undeliveredMu.Lock()
+	ids := as.undeliveredMidTurn
+	as.undeliveredMidTurn = nil
+	as.undeliveredMu.Unlock()
+	return ids
+}
+
 // SendMidTurn (core.MidTurnSender) joins the running turn, or fails so core queues the message.
-func (as *antigravitySession) SendMidTurn(prompt, _ string, images []core.ImageAttachment, files []core.FileAttachment) error {
+func (as *antigravitySession) SendMidTurn(prompt, messageID string, images []core.ImageAttachment, files []core.FileAttachment) error {
 	if !as.alive.Load() {
 		return fmt.Errorf("antigravity: session is closed")
 	}
@@ -162,16 +174,16 @@ func (as *antigravitySession) SendMidTurn(prompt, _ string, images []core.ImageA
 	if !running {
 		return fmt.Errorf("antigravity: no turn running")
 	}
-	return as.putMidTurn(prompt, images, files)
+	return as.putMidTurn(prompt, messageID, images, files)
 }
 
 // SendMidTurn for the persistent stream transport: a turn is running while busy.
-func (s *streamSession) SendMidTurn(prompt, _ string, images []core.ImageAttachment, files []core.FileAttachment) error {
+func (s *streamSession) SendMidTurn(prompt, messageID string, images []core.ImageAttachment, files []core.FileAttachment) error {
 	s.mu.Lock()
 	busy := s.busy && s.Alive()
 	s.mu.Unlock()
 	if !busy {
 		return fmt.Errorf("antigravity: no stream turn running")
 	}
-	return s.putMidTurn(prompt, images, files)
+	return s.putMidTurn(prompt, messageID, images, files)
 }

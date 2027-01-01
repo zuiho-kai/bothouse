@@ -287,6 +287,7 @@ func (e *Engine) composeTurnResult(turn *interactiveTurn, r *interactiveResult) 
 	}
 
 	isSilent := isSilentReply(baseResponse)
+	humanInjected := hasHumanInjectedReply(r.injectedReplies)
 	if turn.input == nil && e.team != nil && event.Error == nil {
 		turn.state.mu.Lock()
 		jobID := turn.state.currentJobID
@@ -295,11 +296,11 @@ func (e *Engine) composeTurnResult(turn *interactiveTurn, r *interactiveResult) 
 		if jobID != "" && e.timerScheduler != nil && e.timerScheduler.store != nil {
 			job = e.timerScheduler.store.Get(jobID)
 		}
-		if followEvent(e, turn.sessionKey, firstNonEmpty(jobID, turn.msgID), baseResponse, e.replyTaskBoard(turn.msgID), false, job) {
+		if followEvent(e, turn.sessionKey, firstNonEmpty(jobID, turn.msgID), baseResponse, e.replyTaskBoard(turn.msgID), false, job) && !humanInjected {
 			isSilent = true
 		}
 	}
-	if !isSilent && turn.input == nil && event.Error == nil {
+	if !isSilent && !humanInjected && turn.input == nil && event.Error == nil {
 		turn.state.mu.Lock()
 		scheduled, jobID := turn.state.turnScheduled, turn.state.currentJobID
 		turn.state.mu.Unlock()
@@ -325,10 +326,11 @@ func (e *Engine) composeTurnResult(turn *interactiveTurn, r *interactiveResult) 
 			turn.state.mu.Unlock()
 			// #1188: a cron/timer turn (兜底到点, 工作区上报, later) has no
 			// user waiting; text before a trailing NO_REPLY is the agent's plan
-			// ("我会先核对…"), not a message. Swallow the whole turn.
+			// ("我会先核对…"), not a message. Swallow the whole turn unless a
+			// human injected a message into this turn and is waiting for a reply.
 			// Leading/mid-turn standalone NO_REPLY markers followed by real text
 			// still deliver the text.
-			if strings.TrimSpace(stripped) == "" || (hadTrailing && scheduled) {
+			if strings.TrimSpace(stripped) == "" || (hadTrailing && scheduled && !humanInjected) {
 				isSilent = true
 			} else {
 				baseResponse = stripped
@@ -337,8 +339,9 @@ func (e *Engine) composeTurnResult(turn *interactiveTurn, r *interactiveResult) 
 		}
 	}
 	// #2313 跑完再判: the final reply of a frequent scheduled job is judged at the proactive door
-	// (the chat's level, min gap, budget). History keeps it; the chat does not get it.
-	if !isSilent {
+	// (the chat's level, min gap, budget). History keeps it; the chat does not get it — unless a
+	// human injected a message into this turn and expects a reply.
+	if !isSilent && !humanInjected {
 		if ob := e.outbox(); ob != nil {
 			if why := ob.holdReply(turn.sessionKey, baseResponse); why != "" {
 				slog.Info("proactive: reply held after the run", "session", turn.sessionKey, "why", why)

@@ -376,6 +376,7 @@ func (e *Engine) cleanupInteractiveStateForIdleToken(sessionKey string, expected
 		e.closeAgentSessionAndSignal(sessionKey, agentSession, closed)
 	}
 	<-closed
+	notifyUndeliveredMidTurnMessages(e, state, agentSession)
 
 	e.interactiveMu.Lock()
 	if currentState, currentOk := e.interactiveStates[sessionKey]; currentOk && currentState == expected {

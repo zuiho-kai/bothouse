@@ -556,6 +556,7 @@ type interactiveState struct {
 	platform                 Platform
 	replyCtx                 any
 	injectedReplyCtxs        []*injectedReply // maomao fork: reply contexts of messages injected into the running turn (gate.go); guarded by mu
+	midTurnSent              []*injectedReply // mid-turn messages sent with a token since the process started; outlives the turn, a message can stay unread past its end (notifyUndeliveredMidTurnMessages); guarded by mu
 	injectedMsgIDs           []string         // maomao fork: ids of user messages injected into the running turn (noteTurnHandoffs); guarded by mu
 	currentMessageID         string
 	lastRecallProbeMessageID string
