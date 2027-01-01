@@ -118,6 +118,14 @@ def nearby(proj, sk):
     return out
 
 
+def _err_detail(result, limit=240):
+    text = (getattr(result, "stderr", "") or getattr(result, "stdout", "") or "").strip()
+    if not text:
+        return ""
+    line = " ".join(text.splitlines()[0].split())
+    return line[:limit] + ("…" if len(line) > limit else "")
+
+
 def main(argv):
     if len(argv) != 4:
         sys.exit(__doc__.strip().splitlines()[-1])
@@ -137,7 +145,8 @@ def main(argv):
     def postpone(seconds, retry=False):
         cmd = " ".join(shlex.quote(x) for x in (str(Path(__file__).resolve()), str(nid), str(delay), str(int(last)), todo))
         envs = " ".join(f"{k}={shlex.quote(os.environ[k])}" for k in
-                        ("CC_PROJECT", "CC_SESSION_KEY", "CC_BIN", "BOARD_DIR", "GATE_SETUP_DIR", "GATE_DIR")
+                        ("CC_PROJECT", "CC_SESSION_KEY", "CC_BIN", "BOARD_DIR", "GATE_SETUP_DIR", "GATE_DIR",
+                         "BOTHOUSE_DATA_DIR", "CC_DATA_DIR")
                         if os.environ.get(k))
         if retry:
             envs += ' BOTHOUSE_LATER_RETRY=1'
@@ -145,7 +154,9 @@ def main(argv):
                                 capture_output=True, text=True)
         if result.returncode:
             _set_next(nid, 0)
-            print(f'复查 #{nid} 延期登记失败，返回码 {result.returncode}', file=sys.stderr)
+            detail = _err_detail(result)
+            suffix = f'（{detail}）' if detail else ''
+            print(f'复查 #{nid} 延期登记失败，返回码 {result.returncode}{suffix}', file=sys.stderr)
             return 1
         _set_next(nid, time.time() + seconds)
         return 0
@@ -168,13 +179,19 @@ def main(argv):
             return postpone(_deadline.INTERVAL_CAP, retry=True)
         _set_next(nid, 0)
         reason = '复查过于频繁' if blocked else f'登记失败，返回码 {result.returncode}'
+        if not blocked:
+            detail = _err_detail(result)
+            if detail:
+                reason += f'（{detail}）'
         print(f'复查 #{nid}：{reason}', file=sys.stderr)
         return 75 if blocked else 1
     failed = False
     for timer_id, other, _ in more:
-        removed = subprocess.run([_cc(), 'timer', 'del', timer_id], capture_output=True)
+        removed = subprocess.run([_cc(), 'timer', 'del', timer_id], capture_output=True, text=True)
         if removed.returncode:
-            print(f'复查 #{other} 旧提醒撤销未确认，返回码 {removed.returncode}', file=sys.stderr)
+            detail = _err_detail(removed)
+            suffix = f'（{detail}）' if detail else ''
+            print(f'复查 #{other} 旧提醒撤销未确认，返回码 {removed.returncode}{suffix}', file=sys.stderr)
             failed = True
         else:
             _set_next(other, 0)

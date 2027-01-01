@@ -1233,6 +1233,13 @@ func (e *Engine) executeTimerShell(p Platform, replyCtx any, job *TimerJob) erro
 		shellCmd = exec.CommandContext(ctx, "sh", "-c", job.Exec)
 	}
 	shellCmd.Dir = workDir
+	if e.dataDir != "" {
+		// Shell jobs need the same authoritative storage root as interactive role sessions.
+		shellCmd.Env = MergeEnv(shellCmd.Environ(), []string{
+			"BOTHOUSE_DATA_DIR=" + e.dataDir,
+			"CC_DATA_DIR=" + e.dataDir,
+		})
+	}
 	ownScheduledShell(shellCmd)
 	scheduledShellDeadline(shellCmd, ctx)
 	if boardID := job.followUpBoard(); boardID != "" {
@@ -1256,7 +1263,8 @@ func (e *Engine) executeTimerShell(p Platform, replyCtx any, job *TimerJob) erro
 		if (errors.As(err, &exitErr) && exitErr.ExitCode() == 75) || bytes.Contains(output, []byte("anti-spin guard:")) {
 			notice = MsgFollowUpTooFrequent
 		}
-		slog.Error("timer: follow-up not confirmed", "job", job.ID, "board", boardID, "error", err, "reason", notice)
+		detail := truncateStr(strings.TrimSpace(string(output)), 500)
+		slog.Error("timer: follow-up not confirmed", "job", job.ID, "board", boardID, "error", err, "reason", notice, "output", detail)
 		e.sendSystemNotice(p, replyCtx, fmt.Sprintf(e.i18n.TPrompt(notice), boardID))
 		return fmt.Errorf("follow-up #%s: %w", boardID, err)
 	}

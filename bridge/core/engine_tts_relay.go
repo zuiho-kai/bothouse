@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -567,6 +568,8 @@ func relayPartialResponseOrError(ctxErr error, textParts []string, fromProject, 
 // 来源：沿用既有 relay 后台 drain 的 10 分钟安全期限。
 var relayDrainSafety = 10 * time.Minute
 
+var errRelayDrainTimedOut = errors.New("relay: background drain timed out; session closed")
+
 // drainRelaySession runs in a goroutine after a relay timeout. It lets the
 // agent finish its current turn (saving the session ID for future resumption),
 // auto-approves any permission requests, and then closes the session. A 10-minute
@@ -715,7 +718,14 @@ func (e *Engine) drainTrackedRelaySession(run *trackedRelay, turnScope quotaScop
 		case <-timeout:
 			slog.Warn("relay: background drain timed out, closing session",
 				"relay_key", relaySessionKey)
+			textParts, response, resultReceived = relayTakeBuffered(ctx, nil, events, textParts, response, resultReceived)
 			closeSession()
+			if resultReceived { // only Send is still out; the answer is in
+				teamOutcome, completionErr = teamWorkCompleted, nil
+				return
+			}
+			teamOutcome, completionErr = teamWorkFailed, errRelayDrainTimedOut
+			response = strings.Join(textParts, "")
 			return
 		case <-e.ctx.Done():
 			closeSession()
