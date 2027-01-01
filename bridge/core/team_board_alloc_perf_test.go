@@ -128,6 +128,13 @@ func TestReadTeamFilesSteadyAvoidsReread(t *testing.T) {
 		t.Fatalf("removed status still present: len=%d", len(got))
 	}
 
+	// Dot-prefixed project names are valid config names and must not be filtered out.
+	writeStatus(".worker", "Dot Worker", now.Add(time.Second))
+	got = readTeamFiles(dir, now.Add(time.Second))
+	if len(got) != 6 || got[0].Project != ".worker" {
+		t.Fatalf("expected dot-prefixed status file loaded, got %+v", got)
+	}
+
 	// Staleness filter must still apply dynamically as now advances.
 	got = readTeamFiles(dir, now.Add(teamStaleAfter+time.Minute))
 	if len(got) != 0 {

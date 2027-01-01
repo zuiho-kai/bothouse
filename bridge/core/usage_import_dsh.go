@@ -40,10 +40,11 @@ type DSHUsageSource struct {
 }
 
 type dshSlugCache struct {
-	stamp    FileStamp
-	loaded   bool
-	sessions map[string][]string // sessionDirName -> matched log file paths
-	pending  map[string]struct{} // sessionDirName without a v4 log file yet
+	stamp         FileStamp
+	loaded        bool
+	sessions      map[string][]string  // sessionDirName -> matched log file paths
+	sessionStamps map[string]FileStamp // sessionDirName -> directory stamp when sessions[sid] was read
+	pending       map[string]struct{}  // sessionDirName without a v4 log file yet
 }
 
 type dshHomeCache struct {
@@ -142,8 +143,9 @@ func (s *DSHUsageSource) refreshHomeLocked(home string) (*dshHomeCache, error) {
 			present[name] = struct{}{}
 			if hc.slugs[name] == nil {
 				hc.slugs[name] = &dshSlugCache{
-					sessions: map[string][]string{},
-					pending:  map[string]struct{}{},
+					sessions:      map[string][]string{},
+					sessionStamps: map[string]FileStamp{},
+					pending:       map[string]struct{}{},
 				}
 				changed = true
 			}
@@ -164,6 +166,7 @@ func (s *DSHUsageSource) refreshHomeLocked(home string) (*dshHomeCache, error) {
 		if err != nil || !slugStamp.Exists() {
 			if len(sc.sessions) > 0 || len(sc.pending) > 0 {
 				sc.sessions = map[string][]string{}
+				sc.sessionStamps = map[string]FileStamp{}
 				sc.pending = map[string]struct{}{}
 				changed = true
 			}
@@ -177,24 +180,32 @@ func (s *DSHUsageSource) refreshHomeLocked(home string) (*dshHomeCache, error) {
 				continue
 			}
 			nextSessions := make(map[string][]string, len(entries))
+			nextStamps := make(map[string]FileStamp, len(entries))
 			nextPending := map[string]struct{}{}
 			for _, e := range entries {
 				sid := e.Name()
 				if len(sid) == 0 || sid[0] == '.' {
 					continue
 				}
-				if prev, ok := sc.sessions[sid]; ok && len(prev) > 0 {
+				sessDir := filepath.Join(slugDir, sid)
+				sessStamp, sErr := StatFileStamp(sessDir)
+				if prev, ok := sc.sessions[sid]; ok && len(prev) > 0 && sErr == nil && sessStamp.Exists() && sc.sessionStamps[sid] == sessStamp {
 					nextSessions[sid] = prev
+					nextStamps[sid] = sessStamp
 					continue
 				}
-				matched := dshSessionLogFiles(filepath.Join(slugDir, sid))
+				matched := dshSessionLogFiles(sessDir)
 				if len(matched) > 0 {
 					nextSessions[sid] = matched
+					if sErr == nil && sessStamp.Exists() {
+						nextStamps[sid] = sessStamp
+					}
 				} else {
 					nextPending[sid] = struct{}{}
 				}
 			}
 			sc.sessions = nextSessions
+			sc.sessionStamps = nextStamps
 			sc.pending = nextPending
 			sc.stamp = slugStamp
 			sc.loaded = true
@@ -202,8 +213,12 @@ func (s *DSHUsageSource) refreshHomeLocked(home string) (*dshHomeCache, error) {
 			continue
 		}
 		for sid := range sc.pending {
-			if matched := dshSessionLogFiles(filepath.Join(slugDir, sid)); len(matched) > 0 {
+			sessDir := filepath.Join(slugDir, sid)
+			if matched := dshSessionLogFiles(sessDir); len(matched) > 0 {
 				sc.sessions[sid] = matched
+				if sessStamp, sErr := StatFileStamp(sessDir); sErr == nil && sessStamp.Exists() {
+					sc.sessionStamps[sid] = sessStamp
+				}
 				delete(sc.pending, sid)
 				changed = true
 			}
@@ -211,32 +226,7 @@ func (s *DSHUsageSource) refreshHomeLocked(home string) (*dshHomeCache, error) {
 	}
 
 	if changed {
-		hc.sessionDirs = map[string]string{}
-		var all []string
-		for slugName, sc := range hc.slugs {
-			slugDir := filepath.Join(sessionsDir, slugName)
-			for sid, paths := range sc.sessions {
-				hc.sessionDirs[sid] = filepath.Join(slugDir, sid)
-				all = append(all, paths...)
-			}
-			for sid := range sc.pending {
-				hc.sessionDirs[sid] = filepath.Join(slugDir, sid)
-			}
-		}
-		sort.Strings(all)
-		hc.allFiles = all
-		hc.byRoot = map[string][]string{}
-		hc.unresolved = map[string]string{}
-		for _, p := range all {
-			dir := filepath.Dir(p)
-			own := filepath.Base(dir)
-			if root, ok := s.resolveRootLocked(sessionsDir, own, dir, hc.sessionDirs); ok {
-				hc.byRoot[root] = append(hc.byRoot[root], p)
-			} else {
-				hc.unresolved[p] = own
-			}
-		}
-		hc.gen++
+		s.rebuildHomeIndexesLocked(hc, sessionsDir)
 		return hc, nil
 	}
 
@@ -249,6 +239,68 @@ func (s *DSHUsageSource) refreshHomeLocked(home string) (*dshHomeCache, error) {
 		}
 	}
 	return hc, nil
+}
+
+func (s *DSHUsageSource) rebuildHomeIndexesLocked(hc *dshHomeCache, sessionsDir string) {
+	hc.sessionDirs = map[string]string{}
+	var all []string
+	for slugName, sc := range hc.slugs {
+		slugDir := filepath.Join(sessionsDir, slugName)
+		for sid, paths := range sc.sessions {
+			hc.sessionDirs[sid] = filepath.Join(slugDir, sid)
+			all = append(all, paths...)
+		}
+		for sid := range sc.pending {
+			hc.sessionDirs[sid] = filepath.Join(slugDir, sid)
+		}
+	}
+	sort.Strings(all)
+	hc.allFiles = all
+	hc.byRoot = map[string][]string{}
+	hc.unresolved = map[string]string{}
+	for _, p := range all {
+		dir := filepath.Dir(p)
+		own := filepath.Base(dir)
+		if root, ok := s.resolveRootLocked(sessionsDir, own, dir, hc.sessionDirs); ok {
+			hc.byRoot[root] = append(hc.byRoot[root], p)
+		} else {
+			hc.unresolved[p] = own
+		}
+	}
+	hc.gen++
+}
+
+func (s *DSHUsageSource) refreshSessionDirLocked(hc *dshHomeCache, sid string) bool {
+	sessDir := hc.sessionDirs[sid]
+	if sessDir == "" {
+		return false
+	}
+	slugName := filepath.Base(filepath.Dir(sessDir))
+	sc := hc.slugs[slugName]
+	if sc == nil {
+		return false
+	}
+	sessStamp, err := StatFileStamp(sessDir)
+	if err == nil && sessStamp.Exists() && sc.sessionStamps[sid] == sessStamp {
+		return false
+	}
+	matched := dshSessionLogFiles(sessDir)
+	if len(matched) > 0 {
+		sc.sessions[sid] = matched
+		if err == nil && sessStamp.Exists() {
+			sc.sessionStamps[sid] = sessStamp
+		} else {
+			delete(sc.sessionStamps, sid)
+		}
+		delete(sc.pending, sid)
+	} else {
+		delete(sc.sessions, sid)
+		delete(sc.sessionStamps, sid)
+		if err == nil && sessStamp.Exists() {
+			sc.pending[sid] = struct{}{}
+		}
+	}
+	return true
 }
 
 func (s *DSHUsageSource) Files() ([]string, error) {
@@ -307,6 +359,23 @@ func (s *DSHUsageSource) FilesForSessions(ids map[string]bool) ([]string, error)
 		hc, err := s.refreshHomeLocked(h)
 		if err != nil {
 			return nil, err
+		}
+		rebuilt := false
+		for id, ok := range ids {
+			if !ok || id == "" {
+				continue
+			}
+			if s.refreshSessionDirLocked(hc, id) {
+				rebuilt = true
+			}
+			for _, p := range hc.byRoot[id] {
+				if own := filepath.Base(filepath.Dir(p)); own != id && s.refreshSessionDirLocked(hc, own) {
+					rebuilt = true
+				}
+			}
+		}
+		if rebuilt {
+			s.rebuildHomeIndexesLocked(hc, filepath.Join(h, "sessions"))
 		}
 		for id, ok := range ids {
 			if !ok || id == "" {

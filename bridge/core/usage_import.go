@@ -80,6 +80,7 @@ type UsageImporter struct {
 
 	stateStamp  FileStamp
 	stateLoaded bool
+	stateDirty  bool
 	state       usageImportState
 }
 
@@ -233,10 +234,12 @@ func (im *UsageImporter) sessionRolesLocked() map[string]string {
 			continue
 		}
 		per, ok := readSessionRolesFile(p)
-		im.rolesFileStamp[p] = fStamp
 		if ok {
+			im.rolesFileStamp[p] = fStamp
 			im.rolesPerFile[p] = per
 		} else {
+			slog.Warn("usage import: read session roles failed", "path", p)
+			delete(im.rolesFileStamp, p)
 			delete(im.rolesPerFile, p)
 		}
 		changed = true
@@ -283,7 +286,6 @@ func (im *UsageImporter) Sync() error {
 	defer im.mu.Unlock()
 	roles := im.sessionRolesLocked()
 	st := im.loadStateLocked()
-	dirty := false
 	var firstErr error
 	for _, src := range im.sources {
 		files, err := src.Files()
@@ -330,13 +332,17 @@ func (im *UsageImporter) Sync() error {
 			}
 			if !existed || next != *fs {
 				st.Files[key] = &next
-				dirty = true
+				im.stateDirty = true
 			}
 		}
 	}
-	if dirty || !im.stateStamp.Exists() {
-		if err := im.saveStateLocked(st); err != nil && firstErr == nil {
-			firstErr = err
+	if im.stateDirty || !im.stateStamp.Exists() {
+		if err := im.saveStateLocked(st); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+		} else {
+			im.stateDirty = false
 		}
 	}
 	return firstErr

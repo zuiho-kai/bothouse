@@ -235,6 +235,66 @@ func TestUsageSourcesConcurrentCacheSafety(t *testing.T) {
 	wg.Wait()
 }
 
+// TestUsageCacheInvalidationEdgeCases verifies cache invalidation across
+// interleaved Files()/FilesForSessions() calls and alternate log filenames.
+func TestUsageCacheInvalidationEdgeCases(t *testing.T) {
+	// 1. Deleting a Claude project between Files() and FilesForSessions() must
+	// still invalidate the next Files() call.
+	claudeDir := t.TempDir()
+	projDir := filepath.Join(claudeDir, "-tmp-proj-del")
+	if err := os.MkdirAll(projDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sid := "d52451e4-5186-497b-9999-000000000001"
+	logPath := filepath.Join(projDir, sid+".jsonl")
+	if err := os.WriteFile(logPath, []byte(claudeLine1+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	claudeSrc := ClaudeCodeUsageSource{Dir: claudeDir}
+	if files, err := claudeSrc.Files(); err != nil || len(files) != 1 {
+		t.Fatalf("initial claude Files() = %v, %v", files, err)
+	}
+	if err := os.RemoveAll(projDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := claudeSrc.FilesForSessions(map[string]bool{sid: true}); err != nil {
+		t.Fatalf("FilesForSessions after delete: %v", err)
+	}
+	if files, err := claudeSrc.Files(); err != nil || len(files) != 0 {
+		t.Fatalf("expected 0 claude files after project removal + locator call, got %v, %v", files, err)
+	}
+
+	// 2. Active DSH session gaining an alternate compression log filename must be
+	// discovered by FilesForSessions(), and removal must drop the vanished path.
+	dshHome := t.TempDir()
+	sessDir := filepath.Join(dshHome, "sessions", "slug-00", "dsh-alt-001")
+	if err := os.MkdirAll(sessDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	plainLog := filepath.Join(sessDir, "session.v4.jsonl")
+	if err := os.WriteFile(plainLog, []byte(`{"type":"session","id":"dsh-alt-001","parentSession":""}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dshSrc := &DSHUsageSource{Homes: []string{dshHome}}
+	ids := map[string]bool{"dsh-alt-001": true}
+	if files, err := dshSrc.FilesForSessions(ids); err != nil || len(files) != 1 {
+		t.Fatalf("initial dsh FilesForSessions = %v, %v", files, err)
+	}
+	zstdLog := filepath.Join(sessDir, "session.v4.jsonl.zstd")
+	if err := os.WriteFile(zstdLog, []byte("stub"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if files, err := dshSrc.FilesForSessions(ids); err != nil || len(files) != 2 {
+		t.Fatalf("expected 2 dsh logs after adding .zstd alongside plain log, got %v, %v", files, err)
+	}
+	if err := os.Remove(plainLog); err != nil {
+		t.Fatal(err)
+	}
+	if files, err := dshSrc.FilesForSessions(ids); err != nil || len(files) != 1 || files[0] != zstdLog {
+		t.Fatalf("expected only .zstd log after removing plain log, got %v, %v", files, err)
+	}
+}
+
 func BenchmarkTurnSpendMeterReadUnchanged(b *testing.B) {
 	_, dshHome, codexHome, claudeDir, _, _, activeClaude := setupUsagePerfFixtures(b, 15, 15, 10, 15, 5, 30)
 	cfg := &turnSpendSetup{

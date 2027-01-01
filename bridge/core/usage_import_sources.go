@@ -32,6 +32,7 @@ type claudeDirCacheEntry struct {
 	lastUsed  atomic.Int64
 	rootStamp FileStamp
 	loaded    bool
+	allDirty  bool
 	projs     map[string]*claudeProjCache
 	projNames []string
 	allFiles  []string
@@ -219,7 +220,7 @@ func (s ClaudeCodeUsageSource) Files() ([]string, error) {
 			}
 		}
 	}
-	if changed {
+	if changed || ent.allDirty {
 		var mainAll, subAll []string
 		for _, proj := range ent.projNames {
 			pc := ent.projs[proj]
@@ -231,6 +232,7 @@ func (s ClaudeCodeUsageSource) Files() ([]string, error) {
 		sort.Strings(mainAll)
 		sort.Strings(subAll)
 		ent.allFiles = append(mainAll, subAll...)
+		ent.allDirty = false
 	}
 	return ent.allFiles, nil
 }
@@ -243,7 +245,10 @@ func (s ClaudeCodeUsageSource) FilesForSessions(ids map[string]bool) ([]string, 
 	}
 	ent := claudeUsageCache.entryFor(s.Dir)
 	ent.mu.Lock()
-	_, err := ent.refreshProjNamesLocked(s.Dir)
+	changed, err := ent.refreshProjNamesLocked(s.Dir)
+	if changed {
+		ent.allDirty = true
+	}
 	if err != nil || !ent.loaded || len(ent.projNames) == 0 {
 		ent.mu.Unlock()
 		return nil, err
@@ -353,6 +358,7 @@ type codexHomeCacheEntry struct {
 	lastUsed      atomic.Int64
 	sessionsStamp FileStamp
 	sessionsReady bool
+	allDirty      bool
 	years         map[string]*codexYearCache
 	archivedStamp FileStamp
 	archivedReady bool
@@ -562,6 +568,9 @@ func (ent *codexHomeCacheEntry) refreshLocked(home string, src CodexUsageSource)
 		}
 	}
 
+	if changed {
+		ent.allDirty = true
+	}
 	archivedDir := filepath.Join(home, "archived_sessions")
 	archivedStamp, err := StatFileStamp(archivedDir)
 	if err != nil {
@@ -572,7 +581,7 @@ func (ent *codexHomeCacheEntry) refreshLocked(home string, src CodexUsageSource)
 			ent.archivedStamp = FileStamp{}
 			ent.archivedReady = false
 			ent.archivedFiles = nil
-			changed = true
+			ent.allDirty = true
 		}
 	} else if !ent.archivedReady || ent.archivedStamp != archivedStamp {
 		files, err := readCodexRolloutDir(archivedDir)
@@ -580,11 +589,11 @@ func (ent *codexHomeCacheEntry) refreshLocked(home string, src CodexUsageSource)
 			ent.archivedFiles = files
 			ent.archivedStamp = archivedStamp
 			ent.archivedReady = true
-			changed = true
+			ent.allDirty = true
 		}
 	}
 
-	if changed {
+	if ent.allDirty {
 		var sessAll []string
 		for _, yc := range ent.years {
 			for _, mc := range yc.months {
@@ -605,6 +614,7 @@ func (ent *codexHomeCacheEntry) refreshLocked(home string, src CodexUsageSource)
 		}
 		ent.allFiles = all
 		ent.bySession = bySession
+		ent.allDirty = false
 	}
 	return nil
 }

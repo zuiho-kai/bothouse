@@ -288,10 +288,16 @@ func (e *Engine) taskForumLoadLocked() *taskForumState {
 			if raw, rErr := os.ReadFile(path); rErr == nil {
 				if uErr := json.Unmarshal(raw, &t.state); uErr != nil {
 					slog.Warn("task forum: bad state file", "path", path, "error", uErr)
+					t.stateStamp = FileStamp{}
+					t.stateLoaded = false
+				} else {
+					t.stateStamp = stamp
+					t.stateLoaded = true
 				}
+			} else {
+				t.stateStamp = FileStamp{}
+				t.stateLoaded = false
 			}
-			t.stateStamp = stamp
-			t.stateLoaded = true
 		} else {
 			t.stateStamp = FileStamp{}
 			t.stateLoaded = false
@@ -337,13 +343,11 @@ func (e *Engine) taskForumSaveLocked() {
 		slog.Warn("task forum: save state failed", "error", err)
 		return
 	}
-	if stamp, sErr := StatFileStamp(path); sErr == nil && stamp.Exists() {
-		t.statePath = path
-		t.stateStamp = stamp
-		t.stateLoaded = true
-	} else {
-		t.stateLoaded = false
-	}
+	// Invalidate rather than restating path, so a concurrent writer replacing
+	// task_forum.json between write and stat cannot pair our state with its stamp.
+	t.statePath = path
+	t.stateStamp = FileStamp{}
+	t.stateLoaded = false
 }
 
 // taskForumTagOf maps the board's own state (teamTaskBoardStateOf, the same reading the pinned

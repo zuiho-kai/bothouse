@@ -57,14 +57,19 @@ func TestUsageLogDevinSteadyFilesAvoidsRequery(t *testing.T) {
 		t.Fatalf("initial Files() = %d, want 200", len(files))
 	}
 
+	var benchErr error
 	res := testing.Benchmark(func(b *testing.B) {
 		for i := 0; i < b.N; i++ {
 			got, err := src.Files()
 			if err != nil || len(got) != 200 {
-				b.Fatalf("Files() len=%d err=%v", len(got), err)
+				benchErr = fmt.Errorf("Files() len=%d err=%v", len(got), err)
+				b.Fatalf("%v", benchErr)
 			}
 		}
 	})
+	if benchErr != nil {
+		t.Fatal(benchErr)
+	}
 	if res.AllocedBytesPerOp() > 16*1024 {
 		t.Errorf("steady devin Files() over 200 sessions allocated %d B/op (want <= 16 KiB)", res.AllocedBytesPerOp())
 	}

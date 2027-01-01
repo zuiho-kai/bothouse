@@ -751,7 +751,7 @@ func readTeamFiles(dir string, now time.Time) []teamFile {
 		present := make(map[string]struct{}, len(entries))
 		for _, e := range entries {
 			name := e.Name()
-			if len(name) == 0 || name[0] == '.' || !strings.HasSuffix(name, teamStatusFileExt) || isTeamBridgeMetaJSON(name) {
+			if len(name) == 0 || !strings.HasSuffix(name, teamStatusFileExt) || isTeamBridgeMetaJSON(name) {
 				continue
 			}
 			p := filepath.Join(cleanDir, name)
@@ -777,13 +777,16 @@ func readTeamFiles(dir string, now time.Time) []teamFile {
 		}
 		cached := ent.files[path]
 		if cached == nil || cached.stamp != fStamp {
+			raw, rErr := os.ReadFile(path)
+			if rErr != nil {
+				delete(ent.files, path)
+				continue
+			}
 			cached = &teamStatusFileCached{stamp: fStamp}
-			if raw, rErr := os.ReadFile(path); rErr == nil {
-				var f teamFile
-				if json.Unmarshal(raw, &f) == nil && !f.Updated.IsZero() {
-					cached.file = f
-					cached.valid = true
-				}
+			var f teamFile
+			if json.Unmarshal(raw, &f) == nil && !f.Updated.IsZero() {
+				cached.file = f
+				cached.valid = true
 			}
 			ent.files[path] = cached
 		}
