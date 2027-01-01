@@ -3379,10 +3379,55 @@ def is_self_review_fix(item, viewer, active_rows=None, done_rows=None):
     return actor_matches(auth.get("fix_author"), viewer)
 
 
+def _pending_stage_swap_sync_for(item, auth=None):
+    """Return unreconciled PendingSwapSync from goal-follow.json if board state has not caught up yet."""
+    ids = []
+    for row in (auth, item):
+        if isinstance(row, dict) and row.get("id") is not None:
+            key = str(row["id"])
+            if key not in ids:
+                ids.append(key)
+    if not ids:
+        return None
+    follow_path = _path("goal-follow.json")
+    try:
+        if not os.path.exists(follow_path):
+            return None
+        with open(follow_path, "r", encoding="utf-8") as f:
+            book = json.load(f)
+    except Exception:
+        return None
+    if not isinstance(book, dict):
+        return None
+    ref_row = auth if isinstance(auth, dict) and auth else (item if isinstance(item, dict) else {})
+    for key in ids:
+        rec = book.get(key)
+        if not isinstance(rec, dict):
+            continue
+        pending = rec.get("PendingSwapSync")
+        if not isinstance(pending, dict) or not pending.get("swap_state"):
+            continue
+        already_applied = (
+            ref_row.get("swap_state") == pending.get("swap_state")
+            and int(ref_row.get("swap_count") or 0) == int(pending.get("swap_count") or 0)
+            and str(ref_row.get("fix_author") or "") == str(pending.get("fix_author") or "")
+            and (not pending.get("fix_commit") or str(ref_row.get("fix_commit") or "") == str(pending.get("fix_commit") or ""))
+        )
+        if not already_applied:
+            return (key, pending)
+    return None
+
+
 def _check_review_fix_pass_allowed(item, viewer=None, active_rows=None, done_rows=None):
-    """Reject approval while escalated, and reject self-approval when fix_author attempts to pass their own review-fix commit."""
+    """Reject approval while sync is pending or escalated, and reject self-approval when fix_author attempts to pass their own review-fix commit."""
     who = (viewer if viewer is not None else os.environ.get("CC_PROJECT", "")).strip()
     auth = resolve_review_fix_item(item, active_rows=active_rows, done_rows=done_rows)
+    pending_sync = _pending_stage_swap_sync_for(item, auth)
+    if pending_sync is not None:
+        card_id, pending = pending_sync
+        raise ValueError(
+            f"不能放行：#{card_id} 有待同步写板的审改状态（{pending.get('swap_state')}），请等待写板一致后再放行"
+        )
     if isinstance(auth, dict) and auth.get("swap_state") == "escalated":
         target_id = auth.get("id") or (item.get("id") if isinstance(item, dict) else "")
         note = str(auth.get("swap_note") or "").strip()

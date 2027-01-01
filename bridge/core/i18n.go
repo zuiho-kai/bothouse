@@ -795,6 +795,10 @@ const (
 	MsgTaskReviewOverdue            MsgKey = "task_review_overdue"
 	MsgTaskReviewPrompt             MsgKey = "task_review_prompt"
 	MsgTaskReviewSwapPrompt         MsgKey = "task_review_swap_prompt"
+	MsgStageSwapStatusDrift         MsgKey = "stage_swap_status_drift"
+	MsgStageSwapStatusCap           MsgKey = "stage_swap_status_cap"
+	MsgStageSwapStatusPending       MsgKey = "stage_swap_status_pending"
+	MsgStageSwapStatusPendingCommit MsgKey = "stage_swap_status_pending_commit"
 	MsgTaskReviewEscalate           MsgKey = "task_review_escalate"
 	MsgTaskReviewUnavailable        MsgKey = "task_review_unavailable"
 	MsgTaskForumRoundupWaiting      MsgKey = "task_forum_roundup_waiting"
@@ -1525,16 +1529,48 @@ var messages = map[MsgKey]map[Language]string{
 	},
 
 	MsgTaskReviewPrompt: {
-		LangEnglish:            "%s: %s. Handoff: %s. Sweep all issues in one pass and verify artifacts first. For actionable blockers or in-scope small fixes, you may append new fix commits (never overwrite author commits) with red-to-green tests and swap to the original author via board review-fix %[4]d --by <your-name> --commit <sha> --note <summary>. Accept with board done %[4]d <rework-count>, or record feedback with board reject %[4]d <feedback> and continue through th again %[4]d <feedback>. Check workspace occupancy; use a free workspace or queue. The dispatcher owns verification, not the user. A returned report is not acceptance.",
-		LangChinese:            "%s：%s。交接：%s。请一轮扫全并先核对实际产物；可落地的根因阻塞或范围内小问题可直接在新分支或追加新提交顺手修完并跑红转绿测试，再跑 board review-fix %[4]d --by <你的名字> --commit <sha> --note <摘要> 身份互换由原作者核增量 diff。无阻塞则收口（board done %[4]d <返工次数>），或记录问题（board reject %[4]d <问题>）后用 th again %[4]d <问题> 续办。先核对原工作区占用，占用时排队或选空闲区。不得把待核对交给用户，不得把交回当验收。",
-		LangTraditionalChinese: "%s：%s。交接：%s。先核對產物，再用 board done %[4]d <返工次數> 收口，或 board reject %[4]d <問題> 記錄問題並 th again %[4]d <問題> 續辦。先核對工作區占用，忙碌時排隊或選空閒區。驗收歸派活人，不交給使用者；交回不等於驗收。",
-		LangJapanese:           "%s：%s。引継ぎ：%s。成果物を検証し、board done %[4]d <修正回数> で承認するか、board reject %[4]d <問題> に記録し th again %[4]d <問題> で再開してください。空き作業区がなければ待機してください。依頼担当が検収してください。返却は承認ではありません。",
-		LangSpanish:            "%s: %s. Traspaso: %s. Verifica los artefactos y acepta con board done %[4]d <revisiones>, o registra problemas con board reject %[4]d <problemas> y continúa con th again %[4]d <problemas>. Comprueba la ocupación; usa un espacio libre o la cola. La verificación corresponde al coordinador, no al usuario. Entrega no significa aceptación.",
+		LangEnglish:            "%s: %s. Handoff: %s. Sweep all issues in one pass and verify artifacts first. For actionable blockers or in-scope small fixes, you may append new fix commits (never overwrite author commits) with red-to-green tests and swap to the designated non-fix-author (typically the original author on round 1) via board review-fix %[4]d --by <your-name> --commit <sha> --note <summary>. Accept with board done %[4]d <rework-count>, or record feedback with board reject %[4]d <feedback> and continue through th again %[4]d <feedback>. Check workspace occupancy; use a free workspace or queue. The dispatcher owns verification, not the user. A returned report is not acceptance.",
+		LangChinese:            "%s：%s。交接：%s。请一轮扫全并先核对实际产物；可落地的根因阻塞或范围内小问题可直接在新分支或追加新提交顺手修完并跑红转绿测试，再跑 board review-fix %[4]d --by <你的名字> --commit <sha> --note <摘要> 身份互换由登记的非本次修复人（首轮通常是原作者）核增量 diff。无阻塞则收口（board done %[4]d <返工次数>），或记录问题（board reject %[4]d <问题>）后用 th again %[4]d <问题> 续办。先核对原工作区占用，占用时排队或选空闲区。不得把待核对交给用户，不得把交回当验收。",
+		LangTraditionalChinese: "%s：%s。交接：%s。請一輪掃全並先核對實際產物；可落地的根因阻塞或範圍內小問題可直接在新分支或追加新提交順手修完並跑紅轉綠測試，再跑 board review-fix %[4]d --by <你的名字> --commit <sha> --note <摘要> 身份互換由登記的非本次修復人（首輪通常是原作者）核對增量 diff。無阻塞則以 board done %[4]d <返工次數> 收口，或以 board reject %[4]d <問題> 記錄問題並用 th again %[4]d <問題> 續辦。先核對工作區占用，忙碌時排隊或選空閒區。驗收歸派活人，不交給使用者；交回不等於驗收。",
+		LangJapanese:           "%s：%s。引継ぎ：%s。最初に一括レビューで成果物を検証してください。対応可能な根本原因ブロッカーや範囲内の小修正は、元のコミットを上書きせず新規コミットで修正し赤→緑テストを通してから board review-fix %[4]d --by <自分の名前> --commit <sha> --note <要約> で担当を切り替え、修正者以外の検証者（初回は通常元の作成者）に差分のみ確認を依頼してください。問題なければ board done %[4]d <修正回数> で承認し、差し戻しは board reject %[4]d <問題> に記録して th again %[4]d <問題> で再開してください。空き作業区がなければ待機してください。依頼担当が検収してください。返却は承認ではありません。",
+		LangSpanish:            "%s: %s. Traspaso: %s. Revisa todos los problemas en una sola pasada y verifica los artefactos primero. Para bloqueos corregibles o ajustes pequeños dentro del alcance, puedes añadir nuevos commits de corrección (sin sobrescribir los del autor) con pruebas rojo-a-verde y rotar la verificación al verificador designado distinto del autor de la corrección (normalmente el autor original en la primera ronda) con board review-fix %[4]d --by <tu-nombre> --commit <sha> --note <resumen>. Acepta con board done %[4]d <revisiones>, o registra problemas con board reject %[4]d <problemas> y continúa con th again %[4]d <problemas>. Comprueba la ocupación; usa un espacio libre o la cola. La verificación corresponde al coordinador, no al usuario. Entrega no significa aceptación.",
 	},
 
 	MsgTaskReviewSwapPrompt: {
-		LangEnglish: "%s: %s. Reviewer %s appended fix commit %s (%s); roles are swapped so the original author verifies only the incremental diff for requirement alignment (no drift) and no new regressions. Close with board done %[6]d <rework-count>, or report requirement divergence via board review-fix %[6]d --by <your-name> --drift. Do not start a full rework or second full review.",
-		LangChinese: "%s：%s。复审人 %s 已追加修复提交 %s（%s），现身份互换由原作者仅核对本次增量 diff：确认符合原需求、未发生需求漂移且无新回归，通过后跑 board done %[6]d <返工次数> 收口；若发现需求分歧跑 board review-fix %[6]d --by <你的名字> --drift 交主角色或真人拍板，不要重开全量返工或二轮全量复审。",
+		LangEnglish:            "%s: %s. Reviewer %s appended fix commit %s (%s); roles are swapped so the registered non-fix-author (typically the original author on round 1) verifies only the incremental diff for requirement alignment (no drift) and no new regressions. Close with board done %[6]d <rework-count>, or report requirement divergence via board review-fix %[6]d --by <your-name> --drift. Do not start a full rework or second full review.",
+		LangChinese:            "%s：%s。复审人 %s 已追加修复提交 %s（%s），现身份互换由登记的非本次修复人（首轮通常是原作者）仅核对本次增量 diff：确认符合原需求、未发生需求漂移且无新回归，通过后跑 board done %[6]d <返工次数> 收口；若发现需求分歧跑 board review-fix %[6]d --by <你的名字> --drift 交主角色或真人拍板，不要重开全量返工或二轮全量复审。",
+		LangTraditionalChinese: "%s：%s。複審人 %s 已追加修復提交 %s（%s），現身份互換由登記的非本次修復人（首輪通常是原作者）僅核對本次增量 diff：確認符合原需求、未發生需求漂移且無新回歸，通過後跑 board done %[6]d <返工次數> 收口；若發現需求分歧跑 board review-fix %[6]d --by <你的名字> --drift 交主角色或真人拍板，不要重開全量返工或二輪全量複審。",
+		LangJapanese:           "%s：%s。レビュアー %s が修正コミット %s（%s）を追加しました。役割を交代し、今回の修正者以外の指定検証者（初回は通常元の作成者）が差分 diff のみを確認して要件逸脱や新たな回帰がないか検証してください。問題なければ board done %[6]d <修正回数> で完了し、要件の相違があれば board review-fix %[6]d --by <自分の名前> --drift で主担当または人間の判断に委ねてください。全面的なやり直しや再度の全量レビューは行わないでください。",
+		LangSpanish:            "%s: %s. El revisor %s añadió el commit de corrección %s (%s); se intercambian roles para que el verificador designado distinto del autor de la corrección (normalmente el autor original en la primera ronda) verifique solo el diff incremental y confirme alineación con los requisitos sin nuevas regresiones. Cierra con board done %[6]d <revisiones>, o informa divergencia de requisitos con board review-fix %[6]d --by <tu-nombre> --drift. No inicies un retrabajo completo ni una segunda revisión completa.",
+	},
+
+	MsgStageSwapStatusDrift: {
+		LangEnglish:            "Review-fix scope drift: decision required",
+		LangChinese:            "审改分歧待拍板",
+		LangTraditionalChinese: "審改分歧待拍板",
+		LangJapanese:           "レビュー修正の要件相違・判断待ち",
+		LangSpanish:            "Divergencia en revisión-corrección: decisión pendiente",
+	},
+	MsgStageSwapStatusCap: {
+		LangEnglish:            "Review-fix swap cap reached: decision required",
+		LangChinese:            "审改互换达上限待拍板",
+		LangTraditionalChinese: "審改互換達上限待拍板",
+		LangJapanese:           "レビュー修正の交代上限到達・判断待ち",
+		LangSpanish:            "Límite de intercambios revisión-corrección alcanzado: decisión pendiente",
+	},
+	MsgStageSwapStatusPending: {
+		LangEnglish:            "Awaiting incremental diff verify",
+		LangChinese:            "待核增量",
+		LangTraditionalChinese: "待核增量",
+		LangJapanese:           "差分検証待ち",
+		LangSpanish:            "Pendiente de verificar diff incremental",
+	},
+	MsgStageSwapStatusPendingCommit: {
+		LangEnglish:            "Awaiting incremental diff verify (%s)",
+		LangChinese:            "待核增量(%s)",
+		LangTraditionalChinese: "待核增量(%s)",
+		LangJapanese:           "差分検証待ち(%s)",
+		LangSpanish:            "Pendiente de verificar diff incremental (%s)",
 	},
 
 	MsgWatchCantDoEscalate: {
