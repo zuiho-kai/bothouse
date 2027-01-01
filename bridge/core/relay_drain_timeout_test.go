@@ -68,3 +68,38 @@ func TestPlainRelayDrainTimeoutNotifiesDispatcher(t *testing.T) {
 		t.Fatalf("wake prompt does not mention closed session: %q", job.Prompt)
 	}
 }
+
+// A result that arrived before the safety limit stays the outcome even when the
+// backend's Send never returns: the run is neither failed nor without a result.
+func TestPlainRelayDrainTimeoutKeepsReceivedResult(t *testing.T) {
+	old := relayDrainSafety
+	relayDrainSafety = 50 * time.Millisecond
+	t.Cleanup(func() { relayDrainSafety = old })
+
+	e := NewEngine("target", &stubAgent{}, nil, "", LangEnglish)
+	t.Cleanup(e.cancel)
+	s := newTeamRelaySession()
+	s.events <- Event{Type: EventResult, Content: "final answer", Done: true}
+
+	outcome := make(chan teamWorkOutcome, 1)
+	type ending struct {
+		response string
+		err      error
+	}
+	ended := make(chan ending, 1)
+	go e.drainRelaySession(quotaScope{}, context.Background(), nil, s, &Session{}, NewSessionManager(""), "stub", "relay:k", "relay:k",
+		func(o teamWorkOutcome) { outcome <- o }, s.Events(), make(chan error), false, "", []string{"progress note"}, nil, nil,
+		[]func(string, error){func(response string, err error) { ended <- ending{response, err} }})
+
+	select {
+	case got := <-ended:
+		if got.err != nil || got.response != "final answer" {
+			t.Fatalf("completion = %q, %v; want the received result without an error", got.response, got.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("drain did not end at the safety limit")
+	}
+	if o := <-outcome; o != teamWorkCompleted {
+		t.Fatalf("outcome = %q, want %q", o, teamWorkCompleted)
+	}
+}

@@ -718,10 +718,14 @@ func (e *Engine) drainTrackedRelaySession(run *trackedRelay, turnScope quotaScop
 		case <-timeout:
 			slog.Warn("relay: background drain timed out, closing session",
 				"relay_key", relaySessionKey)
-			completionErr = errRelayDrainTimedOut
-			teamOutcome = teamWorkFailed
-			response = strings.Join(textParts, "")
+			textParts, response, resultReceived = relayTakeBuffered(ctx, nil, events, textParts, response, resultReceived)
 			closeSession()
+			if resultReceived { // only Send is still out; the answer is in
+				teamOutcome, completionErr = teamWorkCompleted, nil
+				return
+			}
+			teamOutcome, completionErr = teamWorkFailed, errRelayDrainTimedOut
+			response = strings.Join(textParts, "")
 			return
 		case <-e.ctx.Done():
 			closeSession()
