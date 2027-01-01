@@ -485,6 +485,7 @@ func cloneTeamTaskBoardItem(it teamTaskBoardItem) teamTaskBoardItem {
 		cp := *it.Assigner
 		it.Assigner = &cp
 	}
+	it.FixCommits = slices.Clone(it.FixCommits)
 	it.RelayReturns = slices.Clone(it.RelayReturns)
 	if it.PRBinding != nil {
 		cp := *it.PRBinding

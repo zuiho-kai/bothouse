@@ -141,11 +141,21 @@ type teamTaskBoardItem struct {
 	// Assigner: who set the task (th give, from the turn's caller identity); the final report and
 	// the question call mention them (team_task_assigner.go, #988). nil on rows from before.
 	Assigner *teamTaskAssigner `json:"assigner,omitempty"`
-	Reviewer string            `json:"reviewer"`
+	Reviewer string `json:"reviewer"`
 	// ReviewTier: "complex" sends the verification to the complex-tier role (board tier); anything
 	// else, including unmarked, is simple (user 2026-11-04, 主角色代答 A+C).
-	ReviewTier   string   `json:"review_tier,omitempty"`
-	RelayReturns []string `json:"relay_returns,omitempty"`
+	ReviewTier     string   `json:"review_tier,omitempty"`
+	OriginalAuthor string   `json:"original_author,omitempty"`
+	FixAuthor      string   `json:"fix_author,omitempty"`
+	FixCommit      string   `json:"fix_commit,omitempty"`
+	FixCommits     []string `json:"fix_commits,omitempty"`
+	SwapCount      int      `json:"swap_count,omitempty"`
+	SwapLimit      int      `json:"swap_limit,omitempty"`
+	SwapState      string   `json:"swap_state,omitempty"`
+	SwapNote       string   `json:"swap_note,omitempty"`
+	SwapTarget     int      `json:"swap_target,omitempty"`
+	SwapUpdatedAt  string   `json:"swap_updated_at,omitempty"`
+	RelayReturns   []string `json:"relay_returns,omitempty"`
 	PRBinding    *struct {
 		URL      string `json:"url"`
 		NoDeploy bool   `json:"no_deploy"`

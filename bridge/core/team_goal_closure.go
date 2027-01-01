@@ -451,7 +451,7 @@ required 必须包含每一个原始条款编号（如 R1）及适用阶段。�
 交回材料：%q
 程序核到：%q
 逐项核对用户原话和真实入口证据。工作区本次范围、验收人声明不能豁免必达结果。按原话列出全部适用阶段（如开发、合入、上线、实际可用），仅要方案或本地样品时只列对应阶段。required 写全部必达项，stages 只写已核实的逐项证据，remaining 写缺口。缺证据不算通过。
-阶段通过用 th ok %d "逐条覆盖情况及证据" --closure '{"result":"stage","next_action":"non_author_review|continue|merge|deploy|rework|wait_user","required":["R1","阶段名","必达项"],"stages":{"阶段名":"证据"},"remaining":"未达项"}'（stage 必须填写 next_action：待非作者只读复审填 "non_author_review"，继续沿原单补齐填 "continue"，待合入填 "merge"，待上线部署填 "deploy"，需返工填 "rework"，需用户拍板填 "wait_user"）。仅当全部必达项均有证据时用 final 且 remaining 为空字符串（final 不填 next_action）。交付不实或需返工用 `+reworkCommand+`。系统负责投递、续办和关单，不要自行再派或关单。`, leadAcceptMark, scope, receipt.Board, report.Board, receipt.Original, receipt.Changes, history, clauses, truncateRelayMore(engine.dataDir, "workspace-report", report.Body, chatLeadWakeLimit), check, report.Board, report.Board)
+阶段通过用 th ok %d "逐条覆盖情况及证据" --closure '{"result":"stage","next_action":"non_author_review|continue|merge|deploy|rework|wait_user","required":["R1","阶段名","必达项"],"stages":{"阶段名":"证据"},"remaining":"未达项"}'（stage 必须填写 next_action：待非作者一轮扫全复审/审改一体填 "non_author_review"，继续沿原单补齐填 "continue"，待合入填 "merge"，待上线部署填 "deploy"，需返工填 "rework"，需用户拍板填 "wait_user"）。仅当全部必达项均有证据时用 final 且 remaining 为空字符串（final 不填 next_action）。交付不实或需返工用 `+reworkCommand+`。系统负责投递、续办和关单，不要自行再派或关单。`, leadAcceptMark, scope, receipt.Board, report.Board, receipt.Original, receipt.Changes, history, clauses, truncateRelayMore(engine.dataDir, "workspace-report", report.Body, chatLeadWakeLimit), check, report.Board, report.Board)
 }
 
 func (decision goalDecision) validate(previous *goalReceipt) error {
@@ -660,6 +660,11 @@ func applyGoalReport(owner *Engine, report *pendingReport) error {
 		return err
 	}
 	closeBoard := func(action string, id int, extra ...string) error {
+		if action == "done" || action == "accepted" {
+			if ok, err := flushPendingStageSwapSync(dir, id, time.Now()); !ok {
+				return fmt.Errorf("%s #%d: stage swap state pending board sync: %w", action, id, err)
+			}
+		}
 		args := append([]string{action, strconv.Itoa(id)}, extra...)
 		out, err := owner.runLeadScript(report.Platform+":"+report.Chat, "board", args...)
 		if err != nil {
@@ -697,6 +702,14 @@ func applyGoalReport(owner *Engine, report *pendingReport) error {
 		record.ReviewAssignee = ""
 		record.StageFallbackNotified = false
 		record.StageReviewJobs = nil
+		record.StageOriginalAuthor = strings.TrimSpace(step.OriginalAuthor)
+		record.StageFixAuthor = strings.TrimSpace(step.FixAuthor)
+		record.StageFixCommit = strings.TrimSpace(step.FixCommit)
+		record.StageSwapUpdatedAt = strings.TrimSpace(step.SwapUpdatedAt)
+		record.StageSwapCount = step.SwapCount
+		record.StageSwapPending = false
+		record.StageSwapEscalated = step.SwapState == "escalated"
+		record.StageSwapNote = strings.TrimSpace(step.SwapNote)
 		record.ManualReviewID = 0
 		record.ManualReviewBound = ""
 		if report.Whole {
@@ -711,6 +724,7 @@ func applyGoalReport(owner *Engine, report *pendingReport) error {
 			wantsReview := receipt.NextAction == "non_author_review" && !isReviewCard(*step)
 			record.StageManaged = true
 			record.StageReview = wantsReview
+			record.StageSwapPending = wantsReview && step.SwapState == "awaiting_author_verify"
 			record.StageReviewDone = false
 			if wantsReview {
 				record.StageAuthor = strings.TrimSpace(report.Bot)
