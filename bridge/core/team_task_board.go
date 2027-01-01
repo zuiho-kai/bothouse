@@ -153,6 +153,7 @@ type teamTaskBoardItem struct {
 	SwapLimit      int      `json:"swap_limit,omitempty"`
 	SwapState      string   `json:"swap_state,omitempty"`
 	SwapNote       string   `json:"swap_note,omitempty"`
+	SwapTarget     int      `json:"swap_target,omitempty"`
 	SwapUpdatedAt  string   `json:"swap_updated_at,omitempty"`
 	RelayReturns   []string `json:"relay_returns,omitempty"`
 	PRBinding    *struct {

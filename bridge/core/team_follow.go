@@ -679,7 +679,6 @@ type stageSwapPendingSync struct {
 	BaseFixAuthor     string    `json:"base_fix_author,omitempty"`
 	BaseFixCommit     string    `json:"base_fix_commit,omitempty"`
 	BaseSwapUpdatedAt string    `json:"base_swap_updated_at,omitempty"`
-	BaseBound         string    `json:"base_bound,omitempty"`
 }
 
 var errStageSwapStaleBaseline = errors.New("stage swap board baseline changed")
@@ -741,7 +740,6 @@ func persistStageSwapToBoardChecked(dir string, id int, upd stageSwapPendingSync
 		curAuthor := team.BoardRowString(row, "fix_author")
 		curCommit := team.BoardRowString(row, "fix_commit")
 		curUpdatedAt := team.BoardRowString(row, "swap_updated_at")
-		curBound := team.BoardRowString(row, "bound")
 
 		if curState == upd.SwapState && curCount == upd.SwapCount &&
 			curAuthor == upd.FixAuthor && (upd.FixCommit == "" || curCommit == upd.FixCommit) {
@@ -749,7 +747,7 @@ func persistStageSwapToBoardChecked(dir string, id int, upd stageSwapPendingSync
 		}
 		if curState != upd.BaseSwapState || curCount != upd.BaseSwapCount ||
 			curAuthor != upd.BaseFixAuthor || curCommit != upd.BaseFixCommit ||
-			curUpdatedAt != upd.BaseSwapUpdatedAt || curBound != upd.BaseBound {
+			curUpdatedAt != upd.BaseSwapUpdatedAt {
 			return false, errStageSwapStaleBaseline
 		}
 		if curState == "escalated" && upd.SwapState == "awaiting_author_verify" {
@@ -980,6 +978,13 @@ func pickStageReviewer(e *Engine, item teamTaskBoardItem, record *followRecord, 
 	sort.SliceStable(candidates, func(i, j int) bool {
 		a, b := candidates[i], candidates[j]
 		if record != nil && record.StageSwapPending {
+			regVerifier := strings.TrimSpace(item.Reviewer)
+			if regVerifier != "" {
+				aReg, bReg := authorMatchesEngine(regVerifier, a), authorMatchesEngine(regVerifier, b)
+				if aReg != bReg {
+					return aReg
+				}
+			}
 			orig := firstNonEmpty(record.StageOriginalAuthor, record.StageAuthor, item.OriginalAuthor, item.Who)
 			aOrig, bOrig := authorMatchesEngine(orig, a), authorMatchesEngine(orig, b)
 			if aOrig != bOrig {
@@ -1131,7 +1136,7 @@ func parseStageReviewOutcome(text string) (kind, commit, note string) {
 			n = truncateRunes(lines[idx].clean, 200)
 		}
 		if !isValidStageFixCommit(c) {
-			return "other", "", n
+			return "invalid_fix", "", n
 		}
 		return "fixed", c, n
 	}
@@ -1275,7 +1280,7 @@ func followEvent(e *Engine, chat, source, text string, board int, input bool, jo
 		if wasStageReviewer {
 			outcomeKind, outcomeCommit, outcomeNote = parseStageReviewOutcome(text)
 		}
-		if wasStageReviewer && (evidence.Result != "" || evidence.Decision != "" || evidence.Failure != "" || strings.HasPrefix(evidence.Risk, "风险") || outcomeKind == "fixed" || outcomeKind == "drift") {
+		if wasStageReviewer && (evidence.Result != "" || evidence.Decision != "" || evidence.Failure != "" || strings.HasPrefix(evidence.Risk, "风险") || outcomeKind == "fixed" || outcomeKind == "drift" || outcomeKind == "invalid_fix") {
 			reconcileFollowSwapState(item, record)
 			swapLimit := effectiveSwapLimit(item)
 			switch outcomeKind {
@@ -1307,7 +1312,6 @@ func followEvent(e *Engine, chat, source, text string, board int, input bool, jo
 					BaseFixAuthor:     item.FixAuthor,
 					BaseFixCommit:     item.FixCommit,
 					BaseSwapUpdatedAt: item.SwapUpdatedAt,
-					BaseBound:         item.Bound,
 				}
 				hasPendingSync = true
 				if record.Owner != "" {
@@ -1361,7 +1365,6 @@ func followEvent(e *Engine, chat, source, text string, board int, input bool, jo
 						BaseFixAuthor:     item.FixAuthor,
 						BaseFixCommit:     item.FixCommit,
 						BaseSwapUpdatedAt: item.SwapUpdatedAt,
-						BaseBound:         item.Bound,
 					}
 					hasPendingSync = true
 					if record.Owner != "" {
@@ -1410,11 +1413,16 @@ func followEvent(e *Engine, chat, source, text string, board int, input bool, jo
 						BaseFixAuthor:     item.FixAuthor,
 						BaseFixCommit:     item.FixCommit,
 						BaseSwapUpdatedAt: item.SwapUpdatedAt,
-						BaseBound:         item.Bound,
 					}
 					hasPendingSync = true
 					record.request("复审人已追加修复提交，身份互换由登记的非本次修复人核对增量 diff", now)
 				}
+			case "invalid_fix":
+				record.StageReview = true
+				record.StageReviewDone = false
+				record.Pending = ""
+				record.Started = time.Time{}
+				record.request("复审声明已追加修复但缺少合法提交 SHA，请补充真实提交 SHA 后再进入身份互换", now)
 			default:
 				record.StageReview = false
 				record.StageSwapPending = false

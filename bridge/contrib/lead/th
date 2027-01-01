@@ -760,10 +760,17 @@ def back(argv):
     first, _, rest = text.partition("\n")
     if rest.strip() and rest.split("\n", 1)[0].strip():
         text = first + "\n\n" + rest
-    r = _bridge.run("workspace", "exit", "--file", "-", input=text)
-    if r.returncode != 0:
+    try:
+        r = _bridge.run("workspace", "exit", "--file", "-", input=text)
+    except OSError as e:
         if swap_res is not None:
             board.rollback_review_fix(swap_res.get("rollback"))
+        die(f"#{nid} 没交成（无法启动 bothouse）：{e}")
+    if r.returncode != 0:
+        if swap_res is not None:
+            rolled = board.rollback_review_fix(swap_res.get("rollback"))
+            if not rolled:
+                die(f"#{nid} 交回返回异常（{_bridge.why(r)}），但任务板已记录交回，保留复审修复门禁未回滚，请先核对板状态")
         die(f"#{nid} 没交成：{_bridge.why(r)}")
     if swap_res is not None:
         target_part = f"（目标 #{swap_res['target_id']}）" if swap_res.get("target_id") and swap_res["target_id"] != int(nid) else ""
