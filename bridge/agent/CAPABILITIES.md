@@ -727,6 +727,18 @@ Codex 的子任务做完后，结果只写进父会话线程、不会自己开�
 - acp, antigravity, claudecode, codex, cursor, devin, dsh: 有
 - copilot, gemini, iflow, kimi, opencode, pi, qoder, reasonix, tmux: 没有：适配器没接这项（这个 CLI 自己能不能做没核）
 
+## UsageSessionFileLocator
+
+用量导入和单轮花费计量按会话 ID 定位日志。这里按适配器目录登记；Claude Code、Codex 和 DSH 的日志源由 core 实现，同样支持定向查找。
+
+退路：日志源未实现 FilesForSessions 时，调用 Files 列出候选文件，再按会话 ID 过滤。
+
+出处：core/usage_import.go、core/turn_spend_cap.go、core/usage_import_sources.go、core/usage_import_dsh.go
+
+- antigravity, devin: 有
+- claudecode, codex, dsh: 没有：方法在 core 的日志源上，适配器不重复实现
+- acp, copilot, cursor, gemini, iflow, kimi, opencode, pi, qoder, reasonix, tmux: 没有：适配器未提供按会话定位的日志源
+
 ## UserInstructionsLoader
 
 告诉桥「这个 CLI 自己会加载一个用户级指令文件（Claude Code 的 CLAUDE.md）」，桥据此不再重复发同样的规则行。
