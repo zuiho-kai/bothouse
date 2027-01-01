@@ -51,7 +51,14 @@ type stageFact struct {
 var stageCount = regexp.MustCompile(`(?:^|[^0-9/])([1-9][0-9]{0,5})项(?:隔离)?(?:回归(?:测试|检查)?|测试|用例|检查)(?:已)?(?:全(?:部)?|均|都)?通过`)
 var stageNonFact = regexp.MustCompile(`(?:通过|生效|合入|合并)(?:之后|后|前|时|才|的话)|(?:待确认|将要|即将|等到|确认是否|并未|还未|尚不|未曾|未确认|要是|假设|打算|预期|争取|希望|仅当|不能算|不代表)`)
 var stageInternal = regexp.MustCompile(`^(?:Bash\b|Read\b|Exec\b|Tool\b|Shell\b|Command\b|⏰|在做：|推了分支|后台在跑|\[report\]|\[ask\]|示例|原话|引用|>|＞)`)
-var stageSkipPublic = regexp.MustCompile(`^(?:例如|比如|请你|你说|他说|她说|用户说)`)
+
+// stageInlineInternal locates the start of an internal/quote/attribution span anywhere on a
+// workspace progress line. When matched, fact extraction stops before the span and raw result
+// copying is refused whole (falling back to the canonical fixed stage template) instead of
+// attempting punctuation-by-punctuation slicing.
+var stageInlineInternal = regexp.MustCompile(
+	`(?:^|[\s。；！;!,，.:：()（）])(?:原话|用户说|他说|她说|你说|(?:引用|示例|请你)(?:\s*[:：]|$|[\s「『“‘"'])|(?:>|＞)\s*|(?:Bash\b|Read\b|Exec\b|Tool\b|Shell\b|Command\b|\[report\]|\[ask\]))`,
+)
 
 // blankPreservingNewlines blanks a quote/code span without changing the line structure, so a
 // classified line can still be paired with the original line that may be repeated publicly.
@@ -144,17 +151,26 @@ func workspaceFacts(text string) []stageFact {
 		if line == "" || stageInternal.MatchString(line) {
 			continue
 		}
-		sentences := splitStageSentences(rawLine, originalLines[index])
-		var keptOrig []string
-		for _, sentence := range sentences {
-			if sentence.scan == "" || stageInternal.MatchString(sentence.scan) || stageSkipPublic.MatchString(sentence.scan) {
-				continue
-			}
-			keptOrig = append(keptOrig, sentence.orig)
+		factScan := rawLine
+		hadInternal := false
+		if loc := stageInlineInternal.FindStringIndex(rawLine); loc != nil {
+			factScan = rawLine[:loc[0]]
+			hadInternal = true
 		}
-		result := publicResultText(strings.TrimRight(strings.Join(keptOrig, ""), ";；"))
-		for _, sentence := range sentences {
-			part := sentence.scan
+		if !hadInternal {
+			for _, sentence := range splitStageSentences(rawLine, originalLines[index]) {
+				if sentence.scan == "" && sentence.orig != "" {
+					hadInternal = true
+					break
+				}
+			}
+		}
+		result := ""
+		if !hadInternal {
+			result = publicResultText(originalLines[index])
+		}
+		for _, part := range strings.FieldsFunc(factScan, func(ch rune) bool { return strings.ContainsRune("。；！;!", ch) }) {
+			part = strings.TrimSpace(part)
 			if part == "" || followSkip.MatchString(part) || stageInternal.MatchString(part) {
 				continue
 			}
