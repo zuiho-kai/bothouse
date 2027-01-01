@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,45 +42,177 @@ var uncertainStage = regexp.MustCompile(`不会|尚未|没有|还没|未能|并�
 type stageFact struct {
 	Stage MsgKey `json:"stage"`
 	Count int    `json:"count,omitempty"`
+	// Text is the public-safe original result sentence that established this fact; it comes
+	// from the same workspace progress line workspaceFacts already classifies, never from a
+	// later inference or from a quote/code-stripped fragment.
+	Text string `json:"text,omitempty"`
 }
 
 var stageCount = regexp.MustCompile(`(?:^|[^0-9/])([1-9][0-9]{0,5})项(?:隔离)?(?:回归(?:测试|检查)?|测试|用例|检查)(?:已)?(?:全(?:部)?|均|都)?通过`)
 var stageNonFact = regexp.MustCompile(`(?:通过|生效|合入|合并)(?:之后|后|前|时|才|的话)|(?:待确认|将要|即将|等到|确认是否|并未|还未|尚不|未曾|未确认|要是|假设|打算|预期|争取|希望|仅当|不能算|不代表)`)
-var stageInternal = regexp.MustCompile(`^(?:Bash\b|Read\b|Exec\b|Tool\b|Shell\b|Command\b|⏰|在做：|推了分支|后台在跑|\[report\]|\[ask\]|示例|原话|引用|>|＞)`)
 
-func workspaceFacts(text string) []stageFact {
-	text = followQuoted.ReplaceAllString(StripCode(text), " ")
-	if stageInternal.MatchString(firstPlainLine(text)) {
-		return nil
+const stageInternalPrefix = `Bash\b|Read\b|Exec\b|Tool\b|Shell\b|Command\b|⏰|在做[:：]|推了分支|后台在跑|\[report\]|\[ask\]|示例|原话|引用|>|＞`
+
+var stageInternal = regexp.MustCompile(`^(?:` + stageInternalPrefix + `)`)
+
+// stageInlineInternal locates the start of an internal/quote/attribution/example span anywhere
+// on a workspace progress line, reusing stageInternalPrefix so line-start, sentence-level, and
+// inline detection share one source of truth.
+var stageInlineInternal = regexp.MustCompile(
+	`(?:原话|引用|示例|例如|比如)\s*[:：]` +
+		`|(?:^|[\s。；！;!,，.:：()（）])(?:` + stageInternalPrefix + `|(?:用户|真人|对方|客户|老板|他|她|你)?原话|(?:用户|真人|对方|客户|老板|他|她|你)说|例如|比如|请你)`,
+)
+
+// blankPreservingNewlines blanks a quote/code span without changing the line structure, so a
+// classified line can still be paired with the original line that may be repeated publicly.
+func blankPreservingNewlines(text string) string {
+	var out strings.Builder
+	for _, r := range text {
+		if r == '\n' || r == '\r' {
+			out.WriteRune(r)
+		} else {
+			out.WriteByte(' ')
+		}
 	}
-	var facts []stageFact
-	for _, part := range strings.FieldsFunc(text, func(ch rune) bool { return strings.ContainsRune("。；！\n", ch) }) {
-		part = strings.TrimSpace(part)
-		if followSkip.MatchString(part) || stageInternal.MatchString(part) {
+	return out.String()
+}
+
+// stripCodePreservingNewlines is StripCode with the same parsing, but blanked code keeps its
+// newlines instead of collapsing or shifting the surrounding lines.
+func stripCodePreservingNewlines(text string) string {
+	if !strings.Contains(text, "`") {
+		return text
+	}
+	var out strings.Builder
+	start := 0
+	for i := 0; i < len(text); {
+		if text[i] != '`' {
+			i++
 			continue
 		}
-		for _, clause := range strings.FieldsFunc(part, func(ch rune) bool { return ch == '，' || ch == ',' }) {
-			clause = strings.Join(strings.Fields(clause), "")
-			if uncertainStage.MatchString(clause) || stageNonFact.MatchString(clause) || strings.Contains(clause, "之前") || strings.Contains(clause, "此前") || strings.Contains(clause, "曾经") {
+		n := backtickRun(text, i)
+		end := closingBackticks(text, i+n, n)
+		if end < 0 {
+			i += n
+			continue
+		}
+		out.WriteString(text[start:i])
+		out.WriteString(blankPreservingNewlines(text[i : end+n]))
+		i = end + n
+		start = i
+	}
+	out.WriteString(text[start:])
+	return out.String()
+}
+
+type stageSentence struct {
+	scan, orig string
+}
+
+func isASCIIListNumber(runes []rune) bool {
+	trimmed := strings.TrimSpace(string(runes))
+	if trimmed == "" {
+		return false
+	}
+	for _, r := range trimmed {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// splitStageSentences splits a scanned line and its original line in lockstep at
+// top-level sentence terminators (outside quotes/code that blankPreservingNewlines
+// already replaced rune-for-rune with spaces).
+func splitStageSentences(scanLine, origLine string) []stageSentence {
+	scanRunes := []rune(scanLine)
+	origRunes := []rune(origLine)
+	if len(scanRunes) != len(origRunes) {
+		return nil
+	}
+	var out []stageSentence
+	start := 0
+	for i, r := range scanRunes {
+		isPeriodEnd := r == '.' &&
+			(i+1 == len(scanRunes) || scanRunes[i+1] == ' ' || scanRunes[i+1] == '\t') &&
+			!isASCIIListNumber(scanRunes[start:i])
+		if !strings.ContainsRune("。；！;!", r) && !isPeriodEnd {
+			continue
+		}
+		out = append(out, stageSentence{
+			scan: strings.TrimSpace(string(scanRunes[start:i])),
+			orig: strings.TrimSpace(string(origRunes[start : i+1])),
+		})
+		start = i + 1
+	}
+	if start < len(scanRunes) {
+		out = append(out, stageSentence{
+			scan: strings.TrimSpace(string(scanRunes[start:])),
+			orig: strings.TrimSpace(string(origRunes[start:])),
+		})
+	}
+	return out
+}
+
+func workspaceFacts(text string) []stageFact {
+	scan := followQuoted.ReplaceAllStringFunc(stripCodePreservingNewlines(text), blankPreservingNewlines)
+	if stageInternal.MatchString(firstPlainLine(scan)) {
+		return nil
+	}
+	originalLines := strings.Split(text, "\n")
+	var facts []stageFact
+	for index, rawLine := range strings.Split(scan, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || stageInternal.MatchString(line) {
+			continue
+		}
+		factScan := rawLine
+		hadInternal := false
+		if loc := stageInlineInternal.FindStringIndex(rawLine); loc != nil {
+			factScan = rawLine[:loc[0]]
+			hadInternal = true
+		}
+		if !hadInternal {
+			for _, sentence := range splitStageSentences(rawLine, originalLines[index]) {
+				if sentence.scan == "" && sentence.orig != "" {
+					hadInternal = true
+					break
+				}
+			}
+		}
+		result := ""
+		if !hadInternal {
+			result = publicResultText(originalLines[index])
+		}
+		for _, sentence := range splitStageSentences(factScan, factScan) {
+			part := sentence.scan
+			if part == "" || followSkip.MatchString(part) || stageInternal.MatchString(part) {
 				continue
 			}
-			count := 0
-			if match := stageCount.FindStringSubmatch(clause); match != nil {
-				count, _ = strconv.Atoi(match[1])
-				stage := MsgStageCounted
-				if strings.Contains(match[0], "隔离回归") {
-					stage = MsgStageIsolated
-				}
-				facts = append(facts, stageFact{stage, count})
-			}
-			for _, rule := range stageRules {
-				if !rule.pattern.MatchString(clause) || rule.stage != MsgStageResumed && stageRetry.MatchString(part) || rule.stage == MsgStageRegression && count != 0 {
+			for _, clause := range strings.FieldsFunc(part, func(ch rune) bool { return ch == '，' || ch == ',' }) {
+				clause = strings.Join(strings.Fields(clause), "")
+				if uncertainStage.MatchString(clause) || stageNonFact.MatchString(clause) || strings.Contains(clause, "之前") || strings.Contains(clause, "此前") || strings.Contains(clause, "曾经") {
 					continue
 				}
-				if rule.stage == MsgStageInstalled && strings.Contains(clause, "生效") || rule.stage == MsgStageVerified && (strings.Contains(clause, "独立") || strings.Contains(clause, "非作者")) {
-					continue
+				count := 0
+				if match := stageCount.FindStringSubmatch(clause); match != nil {
+					count, _ = strconv.Atoi(match[1])
+					stage := MsgStageCounted
+					if strings.Contains(match[0], "隔离回归") {
+						stage = MsgStageIsolated
+					}
+					facts = append(facts, stageFact{Stage: stage, Count: count, Text: result})
 				}
-				facts = append(facts, stageFact{Stage: rule.stage})
+				for _, rule := range stageRules {
+					if !rule.pattern.MatchString(clause) || rule.stage != MsgStageResumed && stageRetry.MatchString(part) || rule.stage == MsgStageRegression && count != 0 {
+						continue
+					}
+					if rule.stage == MsgStageInstalled && strings.Contains(clause, "生效") || rule.stage == MsgStageVerified && (strings.Contains(clause, "独立") || strings.Contains(clause, "非作者")) {
+						continue
+					}
+					facts = append(facts, stageFact{Stage: rule.stage, Text: result})
+				}
 			}
 		}
 	}
@@ -146,8 +279,11 @@ type stageEvent struct {
 	board                    int
 	stage                    MsgKey
 	workspace, claim, report string
-	facts                    []stageFact
-	retried                  bool
+	// reportResult is the public-safe original first result sentence of the pending report's
+	// existing Headline summary, captured when the report is queued.
+	reportResult string
+	facts        []stageFact
+	retried      bool
 }
 
 type stageGroup struct{ dir, chat string }
@@ -159,6 +295,7 @@ var stageQueue = struct {
 }{groups: make(map[stageGroup]map[int]stageEvent), sending: make(map[stageGroup]bool)}
 
 func queueReportStage(e *Engine, report *pendingReport, stage MsgKey) {
+	initialReview := stage == MsgStageReview
 	if report.Authorization != nil || report.Board <= 0 || !e.progressOn.Load() {
 		return
 	}
@@ -189,6 +326,9 @@ func queueReportStage(e *Engine, report *pendingReport, stage MsgKey) {
 		return
 	}
 	event := stageEvent{engine: e, platform: platform, board: report.Board, stage: stage, report: report.Key, claim: report.CreatedAt.String()}
+	if initialReview {
+		event.reportResult = reportResultText(report)
+	}
 	event.queue(report.Platform + ":" + report.Chat)
 }
 
@@ -295,7 +435,7 @@ func flushStages(group stageGroup) {
 		if hasMilestoneCard(taskBoardDir(engine), goalOfStepIn(items, board), owner) {
 			if event.report == "" {
 				if handoff, found := engine.workspaceHandoffByID(event.workspace, event.claim); found && handoff.Chat == owner && handoff.Stages != nil {
-					event.facts = handoff.Stages.Pending
+					event.facts = slices.Clone(handoff.Stages.Pending)
 					event.settle(handoff, false)
 				}
 			} else {
@@ -309,7 +449,7 @@ func flushStages(group stageGroup) {
 			if !found || handoff.Stages == nil || len(handoff.Stages.Pending) == 0 {
 				continue
 			}
-			event.facts = handoff.Stages.Pending
+			event.facts = slices.Clone(handoff.Stages.Pending)
 			if event.facts[0].quiet() && !event.blocked(handoff) {
 				event.settle(handoff, false)
 				continue
@@ -328,6 +468,9 @@ func flushStages(group stageGroup) {
 			}
 			if text == "" {
 				text = engine.i18n.T(event.stage)
+			}
+			if event.reportResult != "" {
+				text = joinResultPieces([]string{engine.i18n.Tf(MsgStageReportSays, resultSentence(event.reportResult)), text})
 			}
 		}
 		text = team.SanitizeUserVisibleText(text)
@@ -384,7 +527,7 @@ func waitingReportStageText(e *Engine, report *pendingReport) string {
 		detail = safeStageDetail(why)
 	}
 	if detail == "" {
-		detail = safeStageDetail(report.Headline)
+		detail = safeStageDetail(reportResultText(report))
 	}
 	if detail == "" {
 		return e.i18n.T(MsgStageBlocked)

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -51,6 +53,15 @@ func TestInboxHookFlow(t *testing.T) {
 			t.Fatalf("stop reason lacks %q: %v", want, m["reason"])
 		}
 	}
+	// When the turn's earlier output was itself NO_REPLY (nothing user-visible written),
+	// the Stop reason must warn that returning NO_REPLY again will send nothing.
+	if !strings.Contains(m["reason"].(string), "前面只回了 NO_REPLY") {
+		t.Fatalf("stop reason must clarify NO_REPLY only works when a real reply was written earlier: %v", m["reason"])
+	}
+	// A scheduled or teammate message may need no answer: only one that does must be answered.
+	if !strings.Contains(m["reason"].(string), "新消息需要答复的，必须在这里写出答复") {
+		t.Fatalf("stop reason must not demand an answer to every message: %v", m["reason"])
+	}
 	// Empty at Stop: the turn ends and later messages are refused (queued by core).
 	if m := run("Stop"); m["decision"] != "allow" {
 		t.Fatalf("stop %v", m)
@@ -66,6 +77,137 @@ func TestInboxHookFlow(t *testing.T) {
 	}
 	if b.Pending() != 1 {
 		t.Fatal("pending")
+	}
+}
+
+func TestInboxCloseAndDrainReturnsUndeliveredIDs(t *testing.T) {
+	b, err := NewInbox(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.PutWithID("mt-1", "first"); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate PreInvocation consuming mt-1 before subsequent messages arrive.
+	var out bytes.Buffer
+	if err := RunInboxHook("PreInvocation", strings.NewReader(`{}`), &out, b.Dir); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "first") {
+		t.Fatalf("expected PreInvocation to consume first message, got %q", out.String())
+	}
+
+	if err := b.PutWithID("mt-2", "second"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Put("untracked"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.PutWithID("mt-3", "third"); err != nil {
+		t.Fatal(err)
+	}
+
+	ids, count, err := b.CloseAndDrain()
+	if err != nil {
+		t.Fatalf("CloseAndDrain: %v", err)
+	}
+	if count != 3 {
+		t.Fatalf("count = %d, want 3", count)
+	}
+	if len(ids) != 2 || ids[0] != "mt-2" || ids[1] != "mt-3" {
+		t.Fatalf("ids = %v, want [mt-2 mt-3]", ids)
+	}
+	// Post-close Put must fail and a second CloseAndDrain must be a no-op.
+	if err := b.PutWithID("mt-4", "after close"); err == nil {
+		t.Fatal("expected PutWithID after CloseAndDrain to fail")
+	}
+	ids2, count2, err := b.CloseAndDrain()
+	if err != nil || count2 != 0 || len(ids2) != 0 {
+		t.Fatalf("second CloseAndDrain = (%v, %d, %v), want empty/nil", ids2, count2, err)
+	}
+}
+
+func TestInboxWithGlobMetacharactersInDir(t *testing.T) {
+	parent := filepath.Join(t.TempDir(), "project[dev]")
+	b, err := NewInbox(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.PutWithID("mt-1", "first"); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.Pending(); got != 1 {
+		t.Fatalf("Pending() = %d, want 1", got)
+	}
+
+	var out bytes.Buffer
+	if err := RunInboxHook("PreInvocation", strings.NewReader(`{}`), &out, b.Dir); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "first") {
+		t.Fatalf("expected PreInvocation to consume first message, got %q", out.String())
+	}
+
+	if err := b.PutWithID("mt-2", "second"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.PutWithID("mt-3", "third"); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.Pending(); got != 2 {
+		t.Fatalf("Pending() = %d, want 2", got)
+	}
+
+	ids, count, err := b.CloseAndDrain()
+	if err != nil {
+		t.Fatalf("CloseAndDrain: %v", err)
+	}
+	if count != 2 {
+		t.Fatalf("count = %d, want 2", count)
+	}
+	if len(ids) != 2 || ids[0] != "mt-2" || ids[1] != "mt-3" {
+		t.Fatalf("ids = %v, want [mt-2 mt-3]", ids)
+	}
+}
+
+func TestInboxCloseAndDrainPreservesDirOnReadError(t *testing.T) {
+	b, err := NewInbox(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.PutWithID("mt-keep", "unread"); err != nil {
+		t.Fatal(err)
+	}
+
+	readErr := errors.New("injected read dir error")
+	origReadDir := readInboxDir
+	readInboxDir = func(string) ([]os.DirEntry, error) {
+		return nil, readErr
+	}
+	t.Cleanup(func() { readInboxDir = origReadDir })
+
+	ids, count, err := b.CloseAndDrain()
+	if !errors.Is(err, readErr) {
+		t.Fatalf("CloseAndDrain err = %v, want %v", err, readErr)
+	}
+	if count != 0 || len(ids) != 0 {
+		t.Fatalf("CloseAndDrain = (%v, %d), want empty/0 on read error", ids, count)
+	}
+
+	readInboxDir = origReadDir
+	if _, statErr := os.Stat(b.Dir); statErr != nil {
+		t.Fatalf("expected inbox dir to remain on read error, stat err: %v", statErr)
+	}
+	if got := b.Pending(); got != 1 {
+		t.Fatalf("Pending() after failed drain = %d, want 1", got)
+	}
+
+	ids2, count2, err := b.CloseAndDrain()
+	if err != nil {
+		t.Fatalf("retry CloseAndDrain: %v", err)
+	}
+	if count2 != 1 || len(ids2) != 1 || ids2[0] != "mt-keep" {
+		t.Fatalf("retry CloseAndDrain = (%v, %d), want [mt-keep], 1", ids2, count2)
 	}
 }
 

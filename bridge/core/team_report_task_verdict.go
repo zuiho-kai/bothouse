@@ -134,10 +134,10 @@ func (e *Engine) settleFromTaskVerdict(key string) bool {
 	}
 	v, ok := taskVerdictSince(e.dataDir, cp.Board, cp.CreatedAt)
 	if cp.Closure != nil && v.Action != "reject" {
-		if cp.Closure.Reviewer == "" || cp.Closure.Coverage == "" {
+		if goalReviewOpen(&cp) || cp.Closure.Coverage == "" {
 			return false
 		}
-		v.Action, v.Verdict, ok = "pass", cp.Closure.Coverage, true
+		v.Action, v.Verdict, ok = "pass", signedStageVerdict(e.dataDir, &cp), true
 	}
 	if !ok {
 		return false

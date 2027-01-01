@@ -178,6 +178,7 @@ const (
 	MsgQueueFull                 MsgKey = "queue_full"
 	MsgMessageQueued             MsgKey = "message_queued"
 	MsgInsertedIntoFreshSession  MsgKey = "inserted_into_fresh_session"
+	MsgMidTurnUndelivered        MsgKey = "mid_turn_undelivered"
 	MsgSessionPermissionChanged  MsgKey = "session_permission_changed"
 	MsgSessionResumeFailed       MsgKey = "session_resume_failed"
 	MsgSessionFallbackHandoff    MsgKey = "session_fallback_handoff"
@@ -697,37 +698,51 @@ const (
 
 // Automatic task card (public_progress_auto.go).
 const (
-	MsgPublicAutoTitle        MsgKey = "MsgPublicAutoTitle"
-	MsgStageMerged            MsgKey = "MsgStageMerged"
-	MsgGoalCardLabels         MsgKey = "MsgGoalCardLabels"
-	MsgGoalStalled            MsgKey = "MsgGoalStalled"
-	MsgGoalNoProgress         MsgKey = "MsgGoalNoProgress"
-	MsgGoalAwaitTasks         MsgKey = "MsgGoalAwaitTasks"
-	MsgGoalAwaitLead          MsgKey = "MsgGoalAwaitLead"
-	MsgGoalResumeTask         MsgKey = "MsgGoalResumeTask"
-	MsgGoalUnmeasured         MsgKey = "MsgGoalUnmeasured"
-	MsgGoalConfirm            MsgKey = "MsgGoalConfirm"
-	MsgGoalAuto               MsgKey = "MsgGoalAuto"
-	MsgStageInstalled         MsgKey = "MsgStageInstalled"
-	MsgStageEffective         MsgKey = "MsgStageEffective"
-	MsgStageRegression        MsgKey = "MsgStageRegression"
-	MsgStageCounted           MsgKey = "MsgStageCounted"
-	MsgStageIsolated          MsgKey = "MsgStageIsolated"
-	MsgStageVerified          MsgKey = "MsgStageVerified"
-	MsgStageIndependentPass   MsgKey = "MsgStageIndependentPass"
-	MsgStageStalled           MsgKey = "MsgStageStalled"
-	MsgStageQueued            MsgKey = "MsgStageQueued"
-	MsgStageResumed           MsgKey = "MsgStageResumed"
-	MsgStageNeedEffect        MsgKey = "MsgStageNeedEffect"
-	MsgStageNeedCheck         MsgKey = "MsgStageNeedCheck"
-	MsgStageNeedReturn        MsgKey = "MsgStageNeedReturn"
-	MsgStageBuildFailed       MsgKey = "MsgStageBuildFailed"
-	MsgStageCheckFailed       MsgKey = "MsgStageCheckFailed"
-	MsgStageAuthorization     MsgKey = "MsgStageAuthorization"
-	MsgStageConnection        MsgKey = "MsgStageConnection"
-	MsgStageDraft             MsgKey = "MsgStageDraft"
-	MsgStageBlocked           MsgKey = "MsgStageBlocked"
-	MsgStageReview            MsgKey = "MsgStageReview"
+	MsgPublicAutoTitle      MsgKey = "MsgPublicAutoTitle"
+	MsgStageMerged          MsgKey = "MsgStageMerged"
+	MsgGoalCardLabels       MsgKey = "MsgGoalCardLabels"
+	MsgGoalStalled          MsgKey = "MsgGoalStalled"
+	MsgGoalNoProgress       MsgKey = "MsgGoalNoProgress"
+	MsgGoalAwaitTasks       MsgKey = "MsgGoalAwaitTasks"
+	MsgGoalAwaitLead        MsgKey = "MsgGoalAwaitLead"
+	MsgGoalResumeTask       MsgKey = "MsgGoalResumeTask"
+	MsgGoalUnmeasured       MsgKey = "MsgGoalUnmeasured"
+	MsgGoalConfirm          MsgKey = "MsgGoalConfirm"
+	MsgGoalAuto             MsgKey = "MsgGoalAuto"
+	MsgStageInstalled       MsgKey = "MsgStageInstalled"
+	MsgStageEffective       MsgKey = "MsgStageEffective"
+	MsgStageRegression      MsgKey = "MsgStageRegression"
+	MsgStageCounted         MsgKey = "MsgStageCounted"
+	MsgStageIsolated        MsgKey = "MsgStageIsolated"
+	MsgStageVerified        MsgKey = "MsgStageVerified"
+	MsgStageIndependentPass MsgKey = "MsgStageIndependentPass"
+	MsgStageStalled         MsgKey = "MsgStageStalled"
+	MsgStageQueued          MsgKey = "MsgStageQueued"
+	MsgStageResumed         MsgKey = "MsgStageResumed"
+	MsgStageNeedEffect      MsgKey = "MsgStageNeedEffect"
+	MsgStageNeedCheck       MsgKey = "MsgStageNeedCheck"
+	MsgStageNeedReturn      MsgKey = "MsgStageNeedReturn"
+	MsgStageBuildFailed     MsgKey = "MsgStageBuildFailed"
+	MsgStageCheckFailed     MsgKey = "MsgStageCheckFailed"
+	MsgStageAuthorization   MsgKey = "MsgStageAuthorization"
+	MsgStageConnection      MsgKey = "MsgStageConnection"
+	MsgStageDraft           MsgKey = "MsgStageDraft"
+	MsgStageBlocked         MsgKey = "MsgStageBlocked"
+	MsgStageReview          MsgKey = "MsgStageReview"
+	MsgStageReportSays      MsgKey = "MsgStageReportSays"
+	MsgStageAccepted        MsgKey = "stage_accepted"
+
+	MsgStageConclusionRefused    MsgKey = "stage_conclusion_refused"
+	MsgStageConclusionOnly       MsgKey = "stage_conclusion_only"
+	MsgStageConclusionEmpty      MsgKey = "stage_conclusion_empty"
+	MsgStageConclusionCredential MsgKey = "stage_conclusion_credential"
+	MsgStageConclusionAddress    MsgKey = "stage_conclusion_address"
+	MsgStageConclusionPath       MsgKey = "stage_conclusion_path"
+	MsgStageConclusionVariable   MsgKey = "stage_conclusion_variable"
+	MsgStageConclusionToolLine   MsgKey = "stage_conclusion_tool_line"
+	MsgStageConclusionTooLong    MsgKey = "stage_conclusion_too_long"
+
+	MsgStageRemaining         MsgKey = "stage_remaining"
 	MsgWholeReport            MsgKey = "MsgWholeReport"
 	MsgStageRework            MsgKey = "MsgStageRework"
 	MsgStageProgressDetail    MsgKey = "MsgStageProgressDetail"
@@ -794,6 +809,11 @@ const (
 	MsgTaskReviewReturned           MsgKey = "task_review_returned"
 	MsgTaskReviewOverdue            MsgKey = "task_review_overdue"
 	MsgTaskReviewPrompt             MsgKey = "task_review_prompt"
+	MsgTaskReviewSwapPrompt         MsgKey = "task_review_swap_prompt"
+	MsgStageSwapStatusDrift         MsgKey = "stage_swap_status_drift"
+	MsgStageSwapStatusCap           MsgKey = "stage_swap_status_cap"
+	MsgStageSwapStatusPending       MsgKey = "stage_swap_status_pending"
+	MsgStageSwapStatusPendingCommit MsgKey = "stage_swap_status_pending_commit"
 	MsgTaskReviewEscalate           MsgKey = "task_review_escalate"
 	MsgTaskReviewUnavailable        MsgKey = "task_review_unavailable"
 	MsgTaskForumRoundupWaiting      MsgKey = "task_forum_roundup_waiting"
@@ -1524,11 +1544,48 @@ var messages = map[MsgKey]map[Language]string{
 	},
 
 	MsgTaskReviewPrompt: {
-		LangEnglish:            "%s: %s. Handoff: %s. Verify artifacts first. Accept with board done %[4]d <rework-count>, or record feedback with board reject %[4]d <feedback> and continue through th again %[4]d <feedback>. Check workspace occupancy; use a free workspace or queue. The dispatcher owns verification, not the user. A returned report is not acceptance.",
-		LangChinese:            "%s：%s。交接：%s。先核对实际产物，再收口（board done %[4]d <返工次数>），或记录问题（board reject %[4]d <问题>）后用 th again %[4]d <问题> 续办。先核对原工作区占用，占用时排队或选空闲区。不得把待核对交给用户，不得把交回当验收。",
-		LangTraditionalChinese: "%s：%s。交接：%s。先核對產物，再用 board done %[4]d <返工次數> 收口，或 board reject %[4]d <問題> 記錄問題並 th again %[4]d <問題> 續辦。先核對工作區占用，忙碌時排隊或選空閒區。驗收歸派活人，不交給使用者；交回不等於驗收。",
-		LangJapanese:           "%s：%s。引継ぎ：%s。成果物を検証し、board done %[4]d <修正回数> で承認するか、board reject %[4]d <問題> に記録し th again %[4]d <問題> で再開してください。空き作業区がなければ待機してください。依頼担当が検収してください。返却は承認ではありません。",
-		LangSpanish:            "%s: %s. Traspaso: %s. Verifica los artefactos y acepta con board done %[4]d <revisiones>, o registra problemas con board reject %[4]d <problemas> y continúa con th again %[4]d <problemas>. Comprueba la ocupación; usa un espacio libre o la cola. La verificación corresponde al coordinador, no al usuario. Entrega no significa aceptación.",
+		LangEnglish:            "%s: %s. Handoff: %s. Sweep all issues in one pass and verify artifacts first. For actionable blockers or in-scope small fixes, you may append new fix commits (never overwrite author commits) with red-to-green tests and swap to the designated non-fix-author (typically the original author on round 1) via board review-fix %[4]d --by <your-name> --commit <sha> --note <summary>. Accept with board done %[4]d <rework-count>, or record feedback with board reject %[4]d <feedback> and continue through th again %[4]d <feedback>. Check workspace occupancy; use a free workspace or queue. The dispatcher owns verification, not the user. A returned report is not acceptance.",
+		LangChinese:            "%s：%s。交接：%s。请一轮扫全并先核对实际产物；可落地的根因阻塞或范围内小问题可直接在新分支或追加新提交顺手修完并跑红转绿测试，再跑 board review-fix %[4]d --by <你的名字> --commit <sha> --note <摘要> 身份互换由登记的非本次修复人（首轮通常是原作者）核增量 diff。无阻塞则收口（board done %[4]d <返工次数>），或记录问题（board reject %[4]d <问题>）后用 th again %[4]d <问题> 续办。先核对原工作区占用，占用时排队或选空闲区。不得把待核对交给用户，不得把交回当验收。",
+		LangTraditionalChinese: "%s：%s。交接：%s。請一輪掃全並先核對實際產物；可落地的根因阻塞或範圍內小問題可直接在新分支或追加新提交順手修完並跑紅轉綠測試，再跑 board review-fix %[4]d --by <你的名字> --commit <sha> --note <摘要> 身份互換由登記的非本次修復人（首輪通常是原作者）核對增量 diff。無阻塞則以 board done %[4]d <返工次數> 收口，或以 board reject %[4]d <問題> 記錄問題並用 th again %[4]d <問題> 續辦。先核對工作區占用，忙碌時排隊或選空閒區。驗收歸派活人，不交給使用者；交回不等於驗收。",
+		LangJapanese:           "%s：%s。引継ぎ：%s。最初に一括レビューで成果物を検証してください。対応可能な根本原因ブロッカーや範囲内の小修正は、元のコミットを上書きせず新規コミットで修正し赤→緑テストを通してから board review-fix %[4]d --by <自分の名前> --commit <sha> --note <要約> で担当を切り替え、修正者以外の検証者（初回は通常元の作成者）に差分のみ確認を依頼してください。問題なければ board done %[4]d <修正回数> で承認し、差し戻しは board reject %[4]d <問題> に記録して th again %[4]d <問題> で再開してください。空き作業区がなければ待機してください。依頼担当が検収してください。返却は承認ではありません。",
+		LangSpanish:            "%s: %s. Traspaso: %s. Revisa todos los problemas en una sola pasada y verifica los artefactos primero. Para bloqueos corregibles o ajustes pequeños dentro del alcance, puedes añadir nuevos commits de corrección (sin sobrescribir los del autor) con pruebas rojo-a-verde y rotar la verificación al verificador designado distinto del autor de la corrección (normalmente el autor original en la primera ronda) con board review-fix %[4]d --by <tu-nombre> --commit <sha> --note <resumen>. Acepta con board done %[4]d <revisiones>, o registra problemas con board reject %[4]d <problemas> y continúa con th again %[4]d <problemas>. Comprueba la ocupación; usa un espacio libre o la cola. La verificación corresponde al coordinador, no al usuario. Entrega no significa aceptación.",
+	},
+
+	MsgTaskReviewSwapPrompt: {
+		LangEnglish:            "%s: %s. Reviewer %s appended fix commit %s (%s); roles are swapped so the registered non-fix-author (typically the original author on round 1) verifies only the incremental diff for requirement alignment (no drift) and no new regressions. Close with board done %[6]d <rework-count>, or report requirement divergence via board review-fix %[6]d --by <your-name> --drift. Do not start a full rework or second full review.",
+		LangChinese:            "%s：%s。复审人 %s 已追加修复提交 %s（%s），现身份互换由登记的非本次修复人（首轮通常是原作者）仅核对本次增量 diff：确认符合原需求、未发生需求漂移且无新回归，通过后跑 board done %[6]d <返工次数> 收口；若发现需求分歧跑 board review-fix %[6]d --by <你的名字> --drift 交主角色或真人拍板，不要重开全量返工或二轮全量复审。",
+		LangTraditionalChinese: "%s：%s。複審人 %s 已追加修復提交 %s（%s），現身份互換由登記的非本次修復人（首輪通常是原作者）僅核對本次增量 diff：確認符合原需求、未發生需求漂移且無新回歸，通過後跑 board done %[6]d <返工次數> 收口；若發現需求分歧跑 board review-fix %[6]d --by <你的名字> --drift 交主角色或真人拍板，不要重開全量返工或二輪全量複審。",
+		LangJapanese:           "%s：%s。レビュアー %s が修正コミット %s（%s）を追加しました。役割を交代し、今回の修正者以外の指定検証者（初回は通常元の作成者）が差分 diff のみを確認して要件逸脱や新たな回帰がないか検証してください。問題なければ board done %[6]d <修正回数> で完了し、要件の相違があれば board review-fix %[6]d --by <自分の名前> --drift で主担当または人間の判断に委ねてください。全面的なやり直しや再度の全量レビューは行わないでください。",
+		LangSpanish:            "%s: %s. El revisor %s añadió el commit de corrección %s (%s); se intercambian roles para que el verificador designado distinto del autor de la corrección (normalmente el autor original en la primera ronda) verifique solo el diff incremental y confirme alineación con los requisitos sin nuevas regresiones. Cierra con board done %[6]d <revisiones>, o informa divergencia de requisitos con board review-fix %[6]d --by <tu-nombre> --drift. No inicies un retrabajo completo ni una segunda revisión completa.",
+	},
+
+	MsgStageSwapStatusDrift: {
+		LangEnglish:            "Review-fix scope drift: decision required",
+		LangChinese:            "审改分歧待拍板",
+		LangTraditionalChinese: "審改分歧待拍板",
+		LangJapanese:           "レビュー修正の要件相違・判断待ち",
+		LangSpanish:            "Divergencia en revisión-corrección: decisión pendiente",
+	},
+	MsgStageSwapStatusCap: {
+		LangEnglish:            "Review-fix swap cap reached: decision required",
+		LangChinese:            "审改互换达上限待拍板",
+		LangTraditionalChinese: "審改互換達上限待拍板",
+		LangJapanese:           "レビュー修正の交代上限到達・判断待ち",
+		LangSpanish:            "Límite de intercambios revisión-corrección alcanzado: decisión pendiente",
+	},
+	MsgStageSwapStatusPending: {
+		LangEnglish:            "Awaiting incremental diff verify",
+		LangChinese:            "待核增量",
+		LangTraditionalChinese: "待核增量",
+		LangJapanese:           "差分検証待ち",
+		LangSpanish:            "Pendiente de verificar diff incremental",
+	},
+	MsgStageSwapStatusPendingCommit: {
+		LangEnglish:            "Awaiting incremental diff verify (%s)",
+		LangChinese:            "待核增量(%s)",
+		LangTraditionalChinese: "待核增量(%s)",
+		LangJapanese:           "差分検証待ち(%s)",
+		LangSpanish:            "Pendiente de verificar diff incremental (%s)",
 	},
 
 	MsgWatchCantDoEscalate: {
@@ -1598,6 +1655,8 @@ var messages = map[MsgKey]map[Language]string{
 	MsgGoalConfirm:          {LangChinese: "确认里程碑", LangTraditionalChinese: "確認里程碑", LangEnglish: "Confirm milestones", LangJapanese: "マイルストーンを確認", LangSpanish: "Confirmar hitos"},
 	MsgStageInstalled:       {LangEnglish: "Installed locally.", LangChinese: "已安装到本机。"},
 	MsgStageEffective:       {LangEnglish: "The new version is active locally.", LangChinese: "新版已在本机生效。"},
+	MsgStageAccepted:        {LangEnglish: "Stage accepted.", LangChinese: "阶段通过。", LangTraditionalChinese: "階段通過。", LangJapanese: "この段階の確認が完了しました。", LangSpanish: "Etapa aceptada."},
+	MsgStageRemaining:       {LangEnglish: "Remaining: %s", LangChinese: "待办：%s", LangTraditionalChinese: "待辦：%s", LangJapanese: "残りの作業：%s", LangSpanish: "Pendiente: %s"},
 	MsgStageRegression:      {LangEnglish: "Regression checks passed.", LangChinese: "回归检查已通过。"},
 	MsgStageCounted:         {LangEnglish: "%d checks passed.", LangChinese: "%d 项检查通过。"},
 	MsgStageVerified:        {LangEnglish: "The hands-on check passed.", LangChinese: "实测已通过。"},
@@ -1615,6 +1674,76 @@ var messages = map[MsgKey]map[Language]string{
 	MsgStageDraft:           {LangEnglish: "Draft ready for checking.", LangChinese: "已有初稿，还要核对内容。"},
 	MsgStageBlocked:         {LangEnglish: "Blocked by an outside dependency. Work will continue when it clears.", LangChinese: "卡在外部条件，恢复后会继续处理。"},
 	MsgStageReview:          {LangEnglish: "The result is ready for a check.", LangChinese: "结果已准备好，可以核对了。"},
+	MsgStageReportSays: {
+		LangEnglish:            "The handback reports: %s",
+		LangChinese:            "交回说：%s",
+		LangTraditionalChinese: "交回說：%s",
+		LangJapanese:           "作業報告では：%s",
+		LangSpanish:            "La entrega reporta: %s",
+	},
+	MsgStageConclusionRefused: {
+		LangEnglish:            "The stage conclusion cannot be posted: %s. The report stays held. Check the result, add \"conclusion\":\"one or two public-safe sentences\" to --closure, then pass it again.",
+		LangChinese:            "阶段结论不能发到频道：%s。交回保持待验，请核对成果后在 --closure 里加 \"conclusion\":\"一两句可公开的结论\"，再放行一次。",
+		LangTraditionalChinese: "階段結論不能發到頻道：%s。交回保持待驗，請核對成果後在 --closure 裡加 \"conclusion\":\"一兩句可公開的結論\"，再放行一次。",
+		LangJapanese:           "段階の結論を投稿できません：%s。報告は保留のままです。成果を確認し、--closure に \"conclusion\":\"公開できる結論を一、二文\" を追加して、もう一度承認してください。",
+		LangSpanish:            "La conclusión de la etapa no se puede publicar: %s. La entrega sigue retenida. Comprueba el resultado, añade \"conclusion\":\"una o dos frases aptas para público\" a --closure y apruébala de nuevo.",
+	},
+	MsgStageConclusionOnly: {
+		LangEnglish:            "This stage is already signed; only its public conclusion can be added, with result \"stage\".",
+		LangChinese:            "这次阶段验收已签字，只能用 result \"stage\" 补公开结论。",
+		LangTraditionalChinese: "這次階段驗收已簽字，只能用 result \"stage\" 補公開結論。",
+		LangJapanese:           "この段階は承認済みです。追加できるのは result \"stage\" での公開用の結論だけです。",
+		LangSpanish:            "Esta etapa ya está firmada; solo se puede añadir su conclusión pública, con result \"stage\".",
+	},
+	MsgStageConclusionEmpty: {
+		LangEnglish:            "no conclusion is stated",
+		LangChinese:            "没有写明结论",
+		LangTraditionalChinese: "沒有寫明結論",
+		LangJapanese:           "結論が書かれていません",
+		LangSpanish:            "no se indica ninguna conclusión",
+	},
+	MsgStageConclusionCredential: {
+		LangEnglish:            "it contains a key, token or other credential",
+		LangChinese:            "含密钥、令牌等凭据内容",
+		LangTraditionalChinese: "含金鑰、權杖等憑證內容",
+		LangJapanese:           "キーやトークンなどの認証情報が含まれています",
+		LangSpanish:            "contiene una clave, un token u otra credencial",
+	},
+	MsgStageConclusionAddress: {
+		LangEnglish:            "it contains an email address, a login or an @ mention (write a commit reference as dir/branch@hash)",
+		LangChinese:            "含邮箱、登录名或 @ 提及（提交引用写成 分支/名@提交号）",
+		LangTraditionalChinese: "含信箱、登入名稱或 @ 提及（提交引用寫成 分支/名@提交號）",
+		LangJapanese:           "メールアドレス、ログイン名、または @ メンションが含まれています（コミット参照は dir/branch@hash と書きます）",
+		LangSpanish:            "contiene un correo, un usuario o una mención con @ (escribe las referencias a commits como dir/rama@hash)",
+	},
+	MsgStageConclusionPath: {
+		LangEnglish:            "it contains a link, a local path or an absolute path",
+		LangChinese:            "含链接、本机路径或绝对路径",
+		LangTraditionalChinese: "含連結、本機路徑或絕對路徑",
+		LangJapanese:           "リンク、ローカルパス、または絶対パスが含まれています",
+		LangSpanish:            "contiene un enlace, una ruta local o una ruta absoluta",
+	},
+	MsgStageConclusionVariable: {
+		LangEnglish:            "it contains a $ variable",
+		LangChinese:            "含 $ 变量",
+		LangTraditionalChinese: "含 $ 變數",
+		LangJapanese:           "$ 変数が含まれています",
+		LangSpanish:            "contiene una variable con $",
+	},
+	MsgStageConclusionToolLine: {
+		LangEnglish:            "it starts as a tool record or a quote, not a conclusion",
+		LangChinese:            "以工具记录或引用开头，不是结论",
+		LangTraditionalChinese: "以工具記錄或引用開頭，不是結論",
+		LangJapanese:           "ツールの記録または引用で始まっており、結論ではありません",
+		LangSpanish:            "empieza como un registro de herramienta o una cita, no como una conclusión",
+	},
+	MsgStageConclusionTooLong: {
+		LangEnglish:            "it has %d characters; the limit is %d",
+		LangChinese:            "有 %d 字，超过 %d 字上限",
+		LangTraditionalChinese: "有 %d 字，超過 %d 字上限",
+		LangJapanese:           "%d 文字あり、上限の %d 文字を超えています",
+		LangSpanish:            "tiene %d caracteres; el límite es %d",
+	},
 	MsgWholeReport: {
 		LangChinese:            "整件任务已完成。%s\n之前：%s\n现在：%s\n验收：%s\n生效范围：%s",
 		LangEnglish:            "Task complete. %s\nBefore: %s\nNow: %s\nVerified: %s\nRollout: %s",
@@ -1830,6 +1959,13 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "↪ 她正在開新會話，你的話會併進這一輪",
 		LangJapanese:           "↪ 新しいセッションを開始中です。メッセージはこのターンに含めます。",
 		LangSpanish:            "↪ Abriendo una sesión nueva; tu mensaje entra en este turno.",
+	},
+	MsgMidTurnUndelivered: {
+		LangEnglish:            "⚠️ The inserted message was not delivered before the session ended. Please resend if still needed.",
+		LangChinese:            "⚠️ 上条已插入的消息在会话结束前未能送达，如仍需要请重新发送。",
+		LangTraditionalChinese: "⚠️ 上則已插入的訊息在會話結束前未能送達，如仍需要請重新傳送。",
+		LangJapanese:           "⚠️ 挿入されたメッセージはセッション終了前に届けられませんでした。必要であれば再送してください。",
+		LangSpanish:            "⚠️ El mensaje insertado no se entregó antes de cerrar la sesión. Reenvíalo si aún lo necesitas.",
 	},
 	MsgSessionPermissionChanged: {
 		LangEnglish:            "ℹ️ Permission settings changed; started a new session.",

@@ -3,6 +3,7 @@ package core
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -26,6 +27,7 @@ const (
 	// Source: non-author stage reviews read diffs and run checks; avoid re-dispatching while in progress.
 	stageReviewTimeout      = 60 * time.Minute
 	stageReviewQueueTimeout = 20 * time.Minute
+	stageReviewSwapCap      = 2
 	goalEscalateDesc        = "目标升级 #"
 )
 
@@ -33,23 +35,29 @@ const (
 var followNow = time.Now
 
 type followRecord struct {
-	StepKey, WorkKey                                                  string
-	IdleRounds                                                        int
-	Snapshots                                                         map[int]string
-	Owner, Version, Snapshot, Pending, EscalationID, LastNotice       string
-	Reason, Result, Failure, Risk, Decision                           string
-	Plan, Actor                                                       string
-	Due, Checked, LastProgress, Started, BusySince                    time.Time
-	Attempts, Failures                                                int
-	Paused, Escalated                                                 bool
-	StageManaged, StageReview, StageReviewDone, StageFallbackNotified bool
-	StageAuthor, StageRemaining, ReviewAssignee                       string
-	StageRequestedAt                                                  time.Time
-	ManualReviewID                                                    int
-	ManualReviewBound                                                 string
-	StageReviewJobs                                                   []string
-	Promises                                                          []followPromiseRecord
-	Seen                                                              []string
+	StepKey, WorkKey                                                   string
+	IdleRounds                                                         int
+	Snapshots                                                          map[int]string
+	Owner, Version, Snapshot, Pending, EscalationID, LastNotice        string
+	Reason, Result, Failure, Risk, Decision                            string
+	Plan, Actor                                                        string
+	Due, Checked, LastProgress, Started, BusySince                     time.Time
+	Attempts, Failures                                                 int
+	Paused, Escalated                                                  bool
+	StageManaged, StageReview, StageReviewDone, StageFallbackNotified  bool
+	StageAuthor, StageRemaining, ReviewAssignee                        string
+	StageOriginalAuthor, StageFixAuthor, StageFixCommit, StageSwapNote string
+	StageSwapUpdatedAt                                                 string `json:"StageSwapUpdatedAt,omitempty"`
+	StageSwapCount                                                     int
+	StageSwapPending, StageSwapEscalated                               bool
+	PendingSwapSync                                                    *stageSwapPendingSync `json:"PendingSwapSync,omitempty"`
+	StageRequestedAt                                                   time.Time
+	ManualReviewID                                                     int
+	ManualReviewBound                                                  string
+	IgnoredManualReviews                                               map[int]string `json:"IgnoredManualReviews,omitempty"`
+	StageReviewJobs                                                    []string
+	Promises                                                           []followPromiseRecord
+	Seen                                                               []string
 }
 
 type followPromiseRecord struct {
@@ -141,9 +149,18 @@ func (record *followRecord) clearStage() {
 	record.StageAuthor = ""
 	record.StageRemaining = ""
 	record.ReviewAssignee = ""
+	record.StageOriginalAuthor = ""
+	record.StageFixAuthor = ""
+	record.StageFixCommit = ""
+	record.StageSwapUpdatedAt = ""
+	record.StageSwapCount = 0
+	record.StageSwapPending = false
+	record.StageSwapEscalated = false
+	record.StageSwapNote = ""
 	record.StageRequestedAt = time.Time{}
 	record.ManualReviewID = 0
 	record.ManualReviewBound = ""
+	record.IgnoredManualReviews = nil
 	record.StageReviewJobs = nil
 	record.Pending = ""
 	record.Due = time.Time{}
@@ -167,6 +184,7 @@ func (book followBook) bind(item teamTaskBoardItem, fallback string, now time.Ti
 		if wasStageManaged {
 			record.clearStage()
 		}
+		reconcileFollowSwapState(item, record)
 		record.Pending = ""
 		if !wasStageManaged && record.Version != "" && (wasPaused || pending || item.GoalOwner != "" && item.GoalOwner != record.Owner) {
 			record.request("交接或恢复，核对最新事实", now)
@@ -493,6 +511,16 @@ const (
 	manualReviewConcluded
 )
 
+func manualReviewStartTime(item teamTaskBoardItem) time.Time {
+	if bt := boundTime(&item); !bt.IsZero() {
+		return bt
+	}
+	if item.AtTS > 0 {
+		return time.UnixMicro(int64(item.AtTS * 1e6))
+	}
+	return time.Time{}
+}
+
 func manualReviewStatus(e *Engine, items []teamTaskBoardItem, target teamTaskBoardItem, record *followRecord, now time.Time) (manualReviewState, int, string) {
 	if target.ID <= 0 {
 		return manualReviewNone, 0, ""
@@ -502,17 +530,39 @@ func manualReviewStatus(e *Engine, items []teamTaskBoardItem, target teamTaskBoa
 	plat, _, _ := strings.Cut(chatRaw, ":")
 	targetBound := boundTime(&target)
 	stageReqAt := time.Time{}
+	swapPending := false
 	if record != nil {
 		stageReqAt = record.StageRequestedAt
+		swapPending = record.StageSwapPending
 	}
+	swapCutoff := swapManualReviewCutoff(target, record, stageReqAt)
 	fromPriorRound := func(other teamTaskBoardItem) bool {
+		if record != nil && record.ManualReviewID > 0 && other.ID == record.ManualReviewID && (record.ManualReviewBound == "" || other.Bound == record.ManualReviewBound) && !boardHasNewerSwapFix(target, record) {
+			return false
+		}
+		if record != nil && len(record.IgnoredManualReviews) > 0 {
+			if ignoredBound, ok := record.IgnoredManualReviews[other.ID]; ok && other.Bound == ignoredBound {
+				return true
+			}
+		}
+		if otherStart := manualReviewStartTime(other); !otherStart.IsZero() {
+			if swapPending && !swapCutoff.IsZero() && !otherStart.After(swapCutoff) {
+				return true
+			}
+			if !target.ReturnedAt.IsZero() && otherStart.Before(target.ReturnedAt) {
+				return true
+			}
+			if !targetBound.IsZero() && otherStart.Before(targetBound) {
+				return true
+			}
+		}
 		if other.ReturnedAt.IsZero() {
 			return false
 		}
-		if record != nil && record.ManualReviewID > 0 && other.ID == record.ManualReviewID && (record.ManualReviewBound == "" || other.Bound == record.ManualReviewBound) {
-			return false
+		if swapPending && !swapCutoff.IsZero() && !other.ReturnedAt.After(swapCutoff) {
+			return true
 		}
-		if !stageReqAt.IsZero() && !other.ReturnedAt.After(stageReqAt) {
+		if !swapPending && !stageReqAt.IsZero() && !other.ReturnedAt.After(stageReqAt) {
 			return true
 		}
 		if !target.ReturnedAt.IsZero() && other.ReturnedAt.Before(target.ReturnedAt) {
@@ -522,6 +572,11 @@ func manualReviewStatus(e *Engine, items []teamTaskBoardItem, target teamTaskBoa
 			return true
 		}
 		return false
+	}
+	byFixAuthor := func(other teamTaskBoardItem) bool {
+		return swapPending && e != nil && slices.ContainsFunc(e.watchEngines(), func(x *Engine) bool {
+			return authorMatchesEngine(record.StageFixAuthor, x) && boardWhoNames(other.Who, x)
+		})
 	}
 	trackedStillOnBoard := false
 	for _, other := range items {
@@ -537,10 +592,10 @@ func manualReviewStatus(e *Engine, items []teamTaskBoardItem, target teamTaskBoa
 		if reviewTargetOf(other) != target.ID {
 			continue
 		}
+		if fromPriorRound(other) || byFixAuthor(other) {
+			continue
+		}
 		if !other.ReturnedAt.IsZero() {
-			if fromPriorRound(other) {
-				continue
-			}
 			if other.ReviewAccepted != "" {
 				return manualReviewConcluded, other.ID, other.Bound
 			}
@@ -562,7 +617,7 @@ func manualReviewStatus(e *Engine, items []teamTaskBoardItem, target teamTaskBoa
 			return manualReviewNone, 0, ""
 		}
 		if done, ok := doneSnap.itemRefByID(record.ManualReviewID); ok {
-			if done.notCompleted() || done.ReviewRejected != "" {
+			if done.notCompleted() || done.ReviewRejected != "" || byFixAuthor(done) {
 				return manualReviewNone, 0, ""
 			}
 			return manualReviewConcluded, done.ID, done.Bound
@@ -584,7 +639,7 @@ func manualReviewStatus(e *Engine, items []teamTaskBoardItem, target teamTaskBoa
 			if reviewTargetOf(done) != target.ID {
 				continue
 			}
-			if !done.ReturnedAt.IsZero() && !fromPriorRound(done) {
+			if !done.ReturnedAt.IsZero() && !fromPriorRound(done) && !byFixAuthor(done) {
 				return manualReviewConcluded, done.ID, done.Bound
 			}
 		}
@@ -636,9 +691,431 @@ func authorMatchesEngine(author string, cand *Engine) bool {
 	return false
 }
 
+func stripWorkspaceAuthorPrefix(author string) string {
+	author = strings.TrimSpace(author)
+	if !strings.HasPrefix(author, "工作区") {
+		return author
+	}
+	rest := strings.TrimPrefix(author, "工作区")
+	i := 0
+	for i < len(rest) && rest[i] >= '0' && rest[i] <= '9' {
+		i++
+	}
+	return strings.TrimSpace(rest[i:])
+}
+
+type stageSwapPendingSync struct {
+	OriginalAuthor    string    `json:"original_author,omitempty"`
+	FixAuthor         string    `json:"fix_author,omitempty"`
+	FixCommit         string    `json:"fix_commit,omitempty"`
+	SwapCount         int       `json:"swap_count,omitempty"`
+	SwapLimit         int       `json:"swap_limit,omitempty"`
+	SwapState         string    `json:"swap_state,omitempty"`
+	SwapNote          string    `json:"swap_note,omitempty"`
+	Reviewer          string    `json:"reviewer,omitempty"`
+	Status            string    `json:"status,omitempty"`
+	QueuedAt          time.Time `json:"queued_at,omitempty"`
+	BaseSwapState     string    `json:"base_swap_state,omitempty"`
+	BaseSwapCount     int       `json:"base_swap_count,omitempty"`
+	BaseFixAuthor     string    `json:"base_fix_author,omitempty"`
+	BaseFixCommit     string    `json:"base_fix_commit,omitempty"`
+	BaseSwapUpdatedAt string    `json:"base_swap_updated_at,omitempty"`
+	BaseBound         string    `json:"base_bound,omitempty"`
+}
+
+var errStageSwapStaleBaseline = errors.New("stage swap board baseline changed")
+
+func effectiveSwapLimit(item teamTaskBoardItem) int {
+	if item.SwapLimit >= 1 {
+		return item.SwapLimit
+	}
+	return stageReviewSwapCap
+}
+
+func stageSwapStatusText(e *Engine, key MsgKey, args ...any) string {
+	var loc *I18n
+	if e != nil && e.i18n != nil {
+		loc = e.i18n
+	} else {
+		loc = NewI18n(LangChinese)
+	}
+	if len(args) > 0 {
+		return loc.Tf(key, args...)
+	}
+	return loc.T(key)
+}
+
+func parseSwapTimestamp(raw string) time.Time {
+	t, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(raw))
+	if err != nil {
+		return time.Time{}
+	}
+	return t
+}
+
+func recordSwapTimestamp(record *followRecord) time.Time {
+	if record == nil {
+		return time.Time{}
+	}
+	if ts := parseSwapTimestamp(record.StageSwapUpdatedAt); !ts.IsZero() {
+		return ts
+	}
+	if record.StageSwapPending || record.StageSwapEscalated || record.StageSwapCount > 0 {
+		return record.StageRequestedAt
+	}
+	return time.Time{}
+}
+
+func boardSwapOlderThanRecord(item teamTaskBoardItem, record *followRecord) bool {
+	itemAt := parseSwapTimestamp(item.SwapUpdatedAt)
+	recAt := recordSwapTimestamp(record)
+	return !itemAt.IsZero() && !recAt.IsZero() && itemAt.Before(recAt)
+}
+
+func boardSwapResetAfterRecord(item teamTaskBoardItem, record *followRecord) bool {
+	itemAt := parseSwapTimestamp(item.SwapUpdatedAt)
+	recAt := recordSwapTimestamp(record)
+	return !itemAt.IsZero() && !recAt.IsZero() && itemAt.After(recAt)
+}
+
+func reconcileFollowSwapState(item teamTaskBoardItem, record *followRecord) {
+	if record == nil || record.PendingSwapSync != nil {
+		return
+	}
+	if boardSwapOlderThanRecord(item, record) {
+		return
+	}
+	itemUpdated := strings.TrimSpace(item.SwapUpdatedAt)
+	itemAt := parseSwapTimestamp(itemUpdated)
+	resetNewer := boardSwapResetAfterRecord(item, record)
+	if item.SwapState == "resolved" {
+		record.StageSwapEscalated = false
+		record.StageSwapCount = item.SwapCount
+		record.StageFixAuthor = strings.TrimSpace(item.FixAuthor)
+		record.StageFixCommit = strings.TrimSpace(item.FixCommit)
+		if !itemAt.IsZero() {
+			record.StageSwapUpdatedAt = itemUpdated
+		}
+	} else {
+		if item.SwapCount < record.StageSwapCount && !resetNewer {
+			return
+		}
+		if item.SwapCount == record.StageSwapCount && !parseSwapTimestamp(record.StageSwapUpdatedAt).IsZero() && itemAt.IsZero() {
+			return
+		}
+		if item.SwapCount > record.StageSwapCount || resetNewer {
+			record.StageSwapCount = item.SwapCount
+			if item.SwapState == "awaiting_author_verify" {
+				record.StageSwapEscalated = false
+			}
+		}
+		if item.SwapState == "escalated" {
+			record.StageSwapEscalated = true
+		}
+		if strings.TrimSpace(item.FixAuthor) != "" {
+			record.StageFixAuthor = strings.TrimSpace(item.FixAuthor)
+			record.StageFixCommit = strings.TrimSpace(item.FixCommit)
+		}
+		if !itemAt.IsZero() {
+			record.StageSwapUpdatedAt = itemUpdated
+		}
+	}
+	if strings.TrimSpace(record.StageOriginalAuthor) == "" && strings.TrimSpace(item.OriginalAuthor) != "" {
+		record.StageOriginalAuthor = strings.TrimSpace(item.OriginalAuthor)
+	}
+}
+
+// boardHasNewerSwapFix reports whether the board holds an unverified fix registered after the
+// record's current round was dispatched (board review-fix does not touch the follow record).
+func boardHasNewerSwapFix(item teamTaskBoardItem, record *followRecord) bool {
+	if record == nil || record.PendingSwapSync != nil || item.SwapState != "awaiting_author_verify" {
+		return false
+	}
+	if boardSwapOlderThanRecord(item, record) {
+		return false
+	}
+	resetNewer := boardSwapResetAfterRecord(item, record)
+	if item.SwapCount < record.StageSwapCount && !resetNewer {
+		return false
+	}
+	if item.SwapCount == record.StageSwapCount && !parseSwapTimestamp(record.StageSwapUpdatedAt).IsZero() && parseSwapTimestamp(item.SwapUpdatedAt).IsZero() {
+		return false
+	}
+	return item.SwapCount != record.StageSwapCount ||
+		!strings.EqualFold(strings.TrimSpace(item.FixAuthor), record.StageFixAuthor) ||
+		strings.TrimSpace(item.FixCommit) != record.StageFixCommit ||
+		resetNewer
+}
+
+// swapManualReviewCutoff is the earliest instant a manual review may start and still
+// belong to the current swap round. A fix registered on the board before the automatic
+// report arrives is already the code under review, so the cutoff is the registration time.
+func swapManualReviewCutoff(item teamTaskBoardItem, record *followRecord, fallback time.Time) time.Time {
+	cutoff := fallback
+	if record == nil {
+		return cutoff
+	}
+	swapAt := parseSwapTimestamp(item.SwapUpdatedAt)
+	if swapAt.IsZero() {
+		return cutoff
+	}
+	if boardHasNewerSwapFix(item, record) {
+		if cutoff.IsZero() || swapAt.After(cutoff) {
+			return swapAt
+		}
+		return cutoff
+	}
+	if item.SwapState == "awaiting_author_verify" && strings.TrimSpace(item.FixCommit) != "" &&
+		sameStageFixCommit(item.FixCommit, record.StageFixCommit) &&
+		item.SwapCount == record.StageSwapCount && (cutoff.IsZero() || swapAt.Before(cutoff)) {
+		return swapAt
+	}
+	return cutoff
+}
+
+func ignoreManualReviewAtCutoff(other teamTaskBoardItem, cutoff time.Time) bool {
+	if start := manualReviewStartTime(other); !start.IsZero() && !cutoff.IsZero() && start.After(cutoff) {
+		return false
+	}
+	return true
+}
+
+// openSwapRound starts incremental verification of the recorded fix. Jobs and manual reviews
+// from before the fix looked at older code, so neither can conclude this round.
+func (record *followRecord) openSwapRound(items []teamTaskBoardItem, target teamTaskBoardItem, now time.Time) {
+	record.StageSwapPending = true
+	cutoff := swapManualReviewCutoff(target, record, now)
+	if cutoff.IsZero() {
+		cutoff = now
+	}
+	if record.ManualReviewID > 0 {
+		ignoreTracked := true
+		for _, other := range items {
+			if other.ID == record.ManualReviewID {
+				ignoreTracked = ignoreManualReviewAtCutoff(other, cutoff)
+				break
+			}
+		}
+		if ignoreTracked {
+			if record.IgnoredManualReviews == nil {
+				record.IgnoredManualReviews = map[int]string{}
+			}
+			record.IgnoredManualReviews[record.ManualReviewID] = record.ManualReviewBound
+		}
+	}
+	targetChat := teamChatKey(firstNonEmpty(target.Chat, target.SK))
+	for _, other := range items {
+		if other.ID <= 0 || other.ID == target.ID || other.Probe || other.Backlog != "" || other.ReviewRejected != "" || other.DoneAt != "" {
+			continue
+		}
+		if targetChat != "" && teamChatKey(firstNonEmpty(other.Chat, other.SK)) != targetChat {
+			continue
+		}
+		if reviewTargetOf(other) != target.ID {
+			continue
+		}
+		if !ignoreManualReviewAtCutoff(other, cutoff) {
+			continue
+		}
+		if record.IgnoredManualReviews == nil {
+			record.IgnoredManualReviews = map[int]string{}
+		}
+		record.IgnoredManualReviews[other.ID] = other.Bound
+	}
+	record.StageSwapPending = true
+	record.StageSwapEscalated = false
+	record.StageReview = true
+	record.StageReviewDone = false
+	record.StageRequestedAt = now
+	record.ManualReviewID = 0
+	record.ManualReviewBound = ""
+	record.ReviewAssignee = ""
+	record.StageReviewJobs = nil
+	record.StageFallbackNotified = false
+	record.Pending = ""
+	record.request("复审人已追加修复提交，身份互换由登记的非本次修复人核对增量 diff", now)
+}
+
+func persistStageSwapToBoardChecked(dir string, id int, upd stageSwapPendingSync, now time.Time) error {
+	_, err := persistStageSwapToBoard(dir, id, upd, now)
+	return err
+}
+
+func persistStageSwapToBoard(dir string, id int, upd stageSwapPendingSync, now time.Time) (string, error) {
+	if dir == "" || id <= 0 || upd.SwapState == "" {
+		return "", nil
+	}
+	var writtenUpdatedAt string
+	_, err := team.UpdateBoardRow(dir, id, func(row map[string]json.RawMessage) (bool, error) {
+		curState := team.BoardRowString(row, "swap_state")
+		var curCount int
+		_ = json.Unmarshal(row["swap_count"], &curCount)
+		curAuthor := team.BoardRowString(row, "fix_author")
+		curCommit := team.BoardRowString(row, "fix_commit")
+		curUpdatedAt := team.BoardRowString(row, "swap_updated_at")
+		curBound := team.BoardRowString(row, "bound")
+		curWS := team.BoardRowString(row, "ws")
+		rebound := (upd.BaseBound != "" && curBound != upd.BaseBound) || curWS != ""
+
+		if curState == upd.SwapState && curCount == upd.SwapCount &&
+			curAuthor == upd.FixAuthor && (upd.FixCommit == "" || curCommit == upd.FixCommit) {
+			writtenUpdatedAt = curUpdatedAt
+			return false, nil
+		}
+		if curState != upd.BaseSwapState || curCount != upd.BaseSwapCount ||
+			curAuthor != upd.BaseFixAuthor || curCommit != upd.BaseFixCommit ||
+			curUpdatedAt != upd.BaseSwapUpdatedAt {
+			return false, errStageSwapStaleBaseline
+		}
+		if curState == "escalated" && upd.SwapState == "awaiting_author_verify" {
+			writtenUpdatedAt = curUpdatedAt
+			return false, nil
+		}
+		if upd.OriginalAuthor != "" && (team.BoardRowString(row, "original_author") == "" || upd.SwapState == "awaiting_author_verify") {
+			row["original_author"] = team.RawJSON(upd.OriginalAuthor)
+		}
+		if upd.FixAuthor != "" {
+			row["fix_author"] = team.RawJSON(upd.FixAuthor)
+		}
+		if upd.FixCommit != "" {
+			row["fix_commit"] = team.RawJSON(upd.FixCommit)
+			var commits []string
+			_ = json.Unmarshal(row["fix_commits"], &commits)
+			if len(commits) == 0 || commits[len(commits)-1] != upd.FixCommit {
+				commits = append(commits, upd.FixCommit)
+			}
+			row["fix_commits"] = team.RawJSON(commits)
+		}
+		if upd.SwapCount > 0 {
+			row["swap_count"] = team.RawJSON(upd.SwapCount)
+		}
+		var limit int
+		_ = json.Unmarshal(row["swap_limit"], &limit)
+		if limit < 1 {
+			effLimit := upd.SwapLimit
+			if effLimit < 1 {
+				effLimit = stageReviewSwapCap
+			}
+			row["swap_limit"] = team.RawJSON(effLimit)
+		}
+		row["swap_state"] = team.RawJSON(upd.SwapState)
+		if upd.SwapNote != "" {
+			row["swap_note"] = team.RawJSON(upd.SwapNote)
+		}
+		if upd.Reviewer != "" {
+			row["reviewer"] = team.RawJSON(upd.Reviewer)
+		}
+		if !rebound && upd.Status != "" {
+			row["status"] = team.RawJSON(upd.Status)
+		}
+		updatedAt := now.UTC().Format(time.RFC3339Nano)
+		row["swap_updated_at"] = team.RawJSON(updatedAt)
+		writtenUpdatedAt = updatedAt
+		row["at"] = team.RawJSON(now.Format("01-02 15:04"))
+		if !rebound && team.BoardRowString(row, "returned_at") == "" {
+			row["returned_at"] = team.RawJSON(now.UTC().Format(time.RFC3339))
+		}
+		if !rebound && upd.SwapState == "awaiting_author_verify" {
+			for _, k := range []string{"review_rejected", "paused", "pause_why", "halted"} {
+				delete(row, k)
+			}
+		}
+		return true, nil
+	})
+	return writtenUpdatedAt, err
+}
+
+func readPendingStageSwapSyncs(dir string) map[int]stageSwapPendingSync {
+	if dir == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "goal-follow.json"))
+	if err != nil {
+		return nil
+	}
+	book := followBook{}
+	if err := json.Unmarshal(raw, &book); err != nil {
+		return nil
+	}
+	out := map[int]stageSwapPendingSync{}
+	for id, rec := range book {
+		if rec != nil && rec.PendingSwapSync != nil && rec.PendingSwapSync.SwapState != "" {
+			out[id] = *rec.PendingSwapSync
+		}
+	}
+	return out
+}
+
+func flushPendingStageSwapSync(dir string, id int, now time.Time) (bool, error) {
+	if dir == "" || id <= 0 {
+		return true, nil
+	}
+	var pending *stageSwapPendingSync
+	if err := followTransaction(dir, func(book followBook) bool {
+		if rec := book[id]; rec != nil && rec.PendingSwapSync != nil && rec.PendingSwapSync.SwapState != "" {
+			cp := *rec.PendingSwapSync
+			pending = &cp
+		}
+		return false
+	}); err != nil {
+		return false, err
+	}
+	if pending == nil {
+		return true, nil
+	}
+	writtenUpdatedAt, syncErr := persistStageSwapToBoard(dir, id, *pending, now)
+	if syncErr != nil && !errors.Is(syncErr, errStageSwapStaleBaseline) && !errors.Is(syncErr, team.ErrBoardRowMissing) {
+		return false, syncErr
+	}
+	var supersededItem *teamTaskBoardItem
+	if errors.Is(syncErr, errStageSwapStaleBaseline) {
+		slog.Warn("stage swap pending sync superseded by newer board transition", "board", id, "pending_state", pending.SwapState, "pending_commit", pending.FixCommit)
+		for _, it := range readTeamTaskBoard(dir) {
+			if it.ID == id {
+				cp := it
+				supersededItem = &cp
+				break
+			}
+		}
+	}
+	if err := followTransaction(dir, func(book followBook) bool {
+		rec := book[id]
+		if rec == nil || rec.PendingSwapSync == nil {
+			return false
+		}
+		if rec.PendingSwapSync.QueuedAt.Equal(pending.QueuedAt) &&
+			rec.PendingSwapSync.SwapState == pending.SwapState &&
+			rec.PendingSwapSync.FixCommit == pending.FixCommit &&
+			rec.PendingSwapSync.FixAuthor == pending.FixAuthor {
+			rec.PendingSwapSync = nil
+			if supersededItem != nil {
+				rec.StageSwapPending = supersededItem.SwapState == "awaiting_author_verify"
+				rec.StageSwapEscalated = supersededItem.SwapState == "escalated"
+				rec.StageSwapCount = supersededItem.SwapCount
+				rec.StageFixAuthor = strings.TrimSpace(supersededItem.FixAuthor)
+				rec.StageFixCommit = strings.TrimSpace(supersededItem.FixCommit)
+				rec.StageSwapUpdatedAt = strings.TrimSpace(supersededItem.SwapUpdatedAt)
+				if strings.TrimSpace(supersededItem.OriginalAuthor) != "" {
+					rec.StageOriginalAuthor = strings.TrimSpace(supersededItem.OriginalAuthor)
+				}
+			} else if strings.TrimSpace(writtenUpdatedAt) != "" {
+				rec.StageSwapUpdatedAt = strings.TrimSpace(writtenUpdatedAt)
+			}
+			return true
+		}
+		return false
+	}); err != nil {
+		return false, fmt.Errorf("clear pending swap sync for #%d: %w", id, err)
+	}
+	return true, nil
+}
+
 func isStageReviewAuthor(item teamTaskBoardItem, record *followRecord, cand *Engine) bool {
 	if cand == nil {
 		return true
+	}
+	if record != nil && (record.StageSwapPending || record.StageSwapEscalated) && strings.TrimSpace(record.StageFixAuthor) != "" {
+		return authorMatchesEngine(record.StageFixAuthor, cand)
 	}
 	if taskReviewAuthor(item, cand) {
 		return true
@@ -717,6 +1194,20 @@ func pickStageReviewer(e *Engine, item teamTaskBoardItem, record *followRecord, 
 	}
 	sort.SliceStable(candidates, func(i, j int) bool {
 		a, b := candidates[i], candidates[j]
+		if record != nil && record.StageSwapPending {
+			regVerifier := strings.TrimSpace(item.Reviewer)
+			if regVerifier != "" {
+				aReg, bReg := authorMatchesEngine(regVerifier, a), authorMatchesEngine(regVerifier, b)
+				if aReg != bReg {
+					return aReg
+				}
+			}
+			orig := firstNonEmpty(record.StageOriginalAuthor, record.StageAuthor, item.OriginalAuthor, item.Who)
+			aOrig, bOrig := authorMatchesEngine(orig, a), authorMatchesEngine(orig, b)
+			if aOrig != bOrig {
+				return aOrig
+			}
+		}
 		am, bm := stageReviewerMentioned(hint, a), stageReviewerMentioned(hint, b)
 		if am != bm {
 			return am
@@ -738,14 +1229,221 @@ func pickStageReviewer(e *Engine, item teamTaskBoardItem, record *followRecord, 
 	return candidates[0]
 }
 
+var (
+	stageOutcomeDriftRe       = regexp.MustCompile(`需求分歧|偏离原需求|需求漂移|需拍板`)
+	stageOutcomeDriftNegRe    = regexp.MustCompile(`(?:无|没有|未发现|不存在|不涉及|非)\s*(?:需求分歧|偏离原需求|需求漂移|需拍板)`)
+	stageOutcomeFixedRe       = regexp.MustCompile(`已修待互换复核|顺手修完待互换|已追加修复提交`)
+	stageOutcomeFixedNegRe    = regexp.MustCompile(`(?:无需|不用|未|没有|不)\s*(?:已修待互换复核|顺手修完待互换|已追加修复提交)`)
+	stageOutcomePassRe        = regexp.MustCompile(`(?i)(?:\bPASS\b|无阻塞|增量复核通过)`)
+	stageOutcomePassNegRe     = regexp.MustCompile(`(?i)(?:未|不|非|NOT\s+)\s*(?:PASS\b|通过|放行)`)
+	stageOutcomeExplicitRe    = regexp.MustCompile(`^成果\s*[:：]\s*`)
+	stageOutcomeDetailCutRe   = regexp.MustCompile(`[（(]|提交\s*[:：]|摘要\s*[:：]`)
+	stageOutcomeCommitRe      = regexp.MustCompile(`^提交\s*[:：]\s*([^\s，,。；;）)]+)(?:[\s，,。；;）)]|$)`)
+	stageOutcomeValidCommitRe = regexp.MustCompile(`^[0-9a-fA-F]{4,40}$`)
+	stageOutcomeSummaryRe     = regexp.MustCompile(`摘要\s*[:：]\s*([^）)\n]+)`)
+	stageOutcomeSkipPrefixRe  = regexp.MustCompile(`^(?:>|＞|引用|原话|示例|例如|比如)`)
+	stageOutcomeBacktickFence = regexp.MustCompile("(?ms)^\\s*```.*?^\\s*```|^\\s*```.*\\z")
+	stageOutcomeTildeFence    = regexp.MustCompile(`(?ms)^\s*~~~.*?^\s*~~~|^\s*~~~.*\z`)
+)
+
+func isStageReviewJobDesc(desc string) bool {
+	return strings.HasPrefix(desc, "阶段非作者复审") || strings.HasPrefix(desc, "阶段身份互换复核")
+}
+
+func stripFencedCodeBlocks(text string) string {
+	s := stageOutcomeBacktickFence.ReplaceAllString(text, " ")
+	return stageOutcomeTildeFence.ReplaceAllString(s, " ")
+}
+
+func isValidStageFixCommit(commit string) bool {
+	commit = strings.TrimSpace(commit)
+	return stageOutcomeValidCommitRe.MatchString(commit)
+}
+
+// sameStageFixCommit matches commit SHAs across the 4-40 hex range accepted by
+// parseStageReviewOutcome without altering the shared installer sameCommit threshold.
+func sameStageFixCommit(a, b string) bool {
+	a, b = strings.ToLower(strings.TrimSpace(a)), strings.ToLower(strings.TrimSpace(b))
+	if !isValidStageFixCommit(a) || !isValidStageFixCommit(b) {
+		return false
+	}
+	if len(a) > len(b) {
+		a, b = b, a
+	}
+	return strings.HasPrefix(b, a)
+}
+
+func extractStageCommitFromLines(rawLines []string) string {
+	// Read the field immediately after the verdict or on its own line. Narrative,
+	// quoted examples and summaries are never a substitute for a missing commit.
+	for i, line := range rawLines {
+		if i == 0 {
+			loc := stageOutcomeFixedRe.FindStringIndex(line)
+			if loc == nil {
+				return ""
+			}
+			line = strings.TrimLeft(line[loc[1]:], " （(，,：:；;\t")
+			if line == "" {
+				continue
+			}
+		}
+		m := stageOutcomeCommitRe.FindStringSubmatch(line)
+		if m == nil {
+			return ""
+		}
+		value := m[1]
+		if len(value) >= 2 && value[0] == '`' && value[len(value)-1] == '`' {
+			value = value[1 : len(value)-1]
+		}
+		return value
+	}
+	return ""
+}
+
+func extractStageSummaryFromLines(rawLines []string) string {
+	for _, rawLine := range rawLines {
+		if m := stageOutcomeSummaryRe.FindStringSubmatch(rawLine); m != nil {
+			s := strings.TrimSpace(strings.ReplaceAll(m[1], "`", ""))
+			if s != "" {
+				return truncateRunes(s, 200)
+			}
+		}
+	}
+	return ""
+}
+
+func stageOutcomeVerdictHead(cleanLine string) (string, bool) {
+	explicit := false
+	rest := cleanLine
+	if loc := stageOutcomeExplicitRe.FindStringIndex(cleanLine); loc != nil {
+		explicit = true
+		rest = strings.TrimSpace(cleanLine[loc[1]:])
+	}
+	if cut := stageOutcomeDetailCutRe.FindStringIndex(rest); cut != nil {
+		rest = strings.TrimSpace(rest[:cut[0]])
+	}
+	return rest, explicit
+}
+
+func classifyStageVerdictHead(head string) string {
+	if head == "" {
+		return "other"
+	}
+	if stageOutcomeDriftRe.MatchString(stageOutcomeDriftNegRe.ReplaceAllString(head, "")) {
+		return "drift"
+	}
+	if stageOutcomeFixedRe.MatchString(stageOutcomeFixedNegRe.ReplaceAllString(head, "")) {
+		return "fixed"
+	}
+	if stageOutcomePassRe.MatchString(stageOutcomePassNegRe.ReplaceAllString(head, "")) {
+		return "pass"
+	}
+	return "other"
+}
+
+func parseStageReviewOutcome(text string) (kind, commit, note string) {
+	noFences := stripFencedCodeBlocks(text)
+	type parsedLine struct {
+		raw   string
+		clean string
+		head  string
+		expl  bool
+	}
+	var lines []parsedLine
+	for _, rawLine := range strings.Split(noFences, "\n") {
+		raw := strings.TrimLeft(strings.ReplaceAll(rawLine, "**", ""), " \t-*•")
+		raw = strings.TrimSpace(raw)
+		if raw == "" || IsSilentReply(raw) || stageOutcomeSkipPrefixRe.MatchString(raw) {
+			continue
+		}
+		clean := strings.TrimSpace(followQuoted.ReplaceAllString(StripCode(raw), " "))
+		if clean == "" {
+			continue
+		}
+		head, expl := stageOutcomeVerdictHead(clean)
+		lines = append(lines, parsedLine{raw: raw, clean: clean, head: head, expl: expl})
+	}
+	if len(lines) == 0 {
+		return "other", "", ""
+	}
+
+	resolveFixed := func(idx int) (string, string, string) {
+		rawSlice := make([]string, 0, len(lines)-idx)
+		for j := idx; j < len(lines); j++ {
+			rawSlice = append(rawSlice, lines[j].raw)
+		}
+		c := extractStageCommitFromLines(rawSlice)
+		n := extractStageSummaryFromLines(rawSlice)
+		if n == "" {
+			n = truncateRunes(lines[idx].clean, 200)
+		}
+		if !isValidStageFixCommit(c) {
+			return "invalid_fix", "", n
+		}
+		return "fixed", c, n
+	}
+
+	// Pass 1: explicit structured "成果：..." verdict lines take strict precedence over narrative text.
+	explicitIdx := -1
+	for i := len(lines) - 1; i >= 0; i-- {
+		if lines[i].expl {
+			explicitIdx = i
+			break
+		}
+	}
+	if explicitIdx >= 0 {
+		ln := lines[explicitIdx]
+		switch classifyStageVerdictHead(ln.head) {
+		case "drift":
+			return "drift", "", truncateRunes(ln.clean, 200)
+		case "fixed":
+			return resolveFixed(explicitIdx)
+		case "pass":
+			return "pass", "", truncateRunes(ln.clean, 200)
+		default:
+			return "other", "", ""
+		}
+	}
+
+	// Pass 2: fallback for unstructured replies without a leading "成果：" label; classify strictly by verdict head.
+	for i, ln := range lines {
+		switch classifyStageVerdictHead(ln.head) {
+		case "fixed":
+			return resolveFixed(i)
+		case "drift":
+			return "drift", "", truncateRunes(ln.clean, 200)
+		case "pass":
+			return "pass", "", truncateRunes(ln.clean, 200)
+		}
+	}
+	return "other", "", ""
+}
+
 func (record *followRecord) stageReviewPrompt(item teamTaskBoardItem) string {
+	if record.StageSwapPending {
+		fixAuthor := firstNonEmpty(strings.TrimSpace(record.StageFixAuthor), "复审人")
+		fixCommit := firstNonEmpty(strings.TrimSpace(record.StageFixCommit), "-")
+		swapNote := firstNonEmpty(strings.TrimSpace(record.StageSwapNote), "见修复提交说明")
+		return fmt.Sprintf("[阶段身份互换复核] 本频道任务板 #%d【%s】复审人 %s 已追加修复提交 %s（%s），负责人 %s。\n"+
+			"现身份互换由登记的非本次修复人（首轮通常是原作者）仅核对本次增量 diff：确认符合原始需求、无需求漂移且无新引入回归，不要触发全量返工或二轮全量复审，也严禁修复人自审。\n"+
+			"复核完成后必须按行输出以下之一：\n"+
+			"- 成果：PASS（增量复核通过，可合入）\n"+
+			"- 成果：需求分歧（说明偏离点，交由主角色或真人拍板）\n"+
+			"- 成果：已修待互换复核（提交：<sha>，摘要：...）（仅在上限内确需追加小修时使用）",
+			item.ID, teamTaskBoardShort(item), fixAuthor, fixCommit, swapNote, record.Owner)
+	}
 	remaining := strings.TrimSpace(record.StageRemaining)
 	if remaining == "" {
 		remaining = record.Reason
 	}
-	return fmt.Sprintf("[阶段非作者复审] 本频道任务板 #%d【%s】已完成阶段放行，待非作者只读复审：%s。\n"+
-		"你是本轮非作者复审人，负责人 %s。请直接核对本单改动、提交、测试证据与回归风险，只做只读审查，不要自行合入、不要另开无关任务或扩权。\n"+
-		"审查完成后必须按行输出「成果：PASS（无阻塞，可合入）」或「成果：不放行，阻塞项：...」，以便负责人立即衔接下一步。",
+	return fmt.Sprintf("[阶段非作者复审] 本频道任务板 #%d【%s】已完成阶段放行，待非作者一轮扫全复审（审改一体）：%s。\n"+
+		"你是本轮非作者复审人，负责人 %s。请一次审完正确性、边界与安全、回归测试、脱敏及冲突（一轮扫全，禁止挤牙膏式分批报问题）。\n"+
+		"对范围内可落地的根因阻塞与小问题可直接顺手修：请在新分支或追加新提交修复并跑红转绿测试，严禁 --amend 或覆盖原作者提交，不要自行合入；范围外低优建议仅记入备忘/待办；遇到需求分歧、花钱或线上改动立即暂停并汇报需求分歧。\n"+
+		"完成后必须按行输出以下之一：\n"+
+		"- 成果：PASS（无阻塞，可合入）\n"+
+		"- 成果：已修待互换复核（提交：<sha>，摘要：...）\n"+
+		"- 成果：需求分歧（...）\n"+
+		"- 成果：不放行，阻塞项：...",
 		item.ID, teamTaskBoardShort(item), remaining, record.Owner)
 }
 
@@ -787,10 +1485,11 @@ func followEvent(e *Engine, chat, source, text string, board int, input bool, jo
 		return internal
 	}
 	quiet := internal
+	hasPendingSync := false
 	err := followTransaction(e.team.dir, func(book followBook) bool {
 		record := book.bind(item, e.name, now)
 		isStageRoundJob := internal && record.Version == job.FollowVersion && !record.StageReviewDone &&
-			(slices.Contains(record.StageReviewJobs, job.ID) || (record.Pending == job.ID && (record.ReviewAssignee != "" || strings.HasPrefix(job.Description, "阶段非作者复审"))))
+			(slices.Contains(record.StageReviewJobs, job.ID) || (record.Pending == job.ID && (record.ReviewAssignee != "" || isStageReviewJobDesc(job.Description))))
 		if internal && !isStageRoundJob && (record.Pending != job.ID || record.Version != job.FollowVersion) {
 			return false
 		}
@@ -819,16 +1518,167 @@ func followEvent(e *Engine, chat, source, text string, board int, input bool, jo
 			record.Started = time.Time{}
 			record.Due = now.Add(followBusyDefer)
 		}
-		if wasStageReviewer && (evidence.Result != "" || evidence.Decision != "" || evidence.Failure != "" || strings.HasPrefix(evidence.Risk, "风险")) {
-			record.StageReview = false
-			record.StageReviewDone = true
-			record.ReviewAssignee = ""
-			record.StageReviewJobs = nil
-			record.StageFallbackNotified = false
-			record.Pending = ""
-			record.Started = time.Time{}
-			if record.Owner != "" {
-				record.request("非作者复审已有结论，请核实结果并继续推进合入或返工", now)
+		var outcomeKind, outcomeCommit, outcomeNote string
+		if wasStageReviewer {
+			outcomeKind, outcomeCommit, outcomeNote = parseStageReviewOutcome(text)
+		}
+		if wasStageReviewer && (evidence.Result != "" || evidence.Decision != "" || evidence.Failure != "" || strings.HasPrefix(evidence.Risk, "风险") || outcomeKind == "fixed" || outcomeKind == "drift" || outcomeKind == "invalid_fix") {
+			newerFix := boardHasNewerSwapFix(item, record)
+			reconcileFollowSwapState(item, record)
+			swapLimit := effectiveSwapLimit(item)
+			verdict := outcomeKind
+			if newerFix && (verdict == "pass" || verdict == "fixed" && authorMatchesEngine(item.FixAuthor, e) && sameStageFixCommit(item.FixCommit, outcomeCommit)) {
+				verdict = "registered_fix"
+			}
+			switch verdict {
+			case "registered_fix":
+				// The board already counted this fix and named its verifier.
+				record.StageSwapNote = strings.TrimSpace(item.SwapNote)
+				record.openSwapRound(items, item, now)
+			case "drift":
+				orig := firstNonEmpty(record.StageOriginalAuthor, record.StageAuthor, item.OriginalAuthor, stripWorkspaceAuthorPrefix(item.Who))
+				record.StageOriginalAuthor = orig
+				record.StageReview = false
+				record.StageSwapPending = false
+				record.StageSwapEscalated = true
+				record.StageReviewDone = true
+				record.StageSwapNote = firstNonEmpty(outcomeNote, evidence.Result, evidence.Decision)
+				record.ReviewAssignee = ""
+				record.StageReviewJobs = nil
+				record.StageFallbackNotified = false
+				record.Pending = ""
+				record.Started = time.Time{}
+				record.PendingSwapSync = &stageSwapPendingSync{
+					OriginalAuthor:    orig,
+					FixAuthor:         firstNonEmpty(record.StageFixAuthor, item.FixAuthor),
+					SwapCount:         record.StageSwapCount,
+					SwapLimit:         swapLimit,
+					SwapState:         "escalated",
+					SwapNote:          firstNonEmpty(record.StageSwapNote, "需求分歧"),
+					Reviewer:          firstNonEmpty(item.Dispatcher, record.Owner, orig),
+					Status:            stageSwapStatusText(e, MsgStageSwapStatusDrift),
+					QueuedAt:          now,
+					BaseSwapState:     item.SwapState,
+					BaseSwapCount:     item.SwapCount,
+					BaseFixAuthor:     item.FixAuthor,
+					BaseFixCommit:     item.FixCommit,
+					BaseSwapUpdatedAt: item.SwapUpdatedAt,
+					BaseBound:         item.Bound,
+				}
+				hasPendingSync = true
+				if record.Owner != "" {
+					record.request("复审出现需求分歧，已停止身份互换，请主角色或真人拍板", now)
+				}
+			case "fixed":
+				orig := firstNonEmpty(record.StageOriginalAuthor, record.StageAuthor, item.OriginalAuthor, stripWorkspaceAuthorPrefix(item.Who))
+				record.StageOriginalAuthor = orig
+				prevFix := firstNonEmpty(strings.TrimSpace(record.StageFixAuthor), strings.TrimSpace(item.FixAuthor))
+				record.StageFixAuthor = e.name
+				record.StageFixCommit = outcomeCommit
+				record.StageSwapNote = firstNonEmpty(outcomeNote, evidence.Result)
+				if record.StageSwapEscalated || item.SwapState == "escalated" || record.StageSwapCount >= swapLimit {
+					if record.StageSwapCount > swapLimit {
+						record.StageSwapCount = swapLimit
+					}
+					record.StageReview = false
+					record.StageSwapPending = false
+					record.StageSwapEscalated = true
+					record.StageReviewDone = true
+					record.ReviewAssignee = ""
+					record.StageReviewJobs = nil
+					record.StageFallbackNotified = false
+					record.Pending = ""
+					record.Started = time.Time{}
+					escNote := record.StageSwapNote
+					if escNote == "" {
+						escNote = fmt.Sprintf("身份互换已达上限（%d 次）", swapLimit)
+					}
+					escReviewer := ""
+					for _, cand := range []string{item.Dispatcher, record.Owner, orig, prevFix} {
+						cand = strings.TrimSpace(cand)
+						if cand != "" && !strings.EqualFold(cand, e.name) {
+							escReviewer = cand
+							break
+						}
+					}
+					record.PendingSwapSync = &stageSwapPendingSync{
+						OriginalAuthor:    orig,
+						FixAuthor:         e.name,
+						FixCommit:         outcomeCommit,
+						SwapCount:         record.StageSwapCount,
+						SwapLimit:         swapLimit,
+						SwapState:         "escalated",
+						SwapNote:          escNote,
+						Reviewer:          escReviewer,
+						Status:            stageSwapStatusText(e, MsgStageSwapStatusCap),
+						QueuedAt:          now,
+						BaseSwapState:     item.SwapState,
+						BaseSwapCount:     item.SwapCount,
+						BaseFixAuthor:     item.FixAuthor,
+						BaseFixCommit:     item.FixCommit,
+						BaseSwapUpdatedAt: item.SwapUpdatedAt,
+						BaseBound:         item.Bound,
+					}
+					hasPendingSync = true
+					if record.Owner != "" {
+						record.request(fmt.Sprintf("审改身份互换已达上限（%d 次），已停止继续互踢，请主角色接手核实或拍板", swapLimit), now)
+					}
+				} else {
+					record.StageSwapCount++
+					nextVerifier := orig
+					if prevFix != "" && !strings.EqualFold(prevFix, e.name) {
+						nextVerifier = prevFix
+					}
+					if nextVerifier == "" || strings.EqualFold(nextVerifier, e.name) {
+						nextVerifier = firstNonEmpty(item.Dispatcher, record.Owner)
+					}
+					status := stageSwapStatusText(e, MsgStageSwapStatusPending)
+					if outcomeCommit != "" {
+						shortCommit := outcomeCommit
+						if len(shortCommit) > 7 {
+							shortCommit = shortCommit[:7]
+						}
+						status = stageSwapStatusText(e, MsgStageSwapStatusPendingCommit, shortCommit)
+					}
+					record.PendingSwapSync = &stageSwapPendingSync{
+						OriginalAuthor:    orig,
+						FixAuthor:         e.name,
+						FixCommit:         outcomeCommit,
+						SwapCount:         record.StageSwapCount,
+						SwapLimit:         swapLimit,
+						SwapState:         "awaiting_author_verify",
+						SwapNote:          record.StageSwapNote,
+						Reviewer:          nextVerifier,
+						Status:            status,
+						QueuedAt:          now,
+						BaseSwapState:     item.SwapState,
+						BaseSwapCount:     item.SwapCount,
+						BaseFixAuthor:     item.FixAuthor,
+						BaseFixCommit:     item.FixCommit,
+						BaseSwapUpdatedAt: item.SwapUpdatedAt,
+						BaseBound:         item.Bound,
+					}
+					hasPendingSync = true
+					record.openSwapRound(items, item, now)
+				}
+			case "invalid_fix":
+				record.StageReview = true
+				record.StageReviewDone = false
+				record.Pending = ""
+				record.Started = time.Time{}
+				record.request("复审声明已追加修复但缺少合法提交 SHA，请补充真实提交 SHA 后再进入身份互换", now)
+			default:
+				record.StageReview = false
+				record.StageSwapPending = false
+				record.StageReviewDone = true
+				record.ReviewAssignee = ""
+				record.StageReviewJobs = nil
+				record.StageFallbackNotified = false
+				record.Pending = ""
+				record.Started = time.Time{}
+				if record.Owner != "" {
+					record.request("非作者复审已有结论，请核实结果并继续推进合入或返工", now)
+				}
 			}
 		}
 		if !responsible && (evidence.Result != "" || evidence.Promise != "" || evidence.Failure != "") {
@@ -843,8 +1693,8 @@ func followEvent(e *Engine, chat, source, text string, board int, input bool, jo
 			}
 		}
 		if internal {
-			notice := followKey(evidence.Result, evidence.Risk, evidence.Failure, evidence.Decision)
-			if notice != record.LastNotice && (evidence.Result != "" || evidence.Decision != "" || evidence.Failure != "" || strings.HasPrefix(evidence.Risk, "风险")) {
+			notice := followKey(evidence.Result, evidence.Risk, evidence.Failure, evidence.Decision, outcomeKind, outcomeCommit, outcomeNote)
+			if notice != record.LastNotice && (evidence.Result != "" || evidence.Decision != "" || evidence.Failure != "" || strings.HasPrefix(evidence.Risk, "风险") || (wasStageReviewer && (outcomeKind == "fixed" || outcomeKind == "drift"))) {
 				record.LastNotice, quiet = notice, false
 			}
 		}
@@ -853,6 +1703,11 @@ func followEvent(e *Engine, chat, source, text string, board int, input bool, jo
 	if err != nil {
 		slog.Warn("goal event not saved", "board", item.ID, "error", err)
 		return internal
+	}
+	if hasPendingSync {
+		if _, syncErr := flushPendingStageSwapSync(e.team.dir, item.ID, now); syncErr != nil {
+			slog.Warn("stage swap board sync failed; retained durable pending sync", "board", item.ID, "error", syncErr)
+		}
 	}
 	return quiet
 }
@@ -937,13 +1792,17 @@ func queueFollow(e *Engine, item teamTaskBoardItem, record *followRecord, now ti
 			return false
 		}
 		if reviewer := pickStageReviewer(e, item, record, chat, now, stageLoad); reviewer != nil {
-			id := "goal-review-" + followKey(item.ID, record.Version, record.Due.UnixNano(), record.Attempts, reviewer.name)
+			desc := fmt.Sprintf("阶段非作者复审 #%d", item.ID)
+			if record.StageSwapPending {
+				desc = fmt.Sprintf("阶段身份互换复核 #%d", item.ID)
+			}
+			id := "goal-review-" + followKey(item.ID, record.Version, record.Due.UnixNano(), record.Attempts, record.StageSwapCount, record.StageSwapPending, record.StageSwapUpdatedAt, reviewer.name)
 			silent := true
 			job := &TimerJob{
 				ID: id, Project: reviewer.name, SessionKey: chat, SessionMode: "new_per_run",
 				ScheduledAt: now, CreatedAt: now, Silent: &silent, OwnerOnly: true,
 				Prompt:        record.stageReviewPrompt(item),
-				Description:   fmt.Sprintf("阶段非作者复审 #%d", item.ID),
+				Description:   desc,
 				ReplyBoard:    item.ID,
 				FollowVersion: record.Version,
 			}
@@ -1151,7 +2010,11 @@ func followSuperseded(e *Engine, job *TimerJob, claim bool) bool {
 	valid := false
 	err = followTransaction(e.team.dir, func(book followBook) bool {
 		record := book[targetItem.ID]
-		if record != nil && record.StageReviewDone && strings.HasPrefix(job.Description, "阶段非作者复审") {
+		if record != nil && record.PendingSwapSync != nil {
+			valid = false
+			return false
+		}
+		if record != nil && record.StageReviewDone && isStageReviewJobDesc(job.Description) {
 			valid = false
 			return false
 		}
@@ -1170,6 +2033,21 @@ func followSuperseded(e *Engine, job *TimerJob, claim bool) bool {
 }
 
 func followPass(e *Engine, items []teamTaskBoardItem, now time.Time) {
+	if e != nil && e.team != nil && e.team.dir != "" {
+		if pendingSyncs := readPendingStageSwapSyncs(e.team.dir); len(pendingSyncs) > 0 {
+			reconciled := false
+			for id := range pendingSyncs {
+				if ok, syncErr := flushPendingStageSwapSync(e.team.dir, id, now); ok {
+					reconciled = true
+				} else if syncErr != nil {
+					slog.Warn("stage swap pending sync retry failed", "board", id, "error", syncErr)
+				}
+			}
+			if reconciled {
+				items = readTeamTaskBoard(e.team.dir)
+			}
+		}
+	}
 	roots := followRoots(items)
 	blocked := followBlocked(items)
 	err := followTransaction(e.team.dir, func(book followBook) bool {
@@ -1243,9 +2121,18 @@ func followPass(e *Engine, items []teamTaskBoardItem, now time.Time) {
 			if blocked[id] || protectedGoal(&item) && goalBlocked(&item) || item.StepGoal > 0 && goalBlocked(stepGroup(items, &item)) {
 				continue
 			}
+			if record.PendingSwapSync != nil {
+				continue
+			}
 			chat := firstNonEmpty(item.Chat, item.SK)
 			if record.StageReview && record.Pending != "" && stageReviewJobActive(e, record, chat) {
 				continue
+			}
+			if record.StageReview && boardHasNewerSwapFix(item, record) {
+				record.StageSwapNote = strings.TrimSpace(item.SwapNote)
+				reconcileFollowSwapState(item, record)
+				record.openSwapRound(items, item, now)
+				changed = true
 			}
 			if record.StageReview && record.ReviewAssignee == "" {
 				mState, mID, mBound := manualReviewStatus(e, items, item, record, now)
@@ -1264,6 +2151,7 @@ func followPass(e *Engine, items []teamTaskBoardItem, now time.Time) {
 					continue
 				case manualReviewConcluded:
 					record.StageReview = false
+					record.StageSwapPending = false
 					record.StageReviewDone = true
 					record.StageFallbackNotified = false
 					record.ReviewAssignee = ""
@@ -1316,7 +2204,7 @@ func followPass(e *Engine, items []teamTaskBoardItem, now time.Time) {
 					slog.Error("goal escalation has no available recipient", "board", id, "owner", record.Owner)
 				}
 			}
-			if before.Pending != record.Pending || before.Due != record.Due || before.BusySince != record.BusySince || before.Escalated != record.Escalated || before.EscalationID != record.EscalationID || before.ReviewAssignee != record.ReviewAssignee || before.StageFallbackNotified != record.StageFallbackNotified || before.StageReview != record.StageReview || before.StageReviewDone != record.StageReviewDone || before.StageManaged != record.StageManaged || before.StageRequestedAt != record.StageRequestedAt || before.ManualReviewID != record.ManualReviewID || before.Started != record.Started || beforeJobs != len(record.StageReviewJobs) {
+			if before.Pending != record.Pending || before.Due != record.Due || before.BusySince != record.BusySince || before.Escalated != record.Escalated || before.EscalationID != record.EscalationID || before.ReviewAssignee != record.ReviewAssignee || before.StageFallbackNotified != record.StageFallbackNotified || before.StageReview != record.StageReview || before.StageReviewDone != record.StageReviewDone || before.StageManaged != record.StageManaged || before.StageRequestedAt != record.StageRequestedAt || before.ManualReviewID != record.ManualReviewID || before.Started != record.Started || beforeJobs != len(record.StageReviewJobs) || before.StageOriginalAuthor != record.StageOriginalAuthor || before.StageFixAuthor != record.StageFixAuthor || before.StageFixCommit != record.StageFixCommit || before.StageSwapCount != record.StageSwapCount || before.StageSwapPending != record.StageSwapPending || before.StageSwapEscalated != record.StageSwapEscalated || before.StageSwapNote != record.StageSwapNote || before.StageSwapUpdatedAt != record.StageSwapUpdatedAt {
 				changed = true
 			}
 		}

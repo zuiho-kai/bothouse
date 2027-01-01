@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -141,7 +142,9 @@ type taskReviewRef struct {
 	Hour       time.Time       `json:"hour,omitempty"`
 	// Tier the verification was queued for ("complex" or "" = simple). After board tier
 	// escalates, a queued simple review no longer applies (taskReviewPending).
-	Tier string `json:"tier,omitempty"`
+	Tier      string `json:"tier,omitempty"`
+	SwapState string `json:"swap_state,omitempty"`
+	SwapCount int    `json:"swap_count,omitempty"`
 }
 
 func (e *Engine) taskReviewPending(ref *taskReviewRef) bool {
@@ -152,8 +155,16 @@ func (e *Engine) taskReviewPending(ref *taskReviewRef) bool {
 		if it.ID == ref.Board && ref.Paused != "" {
 			return it.Paused != "" && taskPauseKey(it) == ref.Paused
 		}
-		if it.ID == ref.Board && it.Paused == "" && it.ReviewRejected == "" && it.ReturnedAt.Equal(ref.ReturnedAt) && taskReviewTier(it) == ref.Tier {
-			return true
+		if it.ID == ref.Board {
+			res := resolveTaskReviewSwapAuthority(e.team.dir, it)
+			auth := res.item
+			if it.Paused == "" && it.ReviewRejected == "" && auth.SwapState != "escalated" &&
+				!hasPendingStageSwapSyncInChain(e.team.dir, res.chainIDs) &&
+				it.ReturnedAt.Equal(ref.ReturnedAt) && taskReviewTier(it) == ref.Tier &&
+				auth.SwapState == ref.SwapState && auth.SwapCount == ref.SwapCount {
+				return true
+			}
+			return false
 		}
 	}
 	return false
@@ -228,9 +239,10 @@ func (w *handoffWatch) reconcileTaskReviews(now time.Time, roundup bool) {
 			}
 			continue
 		}
+		auth := resolveTaskReviewSwapItem(e.team.dir, it)
 		unavailable := true
 		for _, x := range w.engines() {
-			if x.name == it.Reviewer && x.timerScheduler != nil {
+			if x.name == auth.Reviewer && x.timerScheduler != nil {
 				unavailable = false
 				break
 			}
@@ -245,11 +257,11 @@ func (w *handoffWatch) reconcileTaskReviews(now time.Time, roundup bool) {
 		if taskReviewOverdue(it, now) {
 			stage = "overdue"
 		}
-		if unavailable && it.Reviewer != "" {
+		if unavailable && auth.Reviewer != "" {
 			stage = "unavailable"
 		}
-		id := taskReviewJobID(e.team.dir, it, reviewer.name, stage)
-		ref := taskReviewRef{Board: it.ID, ReturnedAt: it.ReturnedAt, Stage: stage, Tier: taskReviewTier(it)}
+		id := taskReviewJobID(e.team.dir, auth, reviewer.name, stage)
+		ref := taskReviewRef{Board: it.ID, ReturnedAt: it.ReturnedAt, Stage: stage, Tier: taskReviewTier(it), SwapState: auth.SwapState, SwapCount: auth.SwapCount}
 		prior := reviewer.timerScheduler.store.Get(id)
 		if prior == nil {
 			reviewer.queueTaskReviewIn(id, it.Chat, &ref, now, fresh, taskReviewModelFor(it, reviewer))
@@ -338,18 +350,193 @@ func taskReviewJobID(dir string, it teamTaskBoardItem, reviewer, stage string) s
 	if taskReviewComplex(it) {
 		key += "/complex" // an escalated handback is a new verification, not the simple one again
 	}
+	if it.SwapState != "" || it.SwapCount > 0 {
+		key += fmt.Sprintf("/swap:%s:%d", it.SwapState, it.SwapCount)
+	}
 	sum := sha256.Sum256([]byte(key))
 	return fmt.Sprintf("review-%x", sum)
 }
 
-// taskReviewAuthor: role x is named in the item's owner text (「工作区1C酱」, 「肥鱼（作者…）」),
-// so it wrote or drove the work and must not verify it (user 2026-11-04「作者不审自己」).
-// A coordinator named there is excluded too: wrongly skipping a role only narrows the pool.
-func taskReviewAuthor(it teamTaskBoardItem, x *Engine) bool {
-	if it.Who == "" {
+func hasTaskReviewSwapGuard(it teamTaskBoardItem) bool {
+	return strings.TrimSpace(it.FixAuthor) != "" || strings.TrimSpace(it.SwapState) != "" || it.SwapCount > 0
+}
+
+type taskReviewSwapResolution struct {
+	item       teamTaskBoardItem
+	chainIDs   []int
+	sourceChat string
+}
+
+// A later handback of a mirror does not make its old commit a new fix.
+func archivedSwapSupersedes(local, archived teamTaskBoardItem) bool {
+	latest := archived.ReturnedAt
+	for _, raw := range []string{archived.SwapUpdatedAt, archived.ReviewAccepted} {
+		if ts, err := time.Parse(time.RFC3339Nano, raw); err == nil && ts.After(latest) {
+			latest = ts
+		}
+	}
+	updated, _ := time.Parse(time.RFC3339Nano, local.SwapUpdatedAt)
+	if !latest.IsZero() && updated.After(latest) {
 		return false
 	}
-	return strings.Contains(it.Who, x.name) || strings.Contains(it.Who, x.DisplayName())
+	known := local.FixCommit != "" && (local.FixCommit == archived.FixCommit || slices.Contains(archived.FixCommits, local.FixCommit))
+	if local.FixCommit != "" && !known && (slices.Contains(local.FixCommits, local.FixCommit) || (!latest.IsZero() && local.ReturnedAt.After(latest))) {
+		return false
+	}
+	historyLen := func(it teamTaskBoardItem) int {
+		n := len(it.FixCommits)
+		if it.FixCommit != "" && !slices.Contains(it.FixCommits, it.FixCommit) {
+			n++
+		}
+		return n
+	}
+	if archived.SwapCount > local.SwapCount || archived.SwapCount == local.SwapCount && historyLen(archived) > historyLen(local) {
+		return true
+	}
+	if archived.SwapCount == local.SwapCount && historyLen(archived) == historyLen(local) && local.SwapState == "awaiting_author_verify" && (archived.SwapState == "resolved" || archived.SwapState == "escalated") {
+		return true
+	}
+	return known && archived.FixCommit != "" && local.FixCommit != archived.FixCommit
+}
+
+func hasPendingStageSwapSyncInChain(dir string, ids []int) bool {
+	pending := readPendingStageSwapSyncs(dir)
+	for _, id := range ids {
+		if _, ok := pending[id]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func taskReviewSourceDenied(res taskReviewSwapResolution, x *Engine) bool {
+	if x == nil || res.sourceChat == "" {
+		return false
+	}
+	return x.isChatDenied(res.sourceChat, nil)
+}
+
+// resolveTaskReviewSwapAuthority resolves linked review_target / swap_target chains across active
+// board.jsonl and archived board-done.jsonl, mirroring Python resolve_review_fix_item, and returns
+// the effective review item, all visited chain IDs, and the linked authority's source channel.
+func resolveTaskReviewSwapAuthority(dir string, it teamTaskBoardItem) taskReviewSwapResolution {
+	res := taskReviewSwapResolution{
+		item:     it,
+		chainIDs: []int{it.ID},
+	}
+	if dir == "" || (it.ReviewTarget <= 0 && it.SwapTarget <= 0) {
+		return res
+	}
+	activeByID := map[int]teamTaskBoardItem{}
+	for _, r := range readTeamTaskBoard(dir) {
+		activeByID[r.ID] = r
+	}
+	var doneByID map[int]teamTaskBoardItem
+	lookup := func(id int) (teamTaskBoardItem, bool, bool) {
+		if r, ok := activeByID[id]; ok {
+			return r, true, true
+		}
+		if doneByID == nil {
+			doneByID = map[int]teamTaskBoardItem{}
+			for _, r := range readTeamTaskBoardFile(dir, "board-done.jsonl") {
+				if r.AutoPruned == "" {
+					doneByID[r.ID] = r
+				}
+			}
+		}
+		if r, ok := doneByID[id]; ok {
+			return r, false, true
+		}
+		return teamTaskBoardItem{}, false, false
+	}
+
+	type hop struct {
+		item   teamTaskBoardItem
+		active bool
+	}
+	chain := []hop{{item: it, active: true}}
+	seen := map[int]bool{it.ID: true}
+	cur := it
+	for {
+		nextID := cur.SwapTarget
+		if nextID <= 0 {
+			nextID = cur.ReviewTarget
+		}
+		if nextID <= 0 || seen[nextID] {
+			break
+		}
+		res.chainIDs = append(res.chainIDs, nextID)
+		nxt, isActive, ok := lookup(nextID)
+		if !ok {
+			break
+		}
+		seen[nextID] = true
+		chain = append(chain, hop{item: nxt, active: isActive})
+		cur = nxt
+	}
+	var chosen *hop
+	for i := range chain {
+		h := &chain[i]
+		if !hasTaskReviewSwapGuard(h.item) {
+			continue
+		}
+		if chosen == nil || h.active || archivedSwapSupersedes(chosen.item, h.item) {
+			chosen = h
+		}
+	}
+	if chosen == nil {
+		return res
+	}
+	if chosen.item.ID != it.ID {
+		res.sourceChat = strings.TrimSpace(chosen.item.Chat)
+	}
+	out := it
+	out.OriginalAuthor = firstNonEmpty(strings.TrimSpace(chosen.item.OriginalAuthor), strings.TrimSpace(it.OriginalAuthor))
+	out.FixAuthor = chosen.item.FixAuthor
+	out.FixCommit = chosen.item.FixCommit
+	out.FixCommits = chosen.item.FixCommits
+	out.SwapCount = chosen.item.SwapCount
+	out.SwapLimit = chosen.item.SwapLimit
+	out.SwapState = chosen.item.SwapState
+	out.SwapNote = chosen.item.SwapNote
+	out.SwapUpdatedAt = chosen.item.SwapUpdatedAt
+	if strings.TrimSpace(chosen.item.Reviewer) != "" {
+		out.Reviewer = chosen.item.Reviewer
+	}
+	res.item = out
+	return res
+}
+
+func resolveTaskReviewSwapItem(dir string, it teamTaskBoardItem) teamTaskBoardItem {
+	return resolveTaskReviewSwapAuthority(dir, it).item
+}
+
+func taskReviewSwapFixAuthorLocked(it teamTaskBoardItem) bool {
+	if strings.TrimSpace(it.FixAuthor) == "" {
+		return false
+	}
+	return it.SwapState == "awaiting_author_verify" || it.SwapState == "escalated" || it.SwapState == "resolved"
+}
+
+func taskReviewIneligibleFixAuthor(it teamTaskBoardItem, x *Engine) bool {
+	return x != nil && taskReviewSwapFixAuthorLocked(it) && authorMatchesEngine(it.FixAuthor, x)
+}
+
+// taskReviewAuthor: role x is named in the item's owner text (or is the FixAuthor during a
+// swapped incremental verification or resolved fix), so it must not self-review.
+func taskReviewAuthor(it teamTaskBoardItem, x *Engine) bool {
+	if x == nil {
+		return false
+	}
+	if taskReviewSwapFixAuthorLocked(it) {
+		return authorMatchesEngine(it.FixAuthor, x)
+	}
+	return boardWhoNames(it.Who, x)
+}
+
+// boardWhoNames: a card's owner text names role x, with or without its workspace.
+func boardWhoNames(who string, x *Engine) bool {
+	return who != "" && (strings.Contains(who, x.name) || strings.Contains(who, x.DisplayName()))
 }
 
 func (e *Engine) reviewUnavailable(chat string) bool {
@@ -369,12 +556,17 @@ func (e *Engine) reviewUnavailable(chat string) bool {
 //
 // No candidate (all authors or without confirmed quota): nil, the next scan tries again.
 func (w *handoffWatch) pickTaskReviewer(it teamTaskBoardItem, load map[string]int, now time.Time) (*Engine, bool) {
-	chat := teamChatKey(it.Chat)
 	dir := w.e.team.dir
+	res := resolveTaskReviewSwapAuthority(dir, it)
+	auth := res.item
+	if auth.SwapState == "escalated" || hasPendingStageSwapSyncInChain(dir, res.chainIDs) {
+		return nil, false
+	}
+	chat := teamChatKey(it.Chat)
 	skip := map[string]bool{}
 	back := false // the designated reviewer is present again: an "unavailable" stand-in does not stick
 	for _, x := range w.engines() {
-		back = back || (it.Reviewer != "" && x.name == it.Reviewer && x.timerScheduler != nil)
+		back = back || (auth.Reviewer != "" && x.name == auth.Reviewer && x.timerScheduler != nil)
 	}
 	for _, x := range w.engines() {
 		if x.timerScheduler == nil {
@@ -384,9 +576,17 @@ func (w *handoffWatch) pickTaskReviewer(it teamTaskBoardItem, load map[string]in
 			if back && stage == "unavailable" {
 				continue
 			}
-			id := taskReviewJobID(dir, it, x.name, stage)
+			id := taskReviewJobID(dir, auth, x.name, stage)
 			prior := x.timerScheduler.store.Get(id)
 			if prior == nil {
+				continue
+			}
+			if taskReviewIneligibleFixAuthor(auth, x) || taskReviewSourceDenied(res, x) {
+				if !prior.Fired {
+					x.timerScheduler.RemoveJob(id)
+				}
+				skip[x.name] = true
+				slog.Info("task review: cached job belongs to ineligible or channel-denied reviewer, skipping", "board", it.ID, "from", x.name)
 				continue
 			}
 			if !prior.Fired && x.reviewUnavailable(chat) {
@@ -407,11 +607,30 @@ func (w *handoffWatch) pickTaskReviewer(it teamTaskBoardItem, load map[string]in
 			return x, prior.UsesNewSessionPerRun()
 		}
 	}
+	if auth.SwapState == "awaiting_author_verify" {
+		// Prefer the registered eligible swap verifier before original-author or tier fallbacks.
+		for _, targetName := range []string{strings.TrimSpace(auth.Reviewer), strings.TrimSpace(auth.OriginalAuthor)} {
+			if targetName == "" {
+				continue
+			}
+			for _, x := range w.engines() {
+				if x.timerScheduler == nil || skip[x.name] || taskReviewAuthor(auth, x) || taskReviewSourceDenied(res, x) || x.reviewUnavailable(chat) {
+					continue
+				}
+				if p, _, _ := x.sessionKeyPlatform(chat); p == nil {
+					continue
+				}
+				if authorMatchesEngine(targetName, x) {
+					return x, x.quotaBusy(chat) || x.taskReviewQueuedIn(chat)
+				}
+			}
+		}
+	}
 	var tier, designated *Engine
 	var pool []*Engine
-	tierRole := taskReviewTierRole(it)
+	tierRole := taskReviewTierRole(auth)
 	for _, x := range w.engines() {
-		if x.timerScheduler == nil || skip[x.name] || taskReviewAuthor(it, x) || x.reviewUnavailable(chat) {
+		if x.timerScheduler == nil || skip[x.name] || taskReviewAuthor(auth, x) || taskReviewSourceDenied(res, x) || x.reviewUnavailable(chat) {
 			continue
 		}
 		if p, _, _ := x.sessionKeyPlatform(chat); p == nil {
@@ -420,7 +639,7 @@ func (w *handoffWatch) pickTaskReviewer(it teamTaskBoardItem, load map[string]in
 		switch x.name {
 		case tierRole:
 			tier = x
-		case it.Reviewer:
+		case auth.Reviewer:
 			designated = x
 		default:
 			pool = append(pool, x)
@@ -438,18 +657,18 @@ func (w *handoffWatch) pickTaskReviewer(it teamTaskBoardItem, load map[string]in
 	if designated != nil {
 		pool = append([]*Engine{designated}, pool...)
 	}
-	if tier == nil && tierRole != "" && rankTaskReviewStandIns(it, pool, chat) {
+	if tier == nil && tierRole != "" && rankTaskReviewStandIns(auth, pool, chat) {
 		// The tier's role is cooling or wrote the work: the stand-in ranked first (offers the tier
 		// model, or is the cheapest for a simple review) reviews, in a side session when busy or on
 		// the tier model, like the tier role would.
 		x := pool[0]
-		return x, taskReviewModelFor(it, x) != "" || x.quotaBusy(chat) || x.taskReviewQueuedIn(chat)
+		return x, taskReviewModelFor(auth, x) != "" || x.quotaBusy(chat) || x.taskReviewQueuedIn(chat)
 	}
 	if tier != nil {
 		// The tier's role reviews even when busy (in a new side session): it is the model chosen
 		// for this kind of review. Only author or cooling sends the review elsewhere. A chosen
 		// tier model always takes a new session: the channel session keeps its own model.
-		if taskReviewTierModelID(it) == "" && !tier.quotaBusy(chat) && !tier.taskReviewQueuedIn(chat) {
+		if taskReviewTierModelID(auth) == "" && !tier.quotaBusy(chat) && !tier.taskReviewQueuedIn(chat) {
 			return tier, false
 		}
 		return tier, true
@@ -462,12 +681,16 @@ func (w *handoffWatch) pickTaskReviewer(it teamTaskBoardItem, load map[string]in
 	if len(pool) > 0 {
 		return pool[0], true
 	}
+	// Hard anti-self-review: never let FixAuthor verify its own fix in awaiting_author_verify, resolved, or escalated states.
+	if taskReviewSwapFixAuthorLocked(auth) {
+		return nil, false
+	}
 	// Nobody but the author can reply here (a one-role team: the lead dispatched the task to its
 	// own workspace): the author reviews in a fresh side session, a clean context apart from the
 	// workspace that did the work, instead of the handback waiting forever.
 	// 来源：2026-11-10 agentm 只有龙娘一个角色，#15 #26 #27 #29 #35 交回后一直「已交回待验收」。
 	for _, x := range w.engines() {
-		if x.timerScheduler == nil || skip[x.name] || !taskReviewAuthor(it, x) || x.reviewUnavailable(chat) {
+		if x.timerScheduler == nil || skip[x.name] || !taskReviewAuthor(auth, x) || taskReviewIneligibleFixAuthor(auth, x) || taskReviewSourceDenied(res, x) || x.reviewUnavailable(chat) {
 			continue
 		}
 		if p, _, _ := x.sessionKeyPlatform(chat); p == nil {
@@ -562,6 +785,11 @@ func (e *Engine) prepareTaskReview(job *TimerJob, now time.Time) (*TimerJob, err
 		if it == nil {
 			continue
 		}
+		res := resolveTaskReviewSwapAuthority(e.team.dir, *it)
+		auth := res.item
+		if auth.SwapState == "escalated" || taskReviewIneligibleFixAuthor(auth, e) || taskReviewSourceDenied(res, e) || hasPendingStageSwapSyncInChain(e.team.dir, res.chainIDs) {
+			continue
+		}
 		if r.Paused != "" {
 			// Reminders queued before 11-07 for paused items fire as no-ops.
 			continue
@@ -573,7 +801,7 @@ func (e *Engine) prepareTaskReview(job *TimerJob, now time.Time) (*TimerJob, err
 		if r.Stage == "unavailable" {
 			available := false
 			for _, x := range e.watchEngines() {
-				if x.name == it.Reviewer && x.timerScheduler != nil {
+				if x.name == auth.Reviewer && x.timerScheduler != nil {
 					available = true
 					break
 				}
@@ -587,12 +815,19 @@ func (e *Engine) prepareTaskReview(job *TimerJob, now time.Time) (*TimerJob, err
 			t = e.i18n.Tf(MsgTaskReviewOverdue, it.ID)
 		}
 		if r.Stage == "unavailable" {
-			t = e.i18n.Tf(MsgTaskReviewUnavailable, it.ID, it.Reviewer)
+			t = e.i18n.Tf(MsgTaskReviewUnavailable, it.ID, auth.Reviewer)
 		}
 		title = t
-		prompts = append(prompts, e.i18n.Tf(MsgTaskReviewPrompt, t, it.What, it.Where, it.ID))
-		if !taskReviewComplex(*it) {
-			prompts = append(prompts, e.i18n.Tf(MsgTaskReviewEscalate, it.ID))
+		if auth.SwapState == "awaiting_author_verify" {
+			fixAuthor := firstNonEmpty(strings.TrimSpace(auth.FixAuthor), "reviewer")
+			fixCommit := firstNonEmpty(strings.TrimSpace(auth.FixCommit), "-")
+			swapNote := firstNonEmpty(strings.TrimSpace(auth.SwapNote), strings.TrimSpace(it.Where), "-")
+			prompts = append(prompts, e.i18n.Tf(MsgTaskReviewSwapPrompt, t, it.What, fixAuthor, fixCommit, swapNote, it.ID))
+		} else {
+			prompts = append(prompts, e.i18n.Tf(MsgTaskReviewPrompt, t, it.What, it.Where, it.ID))
+			if !taskReviewComplex(*it) {
+				prompts = append(prompts, e.i18n.Tf(MsgTaskReviewEscalate, it.ID))
+			}
 		}
 	}
 	if len(prompts) == 0 {

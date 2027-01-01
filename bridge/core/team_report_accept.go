@@ -500,6 +500,14 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 		}
 		return nil
 	}
+	stageText := ""
+	if cp.Closure != nil && postsStageConclusion(&cp, &cp.Closure.goalDecision) {
+		conclusion, refusal := stageConclusion(&cp)
+		if refusal != nil {
+			return errors.New(refusal.text(e.i18n))
+		}
+		stageText = stageAcceptanceText(e.i18n, conclusion, cp.Closure.Remaining)
+	}
 	ctx, err := e.turnOutputContext(cp.Authorization)
 	if err != nil {
 		return fmt.Errorf("restore report authority: %w", err)
@@ -550,8 +558,8 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 		name = teamTaskBoardShort(*item)
 	}
 	text := spaceExitLines(heldHeadlineText(name, cp.Headline, unchecked))
-	if cp.Closure != nil && cp.Closure.Result == "stage" {
-		text = fmt.Sprintf("%s 阶段通过，仍缺 %s", name, cp.Closure.Remaining)
+	if stageText != "" {
+		text = fmt.Sprintf("%s：%s", name, stageText)
 	}
 	// #1897: a reference task's attachments go out only through th ok's judge against the original.
 	withhold := ref

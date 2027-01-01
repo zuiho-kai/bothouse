@@ -62,7 +62,8 @@ USAGE = {
              "--long 和难档锁定原始目标，新目标下的难档子项独立终验。--model 手动指定工作区做这件活用的模型，以它为准"),
     "goal": ('th goal [--short <名>] [--milestones <JSON>] "<用户原话>"', '主角色开目标时拟 3 到 6 项，自动整理，可纠正。每项 {"name":"名称","op":"gte","current":0,"target":1}，op 为 gte、lte 或 bool（0/1），已核实的初值附 evidence'),
     "milestones": ('th milestones <目标编号> <JSON>', '给已有目标拟定里程碑或修订未确认草案，格式同 goal'),
-    "back": ("th back --id <编号> --file <交回文件>（- 读标准输入）", "工作区交回"),
+    "back": ("th back --id <编号> --file <交回文件> [--fix-commit <提交>] [--fix-note <摘要>] [--drift]（- 读标准输入）",
+             "工作区交回（复审顺手修可带 --fix-commit 或分歧带 --drift 同步登记身份互换）"),
     "ok": ('th ok <编号> "<逐条：哪条过了、证据是什么>" [<成品路径>…] [--scope-checked] [--no-video] [--unverified "<范围外没验的>"]',
            "主角色放行，交回贴给用户\n带成品路径：先把成品和原件并排判过，过了连成品一起发给用户（照原件做的活，成品只能这样发）"),
     "no": (f'th no <编号> "{REWORK_REASON}"', "主角色打回返工，疑似重复时暂停交主角色复核"),
@@ -371,7 +372,7 @@ def kickoff(task, nid, path, text, again="", tier=""):
             + "中断时在本单检查点记下失败步骤、具体错误和已核实结果。续办先核对原话和最近验收，原话未变就从失败步骤恢复。采集失败先查原执行记录，送达不明先查收件记录，不重复执行或发送。\n"
             + ("返工时先区分原话、已通过部分和被否决的内容。退回理由里引用的错误不能当作新要求。重新制作时只传原话、核实过的取舍和要纠正的问题类型，不把被否决的例子或未经证实的旧稿传给制作方。\n" if "验收没过：" in again else "")
             + f"任务文件全文在下面（{path}）。只做这份文件里的事；用户原话是准绳，做到「验收标准」每一条都有证据为止；每一条都达到就当场交回，不再加做，原话外想到的改进写进交回，不当场做。开工先核验收数字与禁区是否冲突，冲突先 th ask 改线再跑。怎么做你定。\n"
-            f"做完写一份交回文件：第一行一句话结论；然后逐条验收标准写做到没有、证据在哪（文件路径、命令输出、链接）；"
+            f"做完写一份交回文件：第一行用一两句大白话写结果和影响；没结论写做到哪、卡在哪，分清研究结论、隔离实测、合并、上线。然后逐条验收标准写做到没有、证据在哪（文件路径、命令输出、链接）；"
             f"最后写你偏离了什么、多做了什么、有什么担心，以及空行后细节末尾的剩余项表（项｜任务卡号/待开卡｜负责人｜检查时间或放弃原因；没有写「剩余项：无」，不写无卡号的「我自己收」）。卡住要人定的，也写进交回照样交。\n"
             f"交回只有这一条命令：th back --id {nid} --file <交回文件>\n\n"
             f"【任务文件 {path}】\n{text.rstrip()}")
@@ -716,8 +717,15 @@ def goal(argv):
 def back(argv):
     nid, argv = opt(argv, "--id")
     f, argv = opt(argv, "--file")
+    fix_commit, argv = opt(argv, "--fix-commit")
+    fix_note, argv = opt(argv, "--fix-note")
+    drift = "--drift" in argv
+    if drift:
+        argv = [a for a in argv if a != "--drift"]
     if not nid or not nid.isdigit() or not f or argv:
         bad_args("back")
+    if fix_note is not None and fix_commit is None and not drift:
+        die("--fix-note 需配合 --fix-commit 或 --drift 使用")
     board.check_task(int(nid), "return")
     text = read_input(f)
     if not text:
@@ -731,16 +739,47 @@ def back(argv):
     # 2026-12-13 #2969（12-12 反思 a 类 #5）：剩余项不许把排期推回去，写「要主角色定谁做」
     if re.search(r"定谁(来)?(做|接|收|跟)|谁(来)?(做|接|收|跟)[^。\n]{0,8}(主角色|用户|你)(来)?定", unquoted):
         die("交回里写了「要主角色定谁做」这类话：剩余项请逐条写负责人和检查时间（项｜任务卡号/待开卡｜负责人｜检查时间或放弃原因），开不了卡的写放弃或阻塞原因，再交回。")
+    swap_res = None
+    if fix_commit is not None or drift:
+        try:
+            swap_res = board.review_fix(
+                int(nid),
+                by=_team.project(),
+                commit=fix_commit,
+                note=fix_note,
+                drift=drift,
+                mark_returned=False,
+            )
+        except ValueError as e:
+            die(str(e))
+        if swap_res is None:
+            die(f"#{nid} 不在任务板上，无法登记复审修复")
     if not re.match(rf"#{nid}\b", text):
         text = f"#{nid} {text}"
     # 贴给用户的是第一段：首行（一句话结论）后面空一行，逐条明细留在帖子里，不进聊天频道
     first, _, rest = text.partition("\n")
     if rest.strip() and rest.split("\n", 1)[0].strip():
         text = first + "\n\n" + rest
-    r = _bridge.run("workspace", "exit", "--file", "-", input=text)
+    try:
+        r = _bridge.run("workspace", "exit", "--file", "-", input=text)
+    except OSError as e:
+        if swap_res is not None:
+            board.rollback_review_fix(swap_res.get("rollback"))
+        die(f"#{nid} 没交成（无法启动 bothouse）：{e}")
     if r.returncode != 0:
+        if swap_res is not None:
+            rolled = board.rollback_review_fix(swap_res.get("rollback"))
+            if not rolled:
+                die(f"#{nid} 交回返回异常（{_bridge.why(r)}），关联任务已变化，未回滚本次登记，请先核对交回记录与板状态")
         die(f"#{nid} 没交成：{_bridge.why(r)}")
-    print(f"th: #{nid} 已交回，等主角色验收。本轮到此结束。")
+    if swap_res is not None:
+        target_part = f"（目标 #{swap_res['target_id']}）" if swap_res.get("target_id") and swap_res["target_id"] != int(nid) else ""
+        if swap_res["outcome"] == "escalated":
+            print(f"th: #{nid}{target_part} 已交回并升级待拍板（{swap_res['reason']}）：{swap_res['item'].get('swap_note', '')}。本轮到此结束。")
+        else:
+            print(f"th: #{nid}{target_part} 已交回并登记复审修复（第 {swap_res['swap_count']} 次互换），待 {swap_res['verifier']} 核验增量。本轮到此结束。")
+    else:
+        print(f"th: #{nid} 已交回，等主角色验收。本轮到此结束。")
 
 
 IMG = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif")
@@ -777,6 +816,13 @@ def ok(argv):
         if gone:
             die("成品不存在：" + "、".join(gone))
         board.refuse_foreign([nid], "th")
+    cur_it = on_board(nid) or board.item_by_id(nid) or {}
+    viewer = _team.project()
+    try:
+        board._check_review_fix_pass_allowed(cur_it, viewer=viewer)
+    except ValueError as e:
+        die(f"#{nid} {e}")
+    if files:
         chat, it = board.owner_or_exit(nid, "th"), board.item_by_id(nid)
         shots, said = against_original(nid, it, chat, files)
         flags += ["--with-files", *(x for f in files for x in ("--carries", f))]
