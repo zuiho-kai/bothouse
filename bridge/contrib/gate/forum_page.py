@@ -32,17 +32,20 @@ def _ctx_dir():
         return None
 
 
-def _jl(path):
-    out = []
+def _iter_jl(path):
     try:
-        for ln in path.read_text(encoding="utf-8").splitlines():
-            try:
-                out.append(json.loads(ln))
-            except ValueError:
-                pass
+        with open(path, encoding="utf-8", errors="ignore") as fh:
+            for ln in fh:
+                try:
+                    yield json.loads(ln)
+                except ValueError:
+                    pass
     except OSError:
         pass
-    return out
+
+
+def _jl(path):
+    return list(_iter_jl(path))
 
 
 def epoch(t):
@@ -216,14 +219,15 @@ def data():
         return moved.get(cid.partition("#")[2]) or cid
 
     alias = collections.defaultdict(set)  # 并过来的 页#哈希 → 原编号们（算票用）
-    pushes, votes = _jl(EXP / "push.jsonl"), _jl(EXP / "votes.jsonl")
     try:
         import datadir
     except ImportError:
         datadir = None
     iso = datadir.isolator() if datadir else None
     pushed, by_user, last = collections.Counter(), collections.Counter(), {}
-    for p in pushes:
+    rounds = 0
+    for p in _iter_jl(EXP / "push.jsonl"):
+        rounds += 1
         if iso and iso.isolated_chat_of(p.get("key") or "", ts=p.get("t")):
             continue
         for r in p.get("refs") or []:
@@ -235,7 +239,9 @@ def data():
                 last[cid] = max(last.get(cid, ""), p.get("t", ""))
     cited = collections.Counter()
     voters = collections.defaultdict(collections.Counter)
-    for v in votes:
+    last_vote_t = ""
+    for v in _iter_jl(EXP / "votes.jsonl"):
+        last_vote_t = v.get("t", "")
         cid = canon(raw := v.get("id"))
         if not cid:
             continue
@@ -270,8 +276,8 @@ def data():
                       "alive": alive, "pushed": pushed[cid], "cited": cited[cid], "last": epoch(last.get(cid, "")),
                       "voters": [{"who": k, "n": n} for k, n in voters[cid].most_common()]})
     return {"threads": threads(posts), "on": (EXP / "push.jsonl").exists() or (EXP / "votes.jsonl").exists(),
-            "rounds": len(pushes), "ups": sum(x[0] for x in tally.values()), "downs": sum(x[1] for x in tally.values()),
-            "cited": sum(cited.values()), "last_vote": epoch(votes[-1].get("t", "")) if votes else 0,
+            "rounds": rounds, "ups": sum(x[0] for x in tally.values()), "downs": sum(x[1] for x in tally.values()),
+            "cited": sum(cited.values()), "last_vote": epoch(last_vote_t) if last_vote_t else 0,
             "posts": posts}
 
 
