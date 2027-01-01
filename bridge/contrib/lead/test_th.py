@@ -2442,6 +2442,68 @@ if a[:2] == ['timer', 'add']:
         self.assertEqual({k: v for k, v in self.goal_row(target2).items() if k != "wait_kind"}, before_target)
         self.assertEqual({k: v for k, v in self.goal_row(review2).items() if k != "wait_kind"}, before_review)
 
+    def test_back_with_fix_commit_rolls_back_on_bridge_oserror_and_keeps_guard_after_recorded_exit(self):
+        p = self.root / "swap_exit_edge.md"
+        p.write_text(TASK, encoding="utf-8")
+
+        # 1. Process-start OSError (bridge executable cannot be launched after workspace check) must roll back.
+        t1 = self.board_row(p, executor="author-a", who="工作区1author-a", status="在做", paused=None, pause_why=None)
+        r1 = self.board_row(
+            p, executor="reviewer-b", who="工作区2reviewer-b", status="在做",
+            task_kind="review", review_target=t1, paused=None, pause_why=None,
+        )
+        before_t1 = self.goal_row(t1)
+        before_r1 = self.goal_row(r1)
+        bridge_bin = self.root / "bin" / "cc-connect"
+        orig_bridge = bridge_bin.read_text(encoding="utf-8")
+        try:
+            # Succeed on workspace check, then chmod 000 itself so workspace exit raises OSError (PermissionError).
+            bridge_bin.write_text(
+                f"#!/bin/sh\nif [ \"$1\" = \"workspace\" ] && [ \"$2\" = \"check\" ]; then chmod 000 \"{bridge_bin}\"; echo '{{\"allowed\":true}}'; exit 0; fi\nexit 0\n",
+                encoding="utf-8",
+            )
+            bridge_bin.chmod(0o755)
+            self.env["CC_PROJECT"] = "reviewer-b"
+            fail_os = self.th("back", "--id", str(r1), "--file", "-", "--fix-commit", "bbb1111", stdin="oserror rollback\n")
+            self.assertNotEqual(fail_os.returncode, 0)
+            self.assertEqual({k: v for k, v in self.goal_row(t1).items() if k != "wait_kind"}, before_t1)
+            self.assertEqual({k: v for k, v in self.goal_row(r1).items() if k != "wait_kind"}, before_r1)
+        finally:
+            bridge_bin.chmod(0o755)
+            bridge_bin.write_text(orig_bridge, encoding="utf-8")
+
+        # 2. Transport failure AFTER server already executed board.returned must keep the swap guard intact.
+        t2 = self.board_row(p, executor="author-a", who="工作区1author-a", status="在做", paused=None, pause_why=None)
+        r2 = self.board_row(
+            p, executor="reviewer-b", who="工作区2reviewer-b", status="在做",
+            task_kind="review", review_target=t2, paused=None, pause_why=None,
+        )
+        board_cli = HERE.parent / "gate" / "board.py"
+        try:
+            bridge_bin.write_text(
+                f"#!/bin/sh\n"
+                f"if [ \"$1\" = \"workspace\" ] && [ \"$2\" = \"check\" ]; then echo '{{\"allowed\":true}}'; exit 0; fi\n"
+                f"if [ \"$1\" = \"workspace\" ] && [ \"$2\" = \"exit\" ]; then\n"
+                f"  \"{sys.executable}\" -I \"{board_cli}\" returned {r2} lead-proj || exit 99\n"
+                f"  echo 'connection reset after server persisted handback' >&2\n"
+                f"  exit 1\n"
+                f"fi\n"
+                f"exit 0\n",
+                encoding="utf-8",
+            )
+            bridge_bin.chmod(0o755)
+            self.env["CC_PROJECT"] = "reviewer-b"
+            fail_tr = self.th("back", "--id", str(r2), "--file", "-", "--fix-commit", "ccc2222", stdin="transport loss\n")
+            self.assertNotEqual(fail_tr.returncode, 0)
+            for cid in (t2, r2):
+                row = self.goal_row(cid)
+                self.assertEqual(row.get("fix_author"), "reviewer-b", cid)
+                self.assertEqual(row.get("fix_commit"), "ccc2222", cid)
+                self.assertEqual(row.get("swap_state"), "awaiting_author_verify", cid)
+        finally:
+            bridge_bin.chmod(0o755)
+            bridge_bin.write_text(orig_bridge, encoding="utf-8")
+
     def test_again_then_back_registers_second_swap_on_both_cards(self):
         p = self.root / "swap_again.md"
         p.write_text(TASK, encoding="utf-8")

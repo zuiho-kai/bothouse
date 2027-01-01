@@ -419,6 +419,7 @@ func TestReviewFixSwapTaskReviewRouting(t *testing.T) {
 		swapItem.OriginalAuthor = "worker"
 		swapItem.FixAuthor = "reviewerA"
 		swapItem.FixCommit = "abc9876"
+		swapItem.Reviewer = "worker"
 		swapItem.SwapCount = 1
 		swapItem.SwapLimit = 2
 		swapItem.SwapState = "awaiting_author_verify"
@@ -1091,5 +1092,166 @@ func TestReviewFixSwapResolvedExcludesFixAuthorAndCachedJob(t *testing.T) {
 	worker.recoverQuotaFor(worker.admissionQuotaScope(worker.agent, "room:chat"))
 	if got, _ := w.pickTaskReviewer(resolvedItem, map[string]int{}, now); got == nil || got.name != "worker" {
 		t.Fatalf("after worker recovered, expected worker instead of cached FixAuthor, got %v", got)
+	}
+}
+
+func TestReviewFixSwapRebindPreservesPendingBoardSync(t *testing.T) {
+	r := newFollowRig(t, t.TempDir(), t.TempDir(), followFlowBase(), "lead", "lead", "worker", "reviewerA")
+	step := teamTaskBoardItem{
+		ID: 758, What: "rebind preserves pending sync", Short: "rebind sync", Status: "已交回",
+		Chat: "room:main", SK: "room:main", Who: "工作区1worker", Dispatcher: "lead",
+		Bound: "b758-v1", ClosureOriginal: "rebind test", GoalVersion: 1,
+		ReturnedAt: r.base.Add(-2 * time.Minute),
+	}
+	r.board(step)
+	r.at(0)
+	seedStageFollowReport(t, r, step, "worker", "待非作者复审", "non_author_review")
+
+	r.pass(1)
+	jobs := r.reviews()
+	if len(jobs) != 1 || jobs[0].Project != "reviewerA" {
+		t.Fatalf("expected reviewerA job, got %+v", jobs)
+	}
+	blocker := filepath.Join(r.dir, "board.jsonl.tmp")
+	if err := os.Mkdir(blocker, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r.at(2)
+	r.answer(jobs[0], "成果：已修待互换复核（提交：d4e5f6a，摘要：fix before rebind）")
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+
+	// Rebind only (no newer swap decision): pending sync must apply cleanly on retry, not get discarded.
+	rebound := step
+	rebound.Bound = "b758-v2"
+	r.board(rebound)
+
+	r.pass(3)
+	got := readTeamTaskBoard(r.dir)[0]
+	if got.SwapState != "awaiting_author_verify" || got.FixAuthor != "reviewerA" || got.FixCommit != "d4e5f6a" || got.SwapCount != 1 {
+		t.Fatalf("rebind without swap decision lost pending swap sync: %+v", got)
+	}
+}
+
+func TestReviewFixSwapMalformedFixVerdictStaysPendingInFollowEvent(t *testing.T) {
+	r := newFollowRig(t, t.TempDir(), t.TempDir(), followFlowBase(), "lead", "lead", "worker", "reviewerA")
+	step := teamTaskBoardItem{
+		ID: 759, What: "malformed fix stays pending", Short: "malformed fix", Status: "已交回",
+		Chat: "room:main", SK: "room:main", Who: "工作区1worker", Dispatcher: "lead",
+		Bound: "b759", ClosureOriginal: "malformed fix test", GoalVersion: 1,
+		ReturnedAt: r.base.Add(-2 * time.Minute),
+	}
+	r.board(step)
+	r.at(0)
+	seedStageFollowReport(t, r, step, "worker", "待非作者复审", "non_author_review")
+
+	r.pass(1)
+	jobs := r.reviews()
+	if len(jobs) != 1 || jobs[0].Project != "reviewerA" {
+		t.Fatalf("expected reviewerA job, got %+v", jobs)
+	}
+	r.at(2)
+	r.answer(jobs[0], "成果：已修待互换复核（提交：not-a-sha，摘要：claimed fix without valid hash）")
+
+	rec := r.record(step.ID)
+	if rec.StageReviewDone || !rec.StageReview {
+		t.Fatalf("malformed fix verdict must keep stage review pending (not completed): %+v", rec)
+	}
+	if rec.StageFixAuthor != "" || rec.StageSwapCount != 0 {
+		t.Fatalf("malformed fix verdict must not record fixer or increment count: %+v", rec)
+	}
+}
+
+func TestReviewFixSwapStagePrefersRegisteredVerifierBeforeOriginalAuthor(t *testing.T) {
+	r := newFollowRig(t, t.TempDir(), t.TempDir(), followFlowBase(), "lead", "lead", "worker", "reviewerA", "reviewerB")
+	step := teamTaskBoardItem{
+		ID: 760, What: "stage registered verifier priority", Short: "stage verifier", Status: "待核增量(222bbbb)",
+		Chat: "room:main", SK: "room:main", Who: "工作区1worker", Dispatcher: "lead",
+		OriginalAuthor: "worker", FixAuthor: "reviewerB", FixCommit: "222bbbb",
+		SwapCount: 2, SwapState: "awaiting_author_verify", Reviewer: "reviewerA",
+		Bound: "b760", GoalVersion: 1,
+	}
+	rec := &followRecord{
+		Owner: "lead", StageReview: true, StageSwapPending: true,
+		StageOriginalAuthor: "worker", StageFixAuthor: "reviewerB", StageFixCommit: "222bbbb", StageSwapCount: 2,
+	}
+	picked := pickStageReviewer(r.roles["lead"], step, rec, "room:main", r.base, nil)
+	if picked == nil || picked.name != "reviewerA" {
+		t.Fatalf("expected registered verifier reviewerA before original author worker, got %v", picked)
+	}
+}
+
+func TestReviewFixSwapTaskReviewLinkedAuthorityAndRegisteredVerifierPriority(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewTimerStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := NewTimerScheduler(store)
+	defer ts.Stop()
+
+	lead := reviewPickRole(t, "lead", "主角色", dir, ts, true)
+	worker := reviewPickRole(t, "worker", "作者甲", dir, ts, false)
+	reviewerA := reviewPickRole(t, "reviewerA", "复审甲", dir, ts, false)
+	reviewerB := reviewPickRole(t, "reviewerB", "复审乙", dir, ts, false)
+	now := time.Now().Add(24 * time.Hour).Truncate(time.Hour)
+
+	// 1. Unmirrored review card linked to active target with FixAuthor=reviewerB must exclude reviewerB and respect escalation.
+	target := teamTaskBoardItem{
+		ID: 761, What: "impl target", Chat: "room:chat", Who: "工作区1worker",
+		OriginalAuthor: "worker", FixAuthor: "reviewerB", FixCommit: "111aaaa",
+		SwapCount: 1, SwapState: "awaiting_author_verify", Reviewer: "worker",
+	}
+	reviewCard := teamTaskBoardItem{
+		ID: 762, What: "unmirrored review card", Chat: "room:chat", Who: "工作区2reviewerA",
+		TaskKind: "review", ReviewTarget: 761, ReturnedAt: now,
+	}
+	writeReviewBoard(t, lead, target, reviewCard)
+	w := newHandoffWatch(lead)
+	w.engines = func() []*Engine { return []*Engine{lead, worker, reviewerA, reviewerB} }
+
+	// Cooling worker, lead, reviewerA leaves only reviewerB -> must return nil (never pick linked FixAuthor).
+	for _, eng := range []*Engine{lead, worker, reviewerA} {
+		eng.recordQuota(now.Add(2*time.Hour), "room:chat")
+	}
+	if got, _ := w.pickTaskReviewer(reviewCard, map[string]int{}, now); got != nil {
+		t.Fatalf("unmirrored linked review card selected linked FixAuthor %q", got.name)
+	}
+	silent := true
+	prepJob := &TimerJob{
+		ID: taskReviewJobID(dir, reviewCard, reviewerB.name, "returned"),
+		Project: reviewerB.name, SessionKey: "room:chat", ScheduledAt: now, CreatedAt: now, Silent: &silent,
+		TaskReview: &taskReviewRef{Board: reviewCard.ID, ReturnedAt: now, Stage: "returned"},
+	}
+	if prepared, err := reviewerB.prepareTaskReview(prepJob, now); err != nil || prepared != nil {
+		t.Fatalf("prepareTaskReview must reject linked FixAuthor reviewerB, got prepared=%+v err=%v", prepared, err)
+	}
+
+	// Recover all roles, then escalate linked target -> dispatch must block completely.
+	for _, eng := range []*Engine{lead, worker, reviewerA} {
+		eng.quotaMu.Lock()
+		eng.quotaState.Until = time.Time{}
+		eng.quotaMu.Unlock()
+		eng.recoverQuotaFor(eng.admissionQuotaScope(eng.agent, "room:chat"))
+	}
+	target.SwapState = "escalated"
+	writeReviewBoard(t, lead, target, reviewCard)
+	if got, _ := w.pickTaskReviewer(reviewCard, map[string]int{}, now); got != nil {
+		t.Fatalf("escalated linked target must block review dispatch, got %q", got.name)
+	}
+
+	// 2. Round 2 fix by OriginalAuthor worker with Reviewer=reviewerA: registered verifier reviewerA must beat tier role lead.
+	SetTeamReviewTiers("lead", "")
+	t.Cleanup(func() { SetTeamReviewTiers("", "") })
+	round2 := teamTaskBoardItem{
+		ID: 763, What: "round2 registered verifier beats tier", Chat: "room:chat",
+		Who: "工作区1worker", OriginalAuthor: "worker", FixAuthor: "worker", FixCommit: "222bbbb",
+		SwapCount: 2, SwapState: "awaiting_author_verify", Reviewer: "reviewerA",
+		ReturnedAt: now,
+	}
+	writeReviewBoard(t, lead, round2)
+	if got, _ := w.pickTaskReviewer(round2, map[string]int{}, now); got == nil || got.name != "reviewerA" {
+		t.Fatalf("expected registered swap verifier reviewerA before tier role lead, got %v", got)
 	}
 }

@@ -3511,6 +3511,23 @@ def rollback_review_fix(mutation_set):
     with _locked():
         cur = _read_locked()
         by_id = {r.get("id"): idx for idx, r in enumerate(cur) if isinstance(r, dict)}
+        # If any row in this mutation set already recorded a newer handback/cleanup (e.g. workspace exit
+        # ran board.returned() on the server before a transport failure), never strip the swap guard.
+        for entry in mutation_set:
+            if not isinstance(entry, dict):
+                continue
+            rid = entry.get("id")
+            after = entry.get("after")
+            if rid in by_id and isinstance(after, dict):
+                cur_row = cur[by_id[rid]]
+                if (
+                    cur_row.get("returned_at") != after.get("returned_at")
+                    or (after.get("ws") and not cur_row.get("ws"))
+                    or (after.get("guard") and not cur_row.get("guard"))
+                    or cur_row.get("relay_returns") != after.get("relay_returns")
+                ):
+                    return False
+
         changed = False
         for entry in mutation_set:
             if not isinstance(entry, dict):
@@ -3531,6 +3548,7 @@ def rollback_review_fix(mutation_set):
                 or current.get("swap_state") != after.get("swap_state")
                 or current.get("swap_count") != after.get("swap_count")
                 or current.get("fix_commit") != after.get("fix_commit")
+                or current.get("returned_at") != after.get("returned_at")
                 or current.get("bound") != after.get("bound")
                 or current.get("goal_version") != after.get("goal_version")
                 or current.get("halted") != after.get("halted")
@@ -3613,11 +3631,15 @@ def review_resolve(nid, note, by=None, reset_count=False):
             )
 
         if seed_from_archived is not None:
-            for k in ("original_author", "fix_author", "fix_commit", "swap_count", "swap_limit"):
-                if seed_from_archived.get(k) is not None and not target_hit.get(k):
+            for k in ("original_author", "fix_author", "fix_commit", "swap_count", "swap_limit", "swap_note"):
+                if seed_from_archived.get(k) is not None:
                     target_hit[k] = seed_from_archived[k]
-            if seed_from_archived.get("fix_commits") and not target_hit.get("fix_commits"):
+                else:
+                    target_hit.pop(k, None)
+            if seed_from_archived.get("fix_commits"):
                 target_hit["fix_commits"] = list(seed_from_archived["fix_commits"])
+            else:
+                target_hit.pop("fix_commits", None)
             target_hit["swap_target"] = seed_from_archived["id"]
 
         resolved_at = _bound_now()

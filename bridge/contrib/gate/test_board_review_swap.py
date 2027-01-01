@@ -1291,6 +1291,92 @@ class ReviewSwapUnitTest(unittest.TestCase):
         allowed = self._cli("accepted", "260", project="author-a")
         self.assertEqual(allowed.returncode, 0, allowed.stderr)
 
+    def test_resolve_archived_authority_replaces_stale_active_mirror_attribution(self):
+        # Active mirror has stale attribution (reviewer-b/111aaaa/count=1), while archived target
+        # is authoritative with newer escalation (author-a/333cccc/count=2).
+        (self.board_dir / "board-done.jsonl").write_text(
+            json.dumps(
+                {
+                    "id": 270,
+                    "what": "archived target",
+                    "who": "工作区1author-a",
+                    "executor": "author-a",
+                    "original_author": "author-a",
+                    "fix_author": "author-a",
+                    "fix_commit": "333cccc",
+                    "fix_commits": ["111aaaa", "333cccc"],
+                    "swap_count": 2,
+                    "swap_limit": 2,
+                    "swap_state": "escalated",
+                    "swap_note": "cap reached on target",
+                    "swap_updated_at": "2027-01-01T12:00:00+00:00",
+                    "chat": "room:chat",
+                },
+                ensure_ascii=False,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        self._seed(
+            {
+                "id": 271,
+                "what": "stale active mirror",
+                "who": "工作区2reviewer-b",
+                "executor": "reviewer-b",
+                "task_kind": "review",
+                "review_target": 270,
+                "swap_target": 270,
+                "original_author": "author-a",
+                "fix_author": "reviewer-b",
+                "fix_commit": "111aaaa",
+                "fix_commits": ["111aaaa"],
+                "swap_count": 1,
+                "swap_limit": 2,
+                "swap_state": "awaiting_author_verify",
+                "swap_updated_at": "2027-01-01T11:00:00+00:00",
+                "chat": "room:chat",
+            }
+        )
+        res = self.board.review_resolve(271, note="lead decision", by="lead-c")
+        row = self._rows()[0]
+        self.assertEqual(res["item"]["fix_author"], "author-a")
+        self.assertEqual((row["fix_author"], row["fix_commit"], row["swap_count"]), ("author-a", "333cccc", 2))
+        self.assertEqual(row["fix_commits"], ["111aaaa", "333cccc"])
+        self.assertNotEqual(self._cli("accepted", "271", project="author-a").returncode, 0)
+        self.assertEqual(self._cli("accepted", "271", project="reviewer-b").returncode, 0)
+
+    def test_rollback_review_fix_keeps_guard_when_handback_already_recorded(self):
+        self._seed(
+            {
+                "id": 280,
+                "what": "target",
+                "who": "工作区1author-a",
+                "executor": "author-a",
+                "dispatcher": "lead-c",
+                "chat": "room:chat",
+            },
+            {
+                "id": 281,
+                "what": "review mirror",
+                "who": "工作区2reviewer-b",
+                "executor": "reviewer-b",
+                "dispatcher": "lead-c",
+                "task_kind": "review",
+                "review_target": 280,
+                "swap_target": 280,
+                "chat": "room:chat",
+            },
+        )
+        res = self.board.review_fix(281, by="reviewer-b", commit="abc1234", mark_returned=False)
+        # Simulate bridge server having already recorded board.returned(281) before a transport error.
+        self.assertTrue(self.board.returned(281, "lead-c"))
+        self.assertFalse(self.board.rollback_review_fix(res["rollback"]))
+        rows = {r["id"]: r for r in self._rows()}
+        for cid in (280, 281):
+            self.assertEqual(rows[cid]["fix_author"], "reviewer-b", cid)
+            self.assertEqual(rows[cid]["fix_commit"], "abc1234", cid)
+            self.assertEqual(rows[cid]["swap_state"], "awaiting_author_verify", cid)
+
 
 if __name__ == "__main__":
     unittest.main()
