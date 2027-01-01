@@ -622,3 +622,49 @@ func TestStageInboxPreservesBackgroundMatchingConclusion(t *testing.T) {
 		t.Fatalf("inbox should keep top conclusion and background once each, removing only the result line: %q", inbox[0].Text)
 	}
 }
+
+// Legacy verdict recovery must match the exact signed stage receipt and never reuse an
+// unrelated verdict on the same board item or overwrite a final acceptance verdict.
+func TestSignedStageVerdictDoesNotReuseUnrelatedOrFinalVerdict(t *testing.T) {
+	t.Run("unrelated-stage-coverage", func(t *testing.T) {
+		engine, _, rec := stageReleaseFixture(t, "证据在 /private/legacy/out.log，修复已提交。")
+		rec.Closure.goalDecision = goalDecision{Result: "stage", Required: []string{"R1"}, Stages: map[string]string{"R1": "已有证据"}, Remaining: "实际入口验收"}
+		rec.Closure.Reviewer, rec.Closure.Coverage = "first-judge", "本轮隔离证据已核"
+		recordTaskVerdict(engine.dataDir, 46, "stage", formatStoredVerdict("另一轮证据已核", "旧未验项"), time.Now())
+		if got := signedStageVerdict(engine.dataDir, rec); got != "本轮隔离证据已核" {
+			t.Fatalf("reused unrelated verdict: got=%q want=%q", got, "本轮隔离证据已核")
+		}
+	})
+	t.Run("final-does-not-inherit-stage-unverified", func(t *testing.T) {
+		engine, _, rec := stageReleaseFixture(t, "全部验收已完成。")
+		rec.Closure.goalDecision = goalDecision{Result: "final", Required: []string{"R1"}, Stages: map[string]string{"R1": "全部已核"}}
+		rec.Closure.Reviewer, rec.Closure.Coverage = "final-judge", "终验全项已核"
+		recordTaskVerdict(engine.dataDir, 46, "stage", formatStoredVerdict("终验全项已核", "旧阶段未验项"), time.Now())
+		if got := signedStageVerdict(engine.dataDir, rec); got != "终验全项已核" {
+			t.Fatalf("final receipt inherited stage unverified verdict: got=%q want=%q", got, "终验全项已核")
+		}
+	})
+}
+
+// A thin report whose conclusion starts with an ordinary bracketed prefix (not an exitPartLabel)
+// must still have that conclusion stripped once without deleting the following summary line.
+func TestStageInboxStripsBracketedThinReportConclusion(t *testing.T) {
+	engine, _, rec := stageReleaseFixture(t, "【隔离验证】修复已通过。")
+	engine.teamExit.mu.Lock()
+	saved := engine.loadReportsLocked()[rec.Key]
+	saved.Body = "#46 【隔离验证】修复已通过。\n补充说明：尚未上线。\n要你做的：没有。\n\n细节：隔离验收证据已核对。"
+	saved.Headline = "【隔离验证】修复已通过。\n补充说明：尚未上线。\n要你做的：没有。"
+	saved.Closure.goalDecision = goalDecision{Result: "stage", Required: []string{"R1"}, Stages: map[string]string{"R1": "已有证据"}, Remaining: "实际入口验收"}
+	saved.Verdict, saved.DeliveredAt = "已核", time.Now()
+	engine.teamExit.mu.Unlock()
+	inbox := inboxReports([]*Engine{engine})
+	if len(inbox) != 1 {
+		t.Fatalf("want one inbox item: %+v", inbox)
+	}
+	if strings.Count(inbox[0].Text, "【隔离验证】修复已通过。") != 1 {
+		t.Fatalf("bracketed thin-report conclusion duplicated in inbox: %q", inbox[0].Text)
+	}
+	if !strings.Contains(inbox[0].Text, "补充说明：尚未上线。") {
+		t.Fatalf("following summary line was mistakenly deleted: %q", inbox[0].Text)
+	}
+}

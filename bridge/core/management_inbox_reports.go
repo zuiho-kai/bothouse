@@ -157,8 +157,15 @@ func stripStageSummaryResult(summary string) string {
 		}
 		labeled := false
 		for _, lb := range exitPartLabels {
-			if strings.HasPrefix(t, lb.from) {
-				rest := strings.TrimPrefix(t, lb.from)
+			prefix := ""
+			switch {
+			case strings.HasPrefix(t, lb.from):
+				prefix = lb.from
+			case strings.HasPrefix(t, lb.to):
+				prefix = lb.to
+			}
+			if prefix != "" {
+				rest := strings.TrimPrefix(t, prefix)
 				labeled = true
 				afterBg = lb.from == "背景："
 				inGive = lb.from == "给你的："
@@ -169,16 +176,6 @@ func stripStageSummaryResult(summary string) string {
 			}
 		}
 		if labeled {
-			kept = append(kept, l)
-			continue
-		}
-		if strings.HasPrefix(t, "【背景】") {
-			afterBg, inGive = true, false
-			kept = append(kept, l)
-			continue
-		}
-		if strings.HasPrefix(t, "【") {
-			afterBg, inGive = false, false
 			kept = append(kept, l)
 			continue
 		}

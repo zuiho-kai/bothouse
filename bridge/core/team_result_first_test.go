@@ -477,12 +477,16 @@ func TestWorkspaceStageCodeBlockFactDoesNotTrigger(t *testing.T) {
 }
 
 // Skipped sentences on the same line (such as "原话：..." or quoted internal discussion)
-// must never ride along when an earlier sentence establishes a public stage fact.
+// must never ride along when an earlier sentence establishes a public stage fact, while
+// necessary caveats on the same line (such as "不能保证线上已生效") must stay intact
+// without emitting a false positive stage for the caveat itself.
 func TestWorkspaceStageLineDoesNotLeakSkippedSentence(t *testing.T) {
 	for _, test := range []struct {
 		name, input, leak string
 	}{
 		{"internal-quote-suffix", "修复已合并。原话：内部讨论内容", "内部讨论内容"},
+		{"ascii-semicolon-quote-suffix", "修复已合并; 原话：内部讨论内容", "内部讨论内容"},
+		{"ascii-bang-quote-suffix", "修复已合并! 原话：内部讨论内容", "内部讨论内容"},
 		{"quoted-block-suffix", "修复已合并。「内部引用内容」", "内部引用内容"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -495,6 +499,17 @@ func TestWorkspaceStageLineDoesNotLeakSkippedSentence(t *testing.T) {
 			}
 		})
 	}
+	t.Run("keeps-necessary-caveat-sentence", func(t *testing.T) {
+		input := "修复已合并。不能保证线上已生效。"
+		facts := workspaceFacts(input)
+		if len(facts) != 1 || facts[0].Stage != MsgStageMerged {
+			t.Fatalf("expected only merged fact without effective false-positive: %+v", facts)
+		}
+		post, _ := workspaceFactPost(t, input)
+		if !strings.Contains(post, "不能保证线上已生效") {
+			t.Fatalf("necessary caveat was stripped from public stage post: %q", post)
+		}
+	})
 }
 
 // If a pending textless stage fact receives its public result text while the earlier

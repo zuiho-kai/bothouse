@@ -51,6 +51,7 @@ type stageFact struct {
 var stageCount = regexp.MustCompile(`(?:^|[^0-9/])([1-9][0-9]{0,5})项(?:隔离)?(?:回归(?:测试|检查)?|测试|用例|检查)(?:已)?(?:全(?:部)?|均|都)?通过`)
 var stageNonFact = regexp.MustCompile(`(?:通过|生效|合入|合并)(?:之后|后|前|时|才|的话)|(?:待确认|将要|即将|等到|确认是否|并未|还未|尚不|未曾|未确认|要是|假设|打算|预期|争取|希望|仅当|不能算|不代表)`)
 var stageInternal = regexp.MustCompile(`^(?:Bash\b|Read\b|Exec\b|Tool\b|Shell\b|Command\b|⏰|在做：|推了分支|后台在跑|\[report\]|\[ask\]|示例|原话|引用|>|＞)`)
+var stageSkipPublic = regexp.MustCompile(`^(?:例如|比如|请你|你说|他说|她说|用户说)`)
 
 // blankPreservingNewlines blanks a quote/code span without changing the line structure, so a
 // classified line can still be paired with the original line that may be repeated publicly.
@@ -110,7 +111,10 @@ func splitStageSentences(scanLine, origLine string) []stageSentence {
 	var out []stageSentence
 	start := 0
 	for i, r := range scanRunes {
-		if !strings.ContainsRune("。；！", r) {
+		isPeriodEnd := r == '.' &&
+			(i+1 == len(scanRunes) || scanRunes[i+1] == ' ' || scanRunes[i+1] == '\t') &&
+			!(i > 0 && scanRunes[i-1] >= '0' && scanRunes[i-1] <= '9')
+		if !strings.ContainsRune("。；！;!", r) && !isPeriodEnd {
 			continue
 		}
 		out = append(out, stageSentence{
@@ -143,12 +147,12 @@ func workspaceFacts(text string) []stageFact {
 		sentences := splitStageSentences(rawLine, originalLines[index])
 		var keptOrig []string
 		for _, sentence := range sentences {
-			if sentence.scan == "" || followSkip.MatchString(sentence.scan) || stageInternal.MatchString(sentence.scan) {
+			if sentence.scan == "" || stageInternal.MatchString(sentence.scan) || stageSkipPublic.MatchString(sentence.scan) {
 				continue
 			}
 			keptOrig = append(keptOrig, sentence.orig)
 		}
-		result := publicResultText(strings.Join(keptOrig, ""))
+		result := publicResultText(strings.TrimRight(strings.Join(keptOrig, ""), ";；"))
 		for _, sentence := range sentences {
 			part := sentence.scan
 			if part == "" || followSkip.MatchString(part) || stageInternal.MatchString(part) {

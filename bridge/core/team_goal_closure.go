@@ -595,18 +595,27 @@ func checkGoalDecision(owner *Engine, report *pendingReport, by, caller, verdict
 }
 
 // signedStageVerdict reconstructs the complete signed verdict for a goal receipt,
-// preserving any recorded unverified scope from the receipt or persisted task verdict.
+// preserving any recorded unverified scope from the receipt or a matching legacy stage
+// verdict on disk. Final receipts never inherit an earlier stage verdict.
 func signedStageVerdict(dataDir string, report *pendingReport) string {
 	if report == nil || report.Closure == nil {
 		return ""
 	}
+	coverage := report.Closure.Coverage
+	if report.Closure.Result != "stage" {
+		return coverage
+	}
 	if strings.TrimSpace(report.Closure.Unverified) != "" {
-		return formatStoredVerdict(report.Closure.Coverage, report.Closure.Unverified)
+		return formatStoredVerdict(coverage, report.Closure.Unverified)
 	}
-	if prev, ok := taskVerdictSince(dataDir, report.Board, report.CreatedAt); ok && prev.Action != "reject" && strings.TrimSpace(prev.Verdict) != "" {
-		return prev.Verdict
+	if coverage != "" {
+		if prev, ok := taskVerdictSince(dataDir, report.Board, report.CreatedAt); ok &&
+			prev.Action == "stage" &&
+			strings.HasPrefix(prev.Verdict, coverage+"\n未验（范围外）：") {
+			return prev.Verdict
+		}
 	}
-	return report.Closure.Coverage
+	return coverage
 }
 
 // signStageReceipt puts a decided receipt on the report, unless it would post a conclusion that
