@@ -457,3 +457,225 @@ func TestReviewFixSwapReminderUsesResolvedReviewer(t *testing.T) {
 		t.Fatalf("want an ordinary reminder for the resolved reviewer, got %+v", jobs)
 	}
 }
+
+func TestReviewFixSwapResetCountReconcilesNewFixAndConcludesOnPass(t *testing.T) {
+	t.Run("post_reset_fix_dispatches_once_and_pass_concludes", func(t *testing.T) {
+		r, step, job := swapRoundRig(t, teamTaskBoardItem{ID: 811, SwapLimit: 2})
+
+		// Round 1 fix by reviewerA (swap_count=1).
+		r.at(2)
+		r.answer(job, "成果：已修待互换复核（提交：1111111，摘要：round 1 fix）")
+		r.pass(3)
+		jobs := r.reviews()
+		if len(jobs) != 2 || jobs[1].Project != "worker" {
+			t.Fatalf("want round 1 verification by worker, got %+v", jobs)
+		}
+		_ = followSuperseded(r.roles["worker"], jobs[1], true)
+
+		// Round 2 fix by worker (swap_count=2).
+		r.at(4)
+		r.answer(jobs[1], "成果：已修待互换复核（提交：2222222，摘要：round 2 fix）")
+		rec := r.record(811)
+		if rec.StageSwapCount != 2 || !rec.StageSwapPending || rec.StageFixAuthor != "worker" || rec.StageFixCommit != "2222222" {
+			t.Fatalf("want round 2 swap state before reset, got %+v", rec)
+		}
+
+		// Board executes review-resolve --reset-count and registers a fresh round-1 fix
+		// before the next followPass observes "resolved".
+		r.at(6)
+		step = readTeamTaskBoard(r.dir)[0]
+		step.OriginalAuthor, step.FixAuthor, step.Reviewer = "worker", "reviewerA", "worker"
+		step.FixCommit, step.FixCommits = "cafebabe", []string{"1111111", "2222222", "cafebabe"}
+		step.SwapCount, step.SwapState = 1, "awaiting_author_verify"
+		step.SwapUpdatedAt = r.now.UTC().Format(time.RFC3339Nano)
+		r.board(step)
+
+		beforeResetJobs := len(r.reviews())
+		for m := 7; m < 13; m++ {
+			r.pass(m)
+			rec = r.record(811)
+			if rec.StageSwapCount != 1 || rec.StageFixCommit != "cafebabe" || rec.StageFixAuthor != "reviewerA" {
+				t.Fatalf("pass %d did not reconcile post-reset swap state: %+v", m, rec)
+			}
+			if boardHasNewerSwapFix(step, &rec) {
+				t.Fatalf("pass %d still reports boardHasNewerSwapFix=true after reconcile: %+v", m, rec)
+			}
+			if got := len(r.reviews()) - beforeResetJobs; got != 1 {
+				t.Fatalf("pass %d dispatched %d post-reset reviews, want exactly 1: %+v", m, got, r.reviews())
+			}
+		}
+
+		jobs = r.reviews()
+		resetJob := jobs[len(jobs)-1]
+		if resetJob.Project != "worker" || !strings.HasPrefix(resetJob.Description, "阶段身份互换复核") {
+			t.Fatalf("want single swap verification by worker, got %+v", resetJob)
+		}
+		_ = followSuperseded(r.roles["worker"], resetJob, true)
+
+		r.at(14)
+		r.answer(resetJob, "成果：PASS（增量复核通过，可合入）")
+		rec = r.record(811)
+		if !rec.StageReviewDone || rec.StageSwapPending || rec.StageReview {
+			t.Fatalf("PASS after post-reset fix must conclude stage review: %+v", rec)
+		}
+
+		for m := 15; m < 19; m++ {
+			r.pass(m)
+			rec = r.record(811)
+			if !rec.StageReviewDone || rec.StageSwapPending || rec.StageReview {
+				t.Fatalf("pass %d reopened concluded post-reset review: %+v", m, rec)
+			}
+		}
+		swapJobsAfterPass := 0
+		for _, j := range r.reviews()[len(jobs):] {
+			if strings.HasPrefix(j.Description, "阶段身份互换复核") || strings.HasPrefix(j.Description, "阶段非作者复审") {
+				swapJobsAfterPass++
+			}
+		}
+		if swapJobsAfterPass != 0 {
+			t.Fatalf("expected 0 extra review dispatches after PASS, got %d: %+v", swapJobsAfterPass, r.reviews())
+		}
+	})
+
+	t.Run("stale_older_board_state_never_downgrades_higher_swap_round", func(t *testing.T) {
+		r, _, job := swapRoundRig(t, teamTaskBoardItem{ID: 812, SwapLimit: 2})
+
+		// Advance to round 2 via real swap transitions.
+		r.at(2)
+		r.answer(job, "成果：已修待互换复核（提交：1111111，摘要：round 1 fix）")
+		round1Board := readTeamTaskBoard(r.dir)[0]
+		r.pass(3)
+		j2 := r.reviews()[1]
+		_ = followSuperseded(r.roles["worker"], j2, true)
+		r.at(4)
+		r.answer(j2, "成果：已修待互换复核（提交：2222222，摘要：round 2 fix）")
+		round2Board := readTeamTaskBoard(r.dir)[0]
+		r.pass(5)
+		jobsAtRound2 := len(r.reviews())
+		round2Rec := r.record(812)
+		if round2Rec.StageSwapCount != 2 || round2Rec.StageFixAuthor != "worker" || round2Rec.StageFixCommit != "2222222" {
+			t.Fatalf("want round 2 record, got %+v", round2Rec)
+		}
+
+		staleCases := []struct {
+			name string
+			item teamTaskBoardItem
+		}{
+			{
+				name: "older_timestamp_lower_count",
+				item: round1Board,
+			},
+			{
+				name: "missing_timestamp_lower_count",
+				item: func() teamTaskBoardItem {
+					it := round1Board
+					it.SwapUpdatedAt = ""
+					return it
+				}(),
+			},
+			{
+				name: "equal_timestamp_lower_count",
+				item: func() teamTaskBoardItem {
+					it := round1Board
+					it.SwapUpdatedAt = round2Board.SwapUpdatedAt
+					return it
+				}(),
+			},
+			{
+				name: "older_timestamp_same_count_different_commit",
+				item: func() teamTaskBoardItem {
+					it := round1Board
+					it.SwapCount = 2
+					return it
+				}(),
+			},
+			{
+				name: "missing_timestamp_same_count_different_commit",
+				item: func() teamTaskBoardItem {
+					it := round1Board
+					it.SwapCount = 2
+					it.SwapUpdatedAt = ""
+					return it
+				}(),
+			},
+			{
+				name: "older_timestamp_resolved",
+				item: func() teamTaskBoardItem {
+					it := round1Board
+					it.SwapState = "resolved"
+					it.SwapCount = 0
+					return it
+				}(),
+			},
+		}
+
+		for _, tc := range staleCases {
+			t.Run(tc.name, func(t *testing.T) {
+				cp := round2Rec
+				if boardHasNewerSwapFix(tc.item, &cp) {
+					t.Fatalf("stale board item %s must not report boardHasNewerSwapFix=true", tc.name)
+				}
+				reconcileFollowSwapState(tc.item, &cp)
+				if cp.StageSwapCount != 2 || cp.StageFixAuthor != "worker" || cp.StageFixCommit != "2222222" {
+					t.Fatalf("stale board item %s downgraded or overwrote round 2 state: %+v", tc.name, cp)
+				}
+			})
+		}
+
+		// Feeding the stale round-1 board row into followPass must not reopen or dispatch extra reviews.
+		r.board(round1Board)
+		r.pass(6)
+		rec := r.record(812)
+		if rec.StageSwapCount != 2 || rec.StageFixAuthor != "worker" || rec.StageFixCommit != "2222222" {
+			t.Fatalf("followPass with stale round-1 board row downgraded record: %+v", rec)
+		}
+		if len(r.reviews()) != jobsAtRound2 {
+			t.Fatalf("followPass with stale round-1 board row dispatched duplicate review: got %d want %d", len(r.reviews()), jobsAtRound2)
+		}
+	})
+
+	t.Run("stale_pass_before_follow_pass_reopens_post_reset_fix_once_then_concludes", func(t *testing.T) {
+		r, _, job := swapRoundRig(t, teamTaskBoardItem{ID: 813, SwapLimit: 2})
+		r.at(2)
+		r.answer(job, "成果：已修待互换复核（提交：1111111，摘要：round 1 fix）")
+		r.pass(3)
+		j2 := r.reviews()[1]
+		_ = followSuperseded(r.roles["worker"], j2, true)
+		r.at(4)
+		r.answer(j2, "成果：已修待互换复核（提交：2222222，摘要：round 2 fix）")
+		r.pass(5)
+		j3 := r.reviews()[2]
+		_ = followSuperseded(r.roles["reviewerA"], j3, true)
+
+		// Board resets count and registers a fresh fix before j3's PASS arrives.
+		r.at(6)
+		step := readTeamTaskBoard(r.dir)[0]
+		step.OriginalAuthor, step.FixAuthor, step.Reviewer = "worker", "reviewerA", "worker"
+		step.FixCommit, step.FixCommits = "cafebabe", []string{"1111111", "2222222", "cafebabe"}
+		step.SwapCount, step.SwapState = 1, "awaiting_author_verify"
+		step.SwapUpdatedAt = r.now.UTC().Format(time.RFC3339Nano)
+		r.board(step)
+
+		// Prior round verifier PASS must reopen for cafebabe instead of concluding.
+		r.at(7)
+		r.answer(j3, "成果：PASS（ok）")
+		rec := r.record(813)
+		if rec.StageReviewDone || !rec.StageSwapPending || rec.StageSwapCount != 1 || rec.StageFixCommit != "cafebabe" {
+			t.Fatalf("stale PASS must reopen reconciled post-reset fix, got %+v", rec)
+		}
+
+		// Next pass dispatches exactly one verification job to worker, and its PASS concludes.
+		r.pass(8)
+		jobs := r.reviews()
+		if len(jobs) != 4 || jobs[3].Project != "worker" || !strings.HasPrefix(jobs[3].Description, "阶段身份互换复核") {
+			t.Fatalf("want single post-reset verification by worker, got %+v", jobs)
+		}
+		_ = followSuperseded(r.roles["worker"], jobs[3], true)
+		r.at(9)
+		r.answer(jobs[3], "成果：PASS（增量复核通过，可合入）")
+		rec = r.record(813)
+		if !rec.StageReviewDone || rec.StageSwapPending || rec.StageReview {
+			t.Fatalf("post-reset verifier PASS must conclude stage review: %+v", rec)
+		}
+	})
+}

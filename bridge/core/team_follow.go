@@ -47,6 +47,7 @@ type followRecord struct {
 	StageManaged, StageReview, StageReviewDone, StageFallbackNotified  bool
 	StageAuthor, StageRemaining, ReviewAssignee                        string
 	StageOriginalAuthor, StageFixAuthor, StageFixCommit, StageSwapNote string
+	StageSwapUpdatedAt                                                 string `json:"StageSwapUpdatedAt,omitempty"`
 	StageSwapCount                                                     int
 	StageSwapPending, StageSwapEscalated                               bool
 	PendingSwapSync                                                    *stageSwapPendingSync `json:"PendingSwapSync,omitempty"`
@@ -151,6 +152,7 @@ func (record *followRecord) clearStage() {
 	record.StageOriginalAuthor = ""
 	record.StageFixAuthor = ""
 	record.StageFixCommit = ""
+	record.StageSwapUpdatedAt = ""
 	record.StageSwapCount = 0
 	record.StageSwapPending = false
 	record.StageSwapEscalated = false
@@ -738,24 +740,80 @@ func stageSwapStatusText(e *Engine, key MsgKey, args ...any) string {
 	return loc.T(key)
 }
 
+func parseSwapTimestamp(raw string) time.Time {
+	t, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(raw))
+	if err != nil {
+		return time.Time{}
+	}
+	return t
+}
+
+func recordSwapTimestamp(record *followRecord) time.Time {
+	if record == nil {
+		return time.Time{}
+	}
+	if ts := parseSwapTimestamp(record.StageSwapUpdatedAt); !ts.IsZero() {
+		return ts
+	}
+	if record.StageSwapPending || record.StageSwapEscalated || record.StageSwapCount > 0 {
+		return record.StageRequestedAt
+	}
+	return time.Time{}
+}
+
+func boardSwapOlderThanRecord(item teamTaskBoardItem, record *followRecord) bool {
+	itemAt := parseSwapTimestamp(item.SwapUpdatedAt)
+	recAt := recordSwapTimestamp(record)
+	return !itemAt.IsZero() && !recAt.IsZero() && itemAt.Before(recAt)
+}
+
+func boardSwapResetAfterRecord(item teamTaskBoardItem, record *followRecord) bool {
+	itemAt := parseSwapTimestamp(item.SwapUpdatedAt)
+	recAt := recordSwapTimestamp(record)
+	return !itemAt.IsZero() && !recAt.IsZero() && itemAt.After(recAt)
+}
+
 func reconcileFollowSwapState(item teamTaskBoardItem, record *followRecord) {
 	if record == nil || record.PendingSwapSync != nil {
 		return
 	}
+	if boardSwapOlderThanRecord(item, record) {
+		return
+	}
+	itemUpdated := strings.TrimSpace(item.SwapUpdatedAt)
+	itemAt := parseSwapTimestamp(itemUpdated)
+	resetNewer := boardSwapResetAfterRecord(item, record)
 	if item.SwapState == "resolved" {
 		record.StageSwapEscalated = false
 		record.StageSwapCount = item.SwapCount
+		record.StageFixAuthor = strings.TrimSpace(item.FixAuthor)
+		record.StageFixCommit = strings.TrimSpace(item.FixCommit)
+		if !itemAt.IsZero() {
+			record.StageSwapUpdatedAt = itemUpdated
+		}
 	} else {
-		if item.SwapCount > record.StageSwapCount {
+		if item.SwapCount < record.StageSwapCount && !resetNewer {
+			return
+		}
+		if item.SwapCount == record.StageSwapCount && !parseSwapTimestamp(record.StageSwapUpdatedAt).IsZero() && itemAt.IsZero() {
+			return
+		}
+		if item.SwapCount > record.StageSwapCount || resetNewer {
 			record.StageSwapCount = item.SwapCount
+			if item.SwapState == "awaiting_author_verify" {
+				record.StageSwapEscalated = false
+			}
 		}
 		if item.SwapState == "escalated" {
 			record.StageSwapEscalated = true
 		}
-	}
-	if item.SwapState == "resolved" || strings.TrimSpace(item.FixAuthor) != "" {
-		record.StageFixAuthor = strings.TrimSpace(item.FixAuthor)
-		record.StageFixCommit = strings.TrimSpace(item.FixCommit)
+		if strings.TrimSpace(item.FixAuthor) != "" {
+			record.StageFixAuthor = strings.TrimSpace(item.FixAuthor)
+			record.StageFixCommit = strings.TrimSpace(item.FixCommit)
+		}
+		if !itemAt.IsZero() {
+			record.StageSwapUpdatedAt = itemUpdated
+		}
 	}
 	if strings.TrimSpace(record.StageOriginalAuthor) == "" && strings.TrimSpace(item.OriginalAuthor) != "" {
 		record.StageOriginalAuthor = strings.TrimSpace(item.OriginalAuthor)
@@ -765,9 +823,23 @@ func reconcileFollowSwapState(item teamTaskBoardItem, record *followRecord) {
 // boardHasNewerSwapFix reports whether the board holds an unverified fix registered after the
 // record's current round was dispatched (board review-fix does not touch the follow record).
 func boardHasNewerSwapFix(item teamTaskBoardItem, record *followRecord) bool {
-	return record != nil && record.PendingSwapSync == nil && item.SwapState == "awaiting_author_verify" &&
-		(item.SwapCount != record.StageSwapCount || !strings.EqualFold(strings.TrimSpace(item.FixAuthor), record.StageFixAuthor) ||
-			strings.TrimSpace(item.FixCommit) != record.StageFixCommit)
+	if record == nil || record.PendingSwapSync != nil || item.SwapState != "awaiting_author_verify" {
+		return false
+	}
+	if boardSwapOlderThanRecord(item, record) {
+		return false
+	}
+	resetNewer := boardSwapResetAfterRecord(item, record)
+	if item.SwapCount < record.StageSwapCount && !resetNewer {
+		return false
+	}
+	if item.SwapCount == record.StageSwapCount && !parseSwapTimestamp(record.StageSwapUpdatedAt).IsZero() && parseSwapTimestamp(item.SwapUpdatedAt).IsZero() {
+		return false
+	}
+	return item.SwapCount != record.StageSwapCount ||
+		!strings.EqualFold(strings.TrimSpace(item.FixAuthor), record.StageFixAuthor) ||
+		strings.TrimSpace(item.FixCommit) != record.StageFixCommit ||
+		resetNewer
 }
 
 // swapManualReviewCutoff is the earliest instant a manual review may start and still
@@ -778,8 +850,8 @@ func swapManualReviewCutoff(item teamTaskBoardItem, record *followRecord, fallba
 	if record == nil {
 		return cutoff
 	}
-	swapAt, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(item.SwapUpdatedAt))
-	if err != nil || swapAt.IsZero() {
+	swapAt := parseSwapTimestamp(item.SwapUpdatedAt)
+	if swapAt.IsZero() {
 		return cutoff
 	}
 	if boardHasNewerSwapFix(item, record) {
@@ -860,9 +932,15 @@ func (record *followRecord) openSwapRound(items []teamTaskBoardItem, target team
 }
 
 func persistStageSwapToBoardChecked(dir string, id int, upd stageSwapPendingSync, now time.Time) error {
+	_, err := persistStageSwapToBoard(dir, id, upd, now)
+	return err
+}
+
+func persistStageSwapToBoard(dir string, id int, upd stageSwapPendingSync, now time.Time) (string, error) {
 	if dir == "" || id <= 0 || upd.SwapState == "" {
-		return nil
+		return "", nil
 	}
+	var writtenUpdatedAt string
 	_, err := team.UpdateBoardRow(dir, id, func(row map[string]json.RawMessage) (bool, error) {
 		curState := team.BoardRowString(row, "swap_state")
 		var curCount int
@@ -876,6 +954,7 @@ func persistStageSwapToBoardChecked(dir string, id int, upd stageSwapPendingSync
 
 		if curState == upd.SwapState && curCount == upd.SwapCount &&
 			curAuthor == upd.FixAuthor && (upd.FixCommit == "" || curCommit == upd.FixCommit) {
+			writtenUpdatedAt = curUpdatedAt
 			return false, nil
 		}
 		if curState != upd.BaseSwapState || curCount != upd.BaseSwapCount ||
@@ -884,6 +963,7 @@ func persistStageSwapToBoardChecked(dir string, id int, upd stageSwapPendingSync
 			return false, errStageSwapStaleBaseline
 		}
 		if curState == "escalated" && upd.SwapState == "awaiting_author_verify" {
+			writtenUpdatedAt = curUpdatedAt
 			return false, nil
 		}
 		if upd.OriginalAuthor != "" && (team.BoardRowString(row, "original_author") == "" || upd.SwapState == "awaiting_author_verify") {
@@ -923,7 +1003,9 @@ func persistStageSwapToBoardChecked(dir string, id int, upd stageSwapPendingSync
 		if !rebound && upd.Status != "" {
 			row["status"] = team.RawJSON(upd.Status)
 		}
-		row["swap_updated_at"] = team.RawJSON(now.UTC().Format(time.RFC3339Nano))
+		updatedAt := now.UTC().Format(time.RFC3339Nano)
+		row["swap_updated_at"] = team.RawJSON(updatedAt)
+		writtenUpdatedAt = updatedAt
 		row["at"] = team.RawJSON(now.Format("01-02 15:04"))
 		if !rebound && team.BoardRowString(row, "returned_at") == "" {
 			row["returned_at"] = team.RawJSON(now.UTC().Format(time.RFC3339))
@@ -935,7 +1017,7 @@ func persistStageSwapToBoardChecked(dir string, id int, upd stageSwapPendingSync
 		}
 		return true, nil
 	})
-	return err
+	return writtenUpdatedAt, err
 }
 
 func readPendingStageSwapSyncs(dir string) map[int]stageSwapPendingSync {
@@ -976,7 +1058,7 @@ func flushPendingStageSwapSync(dir string, id int, now time.Time) (bool, error) 
 	if pending == nil {
 		return true, nil
 	}
-	syncErr := persistStageSwapToBoardChecked(dir, id, *pending, now)
+	writtenUpdatedAt, syncErr := persistStageSwapToBoard(dir, id, *pending, now)
 	if syncErr != nil && !errors.Is(syncErr, errStageSwapStaleBaseline) && !errors.Is(syncErr, team.ErrBoardRowMissing) {
 		return false, syncErr
 	}
@@ -1007,9 +1089,12 @@ func flushPendingStageSwapSync(dir string, id int, now time.Time) (bool, error) 
 				rec.StageSwapCount = supersededItem.SwapCount
 				rec.StageFixAuthor = strings.TrimSpace(supersededItem.FixAuthor)
 				rec.StageFixCommit = strings.TrimSpace(supersededItem.FixCommit)
+				rec.StageSwapUpdatedAt = strings.TrimSpace(supersededItem.SwapUpdatedAt)
 				if strings.TrimSpace(supersededItem.OriginalAuthor) != "" {
 					rec.StageOriginalAuthor = strings.TrimSpace(supersededItem.OriginalAuthor)
 				}
+			} else if strings.TrimSpace(writtenUpdatedAt) != "" {
+				rec.StageSwapUpdatedAt = strings.TrimSpace(writtenUpdatedAt)
 			}
 			return true
 		}
@@ -1706,7 +1791,7 @@ func queueFollow(e *Engine, item teamTaskBoardItem, record *followRecord, now ti
 			if record.StageSwapPending {
 				desc = fmt.Sprintf("阶段身份互换复核 #%d", item.ID)
 			}
-			id := "goal-review-" + followKey(item.ID, record.Version, record.Due.UnixNano(), record.Attempts, record.StageSwapCount, record.StageSwapPending, reviewer.name)
+			id := "goal-review-" + followKey(item.ID, record.Version, record.Due.UnixNano(), record.Attempts, record.StageSwapCount, record.StageSwapPending, record.StageSwapUpdatedAt, reviewer.name)
 			silent := true
 			job := &TimerJob{
 				ID: id, Project: reviewer.name, SessionKey: chat, SessionMode: "new_per_run",
@@ -2114,7 +2199,7 @@ func followPass(e *Engine, items []teamTaskBoardItem, now time.Time) {
 					slog.Error("goal escalation has no available recipient", "board", id, "owner", record.Owner)
 				}
 			}
-			if before.Pending != record.Pending || before.Due != record.Due || before.BusySince != record.BusySince || before.Escalated != record.Escalated || before.EscalationID != record.EscalationID || before.ReviewAssignee != record.ReviewAssignee || before.StageFallbackNotified != record.StageFallbackNotified || before.StageReview != record.StageReview || before.StageReviewDone != record.StageReviewDone || before.StageManaged != record.StageManaged || before.StageRequestedAt != record.StageRequestedAt || before.ManualReviewID != record.ManualReviewID || before.Started != record.Started || beforeJobs != len(record.StageReviewJobs) || before.StageOriginalAuthor != record.StageOriginalAuthor || before.StageFixAuthor != record.StageFixAuthor || before.StageFixCommit != record.StageFixCommit || before.StageSwapCount != record.StageSwapCount || before.StageSwapPending != record.StageSwapPending || before.StageSwapEscalated != record.StageSwapEscalated || before.StageSwapNote != record.StageSwapNote {
+			if before.Pending != record.Pending || before.Due != record.Due || before.BusySince != record.BusySince || before.Escalated != record.Escalated || before.EscalationID != record.EscalationID || before.ReviewAssignee != record.ReviewAssignee || before.StageFallbackNotified != record.StageFallbackNotified || before.StageReview != record.StageReview || before.StageReviewDone != record.StageReviewDone || before.StageManaged != record.StageManaged || before.StageRequestedAt != record.StageRequestedAt || before.ManualReviewID != record.ManualReviewID || before.Started != record.Started || beforeJobs != len(record.StageReviewJobs) || before.StageOriginalAuthor != record.StageOriginalAuthor || before.StageFixAuthor != record.StageFixAuthor || before.StageFixCommit != record.StageFixCommit || before.StageSwapCount != record.StageSwapCount || before.StageSwapPending != record.StageSwapPending || before.StageSwapEscalated != record.StageSwapEscalated || before.StageSwapNote != record.StageSwapNote || before.StageSwapUpdatedAt != record.StageSwapUpdatedAt {
 				changed = true
 			}
 		}

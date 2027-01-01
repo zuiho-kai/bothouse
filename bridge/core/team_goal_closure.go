@@ -705,6 +705,7 @@ func applyGoalReport(owner *Engine, report *pendingReport) error {
 		record.StageOriginalAuthor = strings.TrimSpace(step.OriginalAuthor)
 		record.StageFixAuthor = strings.TrimSpace(step.FixAuthor)
 		record.StageFixCommit = strings.TrimSpace(step.FixCommit)
+		record.StageSwapUpdatedAt = strings.TrimSpace(step.SwapUpdatedAt)
 		record.StageSwapCount = step.SwapCount
 		record.StageSwapPending = false
 		record.StageSwapEscalated = step.SwapState == "escalated"
