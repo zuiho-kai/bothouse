@@ -298,6 +298,19 @@ CLI 的登录目录可以指向别处（Claude Code 的 CLAUDE_CONFIG_DIR、Code
 - acp, antigravity, devin, dsh: 有
 - claudecode, codex, copilot, cursor, gemini, iflow, kimi, opencode, pi, qoder, reasonix, tmux: 没有：适配器没接这项（这个 CLI 自己能不能做没核）
 
+## MidTurnUndeliveredDrainer
+
+会话在模型循环外（如 hook inbox）缓冲运行中插入的 mid-turn 消息时，在进程关闭后排空并返回尚未被读走的消息 ID，让 core 按原回复上下文通知发送方重发，避免已确认插入的消息随会话关闭静默丢失。
+
+退路：断言失败时不生成 mid-turn 追踪 token，会话关闭时也不执行未送达排空与补发通知；直接经由 stdin/RPC 消费输入的后端不经过外部缓冲目录，无需此接口。
+
+出处：core/gate.go:1024, core/gate.go:1176（接口定义 core/interfaces.go:971）
+
+备注：antigravity(agy): 依赖磁盘 hook inbox 目录缓冲 mid-turn 输入，会话关闭时调用 Inbox.CloseAndDrain 排空未读消息 ID（agent/antigravity/midturn.go:156, agent/antigravityhook/inbox.go）
+
+- antigravity: 有
+- acp, claudecode, codex, copilot, cursor, devin, dsh, gemini, iflow, kimi, opencode, pi, qoder, reasonix, tmux: 没有：不经外部 hook inbox 目录缓冲 mid-turn 输入，适配器未接此接口
+
 ## ModeSwitcher
 
 读/改权限模式（default、yolo 等）并列出该 CLI 支持的模式，供 /mode、状态页、管理页使用。

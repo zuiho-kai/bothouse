@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -122,6 +123,49 @@ func TestInboxCloseAndDrainReturnsUndeliveredIDs(t *testing.T) {
 	ids2, count2, err := b.CloseAndDrain()
 	if err != nil || count2 != 0 || len(ids2) != 0 {
 		t.Fatalf("second CloseAndDrain = (%v, %d, %v), want empty/nil", ids2, count2, err)
+	}
+}
+
+func TestInboxWithGlobMetacharactersInDir(t *testing.T) {
+	parent := filepath.Join(t.TempDir(), "project[dev]")
+	b, err := NewInbox(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.PutWithID("mt-1", "first"); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.Pending(); got != 1 {
+		t.Fatalf("Pending() = %d, want 1", got)
+	}
+
+	var out bytes.Buffer
+	if err := RunInboxHook("PreInvocation", strings.NewReader(`{}`), &out, b.Dir); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "first") {
+		t.Fatalf("expected PreInvocation to consume first message, got %q", out.String())
+	}
+
+	if err := b.PutWithID("mt-2", "second"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.PutWithID("mt-3", "third"); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.Pending(); got != 2 {
+		t.Fatalf("Pending() = %d, want 2", got)
+	}
+
+	ids, count, err := b.CloseAndDrain()
+	if err != nil {
+		t.Fatalf("CloseAndDrain: %v", err)
+	}
+	if count != 2 {
+		t.Fatalf("count = %d, want 2", count)
+	}
+	if len(ids) != 2 || ids[0] != "mt-2" || ids[1] != "mt-3" {
+		t.Fatalf("ids = %v, want [mt-2 mt-3]", ids)
 	}
 }
 

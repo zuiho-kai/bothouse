@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -141,10 +140,35 @@ func inboxFileID(path string) string {
 	return string(raw)
 }
 
+// inboxMsgFiles returns full paths of all .msg files in dir, sorted oldest-first by filename.
+// Using os.ReadDir instead of filepath.Glob avoids interpreting glob metacharacters (such as
+// '[' or ']') in dir as pattern syntax.
+func inboxMsgFiles(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasSuffix(name, inboxExt) {
+			continue
+		}
+		names = append(names, filepath.Join(dir, name))
+	}
+	return names, nil
+}
+
 // Pending returns how many messages wait in the inbox.
 func (b *Inbox) Pending() int {
-	m, _ := filepath.Glob(filepath.Join(b.Dir, "*"+inboxExt))
-	return len(m)
+	names, err := inboxMsgFiles(b.Dir)
+	if err != nil {
+		return 0
+	}
+	return len(names)
 }
 
 // CloseAndDrain atomically closes the inbox under the directory lock, collects all
@@ -164,8 +188,7 @@ func (b *Inbox) CloseAndDrain() (ids []string, count int, err error) {
 		return nil, 0, lockErr
 	}
 	_ = os.WriteFile(filepath.Join(b.Dir, inboxClosed), []byte(strconv.FormatInt(time.Now().Unix(), 10)), 0o600)
-	names, _ := filepath.Glob(filepath.Join(b.Dir, "*"+inboxExt))
-	sort.Strings(names)
+	names, readErr := inboxMsgFiles(b.Dir)
 	for _, n := range names {
 		count++
 		if id := inboxFileID(n); id != "" {
@@ -174,7 +197,14 @@ func (b *Inbox) CloseAndDrain() (ids []string, count int, err error) {
 		_ = os.Remove(n)
 	}
 	unlock()
-	if rmErr := os.RemoveAll(b.Dir); rmErr != nil && !os.IsNotExist(rmErr) {
+	rmErr := os.RemoveAll(b.Dir)
+	if rmErr != nil && os.IsNotExist(rmErr) {
+		rmErr = nil
+	}
+	if readErr != nil {
+		return ids, count, readErr
+	}
+	if rmErr != nil {
 		return ids, count, rmErr
 	}
 	return ids, count, nil
@@ -191,8 +221,10 @@ func (b *Inbox) take(closeIfEmpty bool) ([]string, error) {
 		return nil, err
 	}
 	defer unlock()
-	names, _ := filepath.Glob(filepath.Join(b.Dir, "*"+inboxExt))
-	sort.Strings(names)
+	names, err := inboxMsgFiles(b.Dir)
+	if err != nil {
+		return nil, err
+	}
 	var msgs []string
 	for _, n := range names {
 		data, err := os.ReadFile(n)
