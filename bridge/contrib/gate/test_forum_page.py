@@ -195,5 +195,129 @@ class Sections(unittest.TestCase):
         self.assertEqual([hits[h]["hist"] for h in out["threads"][0]["hits"]], [False, True])
 
 
+class DataStreaming(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        (self.root / "proj").mkdir()
+        (self.root / "proj" / "note.md").write_text("# 笔记\n\n- 这是一条足够长的测试记忆内容。\n", encoding="utf-8")
+        self.line = "- 这是一条足够长的测试记忆内容。"
+        self.cid = f"proj/note.md#{forum_page._hid(self.line)}"
+        self.patches = [
+            mock.patch.object(forum_page.fs, "WIKI", self.root),
+            mock.patch.object(forum_page.fs, "path", lambda: self.root / "scores.json"),
+            mock.patch.object(forum_page, "EXP", self.root),
+            mock.patch.object(forum_page, "_thread_table", dict),
+            mock.patch.object(forum_page, "_ctx_dir", lambda: None),
+        ]
+        forum_page.fs._cache.clear()
+        for p in self.patches:
+            p.start()
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+        forum_page.fs._cache.clear()
+        self.tmp.cleanup()
+
+    def test_empty_and_malformed_and_isolated_and_last_vote_without_t(self):
+        import json, types
+
+        (self.root / "push.jsonl").write_text("", encoding="utf-8")
+        (self.root / "votes.jsonl").write_text("", encoding="utf-8")
+        empty = forum_page.data()
+        self.assertTrue(empty["on"])
+        self.assertEqual((empty["rounds"], empty["ups"], empty["downs"], empty["cited"], empty["last_vote"], empty["posts"]),
+                         (0, 0, 0, 0, 0, []))
+
+        class FakeIso:
+            def isolated_chat_of(self, key, ts=None):
+                return key == "discord:iso"
+
+        fake_dd = types.SimpleNamespace(isolator=lambda: FakeIso())
+        pushes = [
+            "{bad-json",
+            json.dumps({"key": "discord:ok", "user": True, "t": "2026-12-01 10:00:00", "refs": [f"proj/note.md:3#{forum_page._hid(self.line)}"]}),
+            json.dumps({"key": "discord:iso", "user": True, "t": "2026-12-01 10:05:00", "refs": [f"proj/note.md:3#{forum_page._hid(self.line)}"]}),
+        ]
+        votes = [
+            "{bad-json",
+            json.dumps({"id": self.cid, "by": "self", "voter": "a", "vote": 1, "t": "2026-12-01 11:00:00"}),
+            json.dumps({"id": self.cid, "by": "outcome", "vote": -1}),  # last vote has no "t"
+        ]
+        (self.root / "push.jsonl").write_text("\n".join(pushes) + "\n", encoding="utf-8")
+        (self.root / "votes.jsonl").write_text("\n".join(votes) + "\n", encoding="utf-8")
+
+        with mock.patch.dict(sys.modules, {"datadir": fake_dd}):
+            out = forum_page.data()
+        self.assertEqual(out["rounds"], 2)  # malformed line skipped; isolated push still counts as a round
+        self.assertEqual(out["cited"], 1)
+        self.assertEqual(out["last_vote"], 0)
+        self.assertEqual(len(out["posts"]), 1)
+        p = out["posts"][0]
+        self.assertEqual((p["pushed"], p["cited"], p["last"]), (1, 1, forum_page.epoch("2026-12-01 11:00:00")))
+        self.assertEqual(p["voters"], [{"who": "self:a", "n": 1}, {"who": "outcome", "n": 1}])
+
+        self.assertEqual(len(list(forum_page._iter_jl(self.root / "votes.jsonl"))), 2)
+
+        # When the last vote has "t", last_vote matches its epoch
+        votes.append(json.dumps({"id": self.cid, "by": "self", "voter": "b", "vote": 1, "t": "2026-12-02 12:30:00"}))
+        (self.root / "votes.jsonl").write_text("\n".join(votes) + "\n", encoding="utf-8")
+        with mock.patch.dict(sys.modules, {"datadir": fake_dd}):
+            out2 = forum_page.data()
+        self.assertEqual(out2["last_vote"], forum_page.epoch("2026-12-02 12:30:00"))
+        self.assertEqual(out2["cited"], 2)
+
+    def test_invalid_utf8_raises(self):
+        (self.root / "push.jsonl").write_bytes(b'{"key": "bad\xffkey"}\n')
+        with self.assertRaises(UnicodeDecodeError):
+            forum_page.data()
+
+    def test_line_separator_inside_string_keeps_record(self):
+        import json
+        rec = {"q": "a\u2028b", "user": True, "refs": [f"proj/note.md:3#{forum_page._hid(self.line)}"]}
+        (self.root / "push.jsonl").write_text(json.dumps(rec, ensure_ascii=False) + "\n", encoding="utf-8")
+        out = forum_page.data()
+        self.assertEqual((out["rounds"], out["posts"][0]["pushed"]), (1, 1))
+
+    def test_data_streams_large_logs_without_read_text(self):
+        import json, tracemalloc
+
+        push_path = self.root / "push.jsonl"
+        votes_path = self.root / "votes.jsonl"
+        pad = " " * 1000
+        with open(push_path, "w", encoding="utf-8") as fh:
+            for i in range(6000):
+                fh.write(json.dumps({"key": "discord:ok", "user": i == 0, "t": "2026-12-01 10:00:00",
+                                     "refs": [f"proj/note.md:3#{forum_page._hid(self.line)}"] if i == 0 else []}) + pad + "\n")
+        with open(votes_path, "w", encoding="utf-8") as fh:
+            for i in range(6000):
+                fh.write(json.dumps({"id": self.cid if i == 0 else "", "by": "self", "voter": "a", "vote": 1,
+                                     "t": "2026-12-01 11:00:00"}) + pad + "\n")
+        total_size = push_path.stat().st_size + votes_path.stat().st_size
+        self.assertGreater(total_size, 12_000_000)
+
+        orig_read_text = Path.read_text
+
+        def forbid_log_read_text(path, *a, **kw):
+            if path in (push_path, votes_path):
+                raise AssertionError(f"{path.name} must be streamed, not read_text()")
+            return orig_read_text(path, *a, **kw)
+
+        forum_page.is_item("- warm up lazy ctxsvc import before measuring log streaming")
+        with mock.patch.dict(sys.modules, {"datadir": None}), \
+                mock.patch.object(Path, "read_text", forbid_log_read_text), \
+                mock.patch.object(forum_page.fs, "tally", return_value={}):
+            tracemalloc.start()
+            try:
+                out = forum_page.data()
+                _, peak = tracemalloc.get_traced_memory()
+            finally:
+                tracemalloc.stop()
+        self.assertEqual((out["rounds"], out["cited"], out["last_vote"]),
+                         (6000, 1, forum_page.epoch("2026-12-01 11:00:00")))
+        self.assertLess(peak, total_size // 6, f"peak {peak} too high for {total_size}-byte logs")
+
+
 if __name__ == "__main__":
     unittest.main()

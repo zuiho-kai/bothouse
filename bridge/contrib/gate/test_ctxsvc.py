@@ -1290,5 +1290,175 @@ class AsyncAndRewrite(unittest.TestCase):
                     self.assertIsNone(ctxsvc._rewrite_cfg())
 
 
+class JsonlStreaming(unittest.TestCase):
+    def setUp(self):
+        self.old_exp = ctxsvc.EXP
+        self.old_prof = (ctxsvc._prof, ctxsvc._prof_at, ctxsvc._prof_src)
+        self.old_miss = (ctxsvc._miss, ctxsvc._miss_at)
+        self.old_votes = ctxsvc.VOTES
+        self.old_datadir = ctxsvc.datadir
+
+    def tearDown(self):
+        ctxsvc.EXP = self.old_exp
+        ctxsvc._prof, ctxsvc._prof_at, ctxsvc._prof_src = self.old_prof
+        ctxsvc._miss, ctxsvc._miss_at = self.old_miss
+        ctxsvc.VOTES = self.old_votes
+        ctxsvc.datadir = self.old_datadir
+
+    def test_compute_profiles_boundaries_and_isolation(self):
+        class FakeIso:
+            def isolated_chat_of(self, key, ts=None):
+                return key == "discord:iso"
+
+        fake_dd = types_ns(isolator=lambda: FakeIso())
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "push.jsonl"
+            log.write_text("", encoding="utf-8")
+            self.assertEqual(ctxsvc._compute_profiles(log), {})
+
+            rows = [
+                json.dumps("not-a-dict"),
+                json.dumps({"key": "test:skip", "user": True, "refs": ["proj/a.md:1#aaa"]}),
+                json.dumps({"key": "discord:bot", "user": False, "refs": ["proj/a.md:1#aaa"]}),
+                json.dumps({"key": "discord:iso", "user": True, "refs": ["iso/a.md:1#aaa"]}),
+            ]
+            for _ in range(ctxsvc.PROF_MIN):
+                rows.append(json.dumps({"key": "discord:p1", "user": True, "refs": ["alpha/doc.md:1#1"]}))
+                rows.append(json.dumps({"key": "discord:p2", "user": True, "refs": ["beta/doc.md:1#2"]}))
+            log.write_text("\n".join(rows) + "\n\n", encoding="utf-8")
+            with patch.object(ctxsvc, "datadir", fake_dd):
+                self.assertEqual(ctxsvc._compute_profiles(log), {"discord:p1": ("alpha",), "discord:p2": ("beta",)})
+
+            log.write_text('{"key": "discord:p1"}\n{bad-json\n', encoding="utf-8")
+            self.assertEqual(ctxsvc._compute_profiles(log), {})
+
+    def test_compute_profiles_streams_without_full_read(self):
+        import tracemalloc
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "push.jsonl"
+            pad = " " * 1000
+            with open(log, "w", encoding="utf-8") as fh:
+                for i in range(6000):
+                    fh.write(json.dumps({"key": "discord:p1", "user": i < 5, "refs": ["alpha/doc.md:1#1"]}) + pad + "\n")
+            file_size = log.stat().st_size
+            self.assertGreater(file_size, 6_000_000)
+
+            orig_read_text = Path.read_text
+
+            def forbid_log_read_text(path, *a, **kw):
+                if path == log:
+                    raise AssertionError("push.jsonl must be streamed, not read_text()")
+                return orig_read_text(path, *a, **kw)
+
+            with patch.object(ctxsvc, "datadir", None), patch.object(Path, "read_text", forbid_log_read_text):
+                tracemalloc.start()
+                try:
+                    out = ctxsvc._compute_profiles(log)
+                    _, peak = tracemalloc.get_traced_memory()
+                finally:
+                    tracemalloc.stop()
+            self.assertEqual(out, {"discord:p1": ()})  # single channel => excess over global average is 0
+            self.assertLess(peak, file_size // 3, f"peak {peak} too high for {file_size}-byte log")
+
+    def test_jsonl_tail_boundaries_and_streaming(self):
+        import tracemalloc
+        with tempfile.TemporaryDirectory() as d:
+            missing = Path(d) / "missing.jsonl"
+            self.assertEqual(ctxsvc._jsonl_tail(missing), [])
+
+            empty = Path(d) / "empty.jsonl"
+            empty.write_bytes(b"")
+            self.assertEqual(ctxsvc._jsonl_tail(empty), [])
+
+            small = Path(d) / "small.jsonl"
+            small.write_bytes(b'{"a": 1}\n\xff\xfe{bad\n{"a": 2}\n')
+            self.assertEqual(ctxsvc._jsonl_tail(small, nbytes=1024), [{"a": 1}, {"a": 2}])
+
+            mid = Path(d) / "mid.jsonl"
+            mid.write_bytes(b'{"first": 0}\n{"second": 1}\n{"third": 2}\n')
+            # Seek into the middle of the first line; the partial first line must be skipped.
+            self.assertEqual(ctxsvc._jsonl_tail(mid, nbytes=len(mid.read_bytes()) - 4), [{"second": 1}, {"third": 2}])
+
+            large = Path(d) / "large.jsonl"
+            filler = b"x" * 200_000
+            with open(large, "wb") as fh:
+                for i in range(30):
+                    fh.write(b"not-json-" + filler + b"\n")
+                fh.write(b'{"ok": true}\n')
+            window = 6_000_000
+            tracemalloc.start()
+            try:
+                rows = ctxsvc._jsonl_tail(large, nbytes=window)
+                _, peak = tracemalloc.get_traced_memory()
+            finally:
+                tracemalloc.stop()
+            self.assertEqual(rows, [{"ok": True}])
+            self.assertLess(peak, window // 3, f"peak {peak} too high for {window}-byte tail window")
+
+    def test_corrected_items_missing_log_skips_isolator(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(ctxsvc, "store_dir", return_value=Path(d) / "ctx"), \
+                patch.object(ctxsvc, "datadir") as dd:
+            self.assertEqual(ctxsvc.corrected_items("b", "chat"), [])
+            dd.isolator.assert_not_called()
+
+    def test_corrected_items_isolation_error_propagates(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(ctxsvc, "store_dir", return_value=Path(d) / "ctx"), \
+                patch.object(ctxsvc, "datadir") as dd, patch.object(ctxsvc, "_ingest_mark", return_value=0):
+            log = Path(d) / "session_memory" / "corrected.jsonl"
+            log.parent.mkdir()
+            log.write_text(json.dumps({"bot": "b", "key": "other", "at": 1, "lines": ["x"]}) + "\n", encoding="utf-8")
+            dd.isolator.return_value.is_chat_denied.side_effect = OSError("isolation unavailable")
+            with self.assertRaisesRegex(OSError, "isolation unavailable"):
+                ctxsvc.corrected_items("b", "chat")
+
+    def test_exp_misses_and_corrected_items_stream(self):
+        import tracemalloc
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            votes = root / "votes.jsonl"
+            pad = " " * 1000
+            with open(votes, "w", encoding="utf-8") as fh:
+                fh.write('{"by": "outcome", "vote": -1, "corrected": true, "id": "p.md#a"}' + pad + "\n")
+                fh.write("{bad-json\n")
+                for _ in range(5999):
+                    fh.write('{"by": "self", "vote": 1, "id": "p.md#b"}' + pad + "\n")
+            file_size = votes.stat().st_size
+            self.assertGreater(file_size, 6_000_000)
+
+            corr = root / "session_memory" / "corrected.jsonl"
+            corr.parent.mkdir()
+            corr.write_text(
+                "{bad-json\n"
+                + json.dumps({"bot": "b1", "key": "discord:other", "at": 200, "lines": ["keep this"]}) + "\n"
+                + json.dumps({"bot": "b1", "key": "discord:self", "at": 200, "lines": ["skip same key"]}) + "\n",
+                encoding="utf-8",
+            )
+            ctxsvc.VOTES = votes
+            ctxsvc._miss, ctxsvc._miss_at = {}, 0.0
+            ctxsvc.datadir = None
+            orig_read_text = Path.read_text
+
+            def forbid_jsonl_read_text(path, *a, **kw):
+                if path in (votes, corr):
+                    raise AssertionError(f"{path.name} must be streamed, not read_text()")
+                return orig_read_text(path, *a, **kw)
+
+            with patch.object(Path, "read_text", forbid_jsonl_read_text), \
+                    patch.object(ctxsvc, "store_dir", return_value=root / "ctx"), \
+                    patch.object(ctxsvc, "_ingest_mark", return_value=100):
+                tracemalloc.start()
+                try:
+                    misses = ctxsvc.exp_misses()
+                    _, peak = tracemalloc.get_traced_memory()
+                finally:
+                    tracemalloc.stop()
+                items = ctxsvc.corrected_items("b1", "discord:self")
+            self.assertEqual(misses, {"p.md#a": 1})
+            self.assertLess(peak, file_size // 3, f"peak {peak} too high for {file_size}-byte votes log")
+            self.assertEqual(len(items), 1)
+            self.assertIn("keep this", items[0]["desc"])
+            self.assertNotIn("skip same key", items[0]["desc"])
+
+
 if __name__ == "__main__":
     unittest.main()
