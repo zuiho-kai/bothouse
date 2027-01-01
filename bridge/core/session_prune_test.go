@@ -108,7 +108,8 @@ func TestPruneStaleSessions_SideAndIdleActiveAges(t *testing.T) {
 	oldSideFlag.UpdatedAt = now.Add(-8 * 24 * time.Hour)
 	oldSideFlag.mu.Unlock()
 
-	// Old side session (via legacy name prefix after restart where Side wasn't persisted)
+	// Old normal session whose user-chosen name happens to start with "cron-".
+	// Must be preserved unless AllowLegacySideNamePrefix is explicitly enabled.
 	oldSidePrefix := sm.NewSession("discord:other", "cron-abc123")
 	oldSidePrefix.SetAgentSessionID("side-old-2", "codex")
 	oldSidePrefix.mu.Lock()
@@ -147,14 +148,30 @@ func TestPruneStaleSessions_SideAndIdleActiveAges(t *testing.T) {
 	sm.NewSession("discord:1", "default")
 	sm.Save()
 
+	// First run with default AllowLegacySideNamePrefix=false must NOT delete cron-abc123.
 	rep := sm.PruneStaleSessions(StalePruneOptions{
 		Now:              now,
 		MaxSideAge:       7 * 24 * time.Hour,
 		MaxIdleActiveAge: 30 * 24 * time.Hour,
 	})
-	if rep.RemovedSide != 2 || rep.RemovedIdleActive != 1 || rep.FoldedPastAgentIDs != 2 ||
-		rep.KeptInactiveSide != 1 || rep.KeptInactiveResumable != 1 {
-		t.Fatalf("unexpected report: %+v", rep)
+	if rep.RemovedSide != 1 || rep.RemovedIdleActive != 1 || rep.FoldedPastAgentIDs != 1 ||
+		rep.KeptInactiveSide != 1 || rep.KeptInactiveResumable != 2 {
+		t.Fatalf("unexpected report without legacy prefix opt-in: %+v", rep)
+	}
+	if sm.FindByID(oldSidePrefix.ID) == nil {
+		t.Fatal("normal session named cron-* must be kept when AllowLegacySideNamePrefix is false")
+	}
+
+	// Explicit legacy opt-in removes oldSidePrefix while keeping recentSide / oldNorm.
+	repLegacy := sm.PruneStaleSessions(StalePruneOptions{
+		Now:                       now,
+		MaxSideAge:                7 * 24 * time.Hour,
+		AllowLegacySideNamePrefix: true,
+		MaxIdleActiveAge:          30 * 24 * time.Hour,
+	})
+	if repLegacy.RemovedSide != 1 || repLegacy.FoldedPastAgentIDs != 1 ||
+		repLegacy.KeptInactiveSide != 1 || repLegacy.KeptInactiveResumable != 1 {
+		t.Fatalf("unexpected report with legacy prefix opt-in: %+v", repLegacy)
 	}
 	if sm.FindByID(oldSideFlag.ID) != nil || sm.FindByID(oldSidePrefix.ID) != nil || sm.FindByID(idleEmpty.ID) != nil {
 		t.Fatal("expected stale side/idle-empty sessions to be removed")
@@ -211,26 +228,92 @@ func TestSessionManagerSave_LegacyAutoClearAndFlushFastPath(t *testing.T) {
 	}
 }
 
-func TestPruneStaleSessions_KeepsReloadedSessionWithDiskHistory(t *testing.T) {
+func TestPruneStaleSessions_KeepsDiskOnlyHistoryAndPendingOutbound(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sessions.json")
+	sm := NewSessionManager(path)
+	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+
+	// Session with flushed history on disk, then simulate metadata-only in-memory state.
+	diskOnly := sm.NewSession("discord:hist-disk", "hist-only")
+	diskOnly.AddHistory("user", "keep this on disk")
+	sm.NewSession("discord:hist-disk", "current")
+	sm.Save()
+
+	diskOnly.mu.Lock()
+	diskOnly.History = nil
+	diskOnly.histSaved = 0
+	diskOnly.histRewrite = false
+	diskOnly.mu.Unlock()
+
+	// Empty active session with PendingOutbound older than MaxIdleActiveAge.
+	actPending := sm.NewSession("discord:act-pending", "default")
+	actPending.mu.Lock()
+	actPending.UpdatedAt = now.Add(-60 * 24 * time.Hour)
+	actPending.PendingOutbound = []ChannelHistoryMessage{{ID: "m1", Author: "bot", Content: "sent"}}
+	actPending.mu.Unlock()
+
+	// Empty inactive session with PendingOutbound.
+	inactPending := sm.NewSession("discord:inact-pending", "old-pending")
+	inactPending.mu.Lock()
+	inactPending.PendingOutbound = []ChannelHistoryMessage{{ID: "m2", Author: "bot", Content: "sent"}}
+	inactPending.mu.Unlock()
+	sm.NewSession("discord:inact-pending", "current")
+
+	// Empty inactive session with intentionally cleared history (histRewrite=true) must still be droppable.
+	cleared := sm.NewSession("discord:cleared", "cleared-empty")
+	cleared.AddHistory("user", "to be cleared")
+	sm.Save()
+	cleared.ClearHistory()
+	sm.NewSession("discord:cleared", "current")
+
+	rep := sm.PruneStaleSessions(StalePruneOptions{
+		Now:              now,
+		MaxIdleActiveAge: 30 * 24 * time.Hour,
+	})
+	if rep.RemovedEmpty != 1 || rep.KeptInactiveResumable != 2 {
+		t.Fatalf("expected only cleared empty session pruned, got report=%+v", rep)
+	}
+	if sm.FindByID(diskOnly.ID) == nil || sm.FindByID(actPending.ID) == nil || sm.FindByID(inactPending.ID) == nil {
+		t.Fatal("disk-only history or pending-outbound session was pruned")
+	}
+	if sm.FindByID(cleared.ID) != nil {
+		t.Fatal("cleared empty session should have been pruned")
+	}
+	if _, err := os.Stat(sessionHistoryPath(path, diskOnly.ID)); err != nil {
+		t.Fatalf("expected flushed history file to remain, err=%v", err)
+	}
+
+	// Shared dropEmptySessionLocked path must also protect disk-only history & pending outbound.
+	sm.mu.Lock()
+	droppedDisk := sm.dropEmptySessionLocked(diskOnly)
+	droppedPending := sm.dropEmptySessionLocked(inactPending)
+	sm.mu.Unlock()
+	if droppedDisk || droppedPending {
+		t.Fatalf("dropEmptySessionLocked dropped protected session: disk=%v pending=%v", droppedDisk, droppedPending)
+	}
+}
+
+func TestPruneStaleSessions_KeepsRecordWhenHistoryStatFails(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "sessions.json")
 	sm := NewSessionManager(path)
 
-	s := sm.NewSession("discord:hist-disk", "hist-only")
-	s.AddHistory("user", "keep this on disk")
-	sm.NewSession("discord:hist-disk", "current")
-	sm.Save()
+	s := sm.NewSession("discord:stat-err", "old")
+	sm.NewSession("discord:stat-err", "current")
+	// Replace the history directory path with a regular file so os.Stat returns ENOTDIR.
+	if err := os.WriteFile(filepath.Dir(sessionHistoryPath(path, s.ID)), []byte("not-a-dir"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
-	// Reload so in-memory s.History is empty while the flushed .jsonl remains on disk.
-	reloaded := NewSessionManager(path)
-	rep := reloaded.PruneStaleSessions(StalePruneOptions{})
-	if rep.RemovedTotal() != 0 || rep.KeptInactiveResumable != 1 {
-		t.Fatalf("expected session with flushed disk history to be kept, got report=%+v", rep)
+	rep := sm.PruneStaleSessions(StalePruneOptions{})
+	if rep.RemovedTotal() != 0 || sm.FindByID(s.ID) == nil {
+		t.Fatalf("expected record preserved on history stat error, report=%+v", rep)
 	}
-	if reloaded.FindByID(s.ID) == nil {
-		t.Fatalf("session %s with flushed disk history was pruned", s.ID)
-	}
-	if _, err := os.Stat(sessionHistoryPath(path, s.ID)); err != nil {
-		t.Fatalf("expected flushed history file to remain, err=%v", err)
+	sm.mu.Lock()
+	dropped := sm.dropEmptySessionLocked(s)
+	sm.mu.Unlock()
+	if dropped {
+		t.Fatal("dropEmptySessionLocked must keep record when history stat fails")
 	}
 }

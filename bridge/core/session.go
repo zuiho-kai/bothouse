@@ -981,8 +981,18 @@ func (sm *SessionManager) recordPastAgentIDLocked(id string) {
 func (sm *SessionManager) dropEmptySessionLocked(s *Session) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.busy || s.AgentSessionID != "" || len(s.History) != 0 || s.HandoffFrom != "" {
+	if s.busy || s.AgentSessionID != "" || len(s.History) != 0 || s.HandoffFrom != "" || len(s.PendingOutbound) != 0 {
 		return false
+	}
+	if !s.histRewrite && sm.storePath != "" {
+		hasDisk, err := hasSessionHistoryFile(sm.storePath, s.ID)
+		if err != nil {
+			slog.Warn("session: failed to check history file before pruning; keeping record", "session", s.ID, "error", err)
+			return false
+		}
+		if hasDisk {
+			return false
+		}
 	}
 	for _, id := range s.PastAgentSessionIDs {
 		sm.recordPastAgentIDLocked(id)

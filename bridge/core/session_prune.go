@@ -20,9 +20,14 @@ type StalePruneOptions struct {
 	// sessions whose last activity is older than Now-MaxSideAge, even if they
 	// still hold an agent session ID or history.
 	MaxSideAge time.Duration
+	// AllowLegacySideNamePrefix extends MaxSideAge matching to records with
+	// Side == false whose name starts with "cron-" or "timer-", for explicit
+	// one-time migration of stores written before Side was persisted. Leave
+	// false in normal operation so user-named conversations are never matched.
+	AllowLegacySideNamePrefix bool
 	// MaxIdleActiveAge, when > 0, allows pruning empty active sessions (no agent
-	// session ID, no past IDs, no history, no handoff) whose last activity is
-	// older than Now-MaxIdleActiveAge.
+	// session ID, no past IDs, no history, no handoff, no pending outbound)
+	// whose last activity is older than Now-MaxIdleActiveAge.
 	MaxIdleActiveAge time.Duration
 }
 
@@ -46,9 +51,23 @@ func (r StalePruneReport) RemovedTotal() int {
 	return r.RemovedEmpty + r.RemovedPastOnly + r.RemovedSide + r.RemovedIdleActive
 }
 
-func isSideSessionRecord(s *Session) bool {
+func hasSessionHistoryFile(storePath, id string) (bool, error) {
+	info, err := os.Stat(sessionHistoryPath(storePath, id))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return info.Size() > 0, nil
+}
+
+func isSideSessionRecord(s *Session, allowLegacyNamePrefix bool) bool {
 	if s.Side {
 		return true
+	}
+	if !allowLegacyNamePrefix {
+		return false
 	}
 	return strings.HasPrefix(s.Name, "cron-") || strings.HasPrefix(s.Name, "timer-")
 }
@@ -101,9 +120,11 @@ func (sm *SessionManager) PruneStaleSessions(opts StalePruneOptions) StalePruneR
 		busy := s.busy
 		hasAgentID := s.AgentSessionID != "" && s.AgentSessionID != ContinueSession
 		hasHistory := len(s.History) > 0
+		histRewrite := s.histRewrite
 		hasHandoff := s.HandoffFrom != ""
+		hasPendingOutbound := len(s.PendingOutbound) > 0
 		hasPast := len(s.PastAgentSessionIDs) > 0
-		side := isSideSessionRecord(s)
+		side := isSideSessionRecord(s, opts.AllowLegacySideNamePrefix)
 		lastAt := sessionLastActivityLocked(s)
 		agentID := s.AgentSessionID
 		var pastCopy []string
@@ -117,16 +138,25 @@ func (sm *SessionManager) PruneStaleSessions(opts StalePruneOptions) StalePruneR
 			continue
 		}
 
-		// History is flushed out of memory to a per-session file on save/load;
-		// check disk before treating a no-SID record as history-free.
-		if !hasHistory && !hasAgentID && !hasHandoff && sm.storePath != "" {
-			if info, err := os.Stat(sessionHistoryPath(sm.storePath, id)); err == nil && info.Size() > 0 {
-				hasHistory = true
+		// History may remain only on disk (e.g., metadata-only merged records).
+		// Skip pruning when existence cannot be confirmed; respect histRewrite
+		// after an intentional ClearHistory.
+		if !hasHistory && !histRewrite && !hasAgentID && !hasHandoff && !hasPendingOutbound && sm.storePath != "" {
+			hasDisk, err := hasSessionHistoryFile(sm.storePath, id)
+			if err != nil {
+				slog.Warn("session: failed to check history file during pruning; keeping record", "session", id, "error", err)
+				if isActive {
+					report.KeptActive++
+				} else {
+					report.KeptInactiveResumable++
+				}
+				continue
 			}
+			hasHistory = hasDisk
 		}
 
 		if isActive {
-			if opts.MaxIdleActiveAge > 0 && !hasAgentID && !hasHistory && !hasHandoff && !hasPast && now.Sub(lastAt) >= opts.MaxIdleActiveAge {
+			if opts.MaxIdleActiveAge > 0 && !hasAgentID && !hasHistory && !hasHandoff && !hasPendingOutbound && !hasPast && now.Sub(lastAt) >= opts.MaxIdleActiveAge {
 				remove = append(remove, id)
 				removedSet[id] = struct{}{}
 				report.RemovedIdleActive++
@@ -137,7 +167,7 @@ func (sm *SessionManager) PruneStaleSessions(opts StalePruneOptions) StalePruneR
 		}
 
 		if side && (hasAgentID || hasHistory) {
-			if opts.MaxSideAge > 0 && !hasHandoff && now.Sub(lastAt) >= opts.MaxSideAge {
+			if opts.MaxSideAge > 0 && !hasHandoff && !hasPendingOutbound && now.Sub(lastAt) >= opts.MaxSideAge {
 				remove = append(remove, id)
 				removedSet[id] = struct{}{}
 				report.RemovedSide++
@@ -151,7 +181,7 @@ func (sm *SessionManager) PruneStaleSessions(opts StalePruneOptions) StalePruneR
 			continue
 		}
 
-		if hasAgentID || hasHistory || hasHandoff {
+		if hasAgentID || hasHistory || hasHandoff || hasPendingOutbound {
 			report.KeptInactiveResumable++
 			continue
 		}
