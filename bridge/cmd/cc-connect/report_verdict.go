@@ -47,11 +47,12 @@ func reportVerdictCommand(action string, args []string, stdout, stderr io.Writer
 		return 2
 	}
 	text := *verdict
-	outOfScope := ""
+	outOfScope, passFixCommit := "", ""
 	if action == "reject" {
 		text = *reason
 	} else {
 		outOfScope = strings.TrimSpace(*unverified)
+		passFixCommit = strings.TrimSpace(*fixCommit)
 	}
 	if !*privateDocuments {
 		paths = nil
@@ -75,7 +76,7 @@ func reportVerdictCommand(action string, args []string, stdout, stderr io.Writer
 		"no_video":       action == "pass" && *noVideo,
 		"scope_checked":  action == "pass" && *scopeChecked,
 		"unverified":     outOfScope,
-		"fix_commit":     func() string { if action == "pass" { return strings.TrimSpace(*fixCommit) }; return "" }(),
+		"fix_commit":     passFixCommit,
 		"by":             os.Getenv("CC_PROJECT"),
 	})
 	resp, err := apiPost(resolveSocketPath(*dataDir), "/team/report/verdict", body)

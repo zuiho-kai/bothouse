@@ -425,30 +425,20 @@ func checkSwapVerifyPass(owner *Engine, rec *pendingReport, board int, by, fixCo
 		if actor == "" || !swapVerifyMatchesActor(owner, actor, reg) {
 			return fmt.Errorf("仅登记核验人 %s 可核验并放行 #%d 的复审修复增量，%s 无权代放", reg, auth.ID, actor)
 		}
-		boardCommit := strings.TrimSpace(auth.FixCommit)
-		heldCommit := ""
-		if rec != nil {
-			heldCommit = strings.TrimSpace(rec.SwapFixCommit)
-			if heldCommit == "" && rec.Closure != nil {
-				heldCommit = strings.TrimSpace(rec.Closure.SwapFixCommit)
-			}
-		}
-		if heldCommit != "" && (boardCommit == "" || !swapCommitMatches(heldCommit, boardCommit)) {
-			return fmt.Errorf("登记修复提交已变更（交回 %s，当前板 %s），请重新核验最新增量后再放行", heldCommit, boardCommit)
-		}
-		if reqCommit := strings.TrimSpace(fixCommit); reqCommit != "" {
-			expected := firstNonEmpty(heldCommit, boardCommit)
-			if expected == "" || !swapCommitMatches(reqCommit, expected) {
-				return fmt.Errorf("核验提交号 %s 与登记修复提交 %s 不符，禁止放行", reqCommit, expected)
-			}
-		}
-		return nil
 	}
-	if reqCommit := strings.TrimSpace(fixCommit); reqCommit != "" {
-		boardCommit := strings.TrimSpace(auth.FixCommit)
-		if boardCommit != "" && !swapCommitMatches(reqCommit, boardCommit) {
-			return fmt.Errorf("核验提交号 %s 与登记修复提交 %s 不符，禁止放行", reqCommit, boardCommit)
+	boardCommit := strings.TrimSpace(auth.FixCommit)
+	heldCommit := ""
+	if rec != nil {
+		heldCommit = strings.TrimSpace(rec.SwapFixCommit)
+		if heldCommit == "" && rec.Closure != nil {
+			heldCommit = strings.TrimSpace(rec.Closure.SwapFixCommit)
 		}
+	}
+	if heldCommit != "" && !swapCommitMatches(heldCommit, boardCommit) {
+		return fmt.Errorf("登记修复提交已变更（交回 %s，当前板 %s），请重新核验最新增量后再放行", heldCommit, boardCommit)
+	}
+	if reqCommit := strings.TrimSpace(fixCommit); reqCommit != "" && !swapCommitMatches(reqCommit, boardCommit) {
+		return fmt.Errorf("核验提交号 %s 与登记修复提交 %s 不符，禁止放行", reqCommit, boardCommit)
 	}
 	return nil
 }
@@ -709,8 +699,8 @@ func rehomeSwapHeldReportForPass(from *Engine, report pendingReport) (*Engine, *
 // non-reviewer engine (e.g. fix_author/dispatcher) to the registered reviewer
 // engine and schedules the reviewer's acceptance turn. Returns true when this
 // helper took over handling for the current recovery iteration.
-func rehomeSwapHeldReport(from *Engine, report pendingReport, onlyFailed bool) bool {
-	if from == nil || !report.Held || report.delivered() || report.Board <= 0 {
+func rehomeSwapHeldReport(from *Engine, report pendingReport) bool {
+	if from == nil || !report.Held || report.delivered() || report.sending || report.Board <= 0 {
 		return false
 	}
 	if v, ok := taskVerdictSince(from.dataDir, report.Board, report.CreatedAt); ok && v.Action == "reject" &&
@@ -765,6 +755,9 @@ func rehomeSwapHeldReport(from *Engine, report pendingReport, onlyFailed bool) b
 	}
 	if moved.Closure != nil {
 		cl := *moved.Closure
+		// A signature made on the previous owner's engine is not the registered verifier's decision.
+		cl.goalDecision, cl.Reviewer, cl.Coverage, cl.Unverified = goalDecision{}, "", "", ""
+		moved.PassedBy, moved.ConclusionAsked = "", false
 		if cl.SwapBoard == 0 {
 			cl.SwapBoard = report.Board
 		}

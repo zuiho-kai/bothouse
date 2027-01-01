@@ -245,9 +245,9 @@ func TestSwapVerifyDispatcherIsFixAuthorRoutesToRegisteredReviewer(t *testing.T)
 			Bound: bound, Dispatcher: "dispatcherA",
 			TaskKind: "review", ReviewTarget: 800, SwapTarget: 800,
 			OriginalAuthor: "authorB", FixAuthor: "dispatcherA",
-			FixCommit: "fbae3d87530b6c214419dde7351eb9e1979a3dcb",
+			FixCommit:  "fbae3d87530b6c214419dde7351eb9e1979a3dcb",
 			FixCommits: []string{"fbae3d87530b6c214419dde7351eb9e1979a3dcb"},
-			SwapCount: 1, SwapLimit: 2, SwapState: "awaiting_author_verify",
+			SwapCount:  1, SwapLimit: 2, SwapState: "awaiting_author_verify",
 			Reviewer: "authorB", GoalVersion: 1,
 			ClosureOriginal: "## 验收标准\n核对复审追加修复提交",
 			ReturnedAt:      time.Now().Add(-20 * time.Minute).UTC(),
@@ -902,7 +902,7 @@ func TestSwapVerifyRehomeDoesNotPolluteInboxOrShadowException(t *testing.T) {
 	if ok, err := from.rememberReportErr(rec); !ok || err != nil {
 		t.Fatalf("seed report: ok=%v err=%v", ok, err)
 	}
-	if !rehomeSwapHeldReport(from, *rec, false) {
+	if !rehomeSwapHeldReport(from, *rec) {
 		t.Fatal("rehomeSwapHeldReport returned false")
 	}
 	if target.heldReportFor(item.ID) == nil {

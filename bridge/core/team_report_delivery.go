@@ -81,8 +81,8 @@ type pendingReport struct {
 	// closing the item, and no verdict in time drops it instead of posting it unchecked (#1378).
 	Waiting bool `json:"waiting,omitempty"`
 	// Batch publishes one delivery without ending the task or releasing its workspace.
-	Batch    bool `json:"batch,omitempty"`
-	Failed   bool `json:"failed,omitempty"`
+	Batch      bool `json:"batch,omitempty"`
+	Failed     bool `json:"failed,omitempty"`
 	Rejected   bool `json:"rejected,omitempty"`   // Lead rejected this delivery; identical rework can be submitted again.
 	Rehomed    bool `json:"rehomed,omitempty"`    // Retired solely because acceptance ownership transferred to another engine.
 	Superseded bool `json:"superseded,omitempty"` // Ended without posting because it was withdrawn or superseded by another copy.
@@ -582,7 +582,7 @@ func (e *Engine) recoverPendingReports(onlyFailed bool) {
 			}
 			// Re-home awaiting_author_verify reports held on a non-reviewer engine (e.g. fix_author)
 			// to the registered verifier before verdict settlement, review recovery, or timeout fallback.
-			if rehomeSwapHeldReport(e, report, onlyFailed) {
+			if rehomeSwapHeldReport(e, report) {
 				continue
 			}
 			// The lead passed or rejected this task after the hold, whichever way the call came (#1405).

@@ -668,10 +668,11 @@ func storeGoalDecision(owner *Engine, report *pendingReport) error {
 	if saved == nil || saved.JobID != report.JobID || saved.delivered() || saved.sending || !goalReviewOpen(saved) {
 		return errors.New("交回已处理或不再待验")
 	}
-	previous := saved.Closure
-	saved.Closure = report.Closure
+	previous, passer := saved.Closure, saved.PassedBy
+	// checkGoalDecision accepts only the owner as passer; keep it with the signature it belongs to.
+	saved.Closure, saved.PassedBy = report.Closure, owner.name
 	if err := owner.saveReportsLocked(); err != nil {
-		saved.Closure = previous
+		saved.Closure, saved.PassedBy = previous, passer
 		return err
 	}
 	return nil
