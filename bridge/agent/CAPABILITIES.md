@@ -306,7 +306,7 @@ CLI 的登录目录可以指向别处（Claude Code 的 CLAUDE_CONFIG_DIR、Code
 
 出处：core/gate.go:1024, core/gate.go:1176（接口定义 core/interfaces.go:971）
 
-备注：antigravity(agy): 依赖磁盘 hook inbox 目录缓冲 mid-turn 输入，会话关闭时调用 Inbox.CloseAndDrain 排空未读消息 ID（agent/antigravity/midturn.go:156, agent/antigravityhook/inbox.go）
+备注：antigravity(agy): 依赖磁盘 hook inbox 目录缓冲 mid-turn 输入，会话关闭时调用 Inbox.CloseAndDrain 排空未读消息 ID（实现 DrainUndeliveredMidTurn 见 agent/antigravity/midturn.go:158，CloseAndDrain 调用见 agent/antigravity/session.go:547，inbox 见 agent/antigravityhook/inbox.go）
 
 - antigravity: 有
 - acp, claudecode, codex, copilot, cursor, devin, dsh, gemini, iflow, kimi, opencode, pi, qoder, reasonix, tmux: 没有：不经外部 hook inbox 目录缓冲 mid-turn 输入，适配器未接此接口

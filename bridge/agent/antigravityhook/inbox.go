@@ -140,11 +140,14 @@ func inboxFileID(path string) string {
 	return string(raw)
 }
 
+// readInboxDir allows tests to inject directory enumeration errors deterministically across OSes.
+var readInboxDir = os.ReadDir
+
 // inboxMsgFiles returns full paths of all .msg files in dir, sorted oldest-first by filename.
 // Using os.ReadDir instead of filepath.Glob avoids interpreting glob metacharacters (such as
 // '[' or ']') in dir as pattern syntax.
 func inboxMsgFiles(dir string) ([]string, error) {
-	entries, err := os.ReadDir(dir)
+	entries, err := readInboxDir(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -189,6 +192,10 @@ func (b *Inbox) CloseAndDrain() (ids []string, count int, err error) {
 	}
 	_ = os.WriteFile(filepath.Join(b.Dir, inboxClosed), []byte(strconv.FormatInt(time.Now().Unix(), 10)), 0o600)
 	names, readErr := inboxMsgFiles(b.Dir)
+	if readErr != nil {
+		unlock()
+		return nil, 0, readErr
+	}
 	for _, n := range names {
 		count++
 		if id := inboxFileID(n); id != "" {
@@ -197,14 +204,7 @@ func (b *Inbox) CloseAndDrain() (ids []string, count int, err error) {
 		_ = os.Remove(n)
 	}
 	unlock()
-	rmErr := os.RemoveAll(b.Dir)
-	if rmErr != nil && os.IsNotExist(rmErr) {
-		rmErr = nil
-	}
-	if readErr != nil {
-		return ids, count, readErr
-	}
-	if rmErr != nil {
+	if rmErr := os.RemoveAll(b.Dir); rmErr != nil && !os.IsNotExist(rmErr) {
 		return ids, count, rmErr
 	}
 	return ids, count, nil

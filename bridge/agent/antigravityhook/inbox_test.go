@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -166,6 +167,47 @@ func TestInboxWithGlobMetacharactersInDir(t *testing.T) {
 	}
 	if len(ids) != 2 || ids[0] != "mt-2" || ids[1] != "mt-3" {
 		t.Fatalf("ids = %v, want [mt-2 mt-3]", ids)
+	}
+}
+
+func TestInboxCloseAndDrainPreservesDirOnReadError(t *testing.T) {
+	b, err := NewInbox(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.PutWithID("mt-keep", "unread"); err != nil {
+		t.Fatal(err)
+	}
+
+	readErr := errors.New("injected read dir error")
+	origReadDir := readInboxDir
+	readInboxDir = func(string) ([]os.DirEntry, error) {
+		return nil, readErr
+	}
+	t.Cleanup(func() { readInboxDir = origReadDir })
+
+	ids, count, err := b.CloseAndDrain()
+	if !errors.Is(err, readErr) {
+		t.Fatalf("CloseAndDrain err = %v, want %v", err, readErr)
+	}
+	if count != 0 || len(ids) != 0 {
+		t.Fatalf("CloseAndDrain = (%v, %d), want empty/0 on read error", ids, count)
+	}
+
+	readInboxDir = origReadDir
+	if _, statErr := os.Stat(b.Dir); statErr != nil {
+		t.Fatalf("expected inbox dir to remain on read error, stat err: %v", statErr)
+	}
+	if got := b.Pending(); got != 1 {
+		t.Fatalf("Pending() after failed drain = %d, want 1", got)
+	}
+
+	ids2, count2, err := b.CloseAndDrain()
+	if err != nil {
+		t.Fatalf("retry CloseAndDrain: %v", err)
+	}
+	if count2 != 1 || len(ids2) != 1 || ids2[0] != "mt-keep" {
+		t.Fatalf("retry CloseAndDrain = (%v, %d), want [mt-keep], 1", ids2, count2)
 	}
 }
 
