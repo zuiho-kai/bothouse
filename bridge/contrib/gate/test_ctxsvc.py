@@ -1395,6 +1395,22 @@ class JsonlStreaming(unittest.TestCase):
             self.assertEqual(rows, [{"ok": True}])
             self.assertLess(peak, window // 3, f"peak {peak} too high for {window}-byte tail window")
 
+    def test_corrected_items_missing_log_skips_isolator(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(ctxsvc, "store_dir", return_value=Path(d) / "ctx"), \
+                patch.object(ctxsvc, "datadir") as dd:
+            self.assertEqual(ctxsvc.corrected_items("b", "chat"), [])
+            dd.isolator.assert_not_called()
+
+    def test_corrected_items_isolation_error_propagates(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(ctxsvc, "store_dir", return_value=Path(d) / "ctx"), \
+                patch.object(ctxsvc, "datadir") as dd, patch.object(ctxsvc, "_ingest_mark", return_value=0):
+            log = Path(d) / "session_memory" / "corrected.jsonl"
+            log.parent.mkdir()
+            log.write_text(json.dumps({"bot": "b", "key": "other", "at": 1, "lines": ["x"]}) + "\n", encoding="utf-8")
+            dd.isolator.return_value.is_chat_denied.side_effect = OSError("isolation unavailable")
+            with self.assertRaisesRegex(OSError, "isolation unavailable"):
+                ctxsvc.corrected_items("b", "chat")
+
     def test_exp_misses_and_corrected_items_stream(self):
         import tracemalloc
         with tempfile.TemporaryDirectory() as d:

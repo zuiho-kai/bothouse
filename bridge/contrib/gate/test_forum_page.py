@@ -258,10 +258,7 @@ class DataStreaming(unittest.TestCase):
         self.assertEqual((p["pushed"], p["cited"], p["last"]), (1, 1, forum_page.epoch("2026-12-01 11:00:00")))
         self.assertEqual(p["voters"], [{"who": "self:a", "n": 1}, {"who": "outcome", "n": 1}])
 
-        # _jl remains compatible as a list helper
-        jl = forum_page._jl(self.root / "votes.jsonl")
-        self.assertIsInstance(jl, list)
-        self.assertEqual(len(jl), 2)
+        self.assertEqual(len(list(forum_page._iter_jl(self.root / "votes.jsonl"))), 2)
 
         # When the last vote has "t", last_vote matches its epoch
         votes.append(json.dumps({"id": self.cid, "by": "self", "voter": "b", "vote": 1, "t": "2026-12-02 12:30:00"}))
@@ -270,6 +267,18 @@ class DataStreaming(unittest.TestCase):
             out2 = forum_page.data()
         self.assertEqual(out2["last_vote"], forum_page.epoch("2026-12-02 12:30:00"))
         self.assertEqual(out2["cited"], 2)
+
+    def test_invalid_utf8_raises(self):
+        (self.root / "push.jsonl").write_bytes(b'{"key": "bad\xffkey"}\n')
+        with self.assertRaises(UnicodeDecodeError):
+            forum_page.data()
+
+    def test_line_separator_inside_string_keeps_record(self):
+        import json
+        rec = {"q": "a\u2028b", "user": True, "refs": [f"proj/note.md:3#{forum_page._hid(self.line)}"]}
+        (self.root / "push.jsonl").write_text(json.dumps(rec, ensure_ascii=False) + "\n", encoding="utf-8")
+        out = forum_page.data()
+        self.assertEqual((out["rounds"], out["posts"][0]["pushed"]), (1, 1))
 
     def test_data_streams_large_logs_without_read_text(self):
         import json, tracemalloc

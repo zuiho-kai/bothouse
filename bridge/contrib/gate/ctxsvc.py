@@ -1929,23 +1929,24 @@ def _ingest_mark():
 
 def corrected_items(bot, key):
     d = store_dir()
-    rows, iso = [], (datadir.isolator() if datadir else None)
     try:
-        with open(d.parent / "session_memory" / "corrected.jsonl", encoding="utf-8") as fh:
-            mark = _ingest_mark()
-            for line in fh:
-                try:
-                    r = json.loads(line)
-                except ValueError:
-                    continue
-                if r.get("bot", "") != bot or r.get("key") == key or not r.get("at", 0) > mark:
-                    continue
-                if iso and (iso.is_chat_denied(bot, r.get("key") or "", ts=r.get("at"))
-                            or any(iso.is_text_isolated(x, bot) for x in (r.get("lines") or []))):
-                    continue
-                rows += ["- " + x for x in r.get("lines") or [] if not _EMPTY_LINE.match(x)]
+        fh = open(d.parent / "session_memory" / "corrected.jsonl", encoding="utf-8")
     except OSError:  # 还没封存过
         return []
+    mark = _ingest_mark()
+    rows, iso = [], (datadir.isolator() if datadir else None)
+    with fh:
+        for line in fh:
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if r.get("bot", "") != bot or r.get("key") == key or not r.get("at", 0) > mark:
+                continue
+            if iso and (iso.is_chat_denied(bot, r.get("key") or "", ts=r.get("at"))
+                        or any(iso.is_text_isolated(x, bot) for x in (r.get("lines") or []))):
+                continue
+            rows += ["- " + x for x in r.get("lines") or [] if not _EMPTY_LINE.match(x)]
     if not rows:
         return []
     # #2407 推改取：别频道的纠正和这轮多半无关（12-05 第一段复盘问题 3：算子表、NO_REPLY 原样推进派活轮），

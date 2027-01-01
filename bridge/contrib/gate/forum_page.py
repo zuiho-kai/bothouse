@@ -34,18 +34,15 @@ def _ctx_dir():
 
 def _iter_jl(path):
     try:
-        with open(path, encoding="utf-8", errors="ignore") as fh:
-            for ln in fh:
-                try:
-                    yield json.loads(ln)
-                except ValueError:
-                    pass
+        fh = open(path, encoding="utf-8")
     except OSError:
-        pass
-
-
-def _jl(path):
-    return list(_iter_jl(path))
+        return
+    with fh:
+        for ln in fh:
+            try:
+                yield json.loads(ln)
+            except ValueError:
+                pass
 
 
 def epoch(t):
