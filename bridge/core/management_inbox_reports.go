@@ -9,7 +9,7 @@ import (
 )
 
 func reportInboxResult(rec *pendingReport) bool {
-	return rec != nil && rec.Held && rec.delivered() && !rec.Rejected && !rec.Waiting && strings.TrimSpace(rec.Verdict) != "" && rec.Verdict != leadUncheckedMark
+	return rec != nil && rec.Held && rec.delivered() && !rec.Rejected && !rec.Rehomed && !rec.Waiting && strings.TrimSpace(rec.Verdict) != "" && rec.Verdict != leadUncheckedMark
 }
 
 func reportAcceptanceException(engine *Engine, key, reason string) bool {

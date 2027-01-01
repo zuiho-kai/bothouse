@@ -116,6 +116,15 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 		} else if why := verdictGateProblemWithScope(rec, req.Verdict, req.ScopeChecked, req.Unverified); why != "" {
 			http.Error(w, why, http.StatusConflict)
 			return
+		} else if rec != nil {
+			if err := checkSwapVerifyOwner(owner, owner.boardItemByID(req.Board)); err != nil {
+				movedOwner, movedRec, moveErr := rehomeSwapHeldReportForPass(owner, *rec)
+				if moveErr != nil {
+					http.Error(w, moveErr.Error(), http.StatusConflict)
+					return
+				}
+				owner, rec = movedOwner, movedRec
+			}
 		}
 		storedVerdict = formatStoredVerdict(req.Verdict, req.Unverified)
 		if req.Carried && len(req.DocumentPaths) > 0 {
@@ -235,7 +244,7 @@ func alreadyDeliveredDocuments(engine *Engine, board int, paths, sums []string) 
 	engine.teamExit.mu.Lock()
 	defer engine.teamExit.mu.Unlock()
 	for _, report := range engine.loadReportsLocked() {
-		if report != nil && report.Board == board && report.delivered() && !report.Rejected && slices.Equal(report.ApprovedPaths, paths) && slices.Equal(report.ApprovedSums, sums) {
+		if report != nil && report.Board == board && report.delivered() && !report.Rejected && !report.Rehomed && slices.Equal(report.ApprovedPaths, paths) && slices.Equal(report.ApprovedSums, sums) {
 			return true
 		}
 	}

@@ -83,6 +83,7 @@ type pendingReport struct {
 	Batch    bool `json:"batch,omitempty"`
 	Failed   bool `json:"failed,omitempty"`
 	Rejected bool `json:"rejected,omitempty"` // Lead rejected this delivery; identical rework can be submitted again.
+	Rehomed  bool `json:"rehomed,omitempty"`  // Retired solely because acceptance ownership transferred to another engine.
 	// ShownAt: this handback's product was posted to the chat marked 「验收中」 while the lead judges it
 	// (team_report_show.go); set once, so a restart or a duplicate does not post it again.
 	ShownAt time.Time `json:"shown_at,omitzero"`
@@ -178,7 +179,7 @@ func (e *Engine) rememberReportErr(rec *pendingReport) (bool, error) {
 	e.teamExit.mu.Lock()
 	defer e.teamExit.mu.Unlock()
 	if old := e.loadReportsLocked()[rec.Key]; old != nil {
-		if !old.delivered() || (time.Since(old.DeliveredAt) <= teamReportDedupe && !old.Rejected) {
+		if !old.delivered() || (time.Since(old.DeliveredAt) <= teamReportDedupe && !old.Rejected && !old.Rehomed) {
 			return false, nil
 		}
 		delete(e.teamExit.reports, rec.Key)
@@ -564,13 +565,13 @@ func (e *Engine) recoverPendingReports(onlyFailed bool) {
 				e.dropHeldReport(k, why)
 				continue
 			}
-			// The lead passed or rejected this task after the hold, whichever way the call came (#1405).
-			if e.settleFromTaskVerdict(k) {
+			// Re-home awaiting_author_verify reports held on a non-reviewer engine (e.g. fix_author)
+			// to the registered verifier before verdict settlement, review recovery, or timeout fallback.
+			if rehomeSwapHeldReport(e, report, onlyFailed) {
 				continue
 			}
-			// Re-home awaiting_author_verify reports held on a non-reviewer engine (e.g. fix_author)
-			// to the registered verifier before any review recovery or timeout fallback runs.
-			if rehomeSwapHeldReport(e, report, onlyFailed) {
+			// The lead passed or rejected this task after the hold, whichever way the call came (#1405).
+			if e.settleFromTaskVerdict(k) {
 				continue
 			}
 			if report.Closure != nil {

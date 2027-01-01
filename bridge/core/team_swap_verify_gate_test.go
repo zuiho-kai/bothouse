@@ -454,7 +454,7 @@ func TestSwapVerifyRejectsCounterexamples(t *testing.T) {
 		}
 	})
 
-	t.Run("offline or conflicting reviewer never falls back to fix_author or third party", func(t *testing.T) {
+	t.Run("offline reviewer never falls back to fix_author or third party", func(t *testing.T) {
 		rig := newSwapVerifyRig(t, defaultSwapRoles()...)
 		dispatcher := rig.engines["dispatcherA"]
 		// Take registered reviewer offline by removing platform readiness.
@@ -476,6 +476,468 @@ func TestSwapVerifyRejectsCounterexamples(t *testing.T) {
 		}
 		assertHeldReportException(t, dispatcher, item.ID, "acceptance_unavailable")
 	})
+
+	t.Run("conflicting reviewer matching fix_author fails closed while all engines online", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			boardID  int
+			reviewer string
+		}{
+			{name: "exact_project_name", boardID: 812, reviewer: "dispatcherA"},
+			{name: "display_name_alias", boardID: 813, reviewer: "DispatcherA"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rig := newSwapVerifyRig(t, defaultSwapRoles()...)
+				dispatcher := rig.engines["dispatcherA"]
+				bound := time.Now().Add(-2 * time.Minute).UTC().Format(time.RFC3339Nano)
+				item := teamTaskBoardItem{
+					ID: tc.boardID, What: "conflicting reviewer check", Short: "conflicting reviewer",
+					Chat: "discord:chat1", SK: "discord:chat1", WS: exitWSKey, Bound: bound,
+					Dispatcher: "dispatcherA", OriginalAuthor: "authorB",
+					FixAuthor: "dispatcherA", FixCommit: "abc1234def",
+					SwapCount: 1, SwapLimit: 2, SwapState: "awaiting_author_verify",
+					Reviewer: tc.reviewer, GoalVersion: 1, ClosureOriginal: "核对增量",
+					ReturnedAt: time.Now().UTC(),
+				}
+				rig.writeBoard(t, item)
+				dispatcher.holdReportForLead(dispatcher.ctx, rig.platform, "chat1", "ws1", "DispatcherA", acceptBody, exitWSKey, item.ID, "修复完成", "", "", &item)
+				if len(rig.stores["dispatcherA"].List()) != 0 || len(rig.stores["authorB"].List()) != 0 || len(rig.stores["peerC"].List()) != 0 {
+					t.Fatalf("conflicting reviewer scheduled a review job: disp=%v auth=%v peer=%v",
+						rig.stores["dispatcherA"].List(), rig.stores["authorB"].List(), rig.stores["peerC"].List())
+				}
+				assertHeldReportException(t, dispatcher, item.ID, "acceptance_unavailable")
+				for _, actor := range []string{"dispatcherA", "authorB", "peerC"} {
+					w := rig.postVerdict(t, map[string]any{
+						"board": item.ID, "action": "pass", "verdict": "冲突核验人放行",
+						"by": actor, "session": "discord:chat1", "fix_commit": item.FixCommit,
+						"closure": validClosure,
+					})
+					if w.Code != http.StatusConflict {
+						t.Fatalf("actor=%s pass with conflicting reviewer = %d %s, want 409", actor, w.Code, w.Body.String())
+					}
+				}
+			})
+		}
+	})
+}
+
+func (r *swapVerifyRig) installRealBoardScript(t *testing.T) {
+	t.Helper()
+	boardPy, err := filepath.Abs(filepath.Join("..", "contrib", "gate", "board.py"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(boardPy); err != nil {
+		t.Fatalf("board.py not found at %s: %v", boardPy, err)
+	}
+	gateDir := filepath.Dir(boardPy)
+	isoHome := t.TempDir()
+	fakeCC := filepath.Join(isoHome, "fake-cc")
+	if err := os.WriteFile(fakeCC, []byte("#!/bin/sh\necho '{\"ok\":true,\"known\":false}'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(r.dataDir, "collaboration", "runtime", "lead", "board")
+	script := "#!/bin/sh\n" +
+		"echo \"$CC_PROJECT|$*\" >> \"" + r.boardLog + "\"\n" +
+		"exec env -u GATE_DIR -u GATE_SETUP_DIR -u TEAM_DIR -u BOTHOUSE_DATA_DIR -u CC_API_URL -u CC_BRIDGE_URL -u CC_HANDOFF -u CC_CONFIG_PATH -u CC_TEAM_RUNTIME -u LEAD_GATE_URL -u GATE_RERANK " +
+		"HOME=\"" + isoHome + "\" " +
+		"CC_BIN=\"" + fakeCC + "\" " +
+		"BOARD_DIR=\"" + r.boardDir + "\" " +
+		"CC_DATA_DIR=\"" + r.dataDir + "\" " +
+		"PYTHONPATH=\"" + gateDir + "\" " +
+		"python3 \"" + boardPy + "\" \"$@\"\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (r *swapVerifyRig) assertBoardClosed(t *testing.T, id int) {
+	t.Helper()
+	openSnap, err := loadTeamTaskBoardSnapshot(r.boardDir, "board.jsonl")
+	if err != nil {
+		t.Fatalf("read board.jsonl: %v", err)
+	}
+	if openSnap != nil && openSnap.itemByID(id) != nil {
+		t.Fatalf("item #%d still open in board.jsonl after real board.py close", id)
+	}
+	doneSnap, err := loadTeamTaskBoardSnapshot(r.boardDir, "board-done.jsonl")
+	if err != nil {
+		t.Fatalf("read board-done.jsonl: %v", err)
+	}
+	doneItem := doneSnap.itemByID(id)
+	if doneItem == nil || doneItem.DoneAt == "" {
+		t.Fatalf("item #%d not archived with done_at in board-done.jsonl: %+v", id, doneItem)
+	}
+}
+
+func TestSwapVerifyReceiptAndAuthorityBinding(t *testing.T) {
+	newSwappedCard := func(id int, commit string, swapCount int) teamTaskBoardItem {
+		return teamTaskBoardItem{
+			ID: id, What: "verify appended fix", Short: "verify fix",
+			Chat: "discord:chat1", SK: "discord:chat1", WSWas: exitWSKey,
+			Who: "工作区1DispatcherA", Dispatcher: "dispatcherA",
+			OriginalAuthor: "authorB", FixAuthor: "dispatcherA", Reviewer: "authorB",
+			FixCommit: commit, FixCommits: []string{commit},
+			SwapCount: swapCount, SwapLimit: 2, SwapState: "awaiting_author_verify",
+			Bound:      time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano),
+			ReturnedAt: time.Now().Add(-time.Minute).UTC(),
+		}
+	}
+
+	t.Run("swapped step under ordinary parent goal", func(t *testing.T) {
+		rig := newSwapVerifyRig(t, defaultSwapRoles()...)
+		rig.installRealBoardScript(t)
+		dispatcher := rig.engines["dispatcherA"]
+		reviewer := rig.engines["authorB"]
+		step := newSwappedCard(930, "bbbbbbb123", 2)
+		goal := teamTaskBoardItem{
+			ID: 931, Goal: true, What: "finish parent goal", Short: "parent goal",
+			Chat: step.Chat, SK: step.Chat,
+			GoalSteps: []int{step.ID}, DependsOn: []int{step.ID},
+			ClosureOriginal: "## 验收标准\n核验子步骤增量修复", GoalVersion: 1,
+		}
+		rig.writeBoard(t, goal, step)
+
+		if !dispatcher.holdReportForLead(dispatcher.ctx, rig.platform, "chat1", "ws1", "DispatcherA", acceptBody, exitWSKey, step.ID, "子步骤增量完成", "", "", &step) {
+			t.Fatal("holdReportForLead did not retain swapped step report")
+		}
+		rec := reviewer.heldReportFor(step.ID)
+		if rec == nil || rec.Closure == nil {
+			t.Fatalf("registered reviewer missing held report with parent closure: %+v", rec)
+		}
+		if rec.Closure.Board != goal.ID {
+			t.Fatalf("receipt board = %d, want parent goal %d", rec.Closure.Board, goal.ID)
+		}
+		if !rec.Closure.current(reviewer) {
+			t.Fatalf("swapped step receipt rejected against ordinary parent goal (commit=%q)", rec.Closure.SwapFixCommit)
+		}
+
+		// Commit drift on the swapped child step must invalidate receipt and reject pass.
+		drifted := step
+		drifted.FixCommit = "ccccccc123"
+		drifted.FixCommits = []string{"bbbbbbb123", "ccccccc123"}
+		rig.writeBoard(t, goal, drifted)
+		if rec.Closure.current(reviewer) {
+			t.Fatal("receipt remained current after swapped child step commit drifted")
+		}
+		reviewer.noteScheduledTurn(rec.JobID, "discord:chat1")
+		reviewer.setTurnModel("discord:chat1", "model-beta")
+		decision := map[string]any{
+			"result":    "final",
+			"required":  []string{"R1"},
+			"stages":    map[string]string{"R1": "子步骤增量已核验"},
+			"remaining": "",
+		}
+		wDrift := rig.postVerdict(t, map[string]any{
+			"board": step.ID, "action": "pass", "verdict": "漂移提交放行",
+			"by": "authorB", "session": "discord:chat1", "fix_commit": "bbbbbbb123",
+			"closure": decision,
+		})
+		if wDrift.Code != http.StatusConflict {
+			t.Fatalf("drifted child step pass = %d %s, want 409", wDrift.Code, wDrift.Body.String())
+		}
+
+		// Restore matching child step and verify official pass closes step and parent goal via real board.py.
+		rig.writeBoard(t, goal, step)
+		if !rec.Closure.current(reviewer) {
+			t.Fatal("receipt should be current again once child step matches")
+		}
+		wOK := rig.postVerdict(t, map[string]any{
+			"board": step.ID, "action": "pass", "verdict": "子步骤增量 bbbbbbb123 逐条核验通过",
+			"by": "authorB", "session": "discord:chat1", "fix_commit": "bbbbbbb123",
+			"closure": decision,
+		})
+		if wOK.Code != http.StatusOK {
+			t.Fatalf("swapped step pass failed: %d %s", wOK.Code, wOK.Body.String())
+		}
+		calls, err := os.ReadFile(rig.boardLog)
+		if err != nil {
+			t.Fatalf("board script log missing: %v", err)
+		}
+		if !strings.Contains(string(calls), "authorB|accepted 930 --fix-commit bbbbbbb123") {
+			t.Fatalf("expected board accepted for step 930 as authorB, got: %s", calls)
+		}
+		rig.assertBoardClosed(t, step.ID)
+		rig.assertBoardClosed(t, goal.ID)
+	})
+
+	t.Run("stale mirror and multihop linked authority", func(t *testing.T) {
+		for _, multihop := range []bool{false, true} {
+			name := "single_hop_stale_mirror"
+			if multihop {
+				name = "multihop_stale_leaf"
+			}
+			t.Run(name, func(t *testing.T) {
+				rig := newSwapVerifyRig(t, defaultSwapRoles()...)
+				rig.installRealBoardScript(t)
+				dispatcher := rig.engines["dispatcherA"]
+				reviewer := rig.engines["authorB"]
+
+				target := newSwappedCard(900, "bbbbbbb123", 2)
+				mirror := newSwappedCard(901, "aaaaaaa123", 1)
+				mirror.SwapTarget, mirror.ReviewTarget, mirror.TaskKind = target.ID, target.ID, "review"
+				mirror.GoalVersion, mirror.ClosureOriginal = 1, "## 验收标准\n核验权威提交增量"
+
+				items := []teamTaskBoardItem{target, mirror}
+				reported := &mirror
+				if multihop {
+					leaf := newSwappedCard(902, "1111111aaa", 1)
+					leaf.ReviewTarget, leaf.TaskKind = mirror.ID, "review"
+					leaf.GoalVersion, leaf.ClosureOriginal = 1, "## 验收标准\n核验多跳权威提交增量"
+					items = append(items, leaf)
+					reported = &leaf
+				}
+				rig.writeBoard(t, items...)
+
+				if auth := swapVerifyAuthority(reviewer, reported); auth == nil || auth.ID != target.ID {
+					t.Fatalf("authority = %+v, want #%d", auth, target.ID)
+				}
+				if !dispatcher.holdReportForLead(dispatcher.ctx, rig.platform, "chat1", "ws1", "DispatcherA", acceptBody, exitWSKey, reported.ID, "权威增量完成", "", "", reported) {
+					t.Fatal("holdReportForLead failed")
+				}
+				rec := reviewer.heldReportFor(reported.ID)
+				if rec == nil || rec.Closure == nil {
+					t.Fatalf("registered reviewer missing held report: %+v", rec)
+				}
+				if rec.Closure.SwapFixCommit != target.FixCommit || rec.Closure.SwapCount != target.SwapCount {
+					t.Fatalf("receipt bound (%s, %d), want (%s, %d)", rec.Closure.SwapFixCommit, rec.Closure.SwapCount, target.FixCommit, target.SwapCount)
+				}
+				if !rec.Closure.current(reviewer) {
+					t.Fatalf("receipt for authoritative commit %s rejected against stale mirror %s", rec.Closure.SwapFixCommit, reported.FixCommit)
+				}
+
+				// Drift on authoritative target must invalidate receipt and reject pass.
+				driftedTarget := target
+				driftedTarget.FixCommit = "ddddddd456"
+				driftedTarget.FixCommits = []string{"bbbbbbb123", "ddddddd456"}
+				driftedItems := append([]teamTaskBoardItem{driftedTarget}, items[1:]...)
+				rig.writeBoard(t, driftedItems...)
+				if rec.Closure.current(reviewer) {
+					t.Fatal("receipt remained current after linked authoritative commit drifted")
+				}
+				reviewer.noteScheduledTurn(rec.JobID, "discord:chat1")
+				reviewer.setTurnModel("discord:chat1", "model-beta")
+				decision := map[string]any{
+					"result":    "final",
+					"required":  []string{"R1"},
+					"stages":    map[string]string{"R1": "权威增量已核验"},
+					"remaining": "",
+				}
+				wDrift := rig.postVerdict(t, map[string]any{
+					"board": reported.ID, "action": "pass", "verdict": "漂移后放行",
+					"by": "authorB", "session": "discord:chat1", "fix_commit": target.FixCommit,
+					"closure": decision,
+				})
+				if wDrift.Code != http.StatusConflict {
+					t.Fatalf("drifted authority pass = %d %s, want 409", wDrift.Code, wDrift.Body.String())
+				}
+
+				// Restore matching authority and verify official pass succeeds and closes board via real board.py.
+				rig.writeBoard(t, items...)
+				wOK := rig.postVerdict(t, map[string]any{
+					"board": reported.ID, "action": "pass", "verdict": "权威增量 bbbbbbb123 核验通过",
+					"by": "authorB", "session": "discord:chat1", "fix_commit": target.FixCommit,
+					"closure": decision,
+				})
+				if wOK.Code != http.StatusOK {
+					t.Fatalf("authoritative mirror pass failed: %d %s", wOK.Code, wOK.Body.String())
+				}
+				rig.assertBoardClosed(t, reported.ID)
+			})
+		}
+	})
+}
+
+func TestSwapVerifyUnrehomedNonClosurePassAndRecoveryRealBoard(t *testing.T) {
+	newItem := func(id int) teamTaskBoardItem {
+		return teamTaskBoardItem{
+			ID: id, What: "verify appended fix", Short: "verify fix",
+			Chat: "discord:chat1", SK: "discord:chat1", WSWas: exitWSKey,
+			Who: "工作区1DispatcherA", Dispatcher: "dispatcherA",
+			OriginalAuthor: "authorB", FixAuthor: "dispatcherA", Reviewer: "authorB",
+			FixCommit: "bbbbbbb123", FixCommits: []string{"bbbbbbb123"},
+			SwapCount: 1, SwapLimit: 2, SwapState: "awaiting_author_verify",
+			Bound:      time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano),
+			ReturnedAt: time.Now().Add(-time.Minute).UTC(),
+		}
+	}
+
+	t.Run("unrehomed non-closure pass rehomes to registered reviewer and closes real board", func(t *testing.T) {
+		rig := newSwapVerifyRig(t, defaultSwapRoles()...)
+		rig.installRealBoardScript(t)
+		from := rig.engines["dispatcherA"]
+		reviewer := rig.engines["authorB"]
+		item := newItem(910)
+		rig.writeBoard(t, item)
+		rec := &pendingReport{
+			Key: "legacy-nonclosure-pass", Board: item.ID, Held: true, HeldBound: item.Bound,
+			Platform: "discord", Chat: "chat1", Workspace: "ws1", Session: exitWSKey,
+			Bot: "DispatcherA", Kind: "report", Body: acceptBody, Headline: "verified fix",
+			CreatedAt: time.Now().Add(-time.Minute),
+		}
+		if ok, err := from.rememberReportErr(rec); !ok || err != nil {
+			t.Fatalf("seed legacy report: ok=%v err=%v", ok, err)
+		}
+
+		w := rig.postVerdict(t, map[string]any{
+			"board": item.ID, "action": "pass", "verdict": "已核实增量",
+			"by": "authorB", "session": "discord:chat1", "fix_commit": item.FixCommit,
+			"scope_checked": true, "no_video": true,
+		})
+		if w.Code != http.StatusOK {
+			t.Fatalf("registered reviewer pass failed: %d %s", w.Code, w.Body.String())
+		}
+		calls, err := os.ReadFile(rig.boardLog)
+		if err != nil {
+			t.Fatalf("board log missing: %v", err)
+		}
+		if strings.Contains(string(calls), "dispatcherA|accepted") {
+			t.Fatalf("board accepted ran as fix_author dispatcherA: %s", calls)
+		}
+		if !strings.Contains(string(calls), "authorB|accepted 910 --fix-commit bbbbbbb123") {
+			t.Fatalf("board accepted did not run as registered reviewer authorB: %s", calls)
+		}
+		if from.heldReportFor(item.ID) != nil || reviewer.heldReportFor(item.ID) != nil {
+			t.Fatalf("held report remained pending after pass: from=%+v reviewer=%+v", from.heldReportFor(item.ID), reviewer.heldReportFor(item.ID))
+		}
+		rig.assertBoardClosed(t, item.ID)
+	})
+
+	t.Run("unrehomed non-closure pass fails closed and keeps pending report when reviewer offline", func(t *testing.T) {
+		rig := newSwapVerifyRig(t, defaultSwapRoles()...)
+		rig.installRealBoardScript(t)
+		from := rig.engines["dispatcherA"]
+		rig.engines["authorB"].platformReady = map[Platform]bool{}
+		item := newItem(911)
+		rig.writeBoard(t, item)
+		rec := &pendingReport{
+			Key: "legacy-nonclosure-offline", Board: item.ID, Held: true, HeldBound: item.Bound,
+			Platform: "discord", Chat: "chat1", Workspace: "ws1", Session: exitWSKey,
+			Bot: "DispatcherA", Kind: "report", Body: acceptBody, Headline: "verified fix",
+			CreatedAt: time.Now().Add(-time.Minute),
+		}
+		if ok, err := from.rememberReportErr(rec); !ok || err != nil {
+			t.Fatalf("seed legacy report: ok=%v err=%v", ok, err)
+		}
+
+		w := rig.postVerdict(t, map[string]any{
+			"board": item.ID, "action": "pass", "verdict": "离线核验人放行",
+			"by": "authorB", "session": "discord:chat1", "fix_commit": item.FixCommit,
+			"scope_checked": true, "no_video": true,
+		})
+		if w.Code != http.StatusConflict {
+			t.Fatalf("pass with offline reviewer = %d %s, want 409", w.Code, w.Body.String())
+		}
+		if from.heldReportFor(item.ID) == nil {
+			t.Fatal("pending report was lost after rejected pass with offline reviewer")
+		}
+		if _, err := os.Stat(rig.boardLog); !os.IsNotExist(err) {
+			calls, _ := os.ReadFile(rig.boardLog)
+			t.Fatalf("rejected pass must not invoke board script, got: %s", calls)
+		}
+		if _, recorded := taskVerdictSince(rig.dataDir, item.ID, rec.CreatedAt); recorded {
+			t.Fatal("rejected pass must not record task verdict")
+		}
+	})
+
+	t.Run("recovery rehomes before task verdict settlement on fix_author", func(t *testing.T) {
+		rig := newSwapVerifyRig(t, defaultSwapRoles()...)
+		rig.installRealBoardScript(t)
+		from := rig.engines["dispatcherA"]
+		reviewer := rig.engines["authorB"]
+		item := newItem(912)
+		rig.writeBoard(t, item)
+		created := time.Now().Add(-2 * time.Minute)
+		rec := &pendingReport{
+			Key: "legacy-verdict-race", Board: item.ID, Held: true, HeldBound: item.Bound,
+			Platform: "discord", Chat: "chat1", Workspace: "ws1", Session: exitWSKey,
+			Bot: "DispatcherA", Kind: "report", Body: acceptBody, Headline: "verified fix",
+			PassedBy: "authorB", CreatedAt: created,
+		}
+		if ok, err := from.rememberReportErr(rec); !ok || err != nil {
+			t.Fatalf("seed legacy report: ok=%v err=%v", ok, err)
+		}
+		recordTaskVerdict(rig.dataDir, item.ID, "pass", "已核实增量", created.Add(30*time.Second))
+
+		from.recoverPendingReports(false)
+
+		if calls, err := os.ReadFile(rig.boardLog); err == nil && strings.Contains(string(calls), "dispatcherA|accepted") {
+			t.Fatalf("recovery settled task verdict as fix_author dispatcherA: %s", calls)
+		}
+		if reviewer.heldReportFor(item.ID) == nil {
+			t.Fatal("recovery did not rehome pending report to registered reviewer authorB")
+		}
+		// Now reviewer recovery settles the verdict and closes real board.py as authorB.
+		reviewer.recoverPendingReports(false)
+		calls, err := os.ReadFile(rig.boardLog)
+		if err != nil || !strings.Contains(string(calls), "authorB|accepted 912 --fix-commit bbbbbbb123") {
+			t.Fatalf("reviewer recovery did not close board as authorB: err=%v calls=%s", err, calls)
+		}
+		rig.assertBoardClosed(t, item.ID)
+	})
+}
+
+func TestSwapVerifyRehomeDoesNotPolluteInboxOrShadowException(t *testing.T) {
+	rig := newSwapVerifyRig(t, defaultSwapRoles()...)
+	from := rig.engines["dispatcherA"]
+	target := rig.engines["authorB"]
+	item := teamTaskBoardItem{
+		ID: 920, What: "verify inbox isolation", Short: "inbox isolation",
+		Chat: "discord:chat1", SK: "discord:chat1", WS: exitWSKey, WSWas: exitWSKey,
+		Who: "工作区1DispatcherA", Dispatcher: "dispatcherA",
+		OriginalAuthor: "authorB", FixAuthor: "dispatcherA", Reviewer: "authorB",
+		FixCommit: "bbbbbbb123", FixCommits: []string{"bbbbbbb123"},
+		SwapCount: 1, SwapLimit: 2, SwapState: "awaiting_author_verify",
+		Bound:      time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano),
+		ReturnedAt: time.Now().Add(-time.Minute).UTC(),
+	}
+	rig.writeBoard(t, item)
+	rec := &pendingReport{
+		Key: "retire-inbox-key", Board: item.ID, Held: true, HeldBound: item.Bound,
+		Platform: "discord", Chat: "chat1", Workspace: "ws1", Session: exitWSKey,
+		Bot: "DispatcherA", Kind: "report", Body: acceptBody, Headline: "fix waiting",
+		CreatedAt: time.Now().Add(-time.Minute),
+	}
+	if ok, err := from.rememberReportErr(rec); !ok || err != nil {
+		t.Fatalf("seed report: ok=%v err=%v", ok, err)
+	}
+	if !rehomeSwapHeldReport(from, *rec, false) {
+		t.Fatal("rehomeSwapHeldReport returned false")
+	}
+	if target.heldReportFor(item.ID) == nil {
+		t.Fatal("target missing rehomed report")
+	}
+
+	from.teamExit.mu.Lock()
+	old := *from.loadReportsLocked()[rec.Key]
+	from.teamExit.mu.Unlock()
+	if reportInboxResult(&old) {
+		t.Fatalf("rehomed copy must not satisfy reportInboxResult: verdict=%q", old.Verdict)
+	}
+	if items := inboxReports([]*Engine{from, target}); len(items) != 0 {
+		t.Fatalf("rehome alone must not emit inbox items, got: %+v", items)
+	}
+
+	// Recording an acceptance exception on target must stay visible even when from is scanned first.
+	reportAcceptanceException(target, rec.Key, "acceptance_unavailable")
+	excItems := inboxReports([]*Engine{from, target})
+	if len(excItems) != 1 || excItems[0].Kind != "exception" || excItems[0].Project != "authorB" {
+		t.Fatalf("expected 1 target exception item without shadowing, got: %+v", excItems)
+	}
+
+	// Genuine acceptance on target must yield exactly one result item.
+	w := rig.postVerdict(t, map[string]any{
+		"board": item.ID, "action": "pass", "verdict": "核验通过",
+		"by": "authorB", "session": "discord:chat1", "fix_commit": item.FixCommit,
+		"scope_checked": true, "no_video": true,
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("target pass failed: %d %s", w.Code, w.Body.String())
+	}
+	doneItems := inboxReports([]*Engine{from, target})
+	if len(doneItems) != 1 || doneItems[0].Kind != "result" || doneItems[0].Project != "authorB" {
+		t.Fatalf("expected exactly 1 result item on target after pass, got: %+v", doneItems)
+	}
 }
 
 func TestNonSwapGoalIndependentAcceptanceUnchanged(t *testing.T) {

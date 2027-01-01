@@ -432,7 +432,67 @@ func swapFixCommitArgs(rec *pendingReport) []string {
 	return []string{"--fix-commit", sha}
 }
 
-// retireRehomedReport marks the old engine's copy delivered without wiping
+// swapItemInDir looks up a board item by ID across active board.jsonl first,
+// falling back to non-auto-pruned entries in board-done.jsonl.
+func swapItemInDir(dir string, id int) *teamTaskBoardItem {
+	if dir == "" || id <= 0 {
+		return nil
+	}
+	if openSnap, err := loadTeamTaskBoardSnapshot(dir, team.TaskBoardFile); err == nil && openSnap != nil {
+		if hit := openSnap.itemByID(id); hit != nil {
+			return hit
+		}
+	}
+	if doneSnap, err := loadTeamTaskBoardSnapshot(dir, team.TaskBoardDoneFile); err == nil && doneSnap != nil {
+		for i := len(doneSnap.items) - 1; i >= 0; i-- {
+			cand := doneSnap.items[i]
+			if cand.ID == id && cand.AutoPruned == "" {
+				cp := cand
+				return &cp
+			}
+		}
+	}
+	return nil
+}
+
+// swapReceiptMatchesDir validates a goalReceipt's swap binding against the
+// authoritative swap item resolved from receipt.SwapBoard (or item itself).
+func swapReceiptMatchesDir(dir string, item *teamTaskBoardItem, receipt *goalReceipt) bool {
+	if item == nil || receipt == nil {
+		return false
+	}
+	swapItem := item
+	if receipt.SwapBoard > 0 && receipt.SwapBoard != item.ID {
+		swapItem = swapItemInDir(dir, receipt.SwapBoard)
+		if swapItem == nil {
+			return false
+		}
+	}
+	auth := swapVerifyAuthorityInDir(dir, swapItem)
+	if receipt.SwapBoard > 0 || receipt.SwapFixCommit != "" || receipt.SwapCount > 0 {
+		if auth == nil || auth.SwapState == "escalated" {
+			return false
+		}
+		if receipt.SwapFixCommit != "" && !swapCommitMatches(receipt.SwapFixCommit, auth.FixCommit) {
+			return false
+		}
+		if receipt.SwapCount > 0 && auth.SwapCount != receipt.SwapCount {
+			return false
+		}
+		return true
+	}
+	if auth != nil {
+		if auth.SwapState == "escalated" {
+			return false
+		}
+		if swapVerifyActive(auth) && (strings.TrimSpace(auth.FixCommit) != "" || auth.SwapCount > 0) {
+			return false
+		}
+	}
+	return true
+}
+
+// retireRehomedReport marks the old engine's copy retired without wiping
 // heldReportImages, which remain associated with the same key on the target engine.
 func retireRehomedReport(from *Engine, key, targetName string) {
 	if from == nil {
@@ -442,6 +502,7 @@ func retireRehomedReport(from *Engine, key, targetName string) {
 	from.teamExit.mu.Lock()
 	if rec := from.loadReportsLocked()[key]; rec != nil && rec.Held && !rec.delivered() && !rec.sending {
 		oldJobID = rec.JobID
+		rec.Rehomed = true
 		rec.Verdict = "转交登记核验人：" + targetName
 		rec.DeliveredAt = time.Now()
 		_ = from.saveReportsLocked()
@@ -452,12 +513,78 @@ func retireRehomedReport(from *Engine, key, targetName string) {
 	}
 }
 
+// rehomeSwapHeldReportForPass synchronously transfers an un-rehomed non-closure
+// swap report from a non-reviewer engine to the registered verifier engine
+// immediately before pass delivery and board closure, without queueing a
+// redundant wake job. Fails closed while leaving the source copy untouched if
+// the registered verifier engine is unavailable or persistence fails.
+func rehomeSwapHeldReportForPass(from *Engine, report pendingReport) (*Engine, *pendingReport, error) {
+	if from == nil || !report.Held || report.delivered() || report.Board <= 0 {
+		return nil, nil, fmt.Errorf("待验汇报状态无效，无法转交核验归属")
+	}
+	item := from.boardItemByID(report.Board)
+	if item == nil {
+		return nil, nil, fmt.Errorf("#%d 不在任务板上，无法转交核验归属", report.Board)
+	}
+	auth := swapVerifyAuthority(from, item)
+	if !swapVerifyActive(auth) {
+		return nil, nil, checkSwapVerifyOwner(from, item)
+	}
+	target, active := swapVerifyAcceptor(from, report.Platform, item)
+	if !active || target == nil || target == from {
+		return nil, nil, fmt.Errorf("#%d 的登记核验人当前离线或不可用，无法转交核验归属，保留待验", auth.ID)
+	}
+	if err := checkSwapVerifyOwner(target, item); err != nil {
+		return nil, nil, err
+	}
+	if existing := target.heldReportFor(report.Board); existing != nil {
+		retireRehomedReport(from, report.Key, target.name)
+		if existing.Closure != nil && report.Closure == nil {
+			return nil, nil, fmt.Errorf("#%d 在登记核验人 %s 上已有闭环待验记录，请带 --closure 走独立验收放行", report.Board, target.name)
+		}
+		return target, existing, nil
+	}
+
+	moved := report
+	moved.sending = false
+	moved.Rehomed = false
+	moved.LastError = ""
+	moved.ReviewRetryAt = time.Time{}
+	moved.JobID = ""
+	moved.Exception = ""
+	if strings.TrimSpace(moved.SwapFixCommit) == "" {
+		moved.SwapFixCommit = strings.TrimSpace(auth.FixCommit)
+	}
+	ok, err := target.rememberReportErr(&moved)
+	if err != nil {
+		return nil, nil, fmt.Errorf("转交待验汇报到登记核验人 %s 失败：%w", target.name, err)
+	}
+	if !ok {
+		if existing := target.heldReportFor(report.Board); existing != nil {
+			retireRehomedReport(from, report.Key, target.name)
+			if existing.Closure != nil && report.Closure == nil {
+				return nil, nil, fmt.Errorf("#%d 在登记核验人 %s 上已有闭环待验记录，请带 --closure 走独立验收放行", report.Board, target.name)
+			}
+			return target, existing, nil
+		}
+		return nil, nil, fmt.Errorf("转交待验汇报到登记核验人 %s 被去重拒绝，保留待验", target.name)
+	}
+	retireRehomedReport(from, report.Key, target.name)
+	slog.Info("swap verify: synchronously re-homed held report for pass",
+		"board", report.Board, "from", from.name, "to", target.name, "fix_commit", moved.SwapFixCommit)
+	cp := moved
+	return target, &cp, nil
+}
+
 // rehomeSwapHeldReport transfers an awaiting_author_verify held report from a
 // non-reviewer engine (e.g. fix_author/dispatcher) to the registered reviewer
 // engine and schedules the reviewer's acceptance turn. Returns true when this
 // helper took over handling for the current recovery iteration.
 func rehomeSwapHeldReport(from *Engine, report pendingReport, onlyFailed bool) bool {
 	if from == nil || !report.Held || report.delivered() || report.Board <= 0 {
+		return false
+	}
+	if v, ok := taskVerdictSince(from.dataDir, report.Board, report.CreatedAt); ok && v.Action == "reject" {
 		return false
 	}
 	item := from.boardItemByID(report.Board)
@@ -493,6 +620,7 @@ func rehomeSwapHeldReport(from *Engine, report pendingReport, onlyFailed bool) b
 
 	moved := report
 	moved.sending = false
+	moved.Rehomed = false
 	moved.LastError = ""
 	moved.ReviewRetryAt = time.Time{}
 	if strings.TrimSpace(moved.SwapFixCommit) == "" {
@@ -500,6 +628,9 @@ func rehomeSwapHeldReport(from *Engine, report pendingReport, onlyFailed bool) b
 	}
 	if moved.Closure != nil {
 		cl := *moved.Closure
+		if cl.SwapBoard == 0 {
+			cl.SwapBoard = report.Board
+		}
 		if strings.TrimSpace(cl.SwapFixCommit) == "" {
 			cl.SwapFixCommit = strings.TrimSpace(auth.FixCommit)
 		}

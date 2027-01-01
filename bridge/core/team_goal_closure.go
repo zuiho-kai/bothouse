@@ -61,6 +61,7 @@ type goalReceipt struct {
 	Report           string   `json:"report"`
 	Coverage         string   `json:"coverage"`
 	Posted           bool     `json:"posted"`
+	SwapBoard        int      `json:"swap_board,omitempty"`
 	SwapFixCommit    string   `json:"swap_fix_commit,omitempty"`
 	SwapCount        int      `json:"swap_count,omitempty"`
 }
@@ -87,6 +88,7 @@ func (receipt *goalReceipt) UnmarshalJSON(data []byte) error {
 		Report           string   `json:"report"`
 		Coverage         string   `json:"coverage"`
 		Posted           bool     `json:"posted"`
+		SwapBoard        int      `json:"swap_board,omitempty"`
 		SwapFixCommit    string   `json:"swap_fix_commit,omitempty"`
 		SwapCount        int      `json:"swap_count,omitempty"`
 	}
@@ -111,6 +113,7 @@ func (receipt *goalReceipt) UnmarshalJSON(data []byte) error {
 		Report:           raw.Report,
 		Coverage:         raw.Coverage,
 		Posted:           raw.Posted,
+		SwapBoard:        raw.SwapBoard,
 		SwapFixCommit:    raw.SwapFixCommit,
 		SwapCount:        raw.SwapCount,
 	}
@@ -343,6 +346,7 @@ func newGoalReceipt(engine *Engine, item *teamTaskBoardItem, report *pendingRepo
 	receipt := &goalReceipt{Board: root.ID, StepGoal: root.StepGoal, Bound: root.Bound, Version: root.GoalVersion, Deps: root.DependsOn,
 		Original: originalText, Changes: root.ClosureChanges, Report: report.Key, Worker: worker}
 	if auth := swapVerifyAuthority(engine, item); swapVerifyActive(auth) {
+		receipt.SwapBoard = item.ID
 		receipt.SwapFixCommit = strings.TrimSpace(auth.FixCommit)
 		receipt.SwapCount = auth.SwapCount
 	}
@@ -386,12 +390,6 @@ func (receipt *goalReceipt) matches(item *teamTaskBoardItem) bool {
 	if item.hasClosureOriginal() && orig == "" {
 		return false
 	}
-	if receipt.SwapFixCommit != "" && item.FixCommit != "" && !swapCommitMatches(receipt.SwapFixCommit, item.FixCommit) {
-		return false
-	}
-	if receipt.SwapCount > 0 && item.SwapCount > 0 && receipt.SwapCount != item.SwapCount {
-		return false
-	}
 	return receipt.Board == item.ID && receipt.StepGoal == item.StepGoal && receipt.Bound == item.Bound && receipt.Version == item.GoalVersion && slices.Equal(receipt.Deps, item.DependsOn) && receipt.Original == firstNonEmpty(orig, item.What) && slices.Equal(receipt.Changes, item.ClosureChanges)
 }
 
@@ -400,16 +398,13 @@ func (receipt *goalReceipt) current(engine *Engine) bool {
 	if goalBlocked(item) || !receipt.matches(item) {
 		return false
 	}
-	if auth := swapVerifyAuthority(engine, item); auth != nil {
-		if auth.SwapState == "escalated" {
+	if receipt.SwapBoard > 0 && receipt.SwapBoard != receipt.Board {
+		if goalBlocked(engine.boardItemByID(receipt.SwapBoard)) {
 			return false
 		}
-		if receipt.SwapFixCommit != "" && !swapCommitMatches(receipt.SwapFixCommit, auth.FixCommit) {
-			return false
-		}
-		if receipt.SwapCount > 0 && auth.SwapCount != receipt.SwapCount {
-			return false
-		}
+	}
+	if !swapReceiptMatchesDir(taskBoardDir(engine), item, receipt) {
+		return false
 	}
 	if receipt.StepGoal == 0 {
 		return true
@@ -633,7 +628,7 @@ func finalGoalReady(dir string, item *teamTaskBoardItem) bool {
 	if item.WholeTask && (receipt == nil || receipt.WholeReceipt == "" || receipt.WholeChat != item.Chat) {
 		return false
 	}
-	return err == nil && receipt != nil && receipt.matches(item) && !goalBlocked(item) && receipt.Posted && receipt.Result == "final" && receipt.Worker != "" && receipt.Reviewer != "" && receipt.Reviewer != receipt.Worker && receipt.Coverage != "" && receipt.Report != "" && receipt.validate(nil) == nil
+	return err == nil && receipt != nil && receipt.matches(item) && swapReceiptMatchesDir(dir, item, receipt) && !goalBlocked(item) && receipt.Posted && receipt.Result == "final" && receipt.Worker != "" && receipt.Reviewer != "" && receipt.Reviewer != receipt.Worker && receipt.Coverage != "" && receipt.Report != "" && receipt.validate(nil) == nil
 }
 
 func finishGoalReport(owner *Engine, key string) error {
@@ -714,7 +709,11 @@ func applyGoalReport(owner *Engine, report *pendingReport) error {
 			}
 		}
 		if receipt.Result == "final" {
-			return closeBoard("done", receipt.Board, append([]string{"0"}, fixCommitExtra...)...)
+			var rootExtra []string
+			if swapVerifyGuarded(swapVerifyAuthority(owner, root)) {
+				rootExtra = fixCommitExtra
+			}
+			return closeBoard("done", receipt.Board, append([]string{"0"}, rootExtra...)...)
 		}
 		return nil
 	}

@@ -149,6 +149,10 @@ func (e *Engine) settleFromTaskVerdict(key string) bool {
 		if strings.TrimSpace(v.Verdict) == "" {
 			return false
 		}
+		if err := checkSwapVerifyOwner(e, e.boardItemByID(cp.Board)); err != nil {
+			slog.Warn("report accept: skip task verdict settlement on non-reviewer engine", "board_item", cp.Board, "engine", e.name, "error", err)
+			return false
+		}
 		err := e.deliverHeldReport(key, v.Verdict, false)
 		if errors.Is(err, errHeldReportSending) {
 			// The pass call's own post is still running (slow Discord); it closes the item when done.
