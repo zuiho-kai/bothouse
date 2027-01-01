@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -70,9 +71,12 @@ func TestHeldReportRefTaskWithholdsAttachments(t *testing.T) {
 // Stop nor test TempDir cleanup races with task_forum.json persistence.
 func TestHeldReportPassWaitsForForumResultWrite(t *testing.T) {
 	e, p, key := heldMediaFixture(t, "")
+	e.teamExit.mu.Lock()
+	boardID := strconv.Itoa(e.loadReportsLocked()[key].Board)
+	e.teamExit.mu.Unlock()
 	e.syncTaskForum()
-	if ps := e.taskForumReadSaved().Posts["1885"]; ps == nil || ps.Thread == "" {
-		t.Fatalf("expected forum post for #1885 before release, got %+v", ps)
+	if ps := e.taskForumReadSaved().Posts[boardID]; ps == nil || ps.Thread == "" {
+		t.Fatalf("expected forum post for board item %s before release, got %+v", boardID, ps)
 	}
 	rt := e.taskForumRT()
 	rt.mu.Lock()
@@ -83,7 +87,7 @@ func TestHeldReportPassWaitsForForumResultWrite(t *testing.T) {
 		}
 	}()
 
-	if err := e.deliverHeldReport(key, "逐条：看了四段", false); err != nil {
+	if err := e.deliverHeldReport(key, "verified", false); err != nil {
 		t.Fatalf("deliverHeldReport blocked or failed while task forum lock was held: %v", err)
 	}
 	e.cancel()
@@ -104,7 +108,7 @@ func TestHeldReportPassWaitsForForumResultWrite(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("waitTeamBoard did not finish after task forum lock was released")
 	}
-	if got := e.taskForumReadSaved().Posts["1885"].Result; got == "" {
+	if got := e.taskForumReadSaved().Posts[boardID].Result; got == "" {
 		t.Fatalf("expected remembered result in task_forum.json after waitTeamBoard, got empty (sent=%q)", p.getSent())
 	}
 }
