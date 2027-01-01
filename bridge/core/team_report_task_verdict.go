@@ -162,10 +162,10 @@ func (e *Engine) settleFromTaskVerdict(key string) bool {
 	}
 	v, ok := taskVerdictSince(e.dataDir, cp.Board, cp.CreatedAt)
 	if cp.Closure != nil && v.Action != "reject" {
-		if cp.Closure.Reviewer == "" || cp.Closure.Coverage == "" {
+		if goalReviewOpen(&cp) || cp.Closure.Coverage == "" {
 			return false
 		}
-		v = taskVerdict{Action: "pass", Verdict: cp.Closure.Coverage, By: v.By, At: v.At}
+		v = taskVerdict{Action: "pass", Verdict: signedStageVerdict(e.dataDir, &cp), By: v.By, At: v.At}
 		ok = true
 	}
 	if !ok {

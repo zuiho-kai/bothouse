@@ -104,6 +104,8 @@ type pendingReport struct {
 	Attempts        int       `json:"attempts,omitempty"`
 	LastError       string    `json:"last_error,omitempty"`
 	Exception       string    `json:"exception,omitempty"`
+	// ConclusionAsked: a review turn was opened to supply the public conclusion of a signed stage pass.
+	ConclusionAsked bool `json:"conclusion_asked,omitempty"`
 }
 
 func (rec *pendingReport) delivered() bool { return !rec.DeliveredAt.IsZero() }
@@ -589,7 +591,7 @@ func (e *Engine) recoverPendingReports(onlyFailed bool) {
 			}
 			if report.Closure != nil {
 				recoverGoalReview(e, report, onlyFailed)
-				if report.Closure.StepGoal > 0 && report.Closure.Reviewer == "" {
+				if report.Closure.StepGoal > 0 && goalReviewOpen(&report) {
 					if pending := e.heldReportFor(report.Board); pending != nil && pending.Key == report.Key && !e.reportWakeLive(pending.JobID) {
 						if pending.Exception != "" {
 							notifyStepBlock(e, pending, "独立验收未完成："+pending.Exception)

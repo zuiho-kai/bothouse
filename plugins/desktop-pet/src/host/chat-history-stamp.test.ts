@@ -49,13 +49,15 @@ async function send(
 }
 
 describe('generateChat —— 历史消息的时间前缀', () => {
-  test('隔了两天的 user 消息 → 带 [月日 时:分] 前缀', async () => {
-    const oldTs = Date.now() - 50 * 60 * 60 * 1000;
+  test('隔了两天的 user 消息 → 带 [月日 时:分] 前缀', async (t) => {
+    const now = new Date(2026, 4, 10, 15, 0).getTime();
+    t.mock.timers.enable({ apis: ['Date'], now });
+    const oldTs = new Date(2026, 4, 8, 13, 0).getTime();
     const sent = await send([
       { role: 'user', content: '睡觉了鲸鲸，午安', ts: oldTs },
       { role: 'assistant', content: '晚安～做个好梦', ts: oldTs },
     ]);
-    assert.match(textOf(sent, 0), /^\[\d{1,2}月\d{1,2}日 \d{2}:\d{2}\] 睡觉了鲸鲸，午安$/);
+    assert.equal(textOf(sent, 0), '[5月8日 13:00] 睡觉了鲸鲸，午安');
   });
 
   test('assistant 历史消息不带前缀（模型会照抄自己那侧的格式）', async () => {
@@ -84,13 +86,16 @@ describe('generateChat —— 历史消息的时间前缀', () => {
     assert.equal(textOf(sent, messages.length - 1), '鲸鲸，你今天干了什么？');
   });
 
-  test('跨年的历史 → 前缀带年份', async () => {
-    const year = new Date().getFullYear();
-    const lastYearTs = new Date(year - 1, 11, 31, 23, 59).getTime();
-    const sent = await send([{ role: 'user', content: '新年快乐', ts: lastYearTs }]);
-    assert.ok(
-      textOf(sent, 0).startsWith(`[${year - 1}年12月31日 23:59] 新年快乐`),
-      `实际：${JSON.stringify(textOf(sent, 0))}`,
-    );
+  test('跨年的历史 → 前缀带年份', async (t) => {
+    const now = new Date(2027, 0, 1, 12, 0).getTime();
+    t.mock.timers.enable({ apis: ['Date'], now });
+    const lastYearTs = new Date(2026, 11, 31, 23, 59).getTime();
+    const twoDaysAgoTs = new Date(2026, 11, 30, 10, 0).getTime();
+    const sent = await send([
+      { role: 'user', content: '睡觉了鲸鲸，午安', ts: twoDaysAgoTs },
+      { role: 'user', content: '新年快乐', ts: lastYearTs },
+    ]);
+    assert.equal(textOf(sent, 0), '[2026年12月30日 10:00] 睡觉了鲸鲸，午安');
+    assert.equal(textOf(sent, 1), '[2026年12月31日 23:59] 新年快乐');
   });
 });

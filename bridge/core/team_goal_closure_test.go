@@ -218,7 +218,7 @@ func TestGoalIndependentAcceptance(t *testing.T) {
 	engine.SetTeam(t.TempDir(), "lead", true)
 	item := teamTaskBoardItem{ID: 47, Bound: "a", GoalVersion: 1, ClosureOriginal: "## 验收标准\n### 交付\n开发日历\n上线可用\n## 停止条件\n待授权暂停"}
 	writeReviewBoard(t, engine, item)
-	report := &pendingReport{Board: item.ID, Key: "first", JobID: "review", Platform: "room", Chat: "main", HeldBound: item.Bound}
+	report := &pendingReport{Board: item.ID, Key: "first", JobID: "review", Platform: "room", Chat: "main", HeldBound: item.Bound, Headline: "开发版日历已完成，尚未上线。"}
 	report.Closure = newGoalReceipt(engine, &item, report)
 	engine.noteScheduledTurn(report.JobID, "room:main")
 	decision := goalDecision{Result: "final", Required: []string{"R1"}, Stages: map[string]string{"R1": "开发版"}}
