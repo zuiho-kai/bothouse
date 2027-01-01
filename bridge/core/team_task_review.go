@@ -154,7 +154,7 @@ func (e *Engine) taskReviewPending(ref *taskReviewRef) bool {
 		if it.ID == ref.Board && ref.Paused != "" {
 			return it.Paused != "" && taskPauseKey(it) == ref.Paused
 		}
-		if it.ID == ref.Board && it.Paused == "" && it.ReviewRejected == "" && it.SwapState != "escalated" && it.ReturnedAt.Equal(ref.ReturnedAt) && taskReviewTier(it) == ref.Tier && it.SwapState == ref.SwapState && it.SwapCount == ref.SwapCount {
+		if it.ID == ref.Board && it.Paused == "" && it.ReviewRejected == "" && it.SwapState != "escalated" && !hasPendingStageSwapSync(e.team.dir, it.ID) && it.ReturnedAt.Equal(ref.ReturnedAt) && taskReviewTier(it) == ref.Tier && it.SwapState == ref.SwapState && it.SwapCount == ref.SwapCount {
 			return true
 		}
 	}
@@ -347,13 +347,24 @@ func taskReviewJobID(dir string, it teamTaskBoardItem, reviewer, stage string) s
 	return fmt.Sprintf("review-%x", sum)
 }
 
+func taskReviewSwapFixAuthorLocked(it teamTaskBoardItem) bool {
+	if strings.TrimSpace(it.FixAuthor) == "" {
+		return false
+	}
+	return it.SwapState == "awaiting_author_verify" || it.SwapState == "escalated" || it.SwapState == "resolved"
+}
+
+func taskReviewIneligibleFixAuthor(it teamTaskBoardItem, x *Engine) bool {
+	return x != nil && taskReviewSwapFixAuthorLocked(it) && authorMatchesEngine(it.FixAuthor, x)
+}
+
 // taskReviewAuthor: role x is named in the item's owner text (or is the FixAuthor during a
-// swapped incremental verification), so it must not self-review.
+// swapped incremental verification or resolved fix), so it must not self-review.
 func taskReviewAuthor(it teamTaskBoardItem, x *Engine) bool {
 	if x == nil {
 		return false
 	}
-	if (it.SwapState == "awaiting_author_verify" || it.SwapState == "escalated" || it.SwapState == "resolved") && strings.TrimSpace(it.FixAuthor) != "" {
+	if taskReviewSwapFixAuthorLocked(it) {
 		return authorMatchesEngine(it.FixAuthor, x)
 	}
 	if it.Who == "" {
@@ -379,7 +390,7 @@ func (e *Engine) reviewUnavailable(chat string) bool {
 //
 // No candidate (all authors or without confirmed quota): nil, the next scan tries again.
 func (w *handoffWatch) pickTaskReviewer(it teamTaskBoardItem, load map[string]int, now time.Time) (*Engine, bool) {
-	if it.SwapState == "escalated" {
+	if it.SwapState == "escalated" || hasPendingStageSwapSync(w.e.team.dir, it.ID) {
 		return nil, false
 	}
 	chat := teamChatKey(it.Chat)
@@ -400,6 +411,14 @@ func (w *handoffWatch) pickTaskReviewer(it teamTaskBoardItem, load map[string]in
 			id := taskReviewJobID(dir, it, x.name, stage)
 			prior := x.timerScheduler.store.Get(id)
 			if prior == nil {
+				continue
+			}
+			if taskReviewIneligibleFixAuthor(it, x) {
+				if !prior.Fired {
+					x.timerScheduler.RemoveJob(id)
+				}
+				skip[x.name] = true
+				slog.Info("task review: cached job belongs to ineligible fix author, skipping", "board", it.ID, "from", x.name)
 				continue
 			}
 			if !prior.Fired && x.reviewUnavailable(chat) {
@@ -488,8 +507,8 @@ func (w *handoffWatch) pickTaskReviewer(it teamTaskBoardItem, load map[string]in
 	if len(pool) > 0 {
 		return pool[0], true
 	}
-	// Hard anti-self-review: never let FixAuthor verify its own fix in an awaiting_author_verify swap.
-	if it.SwapState == "awaiting_author_verify" {
+	// Hard anti-self-review: never let FixAuthor verify its own fix in awaiting_author_verify, resolved, or escalated states.
+	if taskReviewSwapFixAuthorLocked(it) {
 		return nil, false
 	}
 	// Nobody but the author can reply here (a one-role team: the lead dispatched the task to its
@@ -497,7 +516,7 @@ func (w *handoffWatch) pickTaskReviewer(it teamTaskBoardItem, load map[string]in
 	// workspace that did the work, instead of the handback waiting forever.
 	// 来源：2026-11-10 agentm 只有龙娘一个角色，#15 #26 #27 #29 #35 交回后一直「已交回待验收」。
 	for _, x := range w.engines() {
-		if x.timerScheduler == nil || skip[x.name] || !taskReviewAuthor(it, x) || x.reviewUnavailable(chat) {
+		if x.timerScheduler == nil || skip[x.name] || !taskReviewAuthor(it, x) || taskReviewIneligibleFixAuthor(it, x) || x.reviewUnavailable(chat) {
 			continue
 		}
 		if p, _, _ := x.sessionKeyPlatform(chat); p == nil {
@@ -590,6 +609,9 @@ func (e *Engine) prepareTaskReview(job *TimerJob, now time.Time) (*TimerJob, err
 		}
 		it := e.boardItemByID(r.Board)
 		if it == nil {
+			continue
+		}
+		if taskReviewIneligibleFixAuthor(*it, e) || hasPendingStageSwapSync(e.team.dir, it.ID) {
 			continue
 		}
 		if r.Paused != "" {

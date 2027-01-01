@@ -660,6 +660,11 @@ func applyGoalReport(owner *Engine, report *pendingReport) error {
 		return err
 	}
 	closeBoard := func(action string, id int, extra ...string) error {
+		if action == "done" || action == "accepted" {
+			if ok, err := flushPendingStageSwapSync(dir, id, time.Now()); !ok {
+				return fmt.Errorf("%s #%d: stage swap state pending board sync: %w", action, id, err)
+			}
+		}
 		args := append([]string{action, strconv.Itoa(id)}, extra...)
 		out, err := owner.runLeadScript(report.Platform+":"+report.Chat, "board", args...)
 		if err != nil {
@@ -697,13 +702,13 @@ func applyGoalReport(owner *Engine, report *pendingReport) error {
 		record.ReviewAssignee = ""
 		record.StageFallbackNotified = false
 		record.StageReviewJobs = nil
-		record.StageOriginalAuthor = ""
-		record.StageFixAuthor = ""
-		record.StageFixCommit = ""
-		record.StageSwapCount = 0
+		record.StageOriginalAuthor = strings.TrimSpace(step.OriginalAuthor)
+		record.StageFixAuthor = strings.TrimSpace(step.FixAuthor)
+		record.StageFixCommit = strings.TrimSpace(step.FixCommit)
+		record.StageSwapCount = step.SwapCount
 		record.StageSwapPending = false
-		record.StageSwapEscalated = false
-		record.StageSwapNote = ""
+		record.StageSwapEscalated = step.SwapState == "escalated"
+		record.StageSwapNote = strings.TrimSpace(step.SwapNote)
 		record.ManualReviewID = 0
 		record.ManualReviewBound = ""
 		if report.Whole {

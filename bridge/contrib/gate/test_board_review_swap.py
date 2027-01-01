@@ -1253,6 +1253,44 @@ class ReviewSwapUnitTest(unittest.TestCase):
         self.assertEqual((rows[250]["fix_author"], rows[250]["fix_commit"]), ("author-a", "222bbbb"))
         self.assertEqual((rows[251]["fix_author"], rows[251]["fix_commit"]), ("author-a", "222bbbb"))
 
+    def test_pending_stage_swap_sync_blocks_board_approval(self):
+        self._seed(
+            {
+                "id": 260,
+                "what": "pending sync approval block",
+                "who": "工作区1author-a",
+                "executor": "author-a",
+                "dispatcher": "lead-c",
+                "chat": "room:chat",
+                "status": "已交回待验收",
+            }
+        )
+        follow_file = self.board_dir / "goal-follow.json"
+        follow_file.write_text(
+            json.dumps(
+                {
+                    "260": {
+                        "PendingSwapSync": {
+                            "swap_state": "awaiting_author_verify",
+                            "swap_count": 1,
+                            "fix_author": "reviewer-b",
+                            "fix_commit": "abc1234",
+                        }
+                    }
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        blocked = self._cli("accepted", "260", project="lead-c")
+        self.assertNotEqual(blocked.returncode, 0)
+        self.assertIn("待同步写板", blocked.stderr + blocked.stdout)
+
+        # Once the board row catches up with the pending sync, non-fixer approval succeeds.
+        self.board.review_fix(260, by="reviewer-b", commit="abc1234")
+        allowed = self._cli("accepted", "260", project="author-a")
+        self.assertEqual(allowed.returncode, 0, allowed.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

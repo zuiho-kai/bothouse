@@ -676,3 +676,420 @@ func TestReviewFixSwapStagePersistsToBoardAndEnforcesPythonGuard(t *testing.T) {
 		}
 	})
 }
+
+func TestReviewFixSwapI18nAllFiveLanguages(t *testing.T) {
+	langs := []Language{LangEnglish, LangChinese, LangTraditionalChinese, LangJapanese, LangSpanish}
+	for _, key := range []MsgKey{MsgTaskReviewPrompt, MsgTaskReviewSwapPrompt} {
+		tbl, ok := messages[key]
+		if !ok {
+			t.Fatalf("missing i18n table for %q", key)
+		}
+		for _, lang := range langs {
+			tmpl := strings.TrimSpace(tbl[lang])
+			if tmpl == "" {
+				t.Fatalf("i18n key %q missing translation for %q", key, lang)
+			}
+			if !strings.Contains(tmpl, "board review-fix") || !strings.Contains(tmpl, "board done") {
+				t.Fatalf("i18n key %q lang %q missing review-fix / done commands: %q", key, lang, tmpl)
+			}
+			i18n := NewI18n(lang)
+			var rendered string
+			if key == MsgTaskReviewPrompt {
+				rendered = i18n.Tf(key, "#901 returned", "demo task", "handoff.md", 901)
+			} else {
+				rendered = i18n.Tf(key, "#901 returned", "demo task", "reviewerA", "a1b2c3d", "fix nil", 901)
+			}
+			if strings.Contains(rendered, "%!(") || !strings.Contains(rendered, "901") {
+				t.Fatalf("i18n key %q lang %q format mismatch: %q", key, lang, rendered)
+			}
+		}
+	}
+
+	for _, key := range []MsgKey{
+		MsgStageSwapStatusDrift,
+		MsgStageSwapStatusCap,
+		MsgStageSwapStatusPending,
+		MsgStageSwapStatusPendingCommit,
+	} {
+		tbl, ok := messages[key]
+		if !ok {
+			t.Fatalf("missing i18n table for %q", key)
+		}
+		for _, lang := range langs {
+			tmpl := strings.TrimSpace(tbl[lang])
+			if tmpl == "" {
+				t.Fatalf("i18n key %q missing translation for %q", key, lang)
+			}
+			i18n := NewI18n(lang)
+			var rendered string
+			if key == MsgStageSwapStatusPendingCommit {
+				rendered = i18n.Tf(key, "a1b2c3d")
+				if strings.Contains(rendered, "%!(") || !strings.Contains(rendered, "a1b2c3d") {
+					t.Fatalf("i18n key %q lang %q format mismatch: %q", key, lang, rendered)
+				}
+			} else {
+				rendered = i18n.T(key)
+				if strings.TrimSpace(rendered) == "" {
+					t.Fatalf("i18n key %q lang %q rendered empty", key, lang)
+				}
+			}
+		}
+	}
+
+	// Board display status strings from stage swap/drift/cap must localize for non-Chinese engines.
+	r := newFollowRig(t, t.TempDir(), t.TempDir(), followFlowBase(), "lead", "lead", "worker", "reviewerA")
+	for _, eng := range r.roles {
+		eng.i18n = NewI18n(LangEnglish)
+	}
+	step := teamTaskBoardItem{
+		ID: 750, What: "localized status check", Short: "localized status check", Status: "returned",
+		Chat: "room:main", SK: "room:main", Who: "工作区1worker", Dispatcher: "lead",
+		Bound: "b750", ClosureOriginal: "localized status check", GoalVersion: 1,
+		ReturnedAt: r.base.Add(-2 * time.Minute),
+	}
+	r.board(step)
+	r.at(0)
+	seedStageFollowReport(t, r, step, "worker", "pending review", "non_author_review")
+	r.pass(1)
+	j1 := r.reviews()[0]
+	_ = followSuperseded(r.roles[j1.Project], j1, true)
+	r.at(2)
+	r.answer(j1, "成果：已修待互换复核（提交：a1b2c3d，摘要：localize status）")
+
+	got := readTeamTaskBoard(r.dir)[0]
+	if strings.Contains(got.Status, "待核增量") || !strings.Contains(got.Status, "a1b2c3d") {
+		t.Fatalf("English engine wrote non-localized Chinese swap status: %q", got.Status)
+	}
+}
+
+func TestReviewFixSwapParseBacktickCommitAndVerdictSummarySeparation(t *testing.T) {
+	t.Run("inline backtick SHA in structured commit field is preserved", func(t *testing.T) {
+		kind, commit, note := parseStageReviewOutcome("成果：已修待互换复核（提交：`deadbeef`，摘要：修复默认值）")
+		if kind != "fixed" || commit != "deadbeef" || note != "修复默认值" {
+			t.Fatalf("got (%q, %q, %q), want (fixed, deadbeef, 修复默认值)", kind, commit, note)
+		}
+	})
+
+	t.Run("missing or invalid commit in fixed reply is rejected instead of publishing empty commit", func(t *testing.T) {
+		for _, text := range []string{
+			"成果：已修待互换复核（摘要：漏写提交）",
+			"成果：已修待互换复核（提交：TBD，摘要：占位）",
+			"成果：已修待互换复核（提交：--amend，摘要：非法参数）",
+		} {
+			kind, commit, _ := parseStageReviewOutcome(text)
+			if kind == "fixed" || commit != "" {
+				t.Fatalf("parseStageReviewOutcome(%q) = (%q, %q), want non-fixed with empty commit", text, kind, commit)
+			}
+		}
+	})
+
+	t.Run("drift wording inside fixed or pass summary does not misclassify verdict as drift", func(t *testing.T) {
+		kind, commit, note := parseStageReviewOutcome("成果：已修待互换复核（提交：deadbeef，摘要：修复导致偏离原需求的默认值）")
+		if kind != "fixed" || commit != "deadbeef" || !strings.Contains(note, "偏离原需求") {
+			t.Fatalf("got (%q, %q, %q), want fixed/deadbeef", kind, commit, note)
+		}
+
+		pKind, _, _ := parseStageReviewOutcome("成果：PASS（修复了原本偏离原需求的边界，可合入）")
+		if pKind != "pass" {
+			t.Fatalf("pass verdict with drift word in summary misclassified as %q", pKind)
+		}
+
+		dKind, _, _ := parseStageReviewOutcome("成果：需求分歧（目标行为与原始边界冲突，需拍板）")
+		if dKind != "drift" {
+			t.Fatalf("explicit drift verdict misclassified as %q", dKind)
+		}
+	})
+}
+
+func TestReviewFixSwapCustomLimitAndCapLatestFixer(t *testing.T) {
+	t.Run("custom swap_limit=1 escalates on second fix and retains latest fixer and commit", func(t *testing.T) {
+		r := newFollowRig(t, t.TempDir(), t.TempDir(), followFlowBase(), "lead", "lead", "worker", "reviewerA")
+		step := teamTaskBoardItem{
+			ID: 751, What: "custom limit 1", Short: "custom limit 1", Status: "已交回",
+			Chat: "room:main", SK: "room:main", Who: "工作区1worker", Dispatcher: "lead",
+			Bound: "b751", ClosureOriginal: "custom limit 1", GoalVersion: 1,
+			SwapLimit:  1,
+			ReturnedAt: r.base.Add(-2 * time.Minute),
+		}
+		r.board(step)
+		r.at(0)
+		seedStageFollowReport(t, r, step, "worker", "pending review", "non_author_review")
+
+		// Fix 1 by reviewerA succeeds (swap_count=1, limit=1).
+		r.pass(1)
+		j1 := r.reviews()[0]
+		_ = followSuperseded(r.roles[j1.Project], j1, true)
+		r.at(2)
+		r.answer(j1, "成果：已修待互换复核（提交：1111111，摘要：first fix）")
+		got1 := readTeamTaskBoard(r.dir)[0]
+		if got1.SwapState != "awaiting_author_verify" || got1.SwapCount != 1 || got1.SwapLimit != 1 {
+			t.Fatalf("after fix 1 with limit=1: %+v", got1)
+		}
+
+		// Fix 2 by worker exceeds limit=1 -> escalates while retaining worker + 2222222.
+		r.pass(3)
+		j2 := r.reviews()[1]
+		_ = followSuperseded(r.roles[j2.Project], j2, true)
+		r.at(4)
+		r.answer(j2, "成果：已修待互换复核（提交：2222222，摘要：second fix exceeds limit 1）")
+
+		rec := r.record(751)
+		got2 := readTeamTaskBoard(r.dir)[0]
+		if !rec.StageSwapEscalated || rec.StageFixAuthor != "worker" || rec.StageFixCommit != "2222222" || rec.StageSwapCount != 1 {
+			t.Fatalf("follow record cap=1 mismatch: %+v", rec)
+		}
+		if got2.SwapState != "escalated" || got2.FixAuthor != "worker" || got2.FixCommit != "2222222" ||
+			got2.SwapCount != 1 || got2.SwapLimit != 1 || len(got2.FixCommits) != 2 || got2.FixCommits[1] != "2222222" {
+			t.Fatalf("board cap=1 escalation did not retain latest fixer/commit: %+v", got2)
+		}
+	})
+
+	t.Run("custom swap_limit=3 allows third fix before escalating on fourth", func(t *testing.T) {
+		r := newFollowRig(t, t.TempDir(), t.TempDir(), followFlowBase(), "lead", "lead", "worker", "reviewerA")
+		step := teamTaskBoardItem{
+			ID: 752, What: "custom limit 3", Short: "custom limit 3", Status: "已交回",
+			Chat: "room:main", SK: "room:main", Who: "工作区1worker", Dispatcher: "lead",
+			Bound: "b752", ClosureOriginal: "custom limit 3", GoalVersion: 1,
+			SwapLimit:  3,
+			ReturnedAt: r.base.Add(-2 * time.Minute),
+		}
+		r.board(step)
+		r.at(0)
+		seedStageFollowReport(t, r, step, "worker", "pending review", "non_author_review")
+
+		commits := []string{"1111111", "2222222", "3333333"}
+		for idx, sha := range commits {
+			r.pass(idx*2 + 1)
+			jobs := r.reviews()
+			j := jobs[len(jobs)-1]
+			_ = followSuperseded(r.roles[j.Project], j, true)
+			r.at(idx*2 + 2)
+			r.answer(j, "成果：已修待互换复核（提交："+sha+"，摘要：round fix）")
+		}
+		got3 := readTeamTaskBoard(r.dir)[0]
+		if got3.SwapState != "awaiting_author_verify" || got3.SwapCount != 3 || got3.SwapLimit != 3 || got3.FixCommit != "3333333" {
+			t.Fatalf("3rd fix under swap_limit=3 should still swap, got %+v", got3)
+		}
+
+		// 4th fix hits limit=3 and escalates with latest fixer and commit.
+		r.pass(7)
+		jobs := r.reviews()
+		j4 := jobs[len(jobs)-1]
+		_ = followSuperseded(r.roles[j4.Project], j4, true)
+		r.at(8)
+		r.answer(j4, "成果：已修待互换复核（提交：4444444，摘要：fourth fix hits cap）")
+		got4 := readTeamTaskBoard(r.dir)[0]
+		if got4.SwapState != "escalated" || got4.SwapCount != 3 || got4.FixAuthor != j4.Project || got4.FixCommit != "4444444" {
+			t.Fatalf("4th fix under swap_limit=3 must escalate with latest fixer/commit: %+v", got4)
+		}
+	})
+}
+
+func TestReviewFixSwapPersistedCountSurvivesNewStageAndRebind(t *testing.T) {
+	t.Run("persisted swap_count=2 without reset-count is enforced after new stage clears local counter", func(t *testing.T) {
+		r := newFollowRig(t, t.TempDir(), t.TempDir(), followFlowBase(), "lead", "lead", "worker", "reviewerA")
+		step := teamTaskBoardItem{
+			ID: 753, What: "persisted count across stage", Short: "persisted count across stage", Status: "已交回",
+			Chat: "room:main", SK: "room:main", Who: "工作区1worker", Dispatcher: "lead",
+			Bound: "b753-v2", ClosureOriginal: "persisted count across stage", GoalVersion: 2,
+			OriginalAuthor: "worker", FixAuthor: "worker", FixCommit: "2222222",
+			FixCommits: []string{"1111111", "2222222"},
+			SwapCount:  2, SwapLimit: 2, SwapState: "resolved",
+			ReturnedAt: r.base.Add(-2 * time.Minute),
+		}
+		r.board(step)
+		r.at(0)
+		seedStageFollowReport(t, r, step, "worker", "new stage review", "non_author_review")
+
+		r.pass(1)
+		j1 := r.reviews()[0]
+		_ = followSuperseded(r.roles[j1.Project], j1, true)
+		r.at(2)
+		r.answer(j1, "成果：已修待互换复核（提交：3333333，摘要：should hit persisted cap 2）")
+
+		got := readTeamTaskBoard(r.dir)[0]
+		if got.SwapState != "escalated" || got.SwapCount != 2 || got.FixAuthor != j1.Project || got.FixCommit != "3333333" {
+			t.Fatalf("persisted swap_count=2 regressed after new stage: %+v", got)
+		}
+	})
+
+	t.Run("resolved card after explicit reset-count allows swap_count=1", func(t *testing.T) {
+		r := newFollowRig(t, t.TempDir(), t.TempDir(), followFlowBase(), "lead", "lead", "worker", "reviewerA")
+		step := teamTaskBoardItem{
+			ID: 754, What: "reset count card", Short: "reset count card", Status: "已交回",
+			Chat: "room:main", SK: "room:main", Who: "工作区1worker", Dispatcher: "lead",
+			Bound: "b754-v2", ClosureOriginal: "reset count card", GoalVersion: 2,
+			OriginalAuthor: "worker", FixAuthor: "worker", FixCommit: "2222222",
+			SwapCount:  0, SwapLimit: 2, SwapState: "resolved",
+			ReturnedAt: r.base.Add(-2 * time.Minute),
+		}
+		r.board(step)
+		r.at(0)
+		seedStageFollowReport(t, r, step, "worker", "new stage review", "non_author_review")
+
+		r.pass(1)
+		j1 := r.reviews()[0]
+		_ = followSuperseded(r.roles[j1.Project], j1, true)
+		r.at(2)
+		r.answer(j1, "成果：已修待互换复核（提交：4444444，摘要：fresh round after reset）")
+
+		got := readTeamTaskBoard(r.dir)[0]
+		if got.SwapState != "awaiting_author_verify" || got.SwapCount != 1 || got.FixAuthor != j1.Project || got.FixCommit != "4444444" {
+			t.Fatalf("reset-count card should accept swap 1, got %+v", got)
+		}
+	})
+}
+
+func TestReviewFixSwapPendingBoardSyncBlocksApprovalAndPreventsStaleOverwrite(t *testing.T) {
+	t.Run("failed board sync records durable pending update blocks auto-review and reconciles later", func(t *testing.T) {
+		r := newFollowRig(t, t.TempDir(), t.TempDir(), followFlowBase(), "lead", "lead", "worker", "reviewerA")
+		step := teamTaskBoardItem{
+			ID: 755, What: "pending sync recovery", Short: "pending sync recovery", Status: "已交回",
+			Chat: "room:main", SK: "room:main", Who: "工作区1worker", Dispatcher: "lead",
+			Bound: "b755", ClosureOriginal: "pending sync recovery", GoalVersion: 1,
+			ReturnedAt: r.base.Add(-2 * time.Minute),
+		}
+		r.board(step)
+		r.at(0)
+		seedStageFollowReport(t, r, step, "worker", "pending review", "non_author_review")
+
+		r.pass(1)
+		j1 := r.reviews()[0]
+		_ = followSuperseded(r.roles[j1.Project], j1, true)
+
+		// Induce deterministic UpdateBoardRow failure by blocking board.jsonl.tmp with a directory.
+		blockerDir := filepath.Join(r.dir, "board.jsonl.tmp")
+		if err := os.Mkdir(blockerDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		r.at(2)
+		r.answer(j1, "成果：已修待互换复核（提交：a1b2c3d，摘要：durable pending sync）")
+
+		// Board still has stale state; followPass and taskReviewPending must stay blocked.
+		if got := readTeamTaskBoard(r.dir)[0]; got.SwapState != "" {
+			t.Fatalf("expected board write to fail while blocker dir exists, got %+v", got)
+		}
+		if r.roles["lead"].taskReviewPending(&taskReviewRef{Board: 755, ReturnedAt: step.ReturnedAt}) {
+			t.Fatal("taskReviewPending must block approval/review while stage swap sync is pending")
+		}
+		r.pass(3)
+		if len(r.reviews()) != 1 {
+			t.Fatalf("followPass must not dispatch swap verification while board sync is pending, got %+v", r.reviews())
+		}
+
+		// Clear write blocker -> next followPass reconciles board state cleanly.
+		if err := os.Remove(blockerDir); err != nil {
+			t.Fatal(err)
+		}
+		r.pass(4)
+		got := readTeamTaskBoard(r.dir)[0]
+		if got.SwapState != "awaiting_author_verify" || got.FixAuthor != "reviewerA" || got.FixCommit != "a1b2c3d" || got.SwapCount != 1 {
+			t.Fatalf("pending board sync did not reconcile after write recovered: %+v", got)
+		}
+	})
+
+	t.Run("stale pending sync does not overwrite newer board transition", func(t *testing.T) {
+		r := newFollowRig(t, t.TempDir(), t.TempDir(), followFlowBase(), "lead", "lead", "worker", "reviewerA")
+		step := teamTaskBoardItem{
+			ID: 756, What: "stale sync guard", Short: "stale sync guard", Status: "已交回",
+			Chat: "room:main", SK: "room:main", Who: "工作区1worker", Dispatcher: "lead",
+			Bound: "b756", ClosureOriginal: "stale sync guard", GoalVersion: 1,
+			ReturnedAt: r.base.Add(-2 * time.Minute),
+		}
+		r.board(step)
+		r.at(0)
+		seedStageFollowReport(t, r, step, "worker", "pending review", "non_author_review")
+
+		r.pass(1)
+		j1 := r.reviews()[0]
+		_ = followSuperseded(r.roles[j1.Project], j1, true)
+
+		blockerDir := filepath.Join(r.dir, "board.jsonl.tmp")
+		if err := os.Mkdir(blockerDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		r.at(2)
+		r.answer(j1, "成果：已修待互换复核（提交：a1b2c3d，摘要：older pending update）")
+		if err := os.Remove(blockerDir); err != nil {
+			t.Fatal(err)
+		}
+
+		// A newer authoritative board transition lands before retry runs.
+		newer := step
+		newer.SwapState = "resolved"
+		newer.SwapCount = 1
+		newer.FixAuthor = "reviewerB"
+		newer.FixCommit = "9999999"
+		newer.SwapNote = "newer board decision"
+		r.board(newer)
+
+		r.pass(3)
+		got := readTeamTaskBoard(r.dir)[0]
+		if got.SwapState != "resolved" || got.FixAuthor != "reviewerB" || got.FixCommit != "9999999" {
+			t.Fatalf("stale pending sync overwrote newer board transition: %+v", got)
+		}
+	})
+}
+
+func TestReviewFixSwapResolvedExcludesFixAuthorAndCachedJob(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewTimerStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := NewTimerScheduler(store)
+	defer ts.Stop()
+
+	worker := reviewPickRole(t, "worker", "作者甲", dir, ts, false)
+	reviewerA := reviewPickRole(t, "reviewerA", "复审乙", dir, ts, true)
+	now := time.Now().Add(24 * time.Hour).Truncate(time.Hour)
+
+	resolvedItem := teamTaskBoardItem{
+		ID: 757, What: "resolved self-review block", Chat: "room:chat",
+		Who: "工作区1worker", OriginalAuthor: "worker",
+		FixAuthor: "reviewerA", FixCommit: "def1234",
+		SwapCount: 1, SwapState: "resolved",
+		ReturnedAt: now,
+	}
+	writeReviewBoard(t, reviewerA, resolvedItem)
+
+	// 1. Original author cooling -> single-role fallback must NOT pick FixAuthor reviewerA in resolved state.
+	worker.recordQuota(now.Add(2*time.Hour), "room:chat")
+	w := newHandoffWatch(reviewerA)
+	w.engines = func() []*Engine { return []*Engine{worker, reviewerA} }
+	if got, _ := w.pickTaskReviewer(resolvedItem, map[string]int{}, now); got != nil {
+		t.Fatalf("resolved swap item allowed single-role fallback to FixAuthor %q", got.name)
+	}
+
+	// 2. Seed a cached fired job on ineligible FixAuthor reviewerA; even after worker recovers,
+	// pickTaskReviewer must reject the cached job and select worker.
+	cachedID := taskReviewJobID(dir, resolvedItem, reviewerA.name, "returned")
+	silent := true
+	cachedJob := &TimerJob{
+		ID: cachedID, Project: reviewerA.name, SessionKey: "room:chat",
+		ScheduledAt: now, CreatedAt: now, Fired: true, Silent: &silent,
+		TaskReview: &taskReviewRef{
+			Board: resolvedItem.ID, ReturnedAt: now, Stage: "returned",
+			SwapState: resolvedItem.SwapState, SwapCount: resolvedItem.SwapCount,
+		},
+	}
+	if err := store.Add(cachedJob); err != nil {
+		t.Fatal(err)
+	}
+	// Pre-run guard in prepareTaskReview must also reject ineligible FixAuthor.
+	if prepared, err := reviewerA.prepareTaskReview(cachedJob, now); err != nil || prepared != nil {
+		t.Fatalf("prepareTaskReview must skip ineligible FixAuthor, got prepared=%+v err=%v", prepared, err)
+	}
+	// While worker is still cooling, cached job on reviewerA must still yield nil.
+	if got, _ := w.pickTaskReviewer(resolvedItem, map[string]int{}, now); got != nil {
+		t.Fatalf("cached job on ineligible FixAuthor was returned while others cooling: %q", got.name)
+	}
+	// Once worker recovers, cached job on reviewerA must be ignored and worker selected.
+	worker.quotaMu.Lock()
+	worker.quotaState.Until = time.Time{}
+	worker.quotaMu.Unlock()
+	worker.recoverQuotaFor(worker.admissionQuotaScope(worker.agent, "room:chat"))
+	if got, _ := w.pickTaskReviewer(resolvedItem, map[string]int{}, now); got == nil || got.name != "worker" {
+		t.Fatalf("after worker recovered, expected worker instead of cached FixAuthor, got %v", got)
+	}
+}
