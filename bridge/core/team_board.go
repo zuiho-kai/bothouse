@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/chenhg5/cc-connect/core/team"
@@ -238,6 +239,7 @@ func stepGroup(items []teamTaskBoardItem, step *teamTaskBoardItem) *teamTaskBoar
 
 func dispatchReadySteps(lead *Engine, items []teamTaskBoardItem) bool {
 	var closed map[int]bool
+	var openIDs map[int]bool
 	var blocked map[int]bool
 	chats := map[string]bool{}
 	for _, item := range items {
@@ -247,13 +249,14 @@ func dispatchReadySteps(lead *Engine, items []teamTaskBoardItem) bool {
 		if blocked == nil {
 			blocked = followBlocked(items)
 			closed = closedBoardIDs(lead.team.dir)
+			openIDs = make(map[int]bool, len(items))
 			for _, active := range items {
-				delete(closed, active.ID)
+				openIDs[active.ID] = true
 			}
 		}
 		parent := stepGroup(items, &item)
 		if blocked[item.ID] || goalBlocked(parent) ||
-			blocked[parent.SplitAnchor] || !boardDepsClosed(item.DependsOn, closed, 0) || chatConnecting(lead, item.Chat) {
+			blocked[parent.SplitAnchor] || !boardDepsClosedOutsideOpen(item.DependsOn, closed, openIDs) || chatConnecting(lead, item.Chat) {
 			continue
 		}
 		chats[item.Chat] = true
@@ -265,6 +268,15 @@ func dispatchReadySteps(lead *Engine, items []teamTaskBoardItem) bool {
 		}
 	}
 	return len(chats) != 0
+}
+
+func boardDepsClosedOutsideOpen(deps []int, closed, openIDs map[int]bool) bool {
+	for _, d := range deps {
+		if openIDs[d] || !closed[d] {
+			return false
+		}
+	}
+	return true
 }
 
 // teamBoardRetireTries bounds how long a former lead keeps trying to delete its
@@ -655,20 +667,129 @@ func (e *Engine) removeTeamBoard(chat string, b *boardChat) bool {
 	return true
 }
 
+type teamStatusFileCached struct {
+	stamp FileStamp
+	file  teamFile
+	valid bool
+}
+
+type teamFilesDirCacheEntry struct {
+	mu       sync.Mutex
+	lastUsed atomic.Int64
+	dirStamp FileStamp
+	loaded   bool
+	paths    []string
+	files    map[string]*teamStatusFileCached
+}
+
+type teamFilesDirCacheStore struct {
+	mu      sync.Mutex
+	entries map[string]*teamFilesDirCacheEntry
+	clock   atomic.Int64
+}
+
+var teamFilesCache = &teamFilesDirCacheStore{
+	entries: make(map[string]*teamFilesDirCacheEntry),
+}
+
+func (c *teamFilesDirCacheStore) entryFor(dir string) *teamFilesDirCacheEntry {
+	key := filepath.Clean(dir)
+	tick := c.clock.Add(1)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if ent, ok := c.entries[key]; ok {
+		ent.lastUsed.Store(tick)
+		return ent
+	}
+	if len(c.entries) >= boardCacheMaxEntries {
+		var oldestKey string
+		var oldestTick int64
+		for k, v := range c.entries {
+			lu := v.lastUsed.Load()
+			if oldestKey == "" || lu < oldestTick {
+				oldestKey = k
+				oldestTick = lu
+			}
+		}
+		if oldestKey != "" {
+			delete(c.entries, oldestKey)
+		}
+	}
+	ent := &teamFilesDirCacheEntry{files: map[string]*teamStatusFileCached{}}
+	ent.lastUsed.Store(tick)
+	c.entries[key] = ent
+	return ent
+}
+
+func isTeamBridgeMetaJSON(name string) bool {
+	switch name {
+	case taskForumFile, "goal-follow.json", "milestone-cards.json", "task_forum_quotes.json":
+		return true
+	}
+	return false
+}
+
 // readTeamFiles loads every fresh status file in dir, sorted by project.
 func readTeamFiles(dir string, now time.Time) []teamFile {
-	paths, _ := filepath.Glob(filepath.Join(dir, "*"+teamStatusFileExt))
-	var files []teamFile
-	for _, path := range paths {
-		raw, err := os.ReadFile(path)
+	if dir == "" {
+		return nil
+	}
+	cleanDir := filepath.Clean(dir)
+	dirStamp, err := StatFileStamp(cleanDir)
+	if err != nil || !dirStamp.Exists() {
+		return nil
+	}
+	ent := teamFilesCache.entryFor(cleanDir)
+	ent.mu.Lock()
+	defer ent.mu.Unlock()
+	if !ent.loaded || ent.dirStamp != dirStamp {
+		entries, err := os.ReadDir(cleanDir)
 		if err != nil {
+			return nil
+		}
+		paths := make([]string, 0, len(entries))
+		present := make(map[string]struct{}, len(entries))
+		for _, e := range entries {
+			name := e.Name()
+			if len(name) == 0 || name[0] == '.' || !strings.HasSuffix(name, teamStatusFileExt) || isTeamBridgeMetaJSON(name) {
+				continue
+			}
+			p := filepath.Join(cleanDir, name)
+			paths = append(paths, p)
+			present[p] = struct{}{}
+		}
+		for p := range ent.files {
+			if _, ok := present[p]; !ok {
+				delete(ent.files, p)
+			}
+		}
+		ent.paths = paths
+		ent.dirStamp = dirStamp
+		ent.loaded = true
+	}
+
+	var files []teamFile
+	for _, path := range ent.paths {
+		fStamp, err := StatFileStamp(path)
+		if err != nil || !fStamp.Exists() {
+			delete(ent.files, path)
 			continue
 		}
-		var f teamFile
-		if json.Unmarshal(raw, &f) != nil || now.Sub(f.Updated) > teamStaleAfter {
-			continue
+		cached := ent.files[path]
+		if cached == nil || cached.stamp != fStamp {
+			cached = &teamStatusFileCached{stamp: fStamp}
+			if raw, rErr := os.ReadFile(path); rErr == nil {
+				var f teamFile
+				if json.Unmarshal(raw, &f) == nil && !f.Updated.IsZero() {
+					cached.file = f
+					cached.valid = true
+				}
+			}
+			ent.files[path] = cached
 		}
-		files = append(files, f)
+		if cached.valid && now.Sub(cached.file.Updated) <= teamStaleAfter {
+			files = append(files, cached.file)
+		}
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].Project < files[j].Project })
 	return files

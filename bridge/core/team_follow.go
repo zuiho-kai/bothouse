@@ -553,19 +553,15 @@ func manualReviewStatus(e *Engine, items []teamTaskBoardItem, target teamTaskBoa
 			return manualReviewActive, other.ID, other.Bound
 		}
 	}
-	latestDone := map[int]teamTaskBoardItem{}
+	var doneSnap *boardFileSnapshot
 	if e != nil && e.team != nil && e.team.dir != "" {
-		for _, done := range readTeamTaskBoardFile(e.team.dir, team.TaskBoardDoneFile) {
-			if done.ID > 0 {
-				latestDone[done.ID] = done
-			}
-		}
+		doneSnap, _ = loadTeamTaskBoardSnapshot(e.team.dir, team.TaskBoardDoneFile)
 	}
 	if record != nil && record.ManualReviewID > 0 {
 		if trackedStillOnBoard {
 			return manualReviewNone, 0, ""
 		}
-		if done, ok := latestDone[record.ManualReviewID]; ok {
+		if done, ok := doneSnap.itemRefByID(record.ManualReviewID); ok {
 			if done.notCompleted() || done.ReviewRejected != "" {
 				return manualReviewNone, 0, ""
 			}
@@ -573,18 +569,24 @@ func manualReviewStatus(e *Engine, items []teamTaskBoardItem, target teamTaskBoa
 		}
 		return manualReviewConcluded, record.ManualReviewID, record.ManualReviewBound
 	}
-	for _, done := range latestDone {
-		if done.ID == target.ID || done.notCompleted() || done.ReviewRejected != "" {
-			continue
-		}
-		if targetChat != "" && teamChatKey(firstNonEmpty(done.Chat, done.SK)) != targetChat {
-			continue
-		}
-		if reviewTargetOf(done) != target.ID {
-			continue
-		}
-		if !done.ReturnedAt.IsZero() && !fromPriorRound(done) {
-			return manualReviewConcluded, done.ID, done.Bound
+	if doneSnap != nil {
+		for id, idx := range doneSnap.byID {
+			if id <= 0 || idx < 0 || idx >= len(doneSnap.items) {
+				continue
+			}
+			done := doneSnap.items[idx]
+			if done.ID == target.ID || done.notCompleted() || done.ReviewRejected != "" {
+				continue
+			}
+			if targetChat != "" && teamChatKey(firstNonEmpty(done.Chat, done.SK)) != targetChat {
+				continue
+			}
+			if reviewTargetOf(done) != target.ID {
+				continue
+			}
+			if !done.ReturnedAt.IsZero() && !fromPriorRound(done) {
+				return manualReviewConcluded, done.ID, done.Bound
+			}
 		}
 	}
 	return manualReviewNone, 0, ""

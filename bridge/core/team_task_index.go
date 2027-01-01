@@ -105,10 +105,14 @@ func boardTaskURL(raw string) bool {
 	return raw == "" || safeTaskURL(raw)
 }
 
+var taskIndexReplacer = strings.NewReplacer(
+	"[", "［", "]", "］", "(", "（", ")", "）", "@", "＠", "<", "‹", ">", "›", "*", "＊", "_", "＿", "`", "＇", "\\", "＼",
+)
+
 // Keep task/role names on one line without permitting extra links or mentions.
 func taskIndexLabel(text string, limit int) string {
 	text = strings.Join(strings.Fields(text), " ")
-	text = strings.NewReplacer("[", "［", "]", "］", "(", "（", ")", "）", "@", "＠", "<", "‹", ">", "›", "*", "＊", "_", "＿", "`", "＇", "\\", "＼").Replace(text)
+	text = taskIndexReplacer.Replace(text)
 	runes := []rune(text)
 	if len(runes) > limit {
 		text = string(runes[:limit]) + "…"

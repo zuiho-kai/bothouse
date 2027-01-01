@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -30,8 +31,30 @@ import (
 type DSHUsageSource struct {
 	Homes []string // DSH_HOME of each DSH role (default ~/.dsh)
 
-	mu      sync.Mutex
-	parents map[string]string // <sessions dir>/<id> -> parentSession ("" for a root)
+	mu         sync.Mutex
+	parents    map[string]string        // <sessions dir>/<id> -> parentSession ("" for a root)
+	homesCache map[string]*dshHomeCache // cleaned home -> cached session tree
+	mergedKey  string
+	mergedGen  uint64
+	allFiles   []string
+}
+
+type dshSlugCache struct {
+	stamp    FileStamp
+	loaded   bool
+	sessions map[string][]string // sessionDirName -> matched log file paths
+	pending  map[string]struct{} // sessionDirName without a v4 log file yet
+}
+
+type dshHomeCache struct {
+	sessionsStamp FileStamp
+	loaded        bool
+	slugs         map[string]*dshSlugCache
+	sessionDirs   map[string]string   // sessionDirName -> full session dir path
+	allFiles      []string            // cached list of log paths
+	byRoot        map[string][]string // root session ID -> log paths (root + subagents)
+	unresolved    map[string]string   // log path -> own sessionDirName whose header wasn't ready
+	gen           uint64
 }
 
 func (*DSHUsageSource) Name() string { return "dsh" }
@@ -43,21 +66,262 @@ var dshLogNames = []string{"session.v4.jsonl.zstd", "session.v4.jsonl"}
 // (cold_cache_fresh) see it; the usage import keeps v4 only.
 var dshHandoffLogNames = append(append([]string(nil), dshLogNames...), "session.v3.jsonl.zstd", "session.v3.jsonl")
 
-func (s *DSHUsageSource) Files() ([]string, error) {
-	var out []string
-	seen := map[string]bool{}
+func dshSessionLogFiles(sessionDir string) []string {
+	var matched []string
+	for _, name := range dshLogNames {
+		p := filepath.Join(sessionDir, name)
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+			matched = append(matched, p)
+		}
+	}
+	return matched
+}
+
+func (s *DSHUsageSource) uniqueHomes() []string {
+	var homes []string
 	for _, h := range s.Homes {
-		if h == "" || seen[h] {
+		if h == "" {
 			continue
 		}
-		seen[h] = true
-		for _, name := range dshLogNames {
-			m, err := filepath.Glob(filepath.Join(h, "sessions", "*", "*", name))
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, m...)
+		clean := filepath.Clean(h)
+		if !containsString(homes, clean) {
+			homes = append(homes, clean)
 		}
+	}
+	return homes
+}
+
+func (s *DSHUsageSource) refreshHomeLocked(home string) (*dshHomeCache, error) {
+	if s.homesCache == nil {
+		s.homesCache = map[string]*dshHomeCache{}
+	}
+	hc := s.homesCache[home]
+	if hc == nil {
+		hc = &dshHomeCache{
+			slugs:       map[string]*dshSlugCache{},
+			sessionDirs: map[string]string{},
+			byRoot:      map[string][]string{},
+			unresolved:  map[string]string{},
+		}
+		s.homesCache[home] = hc
+	}
+	sessionsDir := filepath.Join(home, "sessions")
+	sessionsStamp, err := StatFileStamp(sessionsDir)
+	if err != nil {
+		return hc, err
+	}
+	if !sessionsStamp.Exists() {
+		if hc.loaded || len(hc.allFiles) > 0 {
+			hc.sessionsStamp = FileStamp{}
+			hc.loaded = false
+			hc.slugs = map[string]*dshSlugCache{}
+			hc.sessionDirs = map[string]string{}
+			hc.allFiles = nil
+			hc.byRoot = map[string][]string{}
+			hc.unresolved = map[string]string{}
+			hc.gen++
+		}
+		return hc, nil
+	}
+
+	changed := false
+	if !hc.loaded || hc.sessionsStamp != sessionsStamp {
+		entries, err := os.ReadDir(sessionsDir)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return hc, nil
+			}
+			return hc, err
+		}
+		present := make(map[string]struct{}, len(entries))
+		for _, e := range entries {
+			name := e.Name()
+			if len(name) == 0 || name[0] == '.' {
+				continue
+			}
+			present[name] = struct{}{}
+			if hc.slugs[name] == nil {
+				hc.slugs[name] = &dshSlugCache{
+					sessions: map[string][]string{},
+					pending:  map[string]struct{}{},
+				}
+				changed = true
+			}
+		}
+		for name := range hc.slugs {
+			if _, ok := present[name]; !ok {
+				delete(hc.slugs, name)
+				changed = true
+			}
+		}
+		hc.sessionsStamp = sessionsStamp
+		hc.loaded = true
+	}
+
+	for slugName, sc := range hc.slugs {
+		slugDir := filepath.Join(sessionsDir, slugName)
+		slugStamp, err := StatFileStamp(slugDir)
+		if err != nil || !slugStamp.Exists() {
+			if len(sc.sessions) > 0 || len(sc.pending) > 0 {
+				sc.sessions = map[string][]string{}
+				sc.pending = map[string]struct{}{}
+				changed = true
+			}
+			sc.stamp = FileStamp{}
+			sc.loaded = false
+			continue
+		}
+		if !sc.loaded || sc.stamp != slugStamp {
+			entries, err := os.ReadDir(slugDir)
+			if err != nil {
+				continue
+			}
+			nextSessions := make(map[string][]string, len(entries))
+			nextPending := map[string]struct{}{}
+			for _, e := range entries {
+				sid := e.Name()
+				if len(sid) == 0 || sid[0] == '.' {
+					continue
+				}
+				if prev, ok := sc.sessions[sid]; ok && len(prev) > 0 {
+					nextSessions[sid] = prev
+					continue
+				}
+				matched := dshSessionLogFiles(filepath.Join(slugDir, sid))
+				if len(matched) > 0 {
+					nextSessions[sid] = matched
+				} else {
+					nextPending[sid] = struct{}{}
+				}
+			}
+			sc.sessions = nextSessions
+			sc.pending = nextPending
+			sc.stamp = slugStamp
+			sc.loaded = true
+			changed = true
+			continue
+		}
+		for sid := range sc.pending {
+			if matched := dshSessionLogFiles(filepath.Join(slugDir, sid)); len(matched) > 0 {
+				sc.sessions[sid] = matched
+				delete(sc.pending, sid)
+				changed = true
+			}
+		}
+	}
+
+	if changed {
+		hc.sessionDirs = map[string]string{}
+		var all []string
+		for slugName, sc := range hc.slugs {
+			slugDir := filepath.Join(sessionsDir, slugName)
+			for sid, paths := range sc.sessions {
+				hc.sessionDirs[sid] = filepath.Join(slugDir, sid)
+				all = append(all, paths...)
+			}
+			for sid := range sc.pending {
+				hc.sessionDirs[sid] = filepath.Join(slugDir, sid)
+			}
+		}
+		sort.Strings(all)
+		hc.allFiles = all
+		hc.byRoot = map[string][]string{}
+		hc.unresolved = map[string]string{}
+		for _, p := range all {
+			dir := filepath.Dir(p)
+			own := filepath.Base(dir)
+			if root, ok := s.resolveRootLocked(sessionsDir, own, dir, hc.sessionDirs); ok {
+				hc.byRoot[root] = append(hc.byRoot[root], p)
+			} else {
+				hc.unresolved[p] = own
+			}
+		}
+		hc.gen++
+		return hc, nil
+	}
+
+	if len(hc.unresolved) > 0 {
+		for p, own := range hc.unresolved {
+			if root, ok := s.resolveRootLocked(sessionsDir, own, filepath.Dir(p), hc.sessionDirs); ok {
+				hc.byRoot[root] = append(hc.byRoot[root], p)
+				delete(hc.unresolved, p)
+			}
+		}
+	}
+	return hc, nil
+}
+
+func (s *DSHUsageSource) Files() ([]string, error) {
+	homes := s.uniqueHomes()
+	if len(homes) == 0 {
+		return nil, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(homes) == 1 {
+		hc, err := s.refreshHomeLocked(homes[0])
+		if err != nil {
+			return nil, err
+		}
+		return hc.allFiles, nil
+	}
+	var gen uint64
+	caches := make([]*dshHomeCache, 0, len(homes))
+	for _, h := range homes {
+		hc, err := s.refreshHomeLocked(h)
+		if err != nil {
+			return nil, err
+		}
+		caches = append(caches, hc)
+		gen += hc.gen + 1
+	}
+	key := strings.Join(homes, "\x00")
+	if s.mergedKey == key && s.mergedGen == gen {
+		return s.allFiles, nil
+	}
+	total := 0
+	for _, hc := range caches {
+		total += len(hc.allFiles)
+	}
+	out := make([]string, 0, total)
+	for _, hc := range caches {
+		out = append(out, hc.allFiles...)
+	}
+	s.mergedKey = key
+	s.mergedGen = gen
+	s.allFiles = out
+	return s.allFiles, nil
+}
+
+// FilesForSessions implements UsageSessionFileLocator, returning the root and
+// subagent logs for ids without globbing unchanged session directories.
+func (s *DSHUsageSource) FilesForSessions(ids map[string]bool) ([]string, error) {
+	homes := s.uniqueHomes()
+	if len(homes) == 0 || len(ids) == 0 {
+		return nil, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+	for _, h := range homes {
+		hc, err := s.refreshHomeLocked(h)
+		if err != nil {
+			return nil, err
+		}
+		for id, ok := range ids {
+			if !ok || id == "" {
+				continue
+			}
+			out = append(out, hc.byRoot[id]...)
+		}
+		for p, own := range hc.unresolved {
+			if ids[own] {
+				out = append(out, p)
+			}
+		}
+	}
+	if len(out) > 1 {
+		sort.Strings(out)
 	}
 	return out, nil
 }
@@ -68,27 +332,41 @@ func (s *DSHUsageSource) SessionID(path string) string {
 	dir := filepath.Dir(path)
 	id := filepath.Base(dir)
 	sessions := filepath.Dir(filepath.Dir(dir))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var sessionDirs map[string]string
+	if hc := s.homesCache[filepath.Clean(filepath.Dir(sessions))]; hc != nil {
+		sessionDirs = hc.sessionDirs
+	}
+	root, _ := s.resolveRootLocked(sessions, id, dir, sessionDirs)
+	return root
+}
+
+func (s *DSHUsageSource) resolveRootLocked(sessions, id, dir string, sessionDirs map[string]string) (string, bool) {
 	visited := map[string]bool{}
 	for !visited[id] {
 		visited[id] = true
-		parent, ok := s.parentOf(sessions, id, dir)
-		if !ok || parent == "" {
-			return id
+		parent, ok := s.parentOfLocked(sessions, id, dir, sessionDirs)
+		if !ok {
+			return id, false
+		}
+		if parent == "" {
+			return id, true
 		}
 		id, dir = parent, ""
 	}
-	return id
+	return id, true
 }
 
-// parentOf reads (once) the session header of id. dir is its directory when
-// known, else it is looked up under sessions/*/<id>.
-func (s *DSHUsageSource) parentOf(sessions, id, dir string) (string, bool) {
+// parentOfLocked reads (once) the session header of id. dir is its directory when
+// known, else it is looked up from sessionDirs or under sessions/*/<id>.
+func (s *DSHUsageSource) parentOfLocked(sessions, id, dir string, sessionDirs map[string]string) (string, bool) {
 	key := filepath.Join(sessions, id)
-	s.mu.Lock()
-	p, ok := s.parents[key]
-	s.mu.Unlock()
-	if ok {
+	if p, ok := s.parents[key]; ok {
 		return p, true
+	}
+	if dir == "" && sessionDirs != nil {
+		dir = sessionDirs[id]
 	}
 	if dir == "" {
 		m, _ := filepath.Glob(filepath.Join(sessions, "*", id))
@@ -111,12 +389,10 @@ func (s *DSHUsageSource) parentOf(sessions, id, dir string) (string, bool) {
 	if head == nil || json.Unmarshal(head, &hdr) != nil || hdr.Type != "session" {
 		return "", false // not written yet; asked again next import
 	}
-	s.mu.Lock()
 	if s.parents == nil {
 		s.parents = map[string]string{}
 	}
 	s.parents[key] = hdr.ParentSession
-	s.mu.Unlock()
 	return hdr.ParentSession, true
 }
 
@@ -175,6 +451,13 @@ func (s *DSHUsageSource) ReadUsage(path, sid string, st *UsageFileState) ([]Usag
 	own := filepath.Base(filepath.Dir(path))
 	if !strings.HasSuffix(path, ".zstd") {
 		return readUsageLines(path, dshOwnLines{s, own}, sid, st)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if info.Size() == st.Offset {
+		return nil, nil
 	}
 	buf, err := os.ReadFile(path)
 	if err != nil {

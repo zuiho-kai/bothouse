@@ -30,13 +30,29 @@ const (
 	boardCacheMaxEntries = 64
 )
 
-type boardFileStamp struct {
+// FileStamp identifies a file or directory version across stat calls.
+type FileStamp struct {
 	exists    bool
 	size      int64
 	modNano   int64
 	dev       uint64
 	ino       uint64
 	ctimeNano int64
+}
+
+// Exists reports whether the path existed when the stamp was taken.
+func (s FileStamp) Exists() bool { return s.exists }
+
+type boardFileStamp = FileStamp
+
+// StatFileStamp returns the FileStamp of path, or a zero stamp if it does not exist.
+func StatFileStamp(path string) (FileStamp, error) {
+	return statBoardFile(path)
+}
+
+// NewFileStamp builds a FileStamp from an existing os.FileInfo.
+func NewFileStamp(fi os.FileInfo) FileStamp {
+	return newFileStamp(fi)
 }
 
 func statBoardFile(path string) (boardFileStamp, error) {
@@ -74,7 +90,63 @@ type boardFileSnapshot struct {
 	rawSpans   map[int]rawRowSpan
 	askStamps  map[int]boardFileStamp
 	rawJSONErr error
+
+	closedOnce  sync.Once
+	closedIDs   map[int]bool
+	doneIDsOnce sync.Once
+	doneIDs     map[int]bool
 }
+
+// itemRefByID returns a shallow read-only copy of the latest row for id.
+// Callers must not mutate slice or map fields on the returned item.
+func (s *boardFileSnapshot) itemRefByID(id int) (teamTaskBoardItem, bool) {
+	if s == nil || id <= 0 {
+		return teamTaskBoardItem{}, false
+	}
+	idx, ok := s.byID[id]
+	if !ok || idx < 0 || idx >= len(s.items) {
+		return teamTaskBoardItem{}, false
+	}
+	return s.items[idx], true
+}
+
+func (s *boardFileSnapshot) closedIDSet() map[int]bool {
+	if s == nil {
+		return emptyClosedBoardIDs
+	}
+	s.closedOnce.Do(func() {
+		closed := make(map[int]bool, len(s.byID))
+		for id, idx := range s.byID {
+			if id <= 0 || idx < 0 || idx >= len(s.items) {
+				continue
+			}
+			it := s.items[idx]
+			if !it.notCompleted() || (it.AutoPruned != "" && (it.ReviewAccepted != "" || it.ClosureFinal)) {
+				closed[id] = true
+			}
+		}
+		for changed := true; changed; {
+			changed = false
+			for id, idx := range s.byID {
+				if id <= 0 || closed[id] || idx < 0 || idx >= len(s.items) {
+					continue
+				}
+				it := s.items[idx]
+				if !it.notCompleted() {
+					continue
+				}
+				if ref := boardItemSupersededByID(it); ref > 0 && ref != id && closed[ref] {
+					closed[id] = true
+					changed = true
+				}
+			}
+		}
+		s.closedIDs = closed
+	})
+	return s.closedIDs
+}
+
+var emptyClosedBoardIDs = map[int]bool{}
 
 type boardFileCacheEntry struct {
 	mu       sync.RWMutex
@@ -164,9 +236,16 @@ func refreshAskTexts(snap *boardFileSnapshot) *boardFileSnapshot {
 	if snap == nil || len(snap.askStamps) == 0 {
 		return snap
 	}
-	updated := *snap
-	updated.items = slices.Clone(snap.items)
-	updated.askStamps = make(map[int]boardFileStamp, len(snap.askStamps))
+	updated := &boardFileSnapshot{
+		dir:        snap.dir,
+		name:       snap.name,
+		stamp:      snap.stamp,
+		items:      slices.Clone(snap.items),
+		byID:       snap.byID,
+		rawSpans:   snap.rawSpans,
+		askStamps:  make(map[int]boardFileStamp, len(snap.askStamps)),
+		rawJSONErr: snap.rawJSONErr,
+	}
 	for i := range updated.items {
 		if updated.items[i].Ask == nil {
 			continue
@@ -183,7 +262,7 @@ func refreshAskTexts(snap *boardFileSnapshot) *boardFileSnapshot {
 			updated.items[i].askText = ""
 		}
 	}
-	return &updated
+	return updated
 }
 
 // parseTeamTaskBoardFile reads and parses a board JSONL file once, keeping typed items
@@ -498,16 +577,26 @@ func (l *boardDirLookup) byID(dir string, id int) *teamTaskBoardItem {
 	return doneSnap.itemByID(id)
 }
 
+func (s *boardFileSnapshot) doneIDSet() map[int]bool {
+	if s == nil {
+		return emptyClosedBoardIDs
+	}
+	s.doneIDsOnce.Do(func() {
+		ids := make(map[int]bool, len(s.byID))
+		for id := range s.byID {
+			ids[id] = true
+		}
+		s.doneIDs = ids
+	})
+	return s.doneIDs
+}
+
 func boardDoneIDSet(dir string) map[int]bool {
-	ids := make(map[int]bool)
 	snap, _ := loadTeamTaskBoardSnapshot(dir, team.TaskBoardDoneFile)
 	if snap == nil {
-		return ids
+		return emptyClosedBoardIDs
 	}
-	for id := range snap.byID {
-		ids[id] = true
-	}
-	return ids
+	return snap.doneIDSet()
 }
 
 func (it teamTaskBoardItem) hasClosureOriginal() bool {

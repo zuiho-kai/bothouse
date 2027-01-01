@@ -263,14 +263,23 @@ func syncMilestoneCards(engine *Engine, items []teamTaskBoardItem, now time.Time
 			goals[item.ID] = item
 		}
 	}
+	needDone := false
 	for id, state := range states {
 		if _, ok := goals[id]; !ok && !state.Closed {
-			for _, done := range readTeamTaskBoardFile(dir, team.TaskBoardDoneFile) {
-				if saved, exists := states[done.ID]; exists && !saved.Closed && done.DoneAt != "" {
-					goals[done.ID] = done
+			needDone = true
+			break
+		}
+	}
+	if needDone {
+		if doneSnap, _ := loadTeamTaskBoardSnapshot(dir, team.TaskBoardDoneFile); doneSnap != nil {
+			for id, state := range states {
+				if _, ok := goals[id]; ok || state.Closed {
+					continue
+				}
+				if done, ok := doneSnap.itemRefByID(id); ok && done.DoneAt != "" {
+					goals[id] = cloneTeamTaskBoardItem(done)
 				}
 			}
-			break
 		}
 	}
 	if len(goals) == 0 {

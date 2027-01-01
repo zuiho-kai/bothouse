@@ -655,36 +655,14 @@ func depsWokeKey(it teamTaskBoardItem) string {
 	return fmt.Sprintf("%d@%s", it.ID, strings.Join(deps, ","))
 }
 
+// closedBoardIDs returns a cached read-only set of closed board IDs from
+// board-done.jsonl. Callers must not mutate the returned map.
 func closedBoardIDs(dir string) map[int]bool {
-	closed := map[int]bool{}
 	snap, _ := loadTeamTaskBoardSnapshot(dir, team.TaskBoardDoneFile)
 	if snap == nil {
-		return closed
+		return emptyClosedBoardIDs
 	}
-	latest := make(map[int]teamTaskBoardItem, len(snap.byID))
-	for id, idx := range snap.byID {
-		if id > 0 && idx >= 0 && idx < len(snap.items) {
-			latest[id] = snap.items[idx]
-		}
-	}
-	for id, it := range latest {
-		if !it.notCompleted() || (it.AutoPruned != "" && (it.ReviewAccepted != "" || it.ClosureFinal)) {
-			closed[id] = true
-		}
-	}
-	for changed := true; changed; {
-		changed = false
-		for id, it := range latest {
-			if closed[id] || !it.notCompleted() {
-				continue
-			}
-			if ref := boardItemSupersededByID(it); ref > 0 && ref != id && closed[ref] {
-				closed[id] = true
-				changed = true
-			}
-		}
-	}
-	return closed
+	return snap.closedIDSet()
 }
 
 func boardDepsClosed(deps []int, closed map[int]bool, assumeClosed int) bool {
