@@ -1920,6 +1920,14 @@ func (e *Engine) dispatchMessage(p Platform, msg *Message, route messageRoute) {
 		return
 	}
 
+	// A /new or /cancel during the gate wait drops the record this message was routed to; a turn
+	// on it would never be saved.
+	if sessions.FindByID(session.ID) != session {
+		if session = sessions.activeForMessage(msg.SessionKey, msg.panelTarget); session == nil {
+			return
+		}
+	}
+
 	// Ensure an interactiveState entry exists before taking the session lock.
 	// Without this, concurrent messages can observe the session as busy during
 	// startup but still find no state to queue into.
