@@ -679,6 +679,7 @@ type stageSwapPendingSync struct {
 	BaseFixAuthor     string    `json:"base_fix_author,omitempty"`
 	BaseFixCommit     string    `json:"base_fix_commit,omitempty"`
 	BaseSwapUpdatedAt string    `json:"base_swap_updated_at,omitempty"`
+	BaseBound         string    `json:"base_bound,omitempty"`
 }
 
 var errStageSwapStaleBaseline = errors.New("stage swap board baseline changed")
@@ -740,6 +741,9 @@ func persistStageSwapToBoardChecked(dir string, id int, upd stageSwapPendingSync
 		curAuthor := team.BoardRowString(row, "fix_author")
 		curCommit := team.BoardRowString(row, "fix_commit")
 		curUpdatedAt := team.BoardRowString(row, "swap_updated_at")
+		curBound := team.BoardRowString(row, "bound")
+		curWS := team.BoardRowString(row, "ws")
+		rebound := (upd.BaseBound != "" && curBound != upd.BaseBound) || curWS != ""
 
 		if curState == upd.SwapState && curCount == upd.SwapCount &&
 			curAuthor == upd.FixAuthor && (upd.FixCommit == "" || curCommit == upd.FixCommit) {
@@ -787,15 +791,15 @@ func persistStageSwapToBoardChecked(dir string, id int, upd stageSwapPendingSync
 		if upd.Reviewer != "" {
 			row["reviewer"] = team.RawJSON(upd.Reviewer)
 		}
-		if upd.Status != "" {
+		if !rebound && upd.Status != "" {
 			row["status"] = team.RawJSON(upd.Status)
 		}
 		row["swap_updated_at"] = team.RawJSON(now.UTC().Format(time.RFC3339Nano))
 		row["at"] = team.RawJSON(now.Format("01-02 15:04"))
-		if team.BoardRowString(row, "returned_at") == "" {
+		if !rebound && team.BoardRowString(row, "returned_at") == "" {
 			row["returned_at"] = team.RawJSON(now.UTC().Format(time.RFC3339))
 		}
-		if upd.SwapState == "awaiting_author_verify" {
+		if !rebound && upd.SwapState == "awaiting_author_verify" {
 			for _, k := range []string{"review_rejected", "paused", "pause_why", "halted"} {
 				delete(row, k)
 			}
@@ -1312,6 +1316,7 @@ func followEvent(e *Engine, chat, source, text string, board int, input bool, jo
 					BaseFixAuthor:     item.FixAuthor,
 					BaseFixCommit:     item.FixCommit,
 					BaseSwapUpdatedAt: item.SwapUpdatedAt,
+					BaseBound:         item.Bound,
 				}
 				hasPendingSync = true
 				if record.Owner != "" {
@@ -1365,6 +1370,7 @@ func followEvent(e *Engine, chat, source, text string, board int, input bool, jo
 						BaseFixAuthor:     item.FixAuthor,
 						BaseFixCommit:     item.FixCommit,
 						BaseSwapUpdatedAt: item.SwapUpdatedAt,
+						BaseBound:         item.Bound,
 					}
 					hasPendingSync = true
 					if record.Owner != "" {
@@ -1413,6 +1419,7 @@ func followEvent(e *Engine, chat, source, text string, board int, input bool, jo
 						BaseFixAuthor:     item.FixAuthor,
 						BaseFixCommit:     item.FixCommit,
 						BaseSwapUpdatedAt: item.SwapUpdatedAt,
+						BaseBound:         item.Bound,
 					}
 					hasPendingSync = true
 					record.request("复审人已追加修复提交，身份互换由登记的非本次修复人核对增量 diff", now)
