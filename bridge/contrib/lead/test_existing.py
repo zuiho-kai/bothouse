@@ -72,7 +72,8 @@ class BoardRecordsTest(unittest.TestCase):
         import types
         fake = types.SimpleNamespace(
             done_records=lambda: [{"id": 1, "where": "/a.md", "status": "已完成"},
-                                  {"id": 2, "where": "/b.md", "status": "暂停", "auto_pruned": "暂停超过 7 天"}],
+                                  {"id": 2, "where": "/b.md", "status": "暂停", "auto_pruned": "暂停超过 7 天"},
+                                  {"id": 4, "where": "/d.md", "status": "已归档", "archived": True, "archive_why": "已替代"}],
             items=lambda: [{"id": 3, "where": "/c.md"}])
         old = sys.modules.get("board")
         sys.modules["board"] = fake

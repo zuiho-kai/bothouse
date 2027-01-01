@@ -17,7 +17,8 @@ import {
 } from '../broadcast.ts';
 import type { PetRouteDeps, RouteInput } from './types.ts';
 import type { RouteResult } from '../http.ts';
-import { failResult, invalidJson, methodNotAllowed, okResult } from './result.ts';
+import { failureBody, failResult, invalidJson, methodNotAllowed, okResult } from './result.ts';
+import type { DesktopReplyInput } from '../../shared/reply-playback.ts';
 
 const QUESTION_PREVIEW_LIMIT = 80;
 
@@ -162,7 +163,7 @@ export async function handleInteractionRoutes(deps: PetRouteDeps, input: RouteIn
               .join('')
               .trimEnd() + '...'
           : replyTo;
-      state.writePet(d.petId, 'say', {
+      const reply: DesktopReplyInput & { chatReply?: true } = {
         text: d.text,
         ...pic,
         duration: d.duration,
@@ -177,7 +178,15 @@ export async function handleInteractionRoutes(deps: PetRouteDeps, input: RouteIn
           : speak && voiceTo
             ? { voiceTo }
             : {}),
-      });
+      };
+      if (reply.chatReply && want !== 'web') {
+        const receipt = deps.ctx.queueDesktopReply?.(d.petId, reply);
+        if (receipt?.ok) return okResult({ ok: true });
+        if (receipt?.error === 'reply-queue-full') {
+          return { kind: 'json', status: 429, obj: failureBody('voice-busy', 'Desktop reply queue is full') };
+        }
+      }
+      state.writePet(d.petId, 'say', reply);
       return okResult({ ok: true });
     } catch (e) {
       // 配置读取失败等（安装损坏）→ 显式失败，不静默

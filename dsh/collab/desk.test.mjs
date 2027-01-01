@@ -223,13 +223,13 @@ test('desk names: PUT saves a custom nametag, GET returns it, empty name restore
   assert.deepEqual((await call('PUT', { id: 'cjiang', name: '' })).body, { names: {} });
 });
 
-test('roster defaults nametags to model names and keeps old nicknames as aliases', () => {
+test('roster defaults nametags to neutral model names and stays in sync with inline HTML', () => {
   const roster = JSON.parse(readFileSync(new URL('./desk/roster.json', import.meta.url), 'utf8'));
   const by = Object.fromEntries(roster.members.map(m => [m.project, m]));
-  assert.equal(by.cjiang.name, 'Claude'); assert.ok(by.cjiang.aliases.includes('C酱'));
-  assert.equal(by.deep.name, 'DeepSeek'); assert.ok(by.deep.aliases.includes('肥鱼'));
-  assert.equal(by.gge.name, 'GPT'); assert.ok(by.gge.aliases.includes('G哥'));
-  assert.equal(by.gjiang.name, 'Gemini'); assert.ok(by.gjiang.aliases.includes('大豆包'));
+  assert.equal(by.claude.name, 'Claude'); assert.ok(by.claude.aliases.includes('claude'));
+  assert.equal(by.deepseek.name, 'DeepSeek'); assert.ok(by.deepseek.aliases.includes('dsh'));
+  assert.equal(by.gpt.name, 'GPT'); assert.ok(by.gpt.aliases.includes('codex'));
+  assert.equal(by.gemini.name, 'Gemini'); assert.ok(by.gemini.aliases.includes('gemini'));
   assert.equal(by.grok.name, 'Grok');
   const page = readFileSync(new URL('./desk/index.html', import.meta.url), 'utf8');
   const embedded = JSON.parse(page.split('<script type="application/json" id="roster">')[1].split('</script>')[0]);

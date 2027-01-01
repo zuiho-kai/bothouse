@@ -263,7 +263,7 @@ export function PetControlPanel({
             先给{memberName ? ` ${memberName} ` : '这个成员'}挑一个形象：点下面任意一个，桌宠就会出现在桌面上。
           </p>
         )}
-        {showSkinGrid && (['自家角色', '模型'] as const).map(group => (
+        {showSkinGrid && (['模型', '角色'] as const).map(group => (
           <div key={group} className="mt-2.5">
             <p className="text-[11px] text-ink-mute mb-1.5">{group}</p>
             <div className="grid grid-cols-4 gap-2 sm:grid-cols-6">

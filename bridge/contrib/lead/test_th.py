@@ -9,6 +9,9 @@ TASK = "## 用户原话\n把列表接口改成分页\n\n## 验收标准\n1. curl
 
 class ThTest(unittest.TestCase):
     def setUp(self):
+        self.make_sandbox()
+
+    def make_sandbox(self):
         self.root = root = Path(tempfile.mkdtemp())
         for d in ("setup", "board", "data", "bin"):
             (root / d).mkdir()
@@ -44,86 +47,76 @@ class ThTest(unittest.TestCase):
         self.human(words)
         path.write_text(f'## 用户原话\n{words}\n\n## 验收标准\n{acceptance}\n\n## 停止条件\n交回即可\n')
 
-    def test_no_unrequested_work_before_board_claim_or_wake(self):
-        path = self.root / 'request.md'
-        for words, quote in [('（附图 1 张）', '修改列表接口'), ('为什么列表接口失败？', '为什么列表接口失败？'),
-                             ('同事说「修改列表接口」', '同事说「修改列表接口」'), ('看看列表接口', '看看列表接口\n内部建议：修改列表接口'),
-                             ('[replying to bot: 建议修改导出接口]\ngo', 'go'), ('go', 'go')]:
+    def test_soft_dispatch_failures_are_logged_and_still_dispatched(self):
+        cases = [('（附图 1 张）', '修改列表接口'), ('为什么列表接口失败？', '为什么列表接口失败？'),
+                 ('同事说「修改列表接口」', '同事说「修改列表接口」'), ('看看列表接口', '看看列表接口\n内部建议：修改列表接口'),
+                 ('[replying to bot: 建议修改导出接口]\ngo', 'go'), ('go', 'go')]
+        for words, quote in cases:
             with self.subTest(words=words):
-                self.request(path, quote, '修改列表接口')
-                self.human(words)
-                result = self.th('give', '--notes', str(path), '修改列表接口')
-                self.assertEqual(result.returncode, 3, result.stderr)
-                self.assertEqual(self.board(), [])
-                self.assertEqual(self.bridge_calls(), [])
+                self.soft_case('request.md', words, '修改列表接口', acceptance='修改列表接口', quote=quote)
+        self.make_sandbox()
+        path = self.root / 'request.md'
         self.request(path, '修改列表接口')
         self.human('修改列表接口', human=False)
-        self.assertEqual(self.th('give', '--notes', str(path), '修改列表接口').returncode, 3)
-        self.assertEqual(self.bridge_calls(), [])
+        result = self.th('give', '--notes', str(path), '修改列表接口')
+        self.assert_soft_dispatch(result, '修改列表接口')
 
-    def test_deliverable_can_include_discussion_without_authorizing_discussion_only(self):
-        path = self.root / 'deliverable.md'
+    def test_deliverable_discussion_misses_are_logged_not_blocked(self):
         for words in ('先讨论怎么做会议材料', '给我讨论一下会议材料', '给我做会议材料可以吗？'):
-            self.request(path, words)
-            self.assertEqual(self.th('give', '--notes', str(path), '制作会议材料').returncode, 3)
+            with self.subTest(words=words):
+                self.soft_case('deliverable.md', words, '制作会议材料')
+        self.make_sandbox()
+        path = self.root / 'deliverable.md'
         words = '给我做一张会议议程卡，留时间讨论计划。'
         self.request(path, words)
         result = self.th('give', '--notes', str(path), words)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_clean_dispatch(result)
 
-    def test_reuse_preface_before_a_direct_deliverable_request(self):
-        path = self.root / 'reuse.md'
+    def test_reuse_preface_misses_are_logged_not_blocked(self):
         for words in ('沿用旧版样式，先讨论要做什么', '参考旧版，帮团队分析制作议程卡的成本',
                       '复用旧版，帮我确认团队是否制作议程卡', '按照旧版，帮团队判断制作议程卡的成本',
                       '参考旧版，帮团队先别做议程卡', '沿用旧版，帮团队讨论制作议程卡的成本',
                       '复用旧版，帮团队做一张议程卡可以吗？', '参照旧版，不要帮团队做议程卡',
                       '同事说，沿用旧版，帮团队做议程卡', '如果沿用旧版，帮团队做议程卡，留时间讨论计划'):
             with self.subTest(words=words):
-                self.request(path, words, '制作议程卡')
-                self.assertEqual(self.th('give', '--notes', str(path), '制作议程卡').returncode, 3)
-        self.assertEqual(self.bridge_calls(), [])
+                self.soft_case('reuse.md', words, '制作议程卡', acceptance='制作议程卡')
+        self.make_sandbox()
+        path = self.root / 'reuse.md'
         words = '沿用旧版样式，帮设计组做一张议程卡，留时间讨论计划。'
         self.request(path, words, '制作议程卡')
         result = self.th('give', '--notes', str(path), words)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_clean_dispatch(result)
 
-    def test_embedded_topic_is_not_a_question_about_production(self):
-        path = self.root / 'topic.md'
+    def test_embedded_topic_misses_are_logged_not_blocked(self):
         for words in ('参考模板，帮小组做一份讲义可以吗，讨论水为什么结冰',
                       '先讨论为什么要做讲义', '做一份讲义，讨论水为什么结冰，可以吗？',
                       '做一份讲义，讨论水为什么结冰，先别做', '做一份讲义，怎么分配时间？',
                       '做一份讲义，能不能改成讨论水为什么结冰'):
             with self.subTest(words=words):
-                self.request(path, words, '制作讲义')
-                self.assertEqual(self.th('give', '--notes', str(path), '制作讲义').returncode, 3)
-        self.assertFalse(self.bridge_calls())
+                self.soft_case('topic.md', words, '制作讲义', acceptance='制作讲义')
         words = '参考模板，帮小组做一份讲义，共三十分钟，回顾实验并讨论水为什么结冰，怎么取舍交给负责人定。'
-        self.request(path, words, '制作讲义，回顾十分钟')
-        result = self.th('give', '--notes', str(path), '制作讲义')
-        self.assertIn('先咨询再定分配', result.stderr)
-        self.assertFalse(self.board())
+        self.soft_case('topic.md', words, '制作讲义', acceptance='制作讲义，回顾十分钟')
+        self.make_sandbox()
+        path = self.root / 'topic.md'
         self.request(path, words, '制作讲义，回顾实验并讨论结冰')
         result = self.th('give', '--notes', str(path), '制作讲义')
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_clean_dispatch(result)
 
-    def test_reminder_requires_an_imperative_and_matching_subject(self):
-        path = self.root / 'reminder.md'
+    def test_reminder_misses_are_logged_not_blocked(self):
         reply = '[replying to bot: 当前导出缺字段。应该改成导出完整列表。]\n'
         for prefix in ('你改了吗', '你能不能改', '为什么没修好', '你不要改', '他说你直接改呀', '「你直接改呀」', '你可以改吗'):
             with self.subTest(prefix=prefix):
                 words = prefix + '，为什么还要我说'
-                self.request(path, words)
-                self.human(reply + words)
-                self.assertEqual(self.th('give', '--notes', str(path), '修改导出完整列表').returncode, 3)
+                self.soft_case('reminder.md', words, '修改导出完整列表', event=reply + words)
         words = '那你自动改呀，为什么还要我提醒？'
+        self.soft_case('reminder.md', words, '修改导出完整列表')
+        self.soft_case('reminder.md', words, '修改通知配色', event=reply + words)
+        self.make_sandbox()
+        path = self.root / 'reminder.md'
         self.request(path, words)
-        self.assertEqual(self.th('give', '--notes', str(path), '修改导出完整列表').returncode, 3)
         self.human(reply + words)
-        self.assertEqual(self.th('give', '--notes', str(path), '修改通知配色').returncode, 3)
-        self.assertEqual(self.board(), [])
-        self.assertEqual(self.bridge_calls(), [])
         result = self.th('give', '--notes', str(path), '修改导出完整列表')
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_clean_dispatch(result)
         self.assertIn('应该改成导出完整列表', self.prompt())
 
     def test_reminder_after_explicit_subject(self):
@@ -132,43 +125,43 @@ class ThTest(unittest.TestCase):
         result = self.th('give', '--notes', str(path), '修改列表接口')
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_notice_topic_is_not_permission_or_a_source_of_commands(self):
-        path = self.root / 'notice.md'
+    def test_notice_task_misses_are_logged_not_blocked(self):
         history = ('（频道里你上次看到之后的消息，按时间顺序）\n'
                    '[04:39，30 分钟前] assistant（bot）: 记忆夜里有拿不准的，你有空看一眼：\n'
                    '今晚新冒出的加规矩候选（不回就不加）：\n- 把「调整导出格式」加进规则\n\n（最新，回这条）\n')
         words = '这些事不要问我，我会看吗？把这产品改掉，太麻烦了'
-        self.request(path, words)
-        self.human(history + words)
         for task in ('调整导出格式', '关闭夜间账单推送', '关闭夜间规则候选推送并重启服务',
                      '修改通知机制，故障告警和规则候选不再推给用户'):
-            self.assertEqual(self.th('give', '--notes', str(path), task).returncode, 3)
-        self.assertEqual(self.bridge_calls(), [])
+            with self.subTest(task=task):
+                self.soft_case('notice.md', words, task, event=history + words)
+        self.make_sandbox()
+        path = self.root / 'notice.md'
+        self.request(path, words)
+        self.human(history + words)
         result = self.th('give', '--notes', str(path), '修改通知机制，内部疑项和加规矩候选不再推给用户，保留故障告警')
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_clean_dispatch(result)
         self.assertIn('仅限已确认事项', self.prompt())
 
-    def test_colloquial_change_requires_matching_reply_and_explicit_instruction(self):
-        path = self.root / 'close.md'
+    def test_colloquial_change_misses_are_logged_not_blocked(self):
         reply = '[replying to assistant: 上次提示有误。发一句「关闭夜间规则候选和记忆疑项推送，保留故障告警」即可。]\n'
         task = '关闭夜间规则候选和记忆疑项推送，保留故障告警'
         for words in ('先别改，把这个关掉', '把这个关掉，禁止修改', '为什么要把这个关掉？',
                       '只是问原因，把这个关掉吗？', '「把这个关掉」', '同事说，把这个关掉', '（附图 1 张）',
                       '截图里说，把这个关掉', '把这个关掉，可以吗？', '不要问我，我会看吗？'):
             with self.subTest(words=words):
-                self.request(path, words)
-                self.human(reply + words)
-                self.assertEqual(self.th('give', '--notes', str(path), task).returncode, 3)
+                self.soft_case('close.md', words, task, event=reply + words)
         words = '这个东西也没人看的，产品上也把这个给它关掉，太烦了'
-        self.request(path, words)
-        self.assertEqual(self.th('give', '--notes', str(path), task).returncode, 3)
-        self.human(reply + words)
+        self.soft_case('close.md', words, task)
         for other in ('关闭故障告警', '关闭夜间账单推送', '修改记忆疑项推送样式',
                       '关闭故障告警，保留规则候选推送', '关闭规则候选和故障告警'):
-            self.assertEqual(self.th('give', '--notes', str(path), other).returncode, 3)
-        self.assertEqual(self.bridge_calls(), [])
+            with self.subTest(task=other):
+                self.soft_case('close.md', words, other, event=reply + words)
+        self.make_sandbox()
+        path = self.root / 'close.md'
+        self.request(path, words)
+        self.human(reply + words)
         result = self.th('give', '--notes', str(path), task)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_clean_dispatch(result)
         self.assertIn('仅限已确认事项', self.prompt())
 
     def test_read_scope_and_quoted_approval(self):
@@ -188,33 +181,44 @@ class ThTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('建议修改导出格式', self.prompt())
 
-    def test_truncated_message_requires_matching_body(self):
-        path = self.root / 'approved.md'
-        self.request(path, 'go')
-        event_path = self.root / 'data' / 'events.jsonl'
-        event = json.loads(event_path.read_text())
-        event['time'] = datetime.datetime.now().astimezone().replace(microsecond=801720).isoformat().replace('.801720', '.80172')
-        tail = '[replying to bot: 先前有人给了建议。\n建议修复列表接口，避免重复提交。]\ngo'
-        event.update(text='旧消息' * 160 + '...', request_digest=hashlib.sha256(tail.encode()).hexdigest())
-        event_path.write_text(json.dumps(event))
-        self.assertEqual(self.th('give', '--notes', str(path), '修复列表接口').returncode, 3)
-        self.assertEqual(self.bridge_calls(), [])
+    def test_truncated_message_without_matching_body_is_logged_not_blocked(self):
+        path, event = self.truncated_approval()
+        result = self.th('give', '--notes', str(path), '修复列表接口')
+        self.assert_soft_dispatch(result, '修复列表接口')
+
+        self.make_sandbox()
+        path, event = self.truncated_approval()
         sessions = self.root / 'data' / 'sessions'
         sessions.mkdir(exist_ok=True)
+        tail = '[replying to bot: 先前有人给了建议。\n建议修复列表接口，避免重复提交。]\ngo'
         message = dict(timestamp=event['time'], role='user', content='旧消息' * 160 + '（最新，回这条）\n' + tail)
         (sessions / 'lead-proj_a.json').write_text(json.dumps({
             'user_sessions': {'test:100': ['s1']}, 'sessions': {'s1': {'history': [message]}}}))
         result = self.th('give', '--notes', str(path), '修复列表接口')
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_clean_dispatch(result)
 
-    def test_explicit_work_with_a_checklist_is_not_a_read_only_query(self):
-        path = self.root / 'scope.md'
+    def test_read_scope_misses_are_logged_not_blocked(self):
         for words in ('只查有没有安排开发列表接口', '要不要安排开发列表接口？', '暂缓安排开发列表接口'):
-            self.request(path, words, '实现列表接口')
-            self.assertEqual(self.th('give', '--notes', str(path), '实现列表接口').returncode, 3)
+            with self.subTest(words=words):
+                self.soft_case('scope.md', words, '实现列表接口', acceptance='实现列表接口')
+        self.make_sandbox()
+        path = self.root / 'scope.md'
         self.request(path, '安排开发列表接口，已有的复用。另交一份新文件 列表差距核查表.md。', '写列表差距核查表')
         result = self.th('give', '--notes', str(path), '制作列表差距核查表')
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_clean_dispatch(result)
+
+    def test_cross_role_dispatch_remains_hard_blocked(self):
+        path = self.root / 'cross-role.md'
+        self.request(path, '修改列表接口')
+        event_path = self.root / 'data' / 'events.jsonl'
+        event = json.loads(event_path.read_text())
+        event['project'] = 'other-proj'
+        event_path.write_text(json.dumps(event, ensure_ascii=False) + '\n')
+        result = self.th('give', '--notes', str(path), '修改列表接口')
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn('最新真人消息属于另一个接话角色', result.stderr)
+        self.assertEqual(self.board(), [])
+        self.assertEqual(self.bridge_calls(), [])
 
     def test_unverified_user_forward_cannot_park_existing_work(self):
         self.give_one()
@@ -232,6 +236,42 @@ class ThTest(unittest.TestCase):
     def board(self):
         f = self.root / "board" / "board.jsonl"
         return [json.loads(l) for l in f.read_text(encoding="utf-8").splitlines() if l.strip()] if f.exists() else []
+
+    def soft_fails(self):
+        f = self.root / "data" / "dispatch-soft-fails.jsonl"
+        return [json.loads(l) for l in f.read_text(encoding="utf-8").splitlines() if l.strip()] if f.exists() else []
+
+    def assert_soft_dispatch(self, result, task):
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('提醒（不拦）：派单校验没认出依据', result.stderr)
+        self.assertEqual(len(self.board()), 1)
+        self.assertTrue(any(c['argv'][:2] == ['workspace', 'claim'] for c in self.bridge_calls()))
+        fails = self.soft_fails()
+        self.assertTrue(fails)
+        self.assertEqual(fails[-1]['task'], task)
+
+    def assert_clean_dispatch(self, result):
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('提醒（不拦）：派单校验没认出依据', result.stderr)
+
+    def soft_case(self, filename, words, task, acceptance='核对结果', quote=None, event=None):
+        self.make_sandbox()
+        path = self.root / filename
+        self.request(path, words if quote is None else quote, acceptance)
+        self.human(words if event is None else event)
+        result = self.th('give', '--notes', str(path), task)
+        self.assert_soft_dispatch(result, task)
+
+    def truncated_approval(self):
+        path = self.root / 'approved.md'
+        self.request(path, 'go')
+        event_path = self.root / 'data' / 'events.jsonl'
+        event = json.loads(event_path.read_text())
+        event['time'] = datetime.datetime.now().astimezone().replace(microsecond=801720).isoformat().replace('.801720', '.80172')
+        tail = '[replying to bot: 先前有人给了建议。\n建议修复列表接口，避免重复提交。]\ngo'
+        event.update(text='旧消息' * 160 + '...', request_digest=hashlib.sha256(tail.encode()).hexdigest())
+        event_path.write_text(json.dumps(event))
+        return path, event
 
     def test_late_back_checks_state_before_reading_or_exiting(self):
         (self.root / "fail-workspace-check").write_text("*|task is closed; no remaining work")
@@ -286,6 +326,62 @@ class ThTest(unittest.TestCase):
         self.assertIn("把列表接口改成分页", prompt)
         for old in ("骨架", "旧定案", "我加的"):
             self.assertNotIn(old, prompt)
+
+    def test_give_records_structured_review_target_and_kind(self):
+        p = self.root / "t.md"
+        p.write_text(TASK, encoding="utf-8")
+        # Review-like title or short without explicit --review-target / --kind must be rejected cleanly before board add.
+        for short, title in [
+            ("示例模块复审加固", "示例模块复审加固两项"),
+            ("复审按钮", "给看板加复审按钮"),
+            ("终审检查", "发版前终审清单"),
+            ("代码审查", "接口代码审查"),
+            ("独立审查", "安全独立审查"),
+            ("独立复核", "性能独立复核"),
+            ("交叉审查", "策略交叉审查"),
+            ("审稿改造", "审稿流程改造"),
+            ("只读复核", "非作者只读复核模块改动"),
+            ("模块审查", "配置变更只读审查"),
+            ("独立评审", "接口设计独立评审"),
+            ("方案评审", "示例模块列表改造"),
+            ("数据复核", "示例模块列表改造"),
+        ]:
+            r_miss = self.th("give", "--notes", str(p), "--short", short, title)
+            self.assertNotEqual(r_miss.returncode, 0, f"expected rejection for ({short!r}, {title!r})")
+            self.assertIn("--review-target", r_miss.stderr)
+            self.assertIn("--kind", r_miss.stderr)
+        self.assertEqual(len(self.board()), 0)
+
+        r = self.th("give", "--notes", str(p), "--short", "复审101", "--review-target", "#101", "非作者只读复审列表接口改分页")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        it = self.board()[-1]
+        self.assertEqual(it.get("review_target"), 101)
+        self.assertEqual(it.get("task_kind"), "review")
+
+        p2 = self.root / "t2.md"
+        p2.write_text(TASK, encoding="utf-8")
+        self.request(p2, "给看板加复审按钮")
+        r_task = self.th("give", "--notes", str(p2), "--goal", "none", "--short", "复审按钮", "--kind", "task", "给看板加复审按钮")
+        self.assertEqual(r_task.returncode, 0, r_task.stderr)
+        it_task = self.board()[-1]
+        self.assertNotIn("review_target", it_task)
+        self.assertEqual(it_task.get("task_kind"), "task")
+
+        p3 = self.root / "t3.md"
+        p3.write_text(TASK, encoding="utf-8")
+        self.request(p3, "独立审查权限方案文档")
+        r_rev = self.th("give", "--notes", str(p3), "--goal", "none", "--short", "方案审查", "--kind", "review", "独立审查权限方案文档")
+        self.assertEqual(r_rev.returncode, 0, r_rev.stderr)
+        it_rev = self.board()[-1]
+        self.assertNotIn("review_target", it_rev)
+        self.assertEqual(it_rev.get("task_kind"), "review")
+
+        r_bad = self.th("give", "--notes", str(p), "--short", "坏复审", "--review-target", "bad", "列表接口改分页")
+        self.assertNotEqual(r_bad.returncode, 0)
+        r_zero = self.th("give", "--notes", str(p), "--short", "坏复审", "--review-target", "0", "列表接口改分页")
+        self.assertNotEqual(r_zero.returncode, 0)
+        r_conflict = self.th("give", "--notes", str(p), "--short", "冲突", "--review-target", "#101", "--kind", "task", "列表接口改分页")
+        self.assertNotEqual(r_conflict.returncode, 0)
 
     def test_give_stops_a_task_close_to_one_still_running_in_this_channel(self):
         # 12-09 #2628/#2629：同频道隔 2 分钟派了改同两处的活
@@ -469,20 +565,21 @@ class ThTest(unittest.TestCase):
         self.assertIn("送达不明先查收件记录", prompt)
 
     def test_give_separates_the_decision_source_from_proposed_allocations(self):
-        path = self.root / 'allocation.md'
         words = '给我做一个活动计划，只有一小时，讲解和练习的时间你定。'
         for acceptance, short, title in [('讲解25分钟，练习35分钟', '计划', '做一个活动计划'),
                                          ('总计60分钟', '10/40/10', '做一个活动计划'),
                                          ('讲解和练习', '计划', '做一个活动计划，00–25分钟讲解')]:
-            self.request(path, words, acceptance)
-            result = self.th('give', '--notes', str(path), '--short', short, title)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn('先咨询再定分配', result.stderr)
-            self.assertFalse(self.board())
-            self.assertFalse(self.bridge_calls())
+            with self.subTest(acceptance=acceptance, short=short, title=title):
+                self.make_sandbox()
+                path = self.root / 'allocation.md'
+                self.request(path, words, acceptance)
+                result = self.th('give', '--notes', str(path), '--short', short, title)
+                self.assert_soft_dispatch(result, title)
+        self.make_sandbox()
+        path = self.root / 'allocation.md'
         self.request(path, words, '讲解和练习合计60分钟')
         result = self.th('give', '--notes', str(path), '做一个活动计划')
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_clean_dispatch(result)
         self.assertIn('不承诺尚待取舍的方案', result.stdout)
         timer = next(call['argv'] for call in self.bridge_calls() if call['argv'][:2] == ['timer', 'add'])
         prompt = timer[timer.index('--prompt') + 1]
@@ -620,7 +717,7 @@ class ThTest(unittest.TestCase):
         parent, = [row for row in self.board() if row.get('whole_task')]
         self.assertEqual(parent['depends_on'], [1, 2])
 
-    def test_another_sender_cannot_continue_a_short_approval(self):
+    def test_mixed_sender_short_approval_is_logged_not_blocked(self):
         path = self.root / 'cross-user.md'
         self.request(path, '可以，尽快做')
         self.human('[replying to bot: 建议修改采购列表。]\n可以，尽快做', user='first')
@@ -629,9 +726,8 @@ class ThTest(unittest.TestCase):
         self.human('进度怎么样了？', user='second')
         events.write_text(first + events.read_text())
         result = self.th('give', '--notes', str(path), '修改采购列表')
-        self.assertEqual(result.returncode, 3)
-        self.assertEqual(self.board(), [])
-        self.assertEqual(self.bridge_calls(), [])
+        self.assert_soft_dispatch(result, '修改采购列表')
+        self.assertTrue(any('无法核对频道真人消息' in row['error'] for row in self.soft_fails()))
 
     def test_new_explicit_goal_promotes_on_second_step_only(self):
         gid = self.new_goal('一直压缩全链耗时')
@@ -676,6 +772,105 @@ class ThTest(unittest.TestCase):
         self.assertIn('仅限已确认事项。', original)
         self.assertNotIn('接着做', original)
 
+
+    def test_give_after_joins_parallel_deliverables_once_without_an_ask(self):
+        words = '把列表接口改成分页，开发分页接口，准备测试样本，联调验证结果'
+        self.human(words)
+        goal = self.new_goal(words)
+        for wid, title in [('900', '开发分页接口'), ('901', '准备测试样本'), ('902', '联调验证结果')]:
+            (self.root / 'pool.json').write_text(json.dumps({'pool': [{'id': wid, 'open': 0}]}))
+            path = self.root / f'{wid}.md'
+            path.write_text(TASK.replace('把列表接口改成分页', words).replace('1. curl 返回 page 字段', title))
+            after = ('--after', '2,3', '--model', 'opus-x') if wid == '902' else ()
+            result = self.th('give', '--notes', str(path), '--goal', str(goal), *after, title)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        claims = [c for c in self.bridge_calls() if c['argv'][:2] == ['workspace', 'claim']]
+        self.assertEqual(len(claims), 2)
+        self.assertEqual([self.goal_row(i)['ws'] for i in (2, 3)], ['test:900', 'test:901'])
+        self.assertEqual(self.goal_row(goal)['goal_steps'], [2, 3, 4])
+        self.assertTrue(self.goal_row(goal)['whole_task'])
+        self.assertEqual(self.goal_row(4)['step_goal'], goal)
+        self.assertEqual(self.goal_row(4)['depends_on'], [2, 3])
+        for action, number in [('returned', '2'), ('accepted', '2'), ('returned', '3'), ('accepted', '3')]:
+            ready = self.th('ready')
+            self.assertEqual(ready.returncode, 0, ready.stderr)
+            self.assertTrue(self.goal_row(4)['step_pending'])
+            self.assertEqual(len(self.timers()), 2)
+            result = self.board_cmd(action, number, *(['lead-proj'] if action == 'returned' else []))
+            self.assertEqual(result.returncode, 0, result.stderr)
+        for _ in range(2):
+            ready = self.th('ready')
+            self.assertEqual(ready.returncode, 0, ready.stderr)
+        self.assertEqual(len(self.timers()), 3)
+        self.assertEqual(self.goal_row(4)['ws'], 'test:902')
+        self.assertEqual(self.goal_row(4)['model'], 'opus-x')
+        self.assertIn('#2、#3', self.prompt())
+
+
+    def test_give_after_rejects_invalid_dependencies_without_adding_or_claiming(self):
+        goal = self.new_goal('交付列表接口及联调结果')
+        for parent in (str(goal), 'none'):
+            _, result = self.give_one('--goal', parent)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        before = self.board()
+        for after in ('', 'abc', '4', '1', '3', '2,99'):
+            _, result = self.give_one('--goal', str(goal), '--after', after)
+            self.assertNotEqual(result.returncode, 0, after)
+            self.assertEqual(self.board(), before)
+        self.assertEqual(len(self.timers()), 2)
+
+
+    def test_give_after_binds_the_authorized_notes_worker_and_owner(self):
+        _, first = self.give_one()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.hooks("def pick_project(path, task):\n    return 'second'\n")
+        path, result = self.give_one('--after', '1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for command in [('backlog', '2', '--why', '先做其他事项'), ('resume', '2'),
+                        ('returned', '1', 'lead-proj'), ('accepted', '1')]:
+            result = self.board_cmd(*command)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        original = path.read_text()
+        path.write_text(original + '新增其他任务')
+        self.env['CC_PROJECT'] = 'other'
+        self.assertNotEqual(self.th('ready').returncode, 0)
+        self.assertEqual(len(self.timers()), 1)
+        path.write_text(original)
+        self.hooks("def pick_project(path, task):\n    return 'third'\n")
+        ready = self.th('ready')
+        self.assertEqual(ready.returncode, 0, ready.stderr)
+        step = self.goal_row(2)
+        self.assertEqual((step['executor'], step['dispatcher']), ('second', 'lead-proj'))
+        self.assertEqual(self.goal_row(3)['goal_owner'], 'lead-proj')
+        self.assertEqual(self.timers()[-1][self.timers()[-1].index('-p') + 1], 'second')
+
+
+    def test_give_after_rejected_prerequisite_stays_pending(self):
+        for args in ((), ('--after', '1')):
+            _, result = self.give_one(*args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        for command in [('returned', '1', 'lead-proj'), ('reject', '1', '缺少结果')]:
+            result = self.board_cmd(*command)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.th('ready').returncode, 0)
+        self.assertTrue(self.goal_row(2)['step_pending'])
+        self.assertEqual(len(self.timers()), 1)
+
+
+    def test_give_after_auto_groups_and_archive_never_counts_as_acceptance(self):
+        for args in ((), (), ('--after', '1,2')):
+            _, result = self.give_one(*args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.goal_row(4)['step_goal'], 3)
+        for command in [('returned', '1', 'lead-proj'), ('accepted', '1'), ('returned', '2', 'lead-proj'),
+                        ('archive', '2', '取消第二项')]:
+            result = self.board_cmd(*command)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.th('ready').returncode, 0)
+        self.assertTrue(self.goal_row(4)['step_pending'])
+        self.assertEqual(len(self.timers()), 2)
+
+
     def test_give_with_model_to_a_tiered_role_keeps_the_hand_picked_model(self):
         self.tiered()
         p, r = self.give_one("--model", "haiku-y")
@@ -715,7 +910,7 @@ class ThTest(unittest.TestCase):
             self.assertIn("升档", text)
             self.assertIn("验收打回 1 次", text)
 
-    def test_repeated_rejection_preserves_wait_without_redispatch(self):
+    def repeated_rejection(self):
         _, result = self.give_one()
         self.assertEqual(result.returncode, 0, result.stderr)
         item, = self.board()
@@ -725,8 +920,71 @@ class ThTest(unittest.TestCase):
         before = self.timers()
         result = self.th("no", str(item["id"]), reason)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(self.board()[0]["rework_cap"])
+        item, = self.board()
+        nid = str(item["id"])
+        self.assertTrue(item["rework_cap"])
+        self.assertEqual((item["ask"]["to"], item["wait_kind"]), ("lead", "lead"))
+        self.assertIn(f"th again {nid}", result.stdout)
+        self.assertNotIn("--user", result.stdout)
         self.assertEqual(self.timers(), before)
+        self.assertFalse(any(c["argv"][0] == "send" for c in self.bridge_calls()))
+        return nid, reason
+
+    def test_repeated_rejection_preserves_wait_without_redispatch(self):
+        nid, reason = self.repeated_rejection()
+        before = self.bridge_calls()
+        self.assertNotEqual(self.th("no", nid, reason).returncode, 0)
+        self.assertEqual(self.bridge_calls(), before)
+        result = self.th("again", nid, "改从接口返回值核对分页")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        item, = self.board()
+        self.assertEqual(str(item["id"]), nid)
+        self.assertNotIn("rework_cap", item)
+        self.assertNotIn("ask", item)
+        self.assertIn(reason, item["ask_history"][-1]["text"])
+        self.assertIn("（不是用户说的）：改从接口返回值核对分页", self.prompt())
+        self.assertNotEqual(self.th("no", nid, reason).returncode, 0)
+        self.assertEqual(len(self.timers()), 2)
+
+    def test_repeated_rejection_only_an_explicit_question_reaches_the_user(self):
+        nid, reason = self.repeated_rejection()
+        command = ("ask", "--id", nid, "--file", "-")
+        self.break_cmd("send--p", "离线")
+        self.assertNotEqual(self.th(*command, stdin="需要增加预算吗？").returncode, 0)
+        self.assertEqual(self.board()[0]["wait_kind"], "lead")
+        (self.root / "fail-send--p").unlink()
+        before = len(self.bridge_calls())
+        self.assertEqual(self.th(*command, stdin="需要增加预算吗？").returncode, 0)
+        self.assertNotEqual(self.th(*command, stdin="再问").returncode, 0)
+        self.assertNotEqual(self.th("no", nid, reason).returncode, 0)
+        sent = [c["argv"] for c in self.bridge_calls()[before:] if c["argv"][0] == "send"]
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0][-1], "需要增加预算吗？")
+        self.assertEqual(self.board()[0]["wait_kind"], "user")
+        self.assertEqual(len(self.timers()), 1)
+
+    def test_no_of_external_progress_needs_a_held_report(self):
+        nid = str(self.board_row("-", pause_why="等外部：CI 排队"))
+        reason = "能定：已查。还缺：CI 证据。下一棒：原工作区。"
+        self.break_cmd("report-reject", "没有待验汇报")
+        self.assertNotEqual(self.th("no", nid, reason).returncode, 0)
+        self.assertFalse(self.timers())
+        (self.root / "fail-report-reject").unlink()
+        result = self.th("no", nid, reason)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.timers()), 1)
+
+    def test_no_preserves_legacy_user_wait_and_explicit_stop(self):
+        reason = "能定：已查。还缺：截图。下一棒：原工作区。"
+        old = self.board_row("-", rework_cap=True, pause_why="等待用户答复：两次打回同一个理由",
+                             ask={"to": "user", "kind": "成品", "at": "old"}, wait_kind="user")
+        stopped = self.board_row("-", user_paused=True, halted=True)
+        rows = self.board()
+        for nid in (old, stopped):
+            self.assertNotEqual(self.th("no", str(nid), reason).returncode, 0)
+            self.assertNotEqual(self.th("ask", "--id", str(nid), "--file", "-", stdin="再问").returncode, 0)
+        self.assertEqual(self.board(), rows)
+        self.assertEqual(self.bridge_calls(), [])
 
     def test_a_task_the_watch_parked_is_redispatched_on_the_hard_tier(self):
         p, r = self.redo_after(self.watch_parked, "--tier", "普通")
@@ -758,10 +1016,45 @@ class ThTest(unittest.TestCase):
         timers = [c["argv"] for c in self.bridge_calls() if c["argv"][:2] == ["timer", "add"]]
         self.assertEqual(timers[-1][timers[-1].index("-s") + 1], "test:900")
         self.assertIn("--forward", timers[-1])
+        self.assertIn("--inject-if-busy", timers[-1])
         self.assertIn("分页大小默认 20", timers[-1][timers[-1].index("--prompt") + 1])
         self.assertIn("分页大小默认 20", p.read_text(encoding="utf-8"))
         self.assertNotEqual(self.th("say", "999", "x").returncode, 0)
         self.assertNotEqual(self.th("say", str(nid)).returncode, 0)
+
+    def test_say_secretary_queues_only_the_numbered_supplement(self):
+        self.chat_history()
+        p, r = self.give_one()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        nid = str(self.board()[0]["id"])
+        words, other = f"补充给 #{nid} 保留原件", "补充给 #8 删掉原件"
+        history = self.root / "data" / "sessions" / "lead-proj_a.history"
+        history.mkdir()
+        (history / "s1.jsonl").write_text("".join(json.dumps({
+            "timestamp": datetime.datetime.now().astimezone().isoformat(), "role": "user",
+            "content": '[bothouse sender_id=1 sender_name="Alice" platform=test chat_id=100]\n（最新，回这条）\n' + text,
+        }) + "\n" for text in (other, words)), encoding="utf-8")
+
+        bound = self.board()[0]["bound"]
+        self.assertNotEqual(self.th("say", "--secretary", "test:900", "old", "12345", nid, words).returncode, 0)
+        self.assertNotIn(words, p.read_text())
+        r = self.th("say", "--secretary", "test:900", bound, "12345", nid, words)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        timer = self.timers()[-1]
+        self.assertEqual(timer[timer.index("-s") + 1], "test:900")
+        self.assertIn("--forward", timer)
+        self.assertNotIn("--inject-if-busy", timer)
+        self.assertEqual(timer[timer.index("--supplement-to") + 1], nid + ":12345")
+        self.assertEqual(self.prompt(), "用户补充：" + words)
+        self.assertIn(self.prompt(), p.read_text(encoding="utf-8"))
+        self.assertNotIn(other, p.read_text(encoding="utf-8"))
+        self.assertNotIn(other, p.with_suffix(".原话.md").read_text(encoding="utf-8"))
+
+        # 普通转话仍会补导同一批新增原话，且能插进当前轮。
+        r = self.th("say", nid, "请核对分页")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(other, self.prompt())
+        self.assertIn("--inject-if-busy", self.timers()[-1])
 
     def timers(self):
         return [c["argv"] for c in self.bridge_calls() if c["argv"][:2] == ["timer", "add"]]
@@ -850,10 +1143,33 @@ class ThTest(unittest.TestCase):
 
     def test_again_user_adds_the_section_an_old_task_file_lacks(self):
         p, nid = self.asked()
-        p.write_text("# 旧活\n\n## 目标\n改分页\n", encoding="utf-8")
+        p.write_text("# 旧活\n\n## 目标\n改分页\n\n## 验收标准\n1. 返回分页结果\n", encoding="utf-8")
         self.human('用 20 条')
         self.assertEqual(self.th("again", "--user", nid, "用 20 条").returncode, 0)
         self.assertIn("「用 20 条」", self.quotes(p))
+
+    def test_again_user_updates_acceptance_section_with_latest_change(self):
+        p, nid = self.asked()
+        words = "验收改成不显示按钮"
+        self.human(words)
+        result = self.th("again", "--user", nid, words)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        text = p.read_text(encoding="utf-8")
+        self.assertIn("【用户最新变更", text)
+        self.assertIn(words + "（与原验收标准冲突处以本条为准，不再按旧硬条件阻塞）", text)
+        self.assertEqual(text.count(words + "（与原验收标准冲突处以本条为准，不再按旧硬条件阻塞）"), 1)
+
+    def test_again_accept_replaces_acceptance_and_folds_old_standard(self):
+        p, nid = self.asked()
+        self.human("按新的验收要求继续")
+        result = self.th("again", "--accept", "只显示分页结果", "--user", nid, "按新的验收要求继续")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        text = p.read_text(encoding="utf-8")
+        self.assertIn("【最新验收标准", text)
+        self.assertIn("只显示分页结果", text)
+        self.assertIn("<details>", text)
+        self.assertIn("旧验收标准（已被最新要求覆盖，不再作为阻塞项）", text)
+        self.assertIn("1. curl 返回 page 字段", text)
 
     def test_again_without_user_is_not_filed_as_the_users_words(self):
         p, nid = self.asked()
@@ -956,6 +1272,170 @@ class ThTest(unittest.TestCase):
         self.assertEqual(len(self.timers()), woken)
         self.assertEqual(self.board(), rows)
 
+    def test_secretary_conflict_never_appends_rejected_words(self):
+        path, _ = self.give_one()
+        it = self.board()[0]
+        self.break_cmd("timer-add", "handoff changed")
+        before = path.read_bytes()
+        sent = self.th("say", "--secretary", it["ws"], it["bound"], "12345", str(it["id"]), "拒绝的补充")
+        self.assertIn("handoff changed", sent.stderr)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_failed_ask_preserves_live_guard_until_acceptance(self):
+        self.give_one()
+        row = self.board()[0]
+        row["guard"] = "pending-guard"
+        (self.root / "board" / "board.jsonl").write_text(json.dumps(row) + "\n")
+        self.break_cmd("timer-add", "unavailable")
+        args = ("ask", "--id", str(row["id"]), "--file", "-")
+        self.assertIn("unavailable", self.th(*args, stdin="请确认").stderr)
+        self.assertEqual(self.board(), [row])
+        deleted = ["timer", "del", "pending-guard"]
+        self.assertNotIn(deleted, [c["argv"] for c in self.bridge_calls()])
+        self.break_cmd("timer-add", "unused", "another")
+        retry = self.th(*args, stdin="请确认")
+        self.assertEqual(retry.returncode, 0, retry.stderr)
+        self.assertNotIn("guard", self.board()[0])
+        self.assertEqual([c["argv"] for c in self.bridge_calls()].count(deleted), 1)
+
+    def check_replaced_question(self, split):
+        path, nid = self.asked()
+        row = self.board()[0]
+        stamp = row["ask"]["at"]
+        if split:
+            row["step_goal"] = 2
+            parent = {"id": 2, "goal": True, "goal_steps": [1], "chat": "test:100"}
+            (self.root / "board" / "board.jsonl").write_text(json.dumps(row) + "\n" + json.dumps(parent) + "\n")
+        # Interleave Q2 after the initial --at check. The ordinary path has already claimed a slot.
+        self.env["REPLACE_AT"] = "check" if split else "claim"
+        fake = Path(self.env["CC_BIN"])
+        fake.write_text(fake.read_text() + """
+if a[:2] == ['workspace', os.environ['REPLACE_AT']]:
+    p = pathlib.Path(os.environ['BOARD_DIR']) / 'board.jsonl'
+    rows = [json.loads(s) for s in p.read_text().splitlines()]
+    rows[0].update(ask=dict(at='second', title='Q2', to='lead'), paused='now', pause_why='等主角色定')
+    p.write_text(''.join(json.dumps(row) + '\\n' for row in rows))
+""")
+        original = path.read_bytes()
+        timers = self.timers()
+        again = self.th("again", nid, "--at", stamp, "Q1 answer")
+        self.assertNotEqual(again.returncode, 0, again.stdout)
+        self.assertEqual(self.goal_row(1)["ask"]["at"], "second")
+        self.assertTrue(self.goal_row(1)["paused"])
+        self.assertEqual(self.timers(), timers)
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_ask_forward_does_not_replace_new_question_during_send(self):
+        _, nid = self.asked()
+        stamp = self.board()[0]["ask"]["at"]
+        fake = Path(self.env["CC_BIN"])
+        fake.write_text(fake.read_text() + """
+if a[0] == 'send':
+    p = pathlib.Path(os.environ['BOARD_DIR']) / 'board.jsonl'
+    row = json.loads(p.read_text())
+    row['ask'].update(at='second', title='Q2')
+    p.write_text(json.dumps(row))
+""")
+        result = self.th("ask", "--id", nid, "--at", stamp, "--file", "-", stdin="Q1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.board()[0]["ask"], {"title": "Q2", "at": "second", "to": "lead"})
+
+    def test_again_stamped_claim_failure_keeps_the_original_question(self):
+        _, nid = self.asked()
+        original = self.board()[0]
+        self.break_cmd("workspace-claim", "temporarily unavailable")
+        result = self.th("again", nid, "--at", original["ask"]["at"], "请继续")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.board()[0], original)
+
+    def test_again_stamped_validation_failure_preserves_successful_handoff(self):
+        _, nid = self.asked()
+        original = self.board()[0]
+        timers = len(self.timers())
+        fake = Path(self.env["CC_BIN"])
+        fake.write_text(fake.read_text() + f"""
+if a[:2] == ['model', 'list'] and not os.environ.get('SECOND_AGAIN'):
+    import subprocess
+    subprocess.run([sys.executable, '-I', {str(HERE / "th")!r}, 'again', {nid!r}, '继续新交接'],
+                   env=dict(os.environ, SECOND_AGAIN='1'), stdout=subprocess.DEVNULL, check=True)
+    p = pathlib.Path(os.environ['BOARD_DIR']) / 'board.jsonl'
+    p.with_suffix('.accepted').write_bytes(p.read_bytes())
+""")
+        result = self.th("again", "--model", "missing", nid, "--at", original["ask"]["at"], "旧答复")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(self.timers()), timers + 1)
+        accepted = json.loads((self.root / "board" / "board.accepted").read_text())
+        self.assertNotEqual(accepted["bound"], original.get("bound"))
+        self.assertEqual(self.board(), [accepted])
+
+    def test_again_stamped_failed_wake_preserves_new_binding(self):
+        _, nid = self.asked()
+        stamp = self.board()[0]["ask"]["at"]
+        fake = Path(self.env["CC_BIN"])
+        fake.write_text(fake.read_text() + """
+if a[:2] == ['timer', 'add']:
+    p = pathlib.Path(os.environ['BOARD_DIR']) / 'board.jsonl'
+    row = json.loads(p.read_text())
+    row.update(bound='new', ws='test:901')
+    p.write_text(json.dumps(row))
+    sys.exit("handoff changed")
+""")
+        result = self.th("again", nid, "--at", stamp, "旧答复")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.board()[0]["bound"], "new")
+        self.assertNotIn("ask", self.board()[0])
+
+    def check_stop_during_claim(self, flag):
+        path, nid = self.asked()
+        stamp = self.board()[0]["ask"]["at"]
+        before = path.read_bytes()
+        timers, calls = self.timers(), len(self.bridge_calls())
+        fake = Path(self.env["CC_BIN"])
+        fake.write_text(fake.read_text() + f"""
+if a[:2] == ['workspace', 'claim']:
+    p = pathlib.Path(os.environ['BOARD_DIR']) / 'board.jsonl'
+    row = json.loads(p.read_text())
+    row.update({flag}=True, paused='now', pause_why='用户叫停')
+    p.write_text(json.dumps(row))
+""")
+        result = self.th("again", nid, "--at", stamp, "旧答复")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertTrue(self.board()[0][flag])
+        self.assertTrue(any(c["argv"][:2] == ["workspace", "park"] for c in self.bridge_calls()[calls:]))
+        self.assertEqual(self.timers(), timers)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_again_stamped_halted_during_claim(self):
+        self.check_stop_during_claim("halted")
+
+    def test_again_stamped_user_paused_during_claim(self):
+        self.check_stop_during_claim("user_paused")
+
+    def test_again_retains_newer_question_after_claim(self):
+        self.check_replaced_question(False)
+
+    def test_again_retains_newer_question_on_split_step(self):
+        self.check_replaced_question(True)
+
+    def test_ask_visible_at_timer_creation_and_retryable_on_failure(self):
+        self.give_one()
+        row = self.board()[0]
+        fake = Path(self.env["CC_BIN"])
+        fake.write_text(fake.read_text() + """
+if a[:2] == ['timer', 'add']:
+    row = json.loads((pathlib.Path(os.environ['BOARD_DIR']) / 'board.jsonl').read_text())
+    assert row.get('paused') and row['ask']['at'] in a[a.index('--prompt')+1], row
+""")
+        self.break_cmd("timer-add", "timer unavailable")
+        ask = ("ask", "--id", str(row["id"]), "--file", "-")
+        self.assertIn("timer unavailable", self.th(*ask, stdin="请确认").stderr)
+        self.assertFalse(self.board()[0].get("paused"))
+        self.assertEqual(self.board()[0]["ws"], row["ws"])
+        (self.root / "fail-timer-add").write_text("another|inactive")
+        again = self.th(*ask, stdin="请确认")
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertTrue(self.board()[0]["paused"])
+
     def test_ask_sends_the_question_to_the_lead_and_frees_the_workspace(self):
         p, r = self.give_one()
         nid = self.board()[0]["id"]
@@ -964,8 +1444,13 @@ class ThTest(unittest.TestCase):
         timers = [c["argv"] for c in self.bridge_calls() if c["argv"][:2] == ["timer", "add"]]
         ask = timers[-1]
         self.assertEqual(ask[ask.index("-s") + 1], "test:100")
-        self.assertIn("分页大小用多少", ask[ask.index("--prompt") + 1])
-        self.assertIn(f"th again {nid}", ask[ask.index("--prompt") + 1])
+        self.assertNotIn("--inject-if-busy", ask)
+        self.assertIn("--silent", ask)
+        self.assertIn("--forward", ask)
+        self.assertEqual(ask[ask.index("--reply-board") + 1], str(nid))
+        self.assertEqual(ask[ask.index("--session-mode") + 1], "reuse")
+        self.assertNotIn("分页大小用多少", ask[ask.index("--prompt") + 1])
+        self.assertIn(f"th again {nid} --at {self.board()[0]['ask']['at']}", self.prompt())
         it = self.board()[0]
         self.assertTrue(it.get("paused"))
         self.assertTrue(any(c["argv"][:2] == ["workspace", "park"] for c in self.bridge_calls()))
@@ -973,6 +1458,48 @@ class ThTest(unittest.TestCase):
         again = self.th("ask", "--id", str(nid), "--file", "-", stdin="再问一次\n")
         self.assertNotEqual(again.returncode, 0)
         self.assertEqual(self.th("again", str(nid), "用 20").returncode, 0)
+
+    def test_queued_question_checks_owner_stamp_and_pending_state(self):
+        _, nid = self.asked()
+        stamp = self.board()[0]["ask"]["at"]
+        read = ("ask", "--id", nid, "--at", stamp)
+        self.assertIn("th " + " ".join(read), self.prompt())
+        first = self.th(*read)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertIn("分页大小用多少", first.stdout)
+        self.env["CC_SESSION_KEY"] = "test:other"
+        self.assertNotEqual(self.th(*read).returncode, 0)
+        self.env["CC_SESSION_KEY"] = "test:100"
+        self.assertEqual(self.th("again", nid, "分页大小 20").returncode, 0)
+        self.assertNotEqual(self.th(*read).returncode, 0)
+        self.assertEqual(self.th("ask", "--id", nid, "--file", "-", stdin="新问题").returncode, 0)
+        before = self.bridge_calls()
+        self.assertNotEqual(self.th(*read).returncode, 0)
+        self.assertEqual(self.bridge_calls(), before)
+        stamp = self.board()[0]["ask"]["at"]
+        self.assertEqual(self.th("ask", "--id", nid, "--at", stamp, "--file", "-", stdin="请决定").returncode, 0)
+        self.assertNotEqual(self.th("ask", "--id", nid, "--at", stamp).returncode, 0)
+
+    def test_late_decision_cannot_answer_or_forward_the_next_question(self):
+        path, nid = self.asked()
+        first = self.board()[0]["ask"]["at"]
+        self.assertEqual(self.th("ask", "--id", nid, "--at", first).returncode, 0)
+        self.assertEqual(self.th("again", nid, "默认 20 条").returncode, 0)
+        self.env["CC_SESSION_KEY"] = "test:900"
+        self.assertEqual(self.th("ask", "--id", nid, "--file", "-", stdin="排序顺序？").returncode, 0)
+        self.env["CC_SESSION_KEY"] = "test:100"
+        before = self.board(), self.bridge_calls(), path.read_text()
+        for command in (("ask", "--id", nid, "--at", first, "--file", "-"),
+                        ("again", nid, "--at", first, "默认 50 条")):
+            late = self.th(*command, stdin="一页几条？")
+            self.assertNotEqual(late.returncode, 0)
+            self.assertIn("已失效", late.stderr)
+            self.assertEqual((self.board(), self.bridge_calls(), path.read_text()), before)
+        current = self.board()[0]["ask"]["at"]
+        self.assertIn("排序顺序", self.th("ask", "--id", nid, "--at", current).stdout)
+        result = self.th("again", nid, "--at", current, "按时间倒序")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("按时间倒序", self.prompt())
 
     def test_local_steps_wait_for_answer_accepted_dependencies_and_idle_capacity(self):
         path, nid = self.asked()
@@ -1084,10 +1611,84 @@ class ThTest(unittest.TestCase):
         self.th('ready')
         self.assertEqual(len(self.timers()), initial)
 
+    def test_steps_validates_and_records_task_kind_and_review_target(self):
+        _, nid = self.asked()
+        stamp = self.board()[0]['ask']['at']
+        command = ('steps', '--id', nid, '--at', stamp, '--file', '-')
+
+        # Steps with review/audit/verification synonyms and no explicit kind/review_target must be rejected cleanly.
+        for title in (
+            '非作者只读复审列表接口分页',
+            '非作者只读复核列表接口分页',
+            '列表接口分页只读审查',
+            '列表接口分页独立评审',
+        ):
+            plan = {'blocked': '确定列表接口分页大小', 'steps': [
+                {'key': 'prep', 'what': '准备列表接口分页样本', 'after': []},
+                {'key': 'rev', 'what': title, 'after': ['prep']}]}
+            res = self.th(*command, stdin=json.dumps(plan, ensure_ascii=False))
+            self.assertNotEqual(res.returncode, 0, f'expected rejection for step title {title!r}')
+            self.assertIn('--review-target', res.stderr)
+            self.assertIn('--kind', res.stderr)
+            self.assertEqual(len(self.board()), 1)
+
+        # Invalid kind, conflicting kind/review_target, unknown/forward/self review_target, or unknown keys must fail cleanly.
+        bad_plans = [
+            {'blocked': '确定列表接口分页大小', 'steps': [
+                {'key': 'prep', 'what': '列表接口分页复审按钮', 'after': [], 'kind': 'invalid'}]},
+            {'blocked': '确定列表接口分页大小', 'steps': [
+                {'key': 'prep', 'what': '列表接口分页复审', 'after': [], 'kind': 'task', 'review_target': '#101'}]},
+            {'blocked': '确定列表接口分页大小', 'steps': [
+                {'key': 'prep', 'what': '列表接口分页复审', 'after': [], 'kind': 'task', 'task_kind': 'review'}]},
+            {'blocked': '确定列表接口分页大小', 'steps': [
+                {'key': 'prep', 'what': '列表接口分页复审', 'after': [], 'review_target': '0'}]},
+            {'blocked': '确定列表接口分页大小', 'steps': [
+                {'key': 'prep', 'what': '列表接口分页复审', 'after': [], 'review_target': 'later'},
+                {'key': 'later', 'what': '准备列表接口分页样本', 'after': []}]},
+            {'blocked': '确定列表接口分页大小', 'steps': [
+                {'key': 'prep', 'what': '列表接口分页复审', 'after': [], 'review_target': 'prep'}]},
+            {'blocked': '确定列表接口分页大小', 'steps': [
+                {'key': 'prep', 'what': '准备列表接口分页样本', 'after': [], 'extra': 1}]},
+            {'blocked': '列表接口分页复核确认', 'steps': [
+                {'key': 'prep', 'what': '准备列表接口分页样本', 'after': []}]},
+            {'blocked': '列表接口分页复核确认', 'blocked_review_target': 'blocked', 'steps': [
+                {'key': 'prep', 'what': '准备列表接口分页样本', 'after': []}]},
+        ]
+        for bad in bad_plans:
+            res = self.th(*command, stdin=json.dumps(bad, ensure_ascii=False))
+            self.assertNotEqual(res.returncode, 0, f'expected failure for {bad!r}')
+            self.assertEqual(len(self.board()), 1)
+
+        # Valid explicit declarations: blocked_kind=task, step kind=task, step review_target=prior key, and step review_target=#N.
+        good_plan = {
+            'blocked': '列表接口分页复核方案定稿',
+            'blocked_kind': 'task',
+            'steps': [
+                {'key': 'prep', 'what': '实现列表接口分页审查开关', 'after': [], 'kind': 'task'},
+                {'key': 'rev_prep', 'what': '非作者只读复核列表接口分页实现', 'after': ['prep'], 'review_target': 'prep'},
+                {'key': 'rev_ext', 'what': '列表接口分页独立评审', 'after': ['blocked', 'prep'], 'review_target': '#101'},
+            ],
+        }
+        ok = self.th(*command, stdin=json.dumps(good_plan, ensure_ascii=False))
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertEqual(len(self.board()), 5)
+        blocked_row = self.goal_row(1)
+        prep_row = self.goal_row(3)
+        rev_prep_row = self.goal_row(4)
+        rev_ext_row = self.goal_row(5)
+        self.assertEqual(blocked_row.get('task_kind'), 'task')
+        self.assertNotIn('review_target', blocked_row)
+        self.assertEqual(prep_row.get('task_kind'), 'task')
+        self.assertNotIn('review_target', prep_row)
+        self.assertEqual(rev_prep_row.get('task_kind'), 'review')
+        self.assertEqual(rev_prep_row.get('review_target'), prep_row['id'])
+        self.assertEqual(rev_ext_row.get('task_kind'), 'review')
+        self.assertEqual(rev_ext_row.get('review_target'), 101)
+
     def test_ask_from_the_chat_passes_the_pending_question_to_the_user(self):
         p, nid = self.asked()
         self.assertEqual(self.board()[0]["ask"]["to"], "lead")
-        self.assertIn(f"th ask --id {nid} --file - 问用户", self.prompt())
+        self.assertIn(f"th ask --id {nid} --at {self.board()[0]['ask']['at']} --file - 问用户", self.prompt())
         self.break_cmd("send--p", "没连上")
         self.assertEqual(self.th("ask", "--id", nid, "--file", "-", stdin="一页几条？\n推荐 20\n").returncode, 1)
         self.assertEqual(self.board()[0]["ask"]["to"], "lead")  # 没发出去就不标
@@ -1385,6 +1986,160 @@ class ThTest(unittest.TestCase):
         self.assertIn("第 3 次补话", r.stdout)
         self.assertEqual([x["cmd"] for x in self.fuse_log()], ["again"] * 3)
 
+    def test_say_again_and_hold_never_append_to_a_non_handoff_where(self):
+        """where 指向代码或普通非交接 Markdown 时，say 转话与 again 续派都不往里写，且 say 提示不误报已写入。"""
+        cases = [
+            ("worker.py", "def run():\n    return 1\n"),
+            ("README.md", "# 项目说明\n这里没有交接节标题。\n"),
+        ]
+        for filename, body in cases:
+            with self.subTest(filename=filename):
+                target = self.root / filename
+                target.write_text(body, encoding="utf-8")
+                before = target.read_bytes()
+                nid = self.board_row(target, ws="test:900", status="已交接", paused=None, pause_why=None)
+                r = self.th("say", str(nid), "分页大小默认 20")
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn("不是交接文件", r.stderr)
+                prompt = self.timers()[-1][self.timers()[-1].index("--prompt") + 1]
+                self.assertIn("分页大小默认 20", prompt)  # 话照样送到
+                self.assertIn("未写入任务文件", prompt)
+                self.assertNotIn("已记进", prompt)
+                rows = self.board()
+                row = next(x for x in rows if x["id"] == nid)
+                row.update(paused="12-11 20:00", pause_why="等用户")
+                row.pop("ws", None)
+                (self.root / "board" / "board.jsonl").write_text(
+                    "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in rows), encoding="utf-8")
+                r = self.th("again", str(nid), "再加一个总数字段")
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn("不是交接文件", r.stderr)
+                after_row = next(x for x in self.board() if x["id"] == nid)
+                self.assertEqual(after_row["status"], "已交接")  # 续派本身照常完成
+                self.assertEqual(target.read_bytes(), before)
+
+    def test_say_appends_to_handoff_md_and_reports_skip_when_append_forward_returns_false(self):
+        """合规交接 .md 正常追加并提示已记进；append_forward 返回 False 或无路径时不误报已写入。"""
+        task_md = self.root / "handoff.md"
+        task_md.write_text(TASK, encoding="utf-8")
+        nid = self.board_row(task_md, ws="test:900", status="已交接", paused=None, pause_why=None)
+        r = self.th("say", str(nid), "先核对分页参数")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("先核对分页参数", task_md.read_text(encoding="utf-8"))
+        prompt = self.timers()[-1][self.timers()[-1].index("--prompt") + 1]
+        self.assertIn(f"已记进 {task_md}「转交结果」节", prompt)
+
+        empty_nid = self.board_row("", ws="test:900", status="已交接", paused=None, pause_why=None)
+        r_empty = self.th("say", str(empty_nid), "补充无文件路径")
+        self.assertEqual(r_empty.returncode, 0, r_empty.stderr)
+        self.assertIn("没有交接文件", r_empty.stderr)
+        empty_prompt = self.timers()[-1][self.timers()[-1].index("--prompt") + 1]
+        self.assertIn("补充无文件路径", empty_prompt)
+        self.assertIn("未写入任务文件", empty_prompt)
+        self.assertNotIn("已记进", empty_prompt)
+
+        fake_gate = self.root / "fake_gate"
+        fake_gate.mkdir()
+        real_gate = str(HERE.parent / "gate")
+        (fake_gate / "board.py").write_text(
+            "import importlib.util, pathlib\n"
+            f"_spec = importlib.util.spec_from_file_location('_real_board', {str(Path(real_gate) / 'board.py')!r})\n"
+            "_real = importlib.util.module_from_spec(_spec)\n"
+            "_spec.loader.exec_module(_real)\n"
+            "for _k, _v in vars(_real).items():\n"
+            "    if not _k.startswith('__'):\n"
+            "        globals()[_k] = _v\n"
+            "def append_forward(path, line):\n"
+            "    return False\n",
+            encoding="utf-8",
+        )
+        env = dict(self.env, GATE_DIR=str(fake_gate))
+        r_skip = subprocess.run(
+            [sys.executable, "-I", str(HERE / "th"), "say", str(nid), "返回值拒绝测试"],
+            capture_output=True, text=True, env=env, cwd=self.root, timeout=30,
+        )
+        self.assertEqual(r_skip.returncode, 0, r_skip.stderr)
+        skip_prompt = self.timers()[-1][self.timers()[-1].index("--prompt") + 1]
+        self.assertIn("返回值拒绝测试", skip_prompt)
+        self.assertIn("未写入任务文件", skip_prompt)
+        self.assertNotIn("已记进", skip_prompt)
+
+    def test_is_handoff_fallback_matches_board_rules(self):
+        """当运行中的 board 没有 is_handoff_file 时，th 兜底判断与新版规则一致（原始路径不 strip）。"""
+        code = (
+            "import importlib.machinery, importlib.util, os, sys\n"
+            f"sys.path.insert(0, {str(HERE)!r})\n"
+            f"sys.path.insert(0, {str(HERE.parent / 'gate')!r})\n"
+            "import board\n"
+            "delattr(board, 'is_handoff_file')\n"
+            f"loader = importlib.machinery.SourceFileLoader('th_mod', {str(HERE / 'th')!r})\n"
+            "spec = importlib.util.spec_from_loader('th_mod', loader)\n"
+            "th_mod = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(th_mod)\n"
+            f"os.chdir({str(self.root)!r})\n"
+            "import json\n"
+            "print(json.dumps({p: th_mod.is_handoff(p) for p in sys.argv[1:]}))\n"
+        )
+        (self.root / "plain.md").write_text("# 标题\n正文\n", encoding="utf-8")
+        (self.root / "heading.md").write_text("###  用户原话  \n内容\n\n### 验收标准\n1. ok\n", encoding="utf-8")
+        (self.root / "single_acceptance.md").write_text("# 报告\n\n## 验收标准\n1. ok\n", encoding="utf-8")
+        (self.root / "inline_code.md").write_text("```inline``` text\n\n## 用户原话\n内容\n\n## 验收标准\n1. ok\n", encoding="utf-8")
+        (self.root / "indented_four_open.md").write_text("    ```\n\n## 用户原话\n内容\n\n## 验收标准\n1. ok\n", encoding="utf-8")
+        (self.root / "indented_four_close.md").write_text("   ```\n    ```\n## 用户原话\n示例\n\n## 验收标准\n示例\n", encoding="utf-8")
+        (self.root / " lead.md").write_text("## 用户原话\n内容\n\n## 验收标准\n1. ok\n", encoding="utf-8")
+        (self.root / "legacy_noext").write_text("## 转交结果\n- 1\n", encoding="utf-8")
+        (self.root / "plain_noext").write_text("普通文本\n", encoding="utf-8")
+        (self.root / "old.prompt").write_text("无标题的旧交接\n", encoding="utf-8")
+        (self.root / "code.py").write_text("## 用户原话\n# comment\n", encoding="utf-8")
+        inputs = [
+            "plain.md", "heading.md", "single_acceptance.md", "inline_code.md",
+            "indented_four_open.md", "indented_four_close.md", " lead.md", "legacy_noext",
+            "plain_noext", "old.prompt", "code.py", "   ", "",
+            "https://example.com/a.md", "missing.md",
+        ]
+        r = subprocess.run([sys.executable, "-I", "-c", code, *inputs],
+                           capture_output=True, text=True, env=self.env, cwd=self.root, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = json.loads(r.stdout)
+        self.assertEqual(got, {
+            "plain.md": False,
+            "heading.md": True,
+            "single_acceptance.md": False,
+            "inline_code.md": True,
+            "indented_four_open.md": True,
+            "indented_four_close.md": False,
+            " lead.md": True,
+            "legacy_noext": True,
+            "plain_noext": False,
+            "old.prompt": True,
+            "code.py": False,
+            "   ": False,
+            "": False,
+            "https://example.com/a.md": False,
+            "missing.md": False,
+        })
+
+    def test_hold_on_a_non_handoff_task_file_still_dispatches_without_writing_it(self):
+        p = self.root / "notes.txt"
+        p.write_text(TASK.replace("把列表接口改成分页", "A3 上跑一轮出图"), encoding="utf-8")
+        before = p.read_bytes()
+        self.human('A3 上跑一轮出图')
+        r = self.th("give", "--notes", str(p), "--hold", "A3@23:59", "A3 上跑一轮出图")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("不是交接文件", r.stderr)
+        self.assertIn("聊天原文和占用说明", r.stderr)
+        self.assertEqual(p.read_bytes(), before)
+        self.assertEqual(self.board()[0]["occupy"]["machine"], "A3")
+
+        q = self.root / "plain_task.txt"
+        self.request(q, "写一份接口示例清单", "1. 文件包含示例字段")
+        q_before = q.read_bytes()
+        r2 = self.th("give", "--notes", str(q), "写一份接口示例清单")
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        self.assertIn("不是交接文件", r2.stderr)
+        self.assertIn("聊天原文", r2.stderr)
+        self.assertEqual(q.read_bytes(), q_before)
+
     def test_a_machine_with_an_owner_refuses_a_second_task_until_it_is_released(self):
         p = self.root / "a.md"
         p.write_text(TASK.replace("把列表接口改成分页", "A3 上跑一轮出图"), encoding="utf-8")
@@ -1490,7 +2245,7 @@ class DispatchUrgencyTest(unittest.TestCase):
                         time=now.isoformat(), text=text,
                         data={'human': True, 'trigger': 'user', 'user': user})
 
-        events = [event('可以，快速去做', 'zuiho_kai')]
+        events = [event('可以，快速去做', 'bob_dev')]
         events += [event(f'（{user} 注入）重启前在做：上一轮', user)
                    for user in ('timer', 'cron', 'system', 'bridge')]
         (data / 'events.jsonl').write_text(

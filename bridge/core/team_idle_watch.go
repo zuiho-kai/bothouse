@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -10,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -340,12 +342,8 @@ func watchStale(h TeamHandoff, key string, items []teamTaskBoardItem, now time.T
 // after it means the accepted work now belongs to that workspace.
 // scheduled: the turn is a cron/timer/heartbeat routine (state.turnScheduled, set by
 // scheduledTurnUser in public_progress_auto.go). Such a turn's failure is the routine's own
-// timeout or error, not the watched work's: 2026-11-06 05:22:09 and 05:55:34 the main bridge
-// stopped two scheduled turns after 30m (heartbeat:discord:1560508467733860372 and a review
-// timer) and the watch counted both as #170's 「连续两次报错」 — it stopped resuming that board
-// item and asked the primary role to reassign it, though #170 itself never failed. So the
-// failure count stays untouched for those turns; handback, registration and wake-ups are not
-// affected.
+// timeout or error, not the watched work's, so the failure count stays untouched for those
+// turns; handback, registration and wake-ups are not affected.
 func (e *Engine) watchTurnEnded(p Platform, key, text string, worked, failed, scheduled, cardResult bool, since time.Time) {
 	watchTurnEndedHow(e, p, key, text, worked, failed, false, scheduled, cardResult, since)
 }
@@ -617,6 +615,9 @@ func (e *Engine) watchBackgroundRun(key string) string {
 		if _, err := os.Stat(filepath.Join(d, "exit")); err == nil {
 			continue
 		}
+		if _, err := os.Stat(filepath.Join(d, "waiting")); err == nil {
+			continue
+		}
 		if backgroundRunAlive(d) {
 			return r.Name()
 		}
@@ -653,21 +654,96 @@ func (e *Engine) backgroundRunStartedSince(key string, since time.Time) bool {
 	return false
 }
 
+type idleWatchTracker struct {
+	mu      sync.Mutex
+	stopped bool
+	timers  map[*time.Timer]struct{}
+	wg      sync.WaitGroup
+}
+
+var (
+	idleWatchesMu sync.Mutex
+	idleWatches   = map[*Engine]*idleWatchTracker{}
+)
+
+func idleWatchOf(e *Engine) *idleWatchTracker {
+	idleWatchesMu.Lock()
+	defer idleWatchesMu.Unlock()
+	if e.ctx.Err() != nil {
+		return nil
+	}
+	tr := idleWatches[e]
+	if tr == nil {
+		tr = &idleWatchTracker{timers: map[*time.Timer]struct{}{}}
+		idleWatches[e] = tr
+	}
+	return tr
+}
+
+func scheduleIdleWake(e *Engine, d time.Duration, a idleAssignment) {
+	tr := idleWatchOf(e)
+	if tr == nil {
+		return
+	}
+	tr.mu.Lock()
+	if tr.stopped || e.ctx.Err() != nil {
+		tr.mu.Unlock()
+		return
+	}
+	tr.wg.Add(1)
+	var tm *time.Timer
+	tm = time.AfterFunc(d, func() {
+		defer tr.wg.Done()
+		tr.mu.Lock()
+		delete(tr.timers, tm)
+		stopped := tr.stopped
+		tr.mu.Unlock()
+		if stopped || e.ctx.Err() != nil {
+			return
+		}
+		e.fireIdleWake(a)
+	})
+	tr.timers[tm] = struct{}{}
+	tr.mu.Unlock()
+}
+
+// stopIdleWatches cancels pending idle-wake timers and waits for running callbacks to exit.
+// Call after e.cancel().
+func stopIdleWatches(e *Engine) {
+	idleWatchesMu.Lock()
+	tr := idleWatches[e]
+	delete(idleWatches, e)
+	idleWatchesMu.Unlock()
+	if tr == nil {
+		return
+	}
+	tr.mu.Lock()
+	tr.stopped = true
+	for tm := range tr.timers {
+		if tm.Stop() {
+			tr.wg.Done()
+		}
+		delete(tr.timers, tm)
+	}
+	tr.mu.Unlock()
+	tr.wg.Wait()
+}
+
 func (e *Engine) armIdleWake(a idleAssignment) {
-	time.AfterFunc(watchTurnEndDelay, func() { e.fireIdleWake(a) })
+	scheduleIdleWake(e, watchTurnEndDelay, a)
 }
 
 // armReleaseHoldRecheck: while held for a release the watch looks again every ten-minute check
 // (沿用 watchCheckAfter); once the hold is gone (board unhold) fireIdleWake carries on as usual.
 func (e *Engine) armReleaseHoldRecheck(a idleAssignment) {
-	time.AfterFunc(watchCheckAfter(), func() { e.fireIdleWake(a) })
+	scheduleIdleWake(e, watchCheckAfter(), a)
 }
 
 // armIdleWakeRetry: the workspace still looks busy, so look again later. The timer is not
 // reset on the handoff (unlike a wake), so a workspace that stays busy cannot extend its own
 // grace; the retry walks the same checks until they are all false, then escalates as before.
 func armIdleWakeRetry(e *Engine, a idleAssignment) {
-	time.AfterFunc(watchWakeRetry, func() { e.fireIdleWake(a) })
+	scheduleIdleWake(e, watchWakeRetry, a)
 }
 
 func (e *Engine) fireIdleWake(a idleAssignment) {
@@ -826,14 +902,36 @@ func (e *Engine) sendIdleWake(a idleAssignment, h TeamHandoff) bool {
 	if sender == e {
 		e.wakeWatchRole(a.key, body, h.Title)
 	} else {
+		if e.ctx.Err() != nil {
+			return false
+		}
 		text := strings.TrimSpace(watchMention(plat, owner) + " " + body)
-		if err := w.send(p, a.key, text); err != nil {
+		sendCtx, cancelSend := mergeCancelContext(sender.ctx, e.ctx)
+		err := w.sendCtx(sendCtx, p, a.key, text)
+		cancelSend()
+		if err != nil {
 			slog.Warn("idle watch: wake post failed", "error", err)
 		}
 	}
 	a.h = h
 	e.armIdleWake(a) // two wake attempts, then one escalation; not a polling loop
 	return true
+}
+
+func mergeCancelContext(parent, other context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(parent)
+	if other == nil || other == parent {
+		return ctx, cancel
+	}
+	if other.Err() != nil {
+		cancel()
+		return ctx, cancel
+	}
+	stop := context.AfterFunc(other, cancel)
+	return ctx, func() {
+		stop()
+		cancel()
+	}
 }
 
 func (e *Engine) watchSender(h TeamHandoff) *Engine {

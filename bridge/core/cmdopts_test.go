@@ -8,15 +8,55 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"sync"
 	"testing"
 )
 
+// syncLogBuffer synchronizes concurrent slog handler writes against test reads and resets.
+type syncLogBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncLogBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncLogBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func (b *syncLogBuffer) Bytes() []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	raw := b.buf.Bytes()
+	out := make([]byte, len(raw))
+	copy(out, raw)
+	return out
+}
+
+func (b *syncLogBuffer) Len() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Len()
+}
+
+func (b *syncLogBuffer) Reset() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.buf.Reset()
+}
+
 // captureSlog redirects the default slog logger to a buffer for the duration
 // of a test, and returns the buffer plus a restore func.
-func captureSlog(t *testing.T) (*bytes.Buffer, func()) {
+func captureSlog(t *testing.T) (*syncLogBuffer, func()) {
 	t.Helper()
 	prev := slog.Default()
-	buf := &bytes.Buffer{}
+	buf := &syncLogBuffer{}
 	handler := slog.NewJSONHandler(buf, &slog.HandlerOptions{Level: slog.LevelWarn})
 	slog.SetDefault(slog.New(handler))
 	return buf, func() { slog.SetDefault(prev) }

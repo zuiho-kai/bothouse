@@ -524,24 +524,25 @@ def _compute_profiles(log):
     by, glob, nch = {}, collections.Counter(), 0
     iso = datadir.isolator() if datadir else None
     try:
-        for ln in log.read_text(encoding="utf-8", errors="ignore").split("\n"):
-            if not ln.strip():
-                continue
-            r = json.loads(ln)
-            if not isinstance(r, dict) or not r.get("user") or str(r.get("key", "")).startswith("test:"):
-                continue
-            if iso and iso.isolated_chat_of(r.get("key") or "", ts=r.get("t")):
-                continue
-            seen = set()
-            for ref in r.get("refs") or []:
-                d = ref.rsplit(":", 1)[0].rsplit("/", 1)[0]
-                if d not in seen:
-                    seen.add(d)
-                    glob[d] += 1
-            if r.get("key") not in by:
-                by[r["key"]] = collections.Counter()
-                nch += 1
-            by[r["key"]].update(seen)
+        with open(log, encoding="utf-8", errors="ignore") as fh:
+            for ln in fh:
+                if not ln.strip():
+                    continue
+                r = json.loads(ln)
+                if not isinstance(r, dict) or not r.get("user") or str(r.get("key", "")).startswith("test:"):
+                    continue
+                if iso and iso.isolated_chat_of(r.get("key") or "", ts=r.get("t")):
+                    continue
+                seen = set()
+                for ref in r.get("refs") or []:
+                    d = ref.rsplit(":", 1)[0].rsplit("/", 1)[0]
+                    if d not in seen:
+                        seen.add(d)
+                        glob[d] += 1
+                if r.get("key") not in by:
+                    by[r["key"]] = collections.Counter()
+                    nch += 1
+                by[r["key"]].update(seen)
     except (OSError, ValueError):  # 日志读坏了不挡推页
         return {}
     out = {}
@@ -1929,22 +1930,23 @@ def _ingest_mark():
 def corrected_items(bot, key):
     d = store_dir()
     try:
-        raw = (d.parent / "session_memory" / "corrected.jsonl").read_text(encoding="utf-8")
+        fh = open(d.parent / "session_memory" / "corrected.jsonl", encoding="utf-8")
     except OSError:  # 还没封存过
         return []
     mark = _ingest_mark()
     rows, iso = [], (datadir.isolator() if datadir else None)
-    for line in raw.splitlines():
-        try:
-            r = json.loads(line)
-        except ValueError:
-            continue
-        if r.get("bot", "") != bot or r.get("key") == key or not r.get("at", 0) > mark:
-            continue
-        if iso and (iso.is_chat_denied(bot, r.get("key") or "", ts=r.get("at"))
-                    or any(iso.is_text_isolated(x, bot) for x in (r.get("lines") or []))):
-            continue
-        rows += ["- " + x for x in r.get("lines") or [] if not _EMPTY_LINE.match(x)]
+    with fh:
+        for line in fh:
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if r.get("bot", "") != bot or r.get("key") == key or not r.get("at", 0) > mark:
+                continue
+            if iso and (iso.is_chat_denied(bot, r.get("key") or "", ts=r.get("at"))
+                        or any(iso.is_text_isolated(x, bot) for x in (r.get("lines") or []))):
+                continue
+            rows += ["- " + x for x in r.get("lines") or [] if not _EMPTY_LINE.match(x)]
     if not rows:
         return []
     # #2407 推改取：别频道的纠正和这轮多半无关（12-05 第一段复盘问题 3：算子表、NO_REPLY 原样推进派活轮），
@@ -2368,8 +2370,8 @@ def as_doc(w):
         return w
     cid = hashlib.sha1((w.get("path", "") + "\0" + desc).encode()).hexdigest()[:8]
     stash(cid, lambda: f"{w.get('path', '')}\n{desc}\n")
-    # 标题末尾的内容指纹（「【懂你 zzzx0757 8f29fc】」）也存一份：角色常把它当编号去取（#1514，11-12 鲸鱼娘
-    # `ctx 8f29fc` 取不到，改去搜 wiki 多走两步）。指纹 6 位、编号 8 位，不会撞。
+    # Also index the 6-hex content fingerprint at the end of a title (e.g. 「【Profile alice 8f29fc】」),
+    # because roles often pass that short tag to ctx lookup; 6-hex tags do not collide with 8-hex cids.
     tag = re.search(r"\s([0-9a-f]{6})】$", w.get("path", ""))
     if tag:
         stash(tag.group(1), lambda: f"{w.get('path', '')}\n{desc}\n")
@@ -2660,20 +2662,21 @@ _usage_cache = [0.0, frozenset()]
 
 
 def _jsonl_tail(path, nbytes=8_000_000):
+    rows = []
     try:
         with open(path, "rb") as fh:
             fh.seek(0, 2)
             start = max(0, fh.tell() - nbytes)
             fh.seek(start)
-            data = fh.read().decode("utf-8", "ignore")
+            if start:
+                fh.readline()  # 从中间读起时第一行是半截
+            for raw in fh:
+                try:
+                    rows.append(json.loads(raw.decode("utf-8", "ignore")))
+                except ValueError:
+                    pass
     except OSError:
         return []
-    rows = []
-    for ln in data.split("\n")[1 if start else 0:]:  # 从中间读起时第一行是半截
-        try:
-            rows.append(json.loads(ln))
-        except ValueError:
-            pass
     return rows
 
 
@@ -2895,13 +2898,14 @@ def exp_misses():
     if m != _miss_at:
         out = {}
         try:
-            for ln in VOTES.read_text(encoding="utf-8").splitlines():
-                try:
-                    r = json.loads(ln)
-                except ValueError:
-                    continue
-                if r.get("by") == "outcome" and r.get("vote") == -1 and r.get("corrected"):
-                    out[r.get("id")] = out.get(r.get("id"), 0) + 1
+            with open(VOTES, encoding="utf-8") as fh:
+                for ln in fh:
+                    try:
+                        r = json.loads(ln)
+                    except ValueError:
+                        continue
+                    if r.get("by") == "outcome" and r.get("vote") == -1 and r.get("corrected"):
+                        out[r.get("id")] = out.get(r.get("id"), 0) + 1
         except OSError:
             return _miss
         _miss, _miss_at = out, m

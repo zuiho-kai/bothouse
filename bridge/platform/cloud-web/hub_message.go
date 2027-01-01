@@ -37,6 +37,7 @@ func (p *Platform) readHubMessage(m *wireInboundMessage) (elsewhere, ok bool) {
 	p.rememberRoster(m.Members)
 	raw := m.Content
 	called := mentionedIDs(raw, m.Members)
+	m.singleMention = len(called) == 1 && called[self.ID]
 	// A person's reply (bridge/platform/discord/reply_routing.go): with an explicit @, the @-ed members
 	// plus the replied-to bot; without one, only the replied-to bot; a deleted original names nobody;
 	// a reply to a person keeps the normal rules.

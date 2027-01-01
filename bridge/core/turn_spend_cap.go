@@ -71,13 +71,15 @@ func SetTurnSpendCap(sources []UsageLogSource, prices map[string]TokenPrice, cap
 
 // turnSpendMeter adds up what one turn has cost so far.
 type turnSpendMeter struct {
-	sources []UsageLogSource
-	prices  map[string]TokenPrice
-	since   time.Time                  // the turn's start: older log lines belong to earlier turns
-	files   map[string]*UsageFileState // log file -> how far it was read
-	costs   map[string]float64         // record key -> USD; one response is logged on several lines
-	total   float64
-	warned  map[string]bool // models without a price; each is warned about once
+	sources  []UsageLogSource
+	prices   map[string]TokenPrice
+	since    time.Time                  // the turn's start: older log lines belong to earlier turns
+	files    map[string]*UsageFileState // log file -> how far it was read
+	fileSIDs map[string]string          // log file -> resolved session id
+	srcFiles []map[string]struct{}      // per-source tracked log files (kept even if ids shrinks)
+	costs    map[string]float64         // record key -> USD; one response is logged on several lines
+	total    float64
+	warned   map[string]bool // models without a price; each is warned about once
 	// unpriced: models whose usage was left out of total because neither the table nor
 	// their family has a rate (#2838). #1754 charged them at the table's highest rate so
 	// that they could reach the cap; a new model's turns were then stopped on a made-up
@@ -88,8 +90,17 @@ type turnSpendMeter struct {
 }
 
 func newTurnSpendMeter(cfg *turnSpendSetup, since time.Time) *turnSpendMeter {
-	return &turnSpendMeter{sources: cfg.sources, prices: cfg.prices, since: since,
-		files: map[string]*UsageFileState{}, costs: map[string]float64{}, warned: map[string]bool{}, unpriced: map[string]bool{}}
+	return &turnSpendMeter{
+		sources:  cfg.sources,
+		prices:   cfg.prices,
+		since:    since,
+		files:    map[string]*UsageFileState{},
+		fileSIDs: map[string]string{},
+		srcFiles: make([]map[string]struct{}, len(cfg.sources)),
+		costs:    map[string]float64{},
+		warned:   map[string]bool{},
+		unpriced: map[string]bool{},
+	}
 }
 
 // read adds the usage logged since the last call by the agent sessions ids and returns the
@@ -97,27 +108,57 @@ func newTurnSpendMeter(cfg *turnSpendSetup, since time.Time) *turnSpendMeter {
 // is, so a long session's history is not parsed again every turn; a log first seen later
 // (a subagent, a new session) is read from its start, and since drops its older lines.
 func (m *turnSpendMeter) read(ids map[string]bool, skipExisting bool) float64 {
-	for _, src := range m.sources {
-		files, err := src.Files()
-		if err != nil {
+	for i, src := range m.sources {
+		tracked := m.srcFiles[i]
+		if len(ids) == 0 && len(tracked) == 0 {
 			continue
+		}
+		var files []string
+		var err error
+		if loc, ok := src.(UsageSessionFileLocator); ok {
+			if len(ids) > 0 {
+				files, err = loc.FilesForSessions(ids)
+				if err != nil {
+					continue
+				}
+			}
+			for f := range tracked {
+				if !containsString(files, f) {
+					files = append(files, f)
+				}
+			}
+		} else {
+			files, err = src.Files()
+			if err != nil {
+				continue
+			}
 		}
 		for _, f := range files {
 			st := m.files[f]
+			sid := m.fileSIDs[f]
 			if st == nil {
-				if sid := src.SessionID(f); sid == "" || !ids[sid] {
+				sid = src.SessionID(f)
+				if sid == "" || !ids[sid] {
 					continue
 				}
 				st = &UsageFileState{}
 				m.files[f] = st
+				m.fileSIDs[f] = sid
+				if m.srcFiles[i] == nil {
+					m.srcFiles[i] = map[string]struct{}{}
+				}
+				m.srcFiles[i][f] = struct{}{}
 				if skipExisting {
 					if fi, err := os.Stat(f); err == nil {
+						st.observe(fi)
 						st.Offset = fi.Size()
 					}
 					continue
 				}
+			} else if sid == "" {
+				sid = src.SessionID(f)
+				m.fileSIDs[f] = sid
 			}
-			sid := src.SessionID(f)
 			var recs []UsageRecord
 			if r, ok := src.(UsageFileReader); ok {
 				recs, _ = r.ReadUsage(f, sid, st)
@@ -130,6 +171,15 @@ func (m *turnSpendMeter) read(ids map[string]bool, skipExisting bool) float64 {
 		}
 	}
 	return m.total
+}
+
+func containsString(list []string, target string) bool {
+	for _, s := range list {
+		if s == target {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *turnSpendMeter) add(r UsageRecord) {
@@ -396,6 +446,16 @@ func (e *Engine) fireTurnSpendCap(w *turnSpendWatch, spent float64) bool {
 	if w.kind == turnSpendCron || w.kind == turnSpendTimer {
 		scheduledTurnsMu.Lock()
 		direct = w.id != "" && e.scheduledTurns[w.id] == w.iKey
+		// Each Next cron invocation has its own deadline key (job ID + ":" +
+		// nonce). Match both the job and the session, including concurrent runs.
+		if !direct && e.next != nil && w.kind == turnSpendCron && w.id != "" {
+			for runID, key := range e.scheduledTurns {
+				if i := strings.LastIndexByte(runID, ':'); key == w.iKey && i > 0 && runID[:i] == w.id {
+					direct = true
+					break
+				}
+			}
+		}
 		scheduledTurnsMu.Unlock()
 	}
 	if direct {

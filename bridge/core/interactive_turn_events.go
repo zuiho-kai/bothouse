@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/chenhg5/cc-connect/core/team"
 )
 
 // initTurnOutput sets up where and how this turn's output reaches the
@@ -21,7 +23,11 @@ func (e *Engine) initTurnOutput(turn *interactiveTurn) {
 		turn.replyAgent = e.agent
 	}
 	workspaceRenderer := func(content string) string {
-		return e.renderOutgoingContentForWorkspace(turn.state.platform, content, turn.workspaceDir)
+		content = e.renderOutgoingContentForWorkspace(turn.state.platform, content, turn.workspaceDir)
+		if e.team != nil && !workspaceDisplay(e, turn.sessionKey) {
+			return team.SanitizeUserVisibleText(content)
+		}
+		return content
 	}
 	// sendWorkspace* deliver the agent's own output (text, thinking, tool
 	// lines); maomao fork: the reply context is marked so backfill skips them.
@@ -112,6 +118,7 @@ func (e *Engine) initTurnOutput(turn *interactiveTurn) {
 		return true
 	}
 	turn.cp = newCompactProgressWriter(turn.outputCtx, inputOutputPlatform(turn.state.platform, turn.input), markAgentReply(turn.state.platform, turn.state.replyCtx, turn.session), progressAgentName(e.agent), e.i18n.CurrentLang(), workspaceRenderer)
+	quietMainTeamProgress(e, turn.sessionKey, inputOutputPlatform(turn.state.platform, turn.input), turn.cp)
 	turn.cp.mirrorFor = e.taskThreadProgressContext(turn.outputCtx, inputOutputPlatform(turn.state.platform, turn.input), turn.sessionKey, workspaceRenderer)
 	if workspaceDisplay(e, turn.sessionKey) {
 		startCardsDetailed(inputOutputPlatform(turn.state.platform, turn.input), turn.state.replyCtx)
@@ -996,7 +1003,7 @@ func (e *Engine) onTurnText(turn *interactiveTurn, p Platform, rv richCardView, 
 		e.journalAgentProcess(turn.sessionKey, turn.state)   // #618 K4: codex exec pid starts inside Send
 		wasEmpty := turn.session.GetAgentSessionID() == ""
 		if turn.session.GetAgentSessionID() != event.SessionID {
-			turn.session.SetAgentSessionID(event.SessionID, e.agent.Name())
+			turn.session.SetAgentSessionID(event.SessionID, turn.replyAgent.Name())
 			if wasEmpty {
 				pendingName := turn.session.GetName()
 				if pendingName != "" && pendingName != "session" && pendingName != "default" {
@@ -1166,6 +1173,7 @@ func (e *Engine) onTurnResult(turn *interactiveTurn, p Platform, rv richCardView
 	}
 	r := &interactiveResult{event: event, p: p, hasRichCard: rv.has, richCardSupporter: rv.supporter, resolveRichCardMarkdown: rv.resolve, buildResolvedRichCard: rv.build}
 	if !e.settleTurnResult(turn, r) {
+		turn.failCard(ProgressCardStateFailed)
 		return turnFlowReturn
 	}
 	e.composeTurnResult(turn, r)
@@ -1322,7 +1330,12 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 			turn.state.noteOutcome(outcomeBrokenBy(outcomeReasonCapacityRetry, errClass, retryAt, retryHint))
 			turn.state.mu.Lock()
 			if turn.chainedQueued != nil {
-				turn.state.pendingMessages = append([]queuedMessage{*turn.chainedQueued}, turn.state.pendingMessages...)
+				q := *turn.chainedQueued
+				if run := turn.state.nextRun; run != nil {
+					q.nextEvent, q.nextTicket = "retry:"+run.ID, nil
+					q.nextRunning, q.nextStarted = nil, nil
+				}
+				turn.state.pendingMessages = append([]queuedMessage{q}, turn.state.pendingMessages...)
 			} else {
 				turn.state.capacityFailed = true
 				turn.state.capacityErr = errMsg
@@ -1343,6 +1356,10 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 		} else if turn.input == nil && e.takeResumeFirstError(turn.state, errMsg, turn.chainedQueued) {
 			// #618 K4 S1 (after capacity / prompt-too-long): re-run on a fresh session by the caller.
 			slog.Warn("resumed turn failed at once; re-running on a fresh session", "session", turn.sessionKey, "error", errMsg)
+			turn.state.noteOutcome(outcomeBrokenBy(outcomeReasonResumeFailed, errClass, retryAt, retryHint))
+		} else if turn.input == nil && turn.toolCount == 0 && !turn.mediaAttempted && turn.session != nil && turn.session.GetAgentSessionID() != "" && takeMissingSessionError(e, turn.state, errMsg, turn.chainedQueued) {
+			// Generic missing/expired agent session recovery: drop the dead ID and re-run once on a fresh session.
+			slog.Warn("agent session not found; re-running on a fresh session", "session", turn.sessionKey, "error", errMsg)
 			turn.state.noteOutcome(outcomeBrokenBy(outcomeReasonResumeFailed, errClass, retryAt, retryHint))
 		} else {
 			// #1514: the request of this turn stays unfinished in the agent context;

@@ -11,7 +11,7 @@ export interface RoleAvatarMatchOptions {
 }
 
 /**
- * Two built-in avatar sets (user 2026-11-10「默认是各家原本的图标，内置另一套娘化图标」):
+ * Two built-in avatar sets:
  * - brand: each vendor's own icon (default), from @lobehub/icons-static-png, see public/avatars/README.md
  * - chibi: the built-in Q-style character set
  * Stored once in the bridge config ([display] avatar_style) so the web panel and the DSH plugin agree.
@@ -140,11 +140,10 @@ function matchFamilyFromModel(model: string): AvatarFamily | undefined {
 }
 
 /**
- * Model family of a role from its agent type / CLI, model, or persona name. Rules in order:
+ * Model family of a role from its agent type / CLI, model, or neutral vendor name. Rules in order:
  * 1. Specific Agent type (non-generic): claudecode/claude; codex; deepseek/dsh; antigravity/gemini; grok; minimax
  * 2. Model: claude/opus/sonnet/haiku; gpt/codex/o1/o3/o4/chatgpt; deepseek/r1/v3; gemini; grok/xai; minimax/abab
- * 3. Name: 橘/C酱/cjiang/claude; 龙娘/G哥/gge/codex/gpt; 鲸鱼娘/肥鱼/deep/deepseek/dsh;
- *    彩虹猫/大豆包/gjiang/gemini; 岚汐/lanxi/minimax; *grok*
+ * 3. Neutral vendor/CLI name: claude; codex/gpt; deepseek/dsh; gemini; minimax; *grok*
  */
 export function matchAvatarFamily(o: Omit<RoleAvatarMatchOptions, 'avatar'>): AvatarFamily | undefined {
   const model = (o.model || '').toLowerCase();
@@ -164,11 +163,11 @@ export function matchAvatarFamily(o: Omit<RoleAvatarMatchOptions, 'avatar'>): Av
   if (fromModel !== undefined) return fromModel;
 
   if (name) {
-    if (name === '橘' || name === 'c酱' || name === 'cjiang' || name === 'claude') return 'claude';
-    if (name === '龙娘' || name === 'g哥' || name === 'gge' || name === 'codex' || name === 'gpt') return 'gpt';
-    if (name === '鲸鱼娘' || name === '肥鱼' || name === 'deep' || name === 'deepseek' || name === 'dsh') return 'deepseek';
-    if (name === '彩虹猫' || name === '大豆包' || name === 'gjiang' || name === 'gemini') return 'gemini';
-    if (name === '岚汐' || name === 'lanxi' || name === 'minimax') return 'minimax';
+    if (name === 'claude') return 'claude';
+    if (name === 'codex' || name === 'gpt') return 'gpt';
+    if (name === 'deepseek' || name === 'dsh') return 'deepseek';
+    if (name === 'gemini') return 'gemini';
+    if (name === 'minimax') return 'minimax';
     if (name.includes('grok')) return 'grok';
   }
 

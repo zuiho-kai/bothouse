@@ -1,7 +1,6 @@
 package core
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -76,19 +75,20 @@ type teamTaskBoardItem struct {
 	// Goal: a long-running goal (board goal / th give --goal, #2475). What holds the user's words,
 	// DependsOn the current step, GoalSteps every step so far. When the step closes, wakeDepsReady
 	// wakes the lead with goalStepPrompt to hand out the next step; board done ends the goal.
-	Goal            bool           `json:"goal,omitempty"`
-	Milestones      *milestonePlan `json:"milestones,omitempty"`
-	WholeTask       bool           `json:"whole_task,omitempty"`
-	ReviewAccepted  string         `json:"review_accepted_at,omitempty"`
-	ClosureOriginal string         `json:"closure_original,omitempty"`
-	ClosureChanges  []string       `json:"closure_changes,omitempty"`
-	GoalOwner       string         `json:"goal_owner,omitempty"`
-	GoalVersion     int            `json:"goal_version,omitempty"`
-	UserPaused      bool           `json:"user_paused,omitempty"`
-	GoalSteps       []int          `json:"goal_steps,omitempty"`
-	StepGoal        int            `json:"step_goal,omitempty"`
-	StepPending     bool           `json:"step_pending,omitempty"`
-	SplitAnchor     int            `json:"split_anchor,omitempty"`
+	Goal                bool           `json:"goal,omitempty"`
+	Milestones          *milestonePlan `json:"milestones,omitempty"`
+	WholeTask           bool           `json:"whole_task,omitempty"`
+	ReviewAccepted      string         `json:"review_accepted_at,omitempty"`
+	ClosureOriginal     string         `json:"closure_original,omitempty"`
+	ClosureOriginalFile string         `json:"closure_original_file,omitempty"`
+	ClosureChanges      []string       `json:"closure_changes,omitempty"`
+	GoalOwner           string         `json:"goal_owner,omitempty"`
+	GoalVersion         int            `json:"goal_version,omitempty"`
+	UserPaused          bool           `json:"user_paused,omitempty"`
+	GoalSteps           []int          `json:"goal_steps,omitempty"`
+	StepGoal            int            `json:"step_goal,omitempty"`
+	StepPending         bool           `json:"step_pending,omitempty"`
+	SplitAnchor         int            `json:"split_anchor,omitempty"`
 	// PauseReq: the workspace ran `board pause` on its own task inside its own turn (board.py
 	// self_pause). Nothing was paused or parked; the turn owes a [report] (workspace_report.go).
 	PauseReq string `json:"pause_req"`
@@ -108,7 +108,15 @@ type teamTaskBoardItem struct {
 	BacklogBy  string `json:"backlog_by"`
 	// AutoPruned: board.py auto_prune moved this paused item to board-done.jsonl (the reason); not
 	// work done, so it stays out of "done today" (board resume brings it back).
-	AutoPruned string `json:"auto_pruned"`
+	AutoPruned   string          `json:"auto_pruned"`
+	SupersededBy json.RawMessage `json:"superseded_by,omitempty"`
+	ClosureFinal bool            `json:"closure_final,omitempty"`
+	ReviewTarget int             `json:"review_target,omitempty"`
+	TaskKind     string          `json:"task_kind,omitempty"`
+	// Archived: board.py archive retired this obsolete or superseded item with an explicit reason;
+	// like AutoPruned, it does not count as completed work.
+	Archived   bool   `json:"archived,omitempty"`
+	ArchiveWhy string `json:"archive_why,omitempty"`
 	// SK: the chat the item was added in ("<platform>:<id>"); for a handoff, the workspace.
 	SK string `json:"sk"`
 	// WS: the workspace a handoff item is bound to; dropped when the item leaves it (pause).
@@ -175,6 +183,33 @@ type teamTaskBoardItem struct {
 	wsStuckWhy string
 	// idleByChat: chat key → sorted idle workspace names in that chat's pool.
 	idleByChat map[string][]string
+	// Internal metadata for loading externalized closure_original files.
+	boardDir string
+}
+
+// notCompleted reports whether a board-done.jsonl row is an auto-pruned pause or audited archive
+// rather than normally completed work.
+func (it teamTaskBoardItem) notCompleted() bool {
+	return it.AutoPruned != "" || it.Archived
+}
+
+// boardItemSupersededByID parses a structured superseded_by field (integer or "#N" string).
+func boardItemSupersededByID(it teamTaskBoardItem) int {
+	if len(it.SupersededBy) == 0 {
+		return 0
+	}
+	var n int
+	if err := json.Unmarshal(it.SupersededBy, &n); err == nil && n > 0 {
+		return n
+	}
+	var s string
+	if err := json.Unmarshal(it.SupersededBy, &s); err == nil {
+		s = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(s), "#"))
+		if v, err := strconv.Atoi(s); err == nil && v > 0 {
+			return v
+		}
+	}
+	return 0
 }
 
 // teamTaskAsk is a board row's reference to its stored question. To: "lead" while the chat
@@ -213,30 +248,11 @@ const teamBoardMaxRowBytes = 16 << 20
 
 // readTeamTaskBoardFileStrict loads <dir>/<name>; missing files yield nil, nil, while read/scan errors are returned.
 func readTeamTaskBoardFileStrict(dir, name string) ([]teamTaskBoardItem, error) {
-	if dir == "" {
-		return nil, nil
-	}
-	f, err := os.Open(filepath.Join(dir, name))
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
+	snap, err := loadTeamTaskBoardSnapshot(dir, name)
+	if snap == nil {
 		return nil, err
 	}
-	defer f.Close()
-	var items []teamTaskBoardItem
-	sc := bufio.NewScanner(f)
-	sc.Buffer(nil, teamBoardMaxRowBytes)
-	for sc.Scan() {
-		var it teamTaskBoardItem
-		if json.Unmarshal(sc.Bytes(), &it) == nil && it.ID > 0 {
-			if it.Ask != nil {
-				it.askText = readTeamTaskAsk(dir, it.ID)
-			}
-			items = append(items, it)
-		}
-	}
-	return items, sc.Err() // the lenient reader keeps the rows before the error
+	return cloneTeamTaskBoardItems(snap.items), err
 }
 
 // readTeamTaskBoard loads the open items of <dir>/board.jsonl.
@@ -391,11 +407,7 @@ func (e *Engine) teamTaskBoardPlacer() teamTaskBoardPlacer {
 		openHandoffs:   e.TeamOpenWorkspaceHandoffs,
 		idleWorkspaces: e.TeamIdleWorkspaceNames,
 		boardDoneIDs: func() map[int]bool {
-			ids := map[int]bool{}
-			for _, it := range readTeamTaskBoardFile(e.teamStatusDir(), team.TaskBoardDoneFile) {
-				ids[it.ID] = true
-			}
-			return ids
+			return boardDoneIDSet(e.teamStatusDir())
 		},
 	}
 }
@@ -929,17 +941,23 @@ func teamTaskBoardStateOf(it teamTaskBoardItem, now time.Time) (teamTaskBoardSta
 // Source: board.py PRUNE_IDLE_DEFAULT_H, the same day after which a paused item counts as idle.
 const teamTaskUnownedAfter = 24 * time.Hour
 
+// idleWithoutWorkspace reports whether an open non-workspace item (not paused, backlog, returned,
+// goal, or waiting on user/release) has had no activity for at least teamTaskUnownedAfter.
+func (it teamTaskBoardItem) idleWithoutWorkspace(now time.Time) bool {
+	if it.WS != "" || it.Paused != "" || it.Backlog != "" || !it.ReturnedAt.IsZero() || it.ReleaseHold != nil ||
+		it.AwaitDeploy != nil || it.Goal || it.waitsOn(teamWaitUser) || it.waitsOn(teamWaitRelease) {
+		return false
+	}
+	last := teamTaskBoardLastActive(it, now)
+	return !last.IsZero() && now.Sub(last) >= teamTaskUnownedAfter
+}
+
 // unowned: open on the board, but in no workspace and not touched for a day (#2486). The watch and
 // the one-hour 卡住 rule only look at items in a workspace, so such a row read 「在做」 for a month
 // (#1187, 11-07) and, counted as live, kept its chat's keep-running wake from ever firing. A goal
 // and an item waiting on its prerequisites have their own wake (wakeDepsReady).
 func (it teamTaskBoardItem) unowned(now time.Time) bool {
-	if it.WS != "" || it.Paused != "" || it.Backlog != "" || !it.ReturnedAt.IsZero() || it.ReleaseHold != nil ||
-		it.AwaitDeploy != nil || it.Goal || len(it.DependsOn) > 0 || it.waitsOn(teamWaitUser) || it.waitsOn(teamWaitRelease) {
-		return false
-	}
-	last := teamTaskBoardLastActive(it, now)
-	return !last.IsZero() && now.Sub(last) >= teamTaskUnownedAfter
+	return len(it.DependsOn) == 0 && it.idleWithoutWorkspace(now)
 }
 
 // teamTaskBoardHold: a paused item that waits on something with a set time or event, and what it

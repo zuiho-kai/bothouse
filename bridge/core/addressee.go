@@ -46,7 +46,11 @@ func (e *Engine) addresseeOf(p Platform, msg *Message) Addressee {
 	switch {
 	case msg.Mentioned && msg.FromBot && notWorkspaceOwner(e, p, msg.SessionKey, 0):
 		// In a workspace only the task's owner takes a teammate's call (#2094: a progress post
-		// that quoted @鲸鱼娘 @橘 woke both, and the work was taken from the owner).
+		// that quoted @鲸鱼娘 @橘 woke both, and the work was taken from the owner). A live
+		// delegated permission request is the owner's own call to this delegate, not such a call.
+		if delegatedWorkspacePermissionNotice(e, p, msg) {
+			return AddrSelf
+		}
 		slog.Info("gate: a teammate's call in a workspace is not this role's task; listening only",
 			"session", msg.SessionKey, "project", e.name, "from", msg.UserName)
 		return AddrOther
@@ -172,8 +176,8 @@ func (e *Engine) freshNoticeBelongs(p Platform, sessionKey string) bool {
 
 // sendFreshNotice posts a ♻️ new-session notice where it belongs, and only logs it elsewhere.
 func (e *Engine) sendFreshNotice(p Platform, replyCtx any, sessionKey, notice string) {
-	if !e.freshNoticeBelongs(p, sessionKey) {
-		slog.Info("new-session notice kept out: role not called here", "project", e.name, "session", sessionKey, "notice", notice)
+	if e.next != nil || !e.freshNoticeBelongs(p, sessionKey) {
+		slog.Info("new-session notice kept out of chat", "project", e.name, "session", sessionKey, "notice", notice)
 		return
 	}
 	e.sendSystemNotice(p, replyCtx, notice)

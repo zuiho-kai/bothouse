@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { saveInterfaceLanguage } from '../../../../../shared/interfaceLanguage';
 import { Bell, Cpu, Globe, MessageSquare, Palette, ArrowUpRight } from 'lucide-react';
 import { Card, Switch } from '@/components/ui';
 import ThemeSettingCard from '@/components/Theme/ThemeSettingCard';
@@ -17,100 +18,24 @@ const UI_LANGUAGES = [
   { code: 'ru', label: 'Русский' },
 ] as const;
 
-const NOTIFICATION_KEYS = [
-  'cron.silent',
-  'instant_reply.enabled',
-  'proactive.enabled',
-  'proactive.min_gap',
-  'proactive.progress',
-] as const;
-
-const COPY = {
-  zh: {
-    entriesLabel: '设置常用入口',
-    appearance: '外观',
-    language: '语言',
-    notifications: '通知',
-    models: '模型',
-    modelsDesc: '服务商与模型配置',
-    apps: '聊天平台',
-    appsDesc: 'Discord / QQ / 飞书等',
-    panelLangTitle: '界面语言',
-    panelLangHint: '立即切换整个设置与管理界面的显示语言。',
-    botLangLink: '机器人聊天提示语言在下方「通用」中设置 ↗',
-    notifyTitle: '通知',
-    notifyHint: '控制定时任务开始通知、收到先回一句与主动消息频率。',
-    notifyLoading: '正在读取通知开关…',
-    notifyAll: '全部开关',
-    notifySaved: '已保存',
-    notifyRestart: '已保存，重启后生效',
-    cronNotifyName: '定时任务开始时发通知',
-    cronNotifyDesc: '开启后，定时任务开跑时会在频道发「开始执行」提醒。',
-  },
-  en: {
-    entriesLabel: 'Settings shortcuts',
-    appearance: 'Appearance',
-    language: 'Language',
-    notifications: 'Notifications',
-    models: 'Models',
-    modelsDesc: 'Providers and models',
-    apps: 'Chat platforms',
-    appsDesc: 'Discord / QQ / Feishu',
-    panelLangTitle: 'Interface language',
-    panelLangHint: 'Applies immediately across the settings and management UI.',
-    botLangLink: 'Bot chat notice language is in General below ↗',
-    notifyTitle: 'Notifications',
-    notifyHint: 'Controls scheduled-task start notices, instant replies, and proactive messages.',
-    notifyLoading: 'Loading notification switches…',
-    notifyAll: 'All switches',
-    notifySaved: 'Saved',
-    notifyRestart: 'Saved, takes effect after restart',
-    cronNotifyName: 'Notify when scheduled tasks start',
-    cronNotifyDesc: 'Send a start notice in chat when a scheduled task begins.',
-  },
-  ja: {
-    entriesLabel: '設定ショートカット',
-    appearance: '外観',
-    language: '言語',
-    notifications: '通知',
-    models: 'モデル',
-    modelsDesc: 'プロバイダーとモデル',
-    apps: 'チャット連携',
-    appsDesc: 'Discord / QQ / Feishu',
-    panelLangTitle: '表示言語',
-    panelLangHint: '設定・管理画面の表示言語をすぐに切り替えます。',
-    botLangLink: 'ボットのチャット通知言語は下の「一般」にあります ↗',
-    notifyTitle: '通知',
-    notifyHint: '定期タスク開始通知や即時返信、能動メッセージを制御します。',
-    notifyLoading: '通知スイッチを読み込み中…',
-    notifyAll: 'すべて表示',
-    notifySaved: '保存しました',
-    notifyRestart: '保存しました（再起動後に反映）',
-    cronNotifyName: '定期タスク開始時に通知する',
-    cronNotifyDesc: '定期タスクの実行開始時にチャンネルへ通知を送ります。',
-  },
-} as const;
-
-function copyFor(lang: string) {
-  const base = (lang || '').toLowerCase();
-  if (base.startsWith('zh')) return COPY.zh;
-  if (base.startsWith('ja')) return COPY.ja;
-  return COPY.en;
-}
+const NOTIFICATION_COPY = new Map([
+  ['cron.silent', 'cron'],
+  ['instant_reply.enabled', 'instantReply'],
+  ['proactive.enabled', 'proactive'],
+  ['proactive.min_gap', 'minGap'],
+  ['proactive.progress', 'progress'],
+]);
 
 /**
  * First-class Settings Home shortcuts and top-level Appearance, Language, and Notification cards (#3112).
  */
 export default function SettingsHomeCards({ isEmbed }: { isEmbed: boolean }) {
-  const { i18n } = useTranslation();
-  const lang = i18n.language || 'en';
-  const zh = lang.toLowerCase().startsWith('zh');
-  const C = copyFor(lang);
+  const { t, i18n } = useTranslation();
   const q = isEmbed ? '?embed=desktop' : '';
 
   const [features, setFeatures] = useState<FeatureState[] | null>(null);
   const [notifyBusy, setNotifyBusy] = useState('');
-  const [notifyMsg, setNotifyMsg] = useState('');
+  const [notifyMsg, setNotifyMsg] = useState<'settings.home.notifyRestart' | 'common.saved' | ''>('');
   const [notifyErr, setNotifyErr] = useState('');
 
   const loadFeatures = useCallback(() => {
@@ -124,7 +49,7 @@ export default function SettingsHomeCards({ isEmbed }: { isEmbed: boolean }) {
   }, [loadFeatures]);
 
   const notifyItems = (features ?? []).filter(
-    (f) => f.scope === 'global' && !f.unconfigured && NOTIFICATION_KEYS.includes(f.key as (typeof NOTIFICATION_KEYS)[number]),
+    (f) => f.scope === 'global' && !f.unconfigured && NOTIFICATION_COPY.has(f.key),
   );
 
   const toggleNotify = async (f: FeatureState) => {
@@ -134,7 +59,7 @@ export default function SettingsHomeCards({ isEmbed }: { isEmbed: boolean }) {
     try {
       const r = await setFeature({ key: f.key, on: !f.on });
       setFeatures(r.features ?? []);
-      setNotifyMsg(r.restart_required ? C.notifyRestart : C.notifySaved);
+      setNotifyMsg(r.restart_required ? 'settings.home.notifyRestart' : 'common.saved');
     } catch (e) {
       setNotifyErr(e instanceof Error ? e.message : String(e));
     } finally {
@@ -144,11 +69,7 @@ export default function SettingsHomeCards({ isEmbed }: { isEmbed: boolean }) {
 
   const changeUiLang = (code: string) => {
     void i18n.changeLanguage(code);
-    try {
-      localStorage.setItem('cc_lang', code);
-    } catch {
-      // ignore
-    }
+    saveInterfaceLanguage(code);
   };
 
   const jumpTo = (id: string) => {
@@ -162,37 +83,37 @@ export default function SettingsHomeCards({ isEmbed }: { isEmbed: boolean }) {
 
   return (
     <div className="space-y-4">
-      <nav aria-label={C.entriesLabel} className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5" data-testid="settings-home-entries">
+      <nav aria-label={t('settings.home.entriesLabel')} className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5" data-testid="settings-home-entries">
         <button type="button" onClick={() => jumpTo('settings-appearance')} className={entryCls} data-testid="settings-entry-appearance">
           <Palette size={16} className="shrink-0 text-accent" />
-          <span className="text-sm font-medium text-ink">{C.appearance}</span>
+          <span className="text-sm font-medium text-ink">{t('settings.appearance')}</span>
         </button>
         <button type="button" onClick={() => jumpTo('settings-language')} className={entryCls} data-testid="settings-entry-language">
           <Globe size={16} className="shrink-0 text-accent" />
-          <span className="text-sm font-medium text-ink">{C.language}</span>
+          <span className="text-sm font-medium text-ink">{t('settings.home.language')}</span>
         </button>
         <button type="button" onClick={() => jumpTo('settings-notifications')} className={entryCls} data-testid="settings-entry-notifications">
           <Bell size={16} className="shrink-0 text-accent" />
-          <span className="text-sm font-medium text-ink">{C.notifications}</span>
+          <span className="text-sm font-medium text-ink">{t('settings.home.notifications')}</span>
         </button>
         <Link to={`/providers${q}`} className={entryCls} data-testid="settings-entry-models">
           <Cpu size={16} className="shrink-0 text-accent" />
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1 text-sm font-medium text-ink">
-              <span>{C.models}</span>
+              <span>{t('nav.models')}</span>
               <ArrowUpRight size={13} className="shrink-0 text-ink-mute" />
             </div>
-            <p className="text-[11px] text-ink-mute">{C.modelsDesc}</p>
+            <p className="text-[11px] text-ink-mute">{t('settings.home.modelsDesc')}</p>
           </div>
         </Link>
         <Link to={`/apps${q}`} className={entryCls} data-testid="settings-entry-apps">
           <MessageSquare size={16} className="shrink-0 text-accent" />
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1 text-sm font-medium text-ink">
-              <span>{C.apps}</span>
+              <span>{t('nav.apps')}</span>
               <ArrowUpRight size={13} className="shrink-0 text-ink-mute" />
             </div>
-            <p className="text-[11px] text-ink-mute">{C.appsDesc}</p>
+            <p className="text-[11px] text-ink-mute">{t('settings.home.appsDesc')}</p>
           </div>
         </Link>
       </nav>
@@ -205,14 +126,14 @@ export default function SettingsHomeCards({ isEmbed }: { isEmbed: boolean }) {
         <Card>
           <div className="flex flex-wrap items-start justify-between gap-2 mb-3">
             <div>
-              <h3 className="text-sm font-semibold text-ink">{C.panelLangTitle}</h3>
-              <p className="text-[11px] text-ink-mute mt-0.5">{C.panelLangHint}</p>
+              <h3 className="text-sm font-semibold text-ink">{t('settings.home.panelLangTitle')}</h3>
+              <p className="text-[11px] text-ink-mute mt-0.5">{t('settings.home.panelLangHint')}</p>
             </div>
             <button type="button" onClick={() => jumpTo('settings-bot-language')} className="text-xs text-accent hover:underline">
-              {C.botLangLink}
+              {t('settings.home.botLangLink')}
             </button>
           </div>
-          <div className="flex flex-wrap gap-2" role="radiogroup" aria-label={C.panelLangTitle}>
+          <div className="flex flex-wrap gap-2" role="radiogroup" aria-label={t('settings.home.panelLangTitle')}>
             {UI_LANGUAGES.map((l) => {
               const active = i18n.language === l.code;
               return (
@@ -242,26 +163,27 @@ export default function SettingsHomeCards({ isEmbed }: { isEmbed: boolean }) {
         <Card>
           <div className="flex flex-wrap items-start justify-between gap-2 mb-3">
             <div>
-              <h3 className="text-sm font-semibold text-ink">{C.notifyTitle}</h3>
-              <p className="text-[11px] text-ink-mute mt-0.5">{C.notifyHint}</p>
+              <h3 className="text-sm font-semibold text-ink">{t('settings.home.notifications')}</h3>
+              <p className="text-[11px] text-ink-mute mt-0.5">{t('settings.home.notifyHint')}</p>
             </div>
             <Link to={`/features${q}`} className="text-xs text-accent hover:underline inline-flex items-center gap-0.5" data-testid="settings-notifications-more">
-              {C.notifyAll}
+              {t('settings.home.notifyAll')}
               <ArrowUpRight size={12} />
             </Link>
           </div>
-          {notifyMsg && <p className="mb-2 text-xs text-emerald-600" data-testid="settings-notifications-saved">{notifyMsg}</p>}
+          {notifyMsg && <p className="mb-2 text-xs text-emerald-600" data-testid="settings-notifications-saved">{t(notifyMsg)}</p>}
           {notifyErr && <p className="mb-2 text-xs text-red-500" role="alert">{notifyErr}</p>}
           {features === null ? (
-            <p className="text-xs text-ink-mute">{C.notifyLoading}</p>
+            <p className="text-xs text-ink-mute">{t('settings.home.notifyLoading')}</p>
           ) : (
             <ul className="divide-y divide-hairline">
               {notifyItems.map((f) => {
                 // cron.silent means "do NOT notify when cron starts"; surface it positively as "notify on start".
                 const isCronSilent = f.key === 'cron.silent';
                 const checked = isCronSilent ? !f.on : f.on;
-                const title = isCronSilent ? C.cronNotifyName : (zh ? f.name : f.name_en);
-                const desc = isCronSilent ? C.cronNotifyDesc : (zh ? f.desc : f.desc_en);
+                const copy = NOTIFICATION_COPY.get(f.key);
+                const title = t('settings.home.features.' + copy + '.title');
+                const desc = t('settings.home.features.' + copy + '.description');
                 return (
                   <li key={f.key} className="flex items-center justify-between gap-4 py-2.5" data-testid={`notify-row-${f.key}`}>
                     <div className="min-w-0">

@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#f3f8fb">
+  <title>桌面助手 · 共栖</title>
+  <link rel="icon" href="/art/mark.svg">
+  <link rel="stylesheet" href="/pet.css">
+  <script type="module" src="/pet.mjs"></script>
+</head>
+<body>
+  <aside hidden><img src="/art/mark.svg" alt="">助手已在悬浮窗打开<button type="button">返回此窗口</button></aside>
+  <main>
+    <header>
+      <button type="button" id="switcher" aria-controls="roles" aria-expanded="false" title="切换助手" disabled>
+        <img id="portrait" alt="" hidden>
+        <span class="identity">
+          <strong><span id="name">桌面助手</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          </strong>
+          <span id="model"></span>
+        </span>
+        <span id="unread" hidden></span>
+      </button>
+      <nav id="roles" aria-label="切换助手" hidden></nav>
+      <button type="button" id="theme" aria-label="深色模式" title="深色模式">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 13a9 9 0 1 1-10-10 8 8 0 0 0 10 10Z"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4M17.6 17.6 19 19M19 5l-1.4 1.4M6.4 17.6 5 19M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0"/></svg>
+      </button>
+      <button type="button" id="pin" hidden aria-label="打开置顶悬浮窗" title="打开置顶悬浮窗">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM11 11h7v6h-7ZM6 7l3 3"/></svg>
+      </button>
+      <button type="button" id="mode" aria-pressed="false" disabled title="切换到陪伴模式">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2c1 7 3 9 10 10-7 1-9 3-10 10-1-7-3-9-10-10 7-1 9-3 10-10Z"/><path d="M20 16a3 3 0 0 1-3 3h-7l-6 3V7a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3ZM8 10h8m-8 4h5"/></svg>
+        <span>陪伴</span>
+      </button>
+    </header>
+    <div id="status">
+      <span id="activity" role="status">正在连接…</span>
+      <button type="button" id="stop" title="停止朗读（Esc）" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>
+        停止朗读
+      </button>
+    </div>
+    <section id="scene" aria-label="桌面陪伴" hidden>
+      <div class="intro">
+        <svg class="spark" viewBox="0 0 42 26" aria-hidden="true">
+          <path d="M12 0C13 10 15 12 24 13C15 14 13 16 12 26C11 16 9 14 0 13C9 12 11 10 12 0ZM29 1L31 6L36 8L31 10L29 15L27 10L22 8L27 6Z"/>
+        </svg>
+        <span class="salute">你好，我是</span>
+        <strong id="greeting"></strong>
+        <p id="invitation"></p>
+      </div>
+      <div class="actor"><img id="figure" alt=""></div>
+      <button type="button" id="resume" hidden>打开对话</button>
+    </section>
+    <section class="conversation" aria-label="对话">
+      <div id="history" role="log" aria-label="聊天记录" aria-live="polite" tabindex="0"></div>
+      <button type="button" id="latest" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16m-6-6 6 6 6-6"/></svg>
+        查看新消息
+      </button>
+    </section>
+    <p id="feedback" role="alert" hidden></p>
+    <form>
+      <textarea id="draft" aria-label="消息" placeholder="输入消息…" rows="1" maxlength="4000" disabled></textarea>
+      <div class="toolbar">
+        <button type="button" id="voice" aria-pressed="false" aria-label="自动朗读" title="自动朗读新消息">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M11 4 5 9H2v6h3L11 20Z"/>
+            <path d="M15 8a5 5 0 0 1 0 8m3-11a9 9 0 0 1 0 14"/>
+            <path d="M16 10l5 5m0-5-5 5"/>
+          </svg>
+        </button>
+        <div id="tools" aria-label="常用指令" hidden>
+          <button type="button" data-command="/提醒 10分钟 休息一下" title="填写一条提醒，发送前可修改">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 10a7 7 0 1 1 14 0v4l2 3H3l2-3zm5 10q2 2 4 0"/></svg>
+            提醒
+          </button>
+          <button type="button" data-command="/进度" title="填写查询任务进度的指令">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 6 2 2 3-4m-5 9 2 2 3-4M12 6h9m-9 7h9M3 20h18"/></svg>
+            进度
+          </button>
+          <button type="button" data-command="/帮助" title="查看可用指令">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 4-4 16m-4-12-4 4 4 4m12-8 4 4-4 4"/></svg>
+            指令
+          </button>
+        </div>
+        <span id="hint" hidden>Enter 发送，Shift + Enter 换行</span>
+        <button type="submit" id="send" aria-label="发送" title="发送（Enter）" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>
+        </button>
+      </div>
+    </form>
+  </main>
+  <template id="roleOption">
+    <button type="button">
+      <img alt="" loading="lazy"><span></span><small></small>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>
+    </button>
+  </template>
+  <template id="readMessage">
+    <button type="button" title="朗读这条消息" aria-label="朗读这条消息">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4 5 9H2v6h3L11 20ZM15 8a5 5 0 0 1 0 8m3-11a9 9 0 0 1 0 14"/></svg>
+    </button>
+  </template>
+</body>
+</html>

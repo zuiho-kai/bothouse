@@ -785,6 +785,10 @@ func TestNew_ProgressStyleSupportsCompactAndCard(t *testing.T) {
 			if got := sp.ProgressStyle(); got != tt.style {
 				t.Fatalf("ProgressStyle() = %q, want %q", got, tt.style)
 			}
+			explicit, ok := pAny.(interface{ ProgressStyleExplicit() bool })
+			if !ok || !explicit.ProgressStyleExplicit() {
+				t.Fatalf("configured %q should report explicit progress style", tt.style)
+			}
 
 			payloadCap, ok := pAny.(core.ProgressCardPayloadSupport)
 			if !ok {
@@ -842,6 +846,9 @@ func TestNew_DefaultProgressStyleIsCard(t *testing.T) {
 	}
 	if got := sp.ProgressStyle(); got != "card" {
 		t.Fatalf("default ProgressStyle() = %q, want %q", got, "card")
+	}
+	if explicit, ok := pAny.(interface{ ProgressStyleExplicit() bool }); !ok || explicit.ProgressStyleExplicit() {
+		t.Fatalf("default progress style should not report explicit configuration")
 	}
 	cp, ok := pAny.(core.ProgressCardPayloadSupport)
 	if !ok || !cp.SupportsProgressCardPayload() {
@@ -1078,8 +1085,8 @@ func TestUpdateMessage_ProgressPayloadUsesEmbed(t *testing.T) {
 	if !ok {
 		t.Fatalf("embed = %#v, want object", embeds[0])
 	}
-	if embed["title"] != "Codex · Completed" {
-		t.Fatalf("embed title = %#v, want Codex · Completed", embed["title"])
+	if embed["title"] != "Codex · Turn ended" {
+		t.Fatalf("embed title = %#v, want Codex · Turn ended", embed["title"])
 	}
 	desc, _ := embed["description"].(string)
 	if !strings.Contains(desc, "🧾 Bash — completed · exit 0 · hi") {
@@ -1089,7 +1096,7 @@ func TestUpdateMessage_ProgressPayloadUsesEmbed(t *testing.T) {
 	if !ok || footer["text"] == nil {
 		t.Fatalf("footer = %#v, want footer text", embed["footer"])
 	}
-	if !strings.Contains(footer["text"].(string), "Full response is in the next message.") {
+	if footer["text"].(string) != "This progress card is no longer updating." {
 		t.Fatalf("footer text = %q, want completion note", footer["text"].(string))
 	}
 }
@@ -1253,7 +1260,7 @@ func TestDuplicateMessage_SameIDDeduped(t *testing.T) {
 		atomic.AddInt32(&calls, 1)
 	})
 
-	const msgID = "1482313396505411717"
+	const msgID = "1000000000000000103"
 
 	// First delivery — must be processed.
 	if !p.simulateHandlerCall(msgID, "user1", "quabug", "ch1", "hello") {
@@ -1363,7 +1370,7 @@ func TestDuplicateInteraction_SameIDDeduped(t *testing.T) {
 		atomic.AddInt32(&calls, 1)
 	})
 
-	const interactionID = "1499999999999999999"
+	const interactionID = "1000000000000000106"
 
 	if !p.simulateInteractionHandlerCall(interactionID, "user1", "quabug", "ch1", "/config thinking_max_len 200") {
 		t.Fatal("first interaction delivery was incorrectly treated as duplicate")

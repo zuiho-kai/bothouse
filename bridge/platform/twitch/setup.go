@@ -150,6 +150,9 @@ func (s *setupService) Check(ctx context.Context, role string, req core.WizardTw
 		"client_id": client.clientID, "broadcaster_id": client.broadcasterID,
 		"user_id": client.userID, "allow_from": allowed,
 	}
+	if status.Channel != "" {
+		options["channel_login"] = status.Channel
+	}
 	if grant.Refresh != "" {
 		options["refresh_token"] = grant.Refresh
 		options["access_token"] = "" // remove any previously saved short-lived access token

@@ -1156,7 +1156,6 @@ func (e *Engine) EnablePublicProgress() error {
 	if err != nil {
 		return err
 	}
-	e.publicProgress = p
 	p.checkAuthorization = e.CheckTaskAuthorization
 	p.syncAuthorizationNotices = e.SyncAuthorizationNotices
 	p.revokeAuthorization = e.revokeCancelledTask
@@ -1190,6 +1189,13 @@ func (e *Engine) EnablePublicProgress() error {
 			}
 		}
 		return false
+	}
+	if t := e.team; t != nil {
+		t.mu.Lock()
+		e.publicProgress = p
+		t.mu.Unlock()
+	} else {
+		e.publicProgress = p
 	}
 	return e.SyncAuthorizationNotices()
 }

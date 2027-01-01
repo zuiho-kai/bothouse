@@ -463,7 +463,7 @@ def _board_records():
         verdicts = {}
     records = []
     for row in latest.values():
-        if row.get("auto_pruned"):
+        if row.get("auto_pruned") or row.get("archived"):
             continue
         verdict = verdicts.get(str(row["id"])) if isinstance(verdicts, dict) else None
         records.append(dict(row, _verdict=verdict) if isinstance(verdict, dict) else row)

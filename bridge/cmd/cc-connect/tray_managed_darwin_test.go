@@ -31,3 +31,27 @@ func TestManagedTrayQuitHelper(t *testing.T) {
 	}
 	t.Fatal("tray quit trigger timed out")
 }
+
+func TestDesktopTraySkipsLaunchdKeeper(t *testing.T) {
+	originalArgs := os.Args
+	t.Cleanup(func() { os.Args = originalArgs })
+	os.Args = []string{"bothouse"}
+	t.Setenv("BOTHOUSE_NO_TRAY", "")
+	t.Setenv("BOTHOUSE_TRAY", "on")
+	t.Setenv("BOTHOUSE_LAUNCHD_LABEL", "")
+	t.Setenv("XPC_SERVICE_NAME", "com.bothouse.service")
+	t.Setenv(workerEnv, "")
+
+	if desktopTrayEnabled(os.Args[1:]) {
+		t.Error("launchd keeper enabled a duplicate tray")
+	}
+	t.Setenv(workerEnv, "1")
+	if !desktopTrayEnabled(os.Args[1:]) {
+		t.Error("launchd worker lost its tray")
+	}
+	t.Setenv(workerEnv, "")
+	t.Setenv("XPC_SERVICE_NAME", "")
+	if !desktopTrayEnabled(os.Args[1:]) {
+		t.Error("standalone launch lost its tray")
+	}
+}

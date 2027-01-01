@@ -19,7 +19,7 @@ test('format failure has bounded safe attempt diagnostics and combined usage',as
   const diagnostics=[];let requests=0;
   const chunks=await collect(guard(options,()=>stream(),()=>{requests++;return stream([text('PRIVATE invalid JSON')]);},d=>diagnostics.push(d)));
   assert.equal(requests,2);
-  assert.deepEqual(diagnostics,[1,2].map(attempt=>({stage:'finalize',attempt,cause:'invalid_reply'})));
+  assert.deepEqual(diagnostics,[1,2].map(attempt=>({stage:'finalize',attempt,cause:'invalid_reply',validation:'invalid_json'})));
   assert.deepEqual(chunks.find(c=>c.type==='usage').usage,{inputTokens:6,outputTokens:9});
   assert.equal(finish(chunks).reason.failure.code,'PUBLIC_ANSWER_UNAVAILABLE');
   assert.equal(JSON.stringify({chunks,diagnostics}).includes('PRIVATE'),false);
@@ -81,7 +81,7 @@ test('two format attempts share one deadline; late rejection and cleanup cannot 
   rejectLate(Error('PRIVATE late rejection'));await new Promise(resolve=>setImmediate(resolve));
   assert.equal(timers,1);assert.equal(attempts,2);assert.equal(returned,1);
   assert.equal(getEventListeners(requestSignal,'abort').length,0);
-  assert.deepEqual(diagnostics,[{stage:'finalize',attempt:1,cause:'invalid_reply'},{stage:'finalize',attempt:2,cause:'timeout'}]);
+  assert.deepEqual(diagnostics,[{stage:'finalize',attempt:1,cause:'invalid_reply',validation:'invalid_json'},{stage:'finalize',attempt:2,cause:'timeout'}]);
   assert.equal(finish(chunks).reason.kind,'error');
   assert.equal(JSON.stringify({chunks,diagnostics}).includes('PRIVATE'),false);
 });

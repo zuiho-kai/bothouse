@@ -1,9 +1,13 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -469,12 +473,40 @@ func (e *Engine) stopTurnResume(en TurnJournalEntry, text string) {
 }
 
 func (e *Engine) turnResumeNotify(en TurnJournalEntry, text string) error {
+	if en.CronPin != nil && en.CronPin.Mute {
+		return nil
+	}
 	if e.turnResumeHooks.notify != nil {
 		return e.turnResumeHooks.notify(en, text)
 	}
 	// The routine 「接着做」 line is a bridge notice (12-07 20:16–20:34 the quant channel got 8);
 	// the stop lines that need a person (需要人看) stay in the chat itself.
 	return e.SendToSessionWithOptions(en.SessionKey, text, nil, nil, SendOptions{Notice: turnResumeNoticeLine(text)})
+}
+
+// A queued message belongs to the chat, not to the supplement it waited behind.
+// Replace the interrupted entry in one journal write before replaying that queue.
+func retireStaleSupplement(e *Engine, id string) {
+	if id == "" {
+		return
+	}
+	j := e.turnJournalStore()
+	en, ok := j.Get(id)
+	if !ok || len(en.QueuedMessages) == 0 {
+		e.journalTurnEnd(id, outcomeStopped(outcomeReasonWorkspaceRefused))
+		return
+	}
+	held, err := j.begin(TurnJournalEntry{
+		Supersedes: id, Project: en.Project, SessionKey: en.SessionKey, InteractiveKey: en.InteractiveKey,
+		Platform: en.Platform, WorkspaceDir: en.WorkspaceDir, Trigger: TurnTriggerUser,
+		Held: true, HeldMessages: en.QueuedMessages, QueuedMessageIDs: en.QueuedMessageIDs,
+		LastUserMessage: en.QueuedMessages[len(en.QueuedMessages)-1],
+	}, false)
+	if err != nil {
+		slog.Warn("turn resume: could not preserve queued messages", "turn", id, "error", err)
+		return
+	}
+	resumeEntries(e, []TurnJournalEntry{held})
 }
 
 // deliverTurnResume resumes one entry: its platform ready, the old agent
@@ -549,6 +581,28 @@ func (e *Engine) deliverTurnResume(en TurnJournalEntry) {
 		slog.Warn("turn resume: authorization denied after orphan cleanup", "turn", en.TurnID, "error", err)
 		return
 	}
+	if en.CronPin != nil {
+		// Never attach an isolated CLI session to the role's main chat.
+		for {
+			err := resumePinnedCron(e, en)
+			if errors.Is(err, errCronPinObsolete) {
+				if err := j.Delete(en.TurnID); err != nil {
+					slog.Warn("cron executor: could not retire obsolete run", "error", err)
+				}
+				return
+			}
+			if err == nil || !retry("定时任务尚未启动", err) {
+				return
+			}
+		}
+	}
+	// Reject a stale claim before attaching its session to a reused workspace.
+	// ExecuteTimerJob checks again under the session lock, including on retries.
+	if s := en.Supplement; s != nil && !s.current(e, en.SessionKey) {
+		slog.Info("turn resume: dropping stale supplement", "turn", en.TurnID, "board", s.Board)
+		retireStaleSupplement(e, en.TurnID)
+		return
+	}
 	resumable := turnResumesSession(en) && e.restoreResumeSession(en)
 	prompt := buildTurnResumePrompt(en, !resumable)
 	fallback := ""
@@ -597,6 +651,9 @@ func (e *Engine) deliverTurnResume(en TurnJournalEntry) {
 			noProgress:    noProgress,
 			fallback:      fallback,
 		},
+	}
+	if s := en.Supplement; s != nil {
+		job.SupplementBoard, job.TaskHandoff = s.Board, s.Handoff
 	}
 	if !e.multiWorkspace && en.WorkspaceDir != "" {
 		job.WorkDir = en.WorkspaceDir
@@ -801,7 +858,7 @@ func (e *Engine) takeResumeFirstError(state *interactiveState, errMsg string, ch
 // bridge keeps the turn for the next start; capacity and prompt-too-long have
 // their own retries (runTurnWithCapacityRetry / retryFreshOnPromptTooLong).
 func (e *Engine) resumeErrorExcluded(errMsg string) bool {
-	return e.isStoppingForJournal() || isModelCapacityError(errMsg) || isPromptTooLongError(errMsg) || isIncompleteUpstreamStream(errMsg)
+	return e.isStoppingForJournal() || isModelCapacityError(errMsg) || isPromptTooLongError(errMsg) || isIncompleteUpstreamStream(errMsg) || isNoPublicAnswerError(errMsg)
 }
 
 func (s *interactiveState) takeResumeFailed() (string, *queuedMessage) {
@@ -812,9 +869,33 @@ func (s *interactiveState) takeResumeFailed() (string, *queuedMessage) {
 	return errMsg, q
 }
 
+// missingSessionRe matches CLI/agent errors reporting that the resumed
+// conversation, session, or thread ID no longer exists on the backend.
+var missingSessionRe = regexp.MustCompile(`(?i)\b(?:no conversation found|(?:no such|unknown)\s+(?:conversation|session|thread)\b|(?:conversation|session|thread)\b[^\n]{0,80}\bnot found\b)`)
+
+func isMissingSessionError(errMsg string) bool {
+	return missingSessionRe.MatchString(errMsg)
+}
+
+// takeMissingSessionError records a missing-session error for a single
+// automatic retry on a fresh session, across all agents.
+func takeMissingSessionError(e *Engine, state *interactiveState, errMsg string, chained *queuedMessage) bool {
+	if !isMissingSessionError(errMsg) {
+		return false
+	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.turnCancelled || e.resumeErrorExcluded(errMsg) {
+		return false
+	}
+	recordResumeFailedLocked(state, errMsg, chained)
+	return true
+}
+
 // retryFreshOnResumeError re-runs a resumed turn whose resumed session failed
-// at once (S1) on a fresh session, once: the agent session id is cleared, the
-// old one handed over (HandoffFrom) when the agent can read it, and the prompt
+// at once (S1) or whose agent session ID no longer exists on a fresh session,
+// once: the agent session id is cleared, the old one handed over (HandoffFrom)
+// when the agent can read it (unless the old session is gone), and the prompt
 // carries the original message in full. Must be called with the session
 // locked; true when the re-run took over the lock. Otherwise the error is
 // reported.
@@ -824,64 +905,259 @@ func (e *Engine) retryFreshOnResumeError(p Platform, msg Message, errMsg string,
 		slog.Info("resumed turn error during shutdown; not re-running", "session", interactiveKey, "error", errMsg)
 		return false
 	}
-	if msg.resumeFallback == "" || msg.freshRetried {
+	missingSession := isMissingSessionError(errMsg)
+	if (msg.resumeFallback == "" && !missingSession) || msg.freshRetried {
 		e.send(p, msg.ReplyCtx, fmt.Sprintf(e.i18n.T(MsgError), errMsg))
 		return false
 	}
 	id := session.GetAgentSessionID()
 	session.SetAgentSessionID("", agent.Name())
-	if id != "" {
+	if id != "" && !missingSession {
 		if _, ok := agent.(SessionHandoffReader); ok {
 			session.SetHandoffFrom(id, "桥重启后续做旧会话出错")
 		}
 	}
 	sessions.Save()
-	slog.Info("turn resume: resumed session failed, re-running on a fresh session", "old_agent_session", id, "error", errMsg)
-	e.sendSystemNotice(p, msg.ReplyCtx, "♻️ 续做时旧会话报错，开新会话带上原消息重来一次")
-	msg.Content = msg.resumeFallback
-	msg.resumeFallback = ""
+	if missingSession {
+		slog.Warn("agent session not found, re-running on a fresh session", "old_agent_session", id, "session", interactiveKey, "error", errMsg)
+		if e.next == nil {
+			e.sendSystemNotice(p, msg.ReplyCtx, "♻️ 原会话已失效或找不到，已自动开新会话重来一次")
+		}
+	} else {
+		slog.Info("turn resume: resumed session failed, re-running on a fresh session", "old_agent_session", id, "error", errMsg)
+		if e.next == nil {
+			e.sendSystemNotice(p, msg.ReplyCtx, "♻️ 续做时旧会话报错，开新会话带上原消息重来一次")
+		}
+	}
+	if msg.resumeFallback != "" {
+		msg.Content = msg.resumeFallback
+		msg.resumeFallback = ""
+	}
 	return e.rerunOnFreshSession(p, msg, old, session, sessions, agent, interactiveKey, workspaceDir, ccSessionKey)
 }
 
 // ---- relay sessions (#8: sessions a relay starts are closed on stop too) ----
 
+// errRelayWorkspaceReset reports that a relay run was stopped because its
+// workspace session was reset (park, archive, handback, or stale release).
+var errRelayWorkspaceReset = errors.New("relay stopped: workspace session reset")
+
+type trackedRelay struct {
+	workspaceKey string
+	relayKey     string
+	session      *Session
+	cancel       context.CancelFunc
+	stopCh       chan struct{}
+	stopOnce     sync.Once
+	closeOnce    sync.Once
+
+	mu           sync.Mutex
+	stopped      bool
+	agentSession AgentSession
+}
+
+func (r *trackedRelay) isStopped() bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	stopped := r.stopped
+	r.mu.Unlock()
+	return stopped
+}
+
+// attach binds a started AgentSession to the tracked relay. It returns false when
+// a workspace reset already stopped this relay while StartSession was in flight:
+// the caller must return without sending, and relaySessionSet.end closes the session.
+func (r *trackedRelay) attach(as AgentSession) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.agentSession = as
+	return !r.stopped
+}
+
+func (r *trackedRelay) liveSession() AgentSession {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.agentSession
+}
+
+// closeSession closes the AgentSession once; later and concurrent callers wait
+// for that close. The session stays attached meanwhile so Engine.Stop still
+// finds it and can force-kill it.
+func (r *trackedRelay) closeSession() {
+	if as := r.liveSession(); as != nil {
+		r.closeOnce.Do(func() { as.Close() })
+	}
+}
+
+// stop marks the relay stopped and returns its AgentSession, if it has one. Only
+// a pending startup is cancelled here: a started process runs under the same
+// context, and cancelling it would kill the process before Close ends it cleanly.
+func (r *trackedRelay) stop() AgentSession {
+	r.mu.Lock()
+	r.stopped = true
+	as := r.agentSession
+	r.mu.Unlock()
+	r.stopOnce.Do(func() { close(r.stopCh) })
+	if as == nil {
+		r.cancel()
+	}
+	return as
+}
+
+// saveSessionID persists an agent session ID only while this relay has not been
+// stopped by a workspace reset. Checking stopped and updating Session under r.mu
+// prevents a late startup from mutating the old Session after ResetTeamWorkspaceSessions
+// marks it stopped.
+func (r *trackedRelay) saveSessionID(sessions *SessionManager, agentName, id string, force bool) bool {
+	if id == "" || r == nil || r.session == nil {
+		return false
+	}
+	r.mu.Lock()
+	if r.stopped {
+		r.mu.Unlock()
+		return false
+	}
+	var changed bool
+	if force {
+		r.session.SetAgentSessionID(id, agentName)
+		changed = true
+	} else {
+		changed = r.session.CompareAndSetAgentSessionID(id, agentName)
+	}
+	r.mu.Unlock()
+	if !changed {
+		return false
+	}
+	if sessions != nil {
+		pendingName := r.session.GetName()
+		if pendingName != "" && pendingName != "session" && pendingName != "default" {
+			sessions.SetSessionName(id, pendingName)
+		}
+		sessions.Save()
+	}
+	return true
+}
+
+func (r *trackedRelay) clearSessionID(sessions *SessionManager, agentName string) bool {
+	if r == nil || r.session == nil {
+		return false
+	}
+	r.mu.Lock()
+	if r.stopped {
+		r.mu.Unlock()
+		return false
+	}
+	r.session.SetAgentSessionID("", agentName)
+	r.mu.Unlock()
+	if sessions != nil {
+		sessions.Save()
+	}
+	return true
+}
+
+func relayWorkspaceKey(relaySessionKey, ccSessionKey string) string {
+	ws := normIsoChat(relaySessionKey)
+	if !strings.Contains(ws, ":") && ccSessionKey != "" {
+		ws = normIsoChat(ccSessionKey)
+	}
+	return ws
+}
+
 type relaySessionSet struct {
+	orders   nativeOrders
 	mu       sync.Mutex
-	list     []AgentSession
+	runs     map[*trackedRelay]struct{}
 	nextWork uint64
 	work     map[string]activityRelay
 }
 
-// trackRelaySession registers an agent session a relay started itself (it is
-// not in interactiveStates), so Stop closes it under the same budget and hard
-// kill. Dead ones are dropped as new ones come.
-func (e *Engine) trackRelaySession(as AgentSession) {
-	if as == nil {
-		return
+func (set *relaySessionSet) begin(workspaceKey, relayKey string, session *Session, cancel context.CancelFunc) *trackedRelay {
+	run := &trackedRelay{
+		workspaceKey: workspaceKey,
+		relayKey:     relayKey,
+		session:      session,
+		cancel:       cancel,
+		stopCh:       make(chan struct{}),
 	}
-	e.relaySessions.mu.Lock()
-	defer e.relaySessions.mu.Unlock()
-	live := e.relaySessions.list[:0]
-	for _, s := range e.relaySessions.list {
-		if s != as && s.Alive() {
-			live = append(live, s)
-		}
+	set.mu.Lock()
+	if set.runs == nil {
+		set.runs = make(map[*trackedRelay]struct{})
 	}
-	e.relaySessions.list = append(live, as)
+	set.runs[run] = struct{}{}
+	set.mu.Unlock()
+	return run
 }
 
-// takeLiveRelaySessions returns the registered relay sessions still alive and
-// clears the registry.
-func (e *Engine) takeLiveRelaySessions() []AgentSession {
-	e.relaySessions.mu.Lock()
-	defer e.relaySessions.mu.Unlock()
-	var out []AgentSession
-	for _, s := range e.relaySessions.list {
-		if s.Alive() {
-			out = append(out, s)
+func (set *relaySessionSet) end(run *trackedRelay) {
+	if run == nil {
+		return
+	}
+	run.closeSession()
+	run.cancel()
+	set.mu.Lock()
+	delete(set.runs, run)
+	set.mu.Unlock()
+}
+
+// stopWorkspace stops every starting, running, or draining relay belonging
+// to workspaceKey ("<platform>:<id>") and returns those with a session to close.
+func (set *relaySessionSet) stopWorkspace(workspaceKey string) []*trackedRelay {
+	var live []*trackedRelay
+	for _, run := range set.all() {
+		if run.workspaceKey == workspaceKey && run.stop() != nil {
+			live = append(live, run)
 		}
 	}
-	e.relaySessions.list = nil
+	return live
+}
+
+func (set *relaySessionSet) all() []*trackedRelay {
+	set.mu.Lock()
+	defer set.mu.Unlock()
+	return slices.Collect(maps.Keys(set.runs))
+}
+
+// closeStopped waits for a stopped relay's session to close, within the
+// usual close budget; past it, cancelling the context ends the process.
+func (r *trackedRelay) closeStopped(e *Engine) {
+	e.closeAgentSessionBy(r.relayKey, r.liveSession(), nil, func() error {
+		r.closeSession()
+		return nil
+	})
+	r.cancel()
+}
+
+// relayStopSession lets Engine.Stop join a close its relay already began:
+// some adapters cannot be closed twice.
+type relayStopSession struct {
+	AgentSession
+	run *trackedRelay
+}
+
+func (s relayStopSession) Close() error {
+	s.run.closeSession()
+	return nil
+}
+
+func (s relayStopSession) ForceKill() error {
+	if fk, ok := s.AgentSession.(AgentSessionForceKiller); ok {
+		return fk.ForceKill()
+	}
+	return errors.New("relay session has no force kill")
+}
+
+// liveSessions returns the sessions relays started themselves (they are
+// not in interactiveStates), so Stop closes them under the same budget and hard
+// kill, including those their relay is already closing.
+func (set *relaySessionSet) liveSessions() []AgentSession {
+	var out []AgentSession
+	for _, run := range set.all() {
+		if as := run.liveSession(); as != nil {
+			out = append(out, relayStopSession{as, run})
+		}
+	}
 	return out
 }
 

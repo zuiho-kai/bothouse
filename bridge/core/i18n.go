@@ -217,6 +217,7 @@ const (
 	MsgQuietGlobalOn             MsgKey = "quiet_global_on"
 	MsgQuietGlobalOff            MsgKey = "quiet_global_off"
 	MsgModeChanged               MsgKey = "mode_changed"
+	MsgModeControlledByChannel   MsgKey = "mode_controlled_by_channel"
 	MsgModeNotSupported          MsgKey = "mode_not_supported"
 	MsgSessionRestarting         MsgKey = "session_restarting"
 	MsgSessionNotStarted         MsgKey = "session_not_started"
@@ -750,6 +751,15 @@ const (
 )
 
 const (
+	MsgSecretaryMissing             MsgKey = "secretary_missing"
+	MsgSecretaryQueued              MsgKey = "secretary_queued"
+	MsgSecretarySummary             MsgKey = "secretary_summary"
+	MsgSecretaryUnassigned          MsgKey = "secretary_unassigned"
+	MsgSecretaryStuck               MsgKey = "secretary_stuck"
+	MsgSecretaryReview              MsgKey = "secretary_review"
+	MsgSecretaryPaused              MsgKey = "secretary_paused"
+	MsgSecretaryRelease             MsgKey = "secretary_release"
+	MsgSecretaryHold                MsgKey = "secretary_hold"
 	MsgBoardTasksRunning            MsgKey = "board_tasks_running"
 	MsgBoardTasksWaiting            MsgKey = "board_tasks_waiting"
 	MsgBoardTasksMore               MsgKey = "board_tasks_more"
@@ -1014,6 +1024,69 @@ var messages = map[MsgKey]map[Language]string{
 		LangEnglish: "Relay to %s failed or incomplete — inspect task thread before retrying", LangChinese: "派给 %s 的任务失败或结果未确认，重试前请检查任务线程", LangTraditionalChinese: "派給 %s 的任務失敗或結果未確認，重試前請檢查任務討論串", LangJapanese: "%s への依頼が失敗または未完了：再試行前にスレッドを確認", LangSpanish: "Envío a %s fallido o incompleto: revise el hilo antes de reintentar",
 	},
 
+	MsgSecretaryMissing: {
+		LangEnglish:            "Item #%d is not visible in this channel. Your message was not forwarded.",
+		LangChinese:            "本频道未找到可见事项 #%d，原消息未转交。",
+		LangTraditionalChinese: "本頻道未找到可見事項 #%d，原訊息未轉交。",
+		LangJapanese:           "このチャンネルでは項目 #%d を確認できないため、メッセージを転送しませんでした。",
+		LangSpanish:            "El elemento #%d no es visible en este canal. No se reenvió el mensaje.",
+	},
+	MsgSecretaryQueued: {
+		LangEnglish:            "Your update for #%d is queued.",
+		LangChinese:            "给 #%d 的补充已排队。",
+		LangTraditionalChinese: "給 #%d 的補充已排隊。",
+		LangJapanese:           "項目 #%d への追記をキューに入れました。",
+		LangSpanish:            "La actualización para #%d está en cola.",
+	},
+	MsgSecretarySummary: {
+		LangEnglish:            "Tasks in progress in this channel: %d",
+		LangChinese:            "本频道有 %d 件事在做。",
+		LangTraditionalChinese: "本頻道有 %d 件事在做。",
+		LangJapanese:           "このチャンネルの進行中の作業は %d 件です。",
+		LangSpanish:            "Tareas en curso en este canal: %d",
+	},
+	MsgSecretaryUnassigned: {
+		LangEnglish:            "Unassigned",
+		LangChinese:            "待接手",
+		LangTraditionalChinese: "待接手",
+		LangJapanese:           "未割り当て",
+		LangSpanish:            "Sin asignar",
+	},
+	MsgSecretaryStuck: {
+		LangEnglish:            "Blocked",
+		LangChinese:            "卡住",
+		LangTraditionalChinese: "卡住",
+		LangJapanese:           "ブロック中",
+		LangSpanish:            "Bloqueada",
+	},
+	MsgSecretaryReview: {
+		LangEnglish:            "Awaiting review",
+		LangChinese:            "待验收",
+		LangTraditionalChinese: "待驗收",
+		LangJapanese:           "確認待ち",
+		LangSpanish:            "Pendiente de revisión",
+	},
+	MsgSecretaryPaused: {
+		LangEnglish:            "Paused",
+		LangChinese:            "暂停",
+		LangTraditionalChinese: "暫停",
+		LangJapanese:           "一時停止",
+		LangSpanish:            "En pausa",
+	},
+	MsgSecretaryRelease: {
+		LangEnglish:            "Awaiting release",
+		LangChinese:            "等发布",
+		LangTraditionalChinese: "等發布",
+		LangJapanese:           "リリース待ち",
+		LangSpanish:            "Pendiente de publicación",
+	},
+	MsgSecretaryHold: {
+		LangEnglish:            "On hold",
+		LangChinese:            "在等",
+		LangTraditionalChinese: "等待中",
+		LangJapanese:           "保留中",
+		LangSpanish:            "En espera",
+	},
 	MsgBoardTasksRunning: {
 		LangEnglish: "In progress", LangChinese: "进行中", LangTraditionalChinese: "進行中", LangJapanese: "進行中", LangSpanish: "En curso",
 	},
@@ -1540,8 +1613,8 @@ var messages = map[MsgKey]map[Language]string{
 	MsgStageAuthorization:   {LangEnglish: "Access is required. Work can continue once access is granted.", LangChinese: "还缺登录授权，授权后才能继续。"},
 	MsgStageConnection:      {LangEnglish: "Connection failed. Work can continue once connectivity is restored.", LangChinese: "暂时连不上服务，恢复连接后才能继续。"},
 	MsgStageDraft:           {LangEnglish: "Draft ready for checking.", LangChinese: "已有初稿，还要核对内容。"},
-	MsgStageBlocked:         {LangEnglish: "Waiting on an external dependency. It will be checked again at the scheduled time.", LangChinese: "正在等外部条件就绪，到约定时间会再检查。"},
-	MsgStageReview:          {LangEnglish: "Submitted for review.", LangChinese: "成果已交回，等待验收。"},
+	MsgStageBlocked:         {LangEnglish: "Blocked by an outside dependency. Work will continue when it clears.", LangChinese: "卡在外部条件，恢复后会继续处理。"},
+	MsgStageReview:          {LangEnglish: "The result is ready for a check.", LangChinese: "结果已准备好，可以核对了。"},
 	MsgWholeReport: {
 		LangChinese:            "整件任务已完成。%s\n之前：%s\n现在：%s\n验收：%s\n生效范围：%s",
 		LangEnglish:            "Task complete. %s\nBefore: %s\nNow: %s\nVerified: %s\nRollout: %s",
@@ -1549,27 +1622,27 @@ var messages = map[MsgKey]map[Language]string{
 		LangJapanese:           "全作業が完了しました。%s\n変更前：%s\n変更後：%s\n検証：%s\n反映範囲：%s",
 		LangSpanish:            "Tarea completa. %s\nAntes: %s\nAhora: %s\nVerificación: %s\nDespliegue: %s",
 	},
-	MsgStageRework: {LangEnglish: "Returned for corrections. Another review is needed.", LangChinese: "验收已退回，还要补齐缺项再交。"},
+	MsgStageRework: {LangEnglish: "More work is needed before this is ready.", LangChinese: "还缺一些内容，补好后再交。"},
 	MsgStageProgressDetail: {
-		LangEnglish:            "Returned for corrections. Progress updates need to say what changed and where the work stands.",
-		LangChinese:            "验收已退回，进度通知还要说清这次有什么变化、具体做到了哪一步。",
-		LangTraditionalChinese: "驗收已退回，進度通知還要說清這次有什麼變化、具體做到了哪一步。",
-		LangJapanese:           "差し戻されました。進捗報告に今回の変更点と到達した段階を明記してください。",
-		LangSpanish:            "Se devolvió para indicar qué cambió y hasta dónde se avanzó en cada informe de progreso.",
+		LangEnglish:            "Progress updates need to say what changed and where the work stands.",
+		LangChinese:            "进度要说清这次有什么变化、具体做到哪一步。",
+		LangTraditionalChinese: "進度要說清這次有什麼變化、具體做到哪一步。",
+		LangJapanese:           "進捗には今回の変更点と、どこまで進んだかを書いてください。",
+		LangSpanish:            "Cada avance debe indicar qué cambió y hasta dónde llegó el trabajo.",
 	},
 	MsgStageDraftNavigation: {
-		LangEnglish:            "Returned for corrections. Check that the right page opens with an existing draft and provide the walkthrough results.",
-		LangChinese:            "验收已退回，还要保留旧草稿实测能否打开正确页面，并补齐走查记录。",
-		LangTraditionalChinese: "驗收已退回，還要保留舊草稿實測能否開啟正確頁面，並補齊走查紀錄。",
-		LangJapanese:           "差し戻されました。既存の下書きを残したまま正しいページが開くか確認し、操作記録を補ってください。",
-		LangSpanish:            "Se devolvió para comprobar que se abre la página correcta con un borrador existente y documentar el recorrido.",
+		LangEnglish:            "Keep the existing draft, check that the right page opens, and record the walkthrough.",
+		LangChinese:            "保留旧草稿，实测能否打开正确页面，并补上走查记录。",
+		LangTraditionalChinese: "保留舊草稿，實測能否開啟正確頁面，並補上走查紀錄。",
+		LangJapanese:           "既存の下書きを残し、正しいページが開くか確認して操作記録を補ってください。",
+		LangSpanish:            "Conserva el borrador, comprueba que se abre la página correcta y anota el recorrido.",
 	},
 	MsgStageNavigation: {
-		LangEnglish:            "Returned for corrections. Verify that the right page opens and provide the results.",
-		LangChinese:            "验收已退回，还要实测能否打开正确页面，并补上操作记录。",
-		LangTraditionalChinese: "驗收已退回，還要實測能否開啟正確頁面，並補上操作紀錄。",
-		LangJapanese:           "差し戻されました。正しいページが開くか確認し、操作記録を補ってください。",
-		LangSpanish:            "Se devolvió para comprobar que se abre la página correcta y documentar el resultado.",
+		LangEnglish:            "Check that the right page opens and record the result.",
+		LangChinese:            "实测能否打开正确页面，并补上操作记录。",
+		LangTraditionalChinese: "實測能否開啟正確頁面，並補上操作記錄。",
+		LangJapanese:           "正しいページが開くか確認し、操作記録を補ってください。",
+		LangSpanish:            "Comprueba que se abre la página correcta y anota el resultado.",
 	},
 	MsgDeployReports: {
 		LangChinese:            "已上线（运行版本 %s）\n%s\n仅确认运行版本已包含这些改动，实际效果需另行验证。",
@@ -1582,42 +1655,42 @@ var messages = map[MsgKey]map[Language]string{
 	MsgStageReproduced: {LangEnglish: "The problem was reproduced.", LangChinese: "已复现问题。"},
 	MsgStageCompared:   {LangEnglish: "The before-and-after comparison is complete.", LangChinese: "已完成改前改后的对照。"},
 	MsgStagePrepared:   {LangEnglish: "Materials collected. Cross-checking is pending.", LangChinese: "资料已整理，还要交叉核对。"},
-	MsgStageRecheck:    {LangEnglish: "Returned for more verification before review.", LangChinese: "验收已退回，需补实测证据后再交。"},
-	MsgStageCompare:    {LangEnglish: "Returned for missing comparison material.", LangChinese: "验收已退回，需补对照材料后再交。"},
+	MsgStageRecheck:    {LangEnglish: "Run the hands-on check and add the evidence.", LangChinese: "补上实测证据，再交结果。"},
+	MsgStageCompare:    {LangEnglish: "Add the before-and-after comparison material.", LangChinese: "补上改前改后的对照材料。"},
 	MsgStageIndependent: {
-		LangEnglish:            "Returned for testing by someone who didn't make the change.",
-		LangChinese:            "验收已退回，还需要由未参与修改的人实测。",
-		LangTraditionalChinese: "驗收已退回，還需要由未參與修改的人實測。",
-		LangJapanese:           "差し戻されました。変更に関わっていない人による動作確認が必要です。",
-		LangSpanish:            "Se devolvió para que alguien ajeno al cambio lo pruebe.",
+		LangEnglish:            "Someone who did not make the change needs to test it.",
+		LangChinese:            "需要由没参与修改的人实测。",
+		LangTraditionalChinese: "需要由未參與修改的人實測。",
+		LangJapanese:           "変更に関わっていない人が動作を確認してください。",
+		LangSpanish:            "Alguien ajeno al cambio debe probarlo.",
 	},
 	MsgStageSignIn: {
-		LangEnglish:            "Returned for testing whether the task can resume after sign-in.",
-		LangChinese:            "验收已退回，还要实测登录返回后能否继续原来的操作。",
-		LangTraditionalChinese: "驗收已退回，還要實測登入返回後能否繼續原來的操作。",
-		LangJapanese:           "差し戻されました。ログイン後に元の操作を続けられるか確認が必要です。",
-		LangSpanish:            "Se devolvió para comprobar si se puede continuar la tarea tras iniciar sesión.",
+		LangEnglish:            "Check whether the task can continue after sign-in.",
+		LangChinese:            "实测登录返回后能否继续原来的操作。",
+		LangTraditionalChinese: "實測登入返回後能否繼續原來的操作。",
+		LangJapanese:           "ログイン後に元の操作を続けられるか確認してください。",
+		LangSpanish:            "Comprueba si la tarea puede continuar después de iniciar sesión.",
 	},
 	MsgStageSignInSend: {
-		LangEnglish:            "Returned for testing whether sending can resume after sign-in.",
-		LangChinese:            "验收已退回，还要实测登录返回后能否继续发送。",
-		LangTraditionalChinese: "驗收已退回，還要實測登入返回後能否繼續傳送。",
-		LangJapanese:           "差し戻されました。ログイン後に送信を再開できるか確認が必要です。",
-		LangSpanish:            "Se devolvió para comprobar si se puede reanudar el envío tras iniciar sesión.",
+		LangEnglish:            "Check whether sending can resume after sign-in.",
+		LangChinese:            "实测登录返回后能否继续发送。",
+		LangTraditionalChinese: "實測登入返回後能否繼續傳送。",
+		LangJapanese:           "ログイン後に送信を再開できるか確認してください。",
+		LangSpanish:            "Comprueba si el envío puede reanudarse después de iniciar sesión.",
 	},
 	MsgStageIndependentSignIn: {
-		LangEnglish:            "Returned for someone who didn't make the change to test whether the task can resume after sign-in.",
-		LangChinese:            "验收已退回，还需要由未参与修改的人实测登录返回后能否继续原来的操作。",
-		LangTraditionalChinese: "驗收已退回，還需要由未參與修改的人實測登入返回後能否繼續原來的操作。",
-		LangJapanese:           "差し戻されました。変更に関わっていない人が、ログイン後に元の操作を続けられるか確認する必要があります。",
-		LangSpanish:            "Se devolvió para que alguien ajeno al cambio pruebe si se puede continuar la tarea tras iniciar sesión.",
+		LangEnglish:            "Someone who did not make the change needs to check whether the task continues after sign-in.",
+		LangChinese:            "需要由没参与修改的人实测登录返回后能否继续原来的操作。",
+		LangTraditionalChinese: "需要由未參與修改的人實測登入返回後能否繼續原來的操作。",
+		LangJapanese:           "変更に関わっていない人が、ログイン後に元の操作を続けられるか確認してください。",
+		LangSpanish:            "Alguien ajeno al cambio debe comprobar si la tarea continúa tras iniciar sesión.",
 	},
 	MsgStageIndependentSend: {
-		LangEnglish:            "Returned for someone who didn't make the change to test whether sending can resume after sign-in.",
-		LangChinese:            "验收已退回，还需要由未参与修改的人实测登录返回后能否继续发送。",
-		LangTraditionalChinese: "驗收已退回，還需要由未參與修改的人實測登入返回後能否繼續傳送。",
-		LangJapanese:           "差し戻されました。変更に関わっていない人が、ログイン後に送信を再開できるか確認する必要があります。",
-		LangSpanish:            "Se devolvió para que alguien ajeno al cambio pruebe si se puede reanudar el envío tras iniciar sesión.",
+		LangEnglish:            "Someone who did not make the change needs to check whether sending resumes after sign-in.",
+		LangChinese:            "需要由没参与修改的人实测登录返回后能否继续发送。",
+		LangTraditionalChinese: "需要由未參與修改的人實測登入返回後能否繼續傳送。",
+		LangJapanese:           "変更に関わっていない人が、ログイン後に送信を再開できるか確認してください。",
+		LangSpanish:            "Alguien ajeno al cambio debe comprobar si el envío se reanuda tras iniciar sesión.",
 	},
 	MsgPublicAutoTitle: {
 		LangEnglish:            "Task in progress",
@@ -2102,6 +2175,13 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "🔄 權限模式已切換為 **%s**，新會話將使用此模式。",
 		LangJapanese:           "🔄 権限モードを **%s** に切り替えました。新しいセッションで有効になります。",
 		LangSpanish:            "🔄 Modo de permisos cambiado a **%s**. Las nuevas sesiones usarán este modo.",
+	},
+	MsgModeControlledByChannel: {
+		LangEnglish:            "🔒 This channel's permission mode is managed by channel access level (**%s** → **%s**). Change it in channel settings; `/mode` does not override it.",
+		LangChinese:            "🔒 当前频道的权限模式由频道访问级别控制（**%s** → **%s**），请在频道设置中调整，`/mode` 不会覆盖此设置。",
+		LangTraditionalChinese: "🔒 當前頻道的權限模式由頻道訪問級別控制（**%s** → **%s**），請在頻道設定中調整，`/mode` 不會覆蓋此設定。",
+		LangJapanese:           "🔒 このチャンネルの権限モードはチャンネルのアクセスレベル（**%s** → **%s**）で管理されています。チャンネル設定から変更してください（`/mode` では上書きされません）。",
+		LangSpanish:            "🔒 El modo de permisos de este canal lo controla el nivel de acceso del canal (**%s** → **%s**). Cámbialo en los ajustes del canal; `/mode` no lo sobrescribe.",
 	},
 	MsgModeNotSupported: {
 		LangEnglish:            "This agent does not support permission mode switching.",

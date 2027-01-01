@@ -7,13 +7,14 @@
  * @module dsh-pet/src/host/voice/speak
  */
 import { stat, writeFile } from 'node:fs/promises';
+import { MAX_VOICE_TEXT_CHARS as MAX_TEXT_CHARS } from '../../shared/constants.ts';
 import { cacheKey, cachePath, ensureCacheDir, pruneCache } from './cache.ts';
 import { VoiceSynthError, synthesize, type SynthInput } from './edge.ts';
 import { BUILTIN_VOICE_ID, activeVoiceProvider, type VoiceProvider } from './registry.ts';
 import { DEFAULT_VOICE, VOICES, isKnownVoice, type VoiceInfo } from './voices.ts';
 
 /** 单次请求允许的最大文本长度（字符，按 UTF-16 计）。 */
-export const MAX_TEXT_CHARS = 500;
+export { MAX_TEXT_CHARS };
 /** 同时排队的合成上限（含正在跑的那个）；超出直接拒绝，不无限堆积。 */
 export const MAX_QUEUE = 3;
 

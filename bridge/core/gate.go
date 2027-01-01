@@ -88,11 +88,12 @@ type gateState struct {
 
 // gateRuntime is what the gate has collected so far; it outlives configuration changes.
 type gateRuntime struct {
-	mu       sync.Mutex
-	buf      map[string][]string // interactiveKey → silent messages not yet delivered
-	bufVoice map[string][]bool   // #215: whether the same buffered entry came from speech, so the next turn can mark each part at its own place
-	held     map[string]*heldMsg // holdKey → burst being collected (busy or idle)
-	gbuf     map[string][]string // maomao fork: the same messages as the user wrote them (no media notes), for the gate
+	secretary secretaryRuntime
+	mu        sync.Mutex
+	buf       map[string][]string // interactiveKey → silent messages not yet delivered
+	bufVoice  map[string][]bool   // #215: whether the same buffered entry came from speech, so the next turn can mark each part at its own place
+	held      map[string]*heldMsg // holdKey → burst being collected (busy or idle)
+	gbuf      map[string][]string // maomao fork: the same messages as the user wrote them (no media notes), for the gate
 }
 
 func newGateRuntime() *gateRuntime {
@@ -473,6 +474,28 @@ func (e *Engine) applyGate(p Platform, msg *Message, session *Session, interacti
 	if ownerDM {
 		msg.Mentioned = true
 	}
+	switch action, answer := secretaryRoute(e, msg, session, g); action {
+	case secretaryDuplicate:
+		return true
+	case secretaryReply:
+		// A send may have reached the platform even on a transport error. Never
+		// replay it as a second reply from a different model.
+		runMessageAccepted(msg)
+		if e.replyWithError(p, msg.ReplyCtx, answer) == nil {
+			session.backfillMu.Lock()
+			markSeen(p, session, msg)
+			session.backfillMu.Unlock()
+		}
+		return true
+	case secretaryQueue:
+		keepUserText(msg)
+		e.withHeardContext(p, msg, session, interactiveKey)
+		e.teamNoteTurn(msg, session)
+		if g != nil {
+			msg.TurnCtx, msg.TurnCtxQuery, msg.TurnCtxSender = true, userTextOf(msg), personKey(msg)
+		}
+		return false
+	}
 	busy := session.Busy()
 	_, queuedRoom := p.(QueuedRoomPlatform)
 	if g == nil || msg.IsPermissionResponse || (!busy && (ownerDM || (queuedRoom && msg.Guest))) {
@@ -511,8 +534,10 @@ func (e *Engine) applyGate(p Platform, msg *Message, session *Session, interacti
 
 	g.mu.Lock()
 	holdKey := g.holdKey(interactiveKey, msg, busy)
-	if msg.burstDone {
-		msg.burstDone = false // its burst window has passed (releaseHeldMessage): judge it now
+	// Each task reply carries its own authenticated text and target. Combining
+	// it with another message would invalidate that source before intake.
+	if msg.burstDone || (e.next != nil && msg.nativeOrigin && nextReceiptReply(msg.ReplyCtx)) {
+		msg.burstDone = false
 	} else if h := g.held[holdKey]; h != nil {
 		// Same burst: fold this message into the held one and wait a bit longer.
 		// Each part is kept as it was for the gate (issue #184: "@sub do X" then "@lead watch it"
@@ -617,7 +642,7 @@ func (e *Engine) applyGate(p Platform, msg *Message, session *Session, interacti
 		HasImages: len(msg.Images) > 0, HasFiles: len(msg.Files) > 0, Buffered: gateBuffered,
 		LastReply: last, LastReplyAge: lastAge,
 		Private:  !msg.FromBot && (msg.Direct || msg.PrivateRoom),
-		NoInsert: busy && !(g.canInject() && e.turnIdleFor(interactiveKey) < deadTurnAfter),
+		NoInsert: busy && !(g.canInject() && canInjectFromSender(e, msg) && e.turnIdleFor(interactiveKey) < deadTurnAfter),
 	})
 	slog.Info("gate decision", "session", msg.SessionKey, "action", dec.Action, "busy", busy,
 		"mentioned", msg.Mentioned, "buffered", len(buffered), "tier", dec.Tier, "reason", dec.Reason)
@@ -677,7 +702,7 @@ func (e *Engine) applyGate(p Platform, msg *Message, session *Session, interacti
 		dec.Action = "reply"
 	}
 
-	if busy && g.canInject() && !msg.abortFront {
+	if busy && g.canInject() && canInjectFromSender(e, msg) && !msg.abortFront {
 		if idle := e.turnIdleFor(interactiveKey); idle >= deadTurnAfter {
 			// maomao fork: don't pretend to deliver into a turn that has stopped moving.
 			// The message stays in the channel; backfill hands it to the next turn
@@ -711,7 +736,7 @@ func (e *Engine) applyGate(p Platform, msg *Message, session *Session, interacti
 	if strings.TrimSpace(inject) == "" {
 		inject = "（补充附件，和刚才的消息是一起发的）"
 	}
-	if busy && g.canInject() && !msg.abortFront {
+	if busy && g.canInject() && canInjectFromSender(e, msg) && !msg.abortFront {
 		injected = injectOrHold(e, p, session, msg, interactiveKey, e.buildSenderPrompt(inject, msg.UserID, msg.UserName, msg.Platform, msg.SessionKey, msg.ChannelKey), msg.Images, msg.Files)
 	}
 	if injected != injectFailed {
@@ -950,20 +975,28 @@ func (e *Engine) injectIntoRunningTurn(interactiveKey, content string, replyCtx 
 // prompt (#2711, preturn.go): the backend has no turn to take it. A bridge note is not held: if that turn ended
 // unsent there would be no message to queue, and its caller already handles a refusal.
 func injectInto(e *Engine, s *Session, interactiveKey string, in preTurnInput) injectResult {
+	result, _ := injectWithReceipt(e, s, interactiveKey, in)
+	return result
+}
+
+// ErrMidTurnUnconfirmed marks a written input whose acknowledgement was lost.
+var ErrMidTurnUnconfirmed = errors.New("mid-turn delivery unconfirmed")
+
+func injectWithReceipt(e *Engine, s *Session, interactiveKey string, in preTurnInput) (injectResult, error) {
 	if in.msg == nil || s == nil {
 		// fall through to the running turn
 	} else if held, fresh := holdForStartingTurn(s, interactiveKey, in); held {
 		if fresh {
-			return injectHeldFresh
+			return injectHeldFresh, nil
 		}
-		return injectHeld
+		return injectHeld, nil
 	}
 	content, replyCtx, images, files := in.content, in.replyCtx, in.images, in.files
 	e.interactiveMu.Lock()
 	state := e.interactiveStates[interactiveKey]
 	e.interactiveMu.Unlock()
 	if state == nil {
-		return injectFailed
+		return injectFailed, nil
 	}
 	state.mu.Lock()
 	as := state.agentSession
@@ -975,7 +1008,7 @@ func injectInto(e *Engine, s *Session, interactiveKey string, in preTurnInput) i
 	// in vain) must not take the message either: it would be lost or answered by another turn.
 	// Queued, it is answered by the next turn once the cancelled one ends.
 	if as == nil || !as.Alive() || localInput || cancelled {
-		return injectFailed
+		return injectFailed, nil
 	}
 	// The injected message becomes part of this turn's input, so the turn's final answer must also
 	// carry what its reply context says about the trigger (InjectedReplyMerger, e.g. the lead
@@ -999,11 +1032,11 @@ func injectInto(e *Engine, s *Session, interactiveKey string, in preTurnInput) i
 			}
 		}
 		state.mu.Unlock()
-		return injectFailed
+		return injectFailed, err
 	}
 	slog.Info("gate: injected into running turn", "interactive_key", interactiveKey, "len", len(content))
 	go e.releaseForegroundSubTask(interactiveKey, state, as, replyCtx)
-	return injectSent
+	return injectSent, nil
 }
 
 // releaseForegroundSubTask keeps a message injected into a running turn from waiting behind a
@@ -1060,6 +1093,19 @@ func injectAllowed(inject bool, injectDyn func() bool) bool {
 // deadTurnAfter (a stuck turn would swallow it). If not, the caller queues the message instead.
 func (e *Engine) canInjectInto(agent Agent, interactiveKey string) bool {
 	return injectAllowed(midTurnInjectCaps(agent)) && e.turnIdleFor(interactiveKey) < deadTurnAfter
+}
+
+// canInjectFromSender keeps a running turn owned by one sender from absorbing a different sender's message.
+// Without a recorded caller, preserve the existing injection behavior for startup and legacy turns.
+func canInjectFromSender(e *Engine, msg *Message) bool {
+	if msg == nil {
+		return false
+	}
+	current, ok := e.callerTurnOf(msg.SessionKey)
+	if !ok {
+		return true
+	}
+	return current.userID == msg.UserID && (current.kind == CallerBot) == msg.FromBot
 }
 
 // injectedReply is one message injected into the running turn (interactiveState.injectedReplyCtxs);
@@ -1316,12 +1362,23 @@ func (e *Engine) turnContext(session *Session, sessionKey, text, sender, trigger
 	}
 	var wiki []string
 	for _, w := range out.Wiki {
+		// The context service returns standing team material alongside search results.
+		if len(envelopes) > 0 && envelopes[0].chat && (strings.HasPrefix(w.Path, "【主角色") ||
+			strings.HasPrefix(w.Path, "【任务板 ") || strings.HasPrefix(w.Path, "【常驻做法") ||
+			strings.HasPrefix(w.Path, "【今天别的频道") || strings.HasPrefix(w.Path, "【记忆能力")) {
+			continue
+		}
 		if req["task_source"] == "workspace" && strings.HasPrefix(w.Path, "【任务板 ") {
 			continue
 		}
 		if strings.HasPrefix(w.Path, "【懂你 ") || strings.HasPrefix(w.Path, "【个人资料已失效】") {
 			if len(envelopes) > 0 && (sender != "" || strings.HasPrefix(w.Path, "【个人资料已失效】")) {
 				envelopes[0].add("profile", w.Path+" — "+w.Desc)
+				owner := ""
+				if strings.HasPrefix(w.Path, "【懂你 ") {
+					owner = sealAheadHash(sender)
+				}
+				session.takeOnce("profile_sender", owner)
 			}
 			continue
 		}
@@ -1368,41 +1425,53 @@ func (e *Engine) withTurnBlocksRef(session *Session, sessionKey, query, sender, 
 		envelope.add(name, c)
 	}
 	add("reply_task", e.replyTaskBlock(session, ref))
-	if ref != nil && ref.task != nil && !ref.task.unsure && ref.task.board > 0 {
-		query += fmt.Sprintf(" #%d", ref.task.board)
+	taskTurn := !envelope.chat
+	checkpoint := ""
+	if taskTurn {
+		if ref != nil && ref.task != nil && !ref.task.unsure && ref.task.board > 0 {
+			query += fmt.Sprintf(" #%d", ref.task.board)
+		}
+		checkpoint = taskCheckpointBlock(e, session, sessionKey, query, ref)
+		add("task_checkpoint", checkpoint)
+		taskQuery := query
+		if ref != nil && ref.OwnMessageURL != "" {
+			taskQuery = strings.TrimPrefix(taskQuery, ref.Full)
+		}
+		add("task_state", (workspaceStateChecker{e}).taskSnapshot(session, sessionKey, taskQuery))
 	}
-	checkpoint := taskCheckpointBlock(e, session, sessionKey, query, ref)
-	add("task_checkpoint", checkpoint)
-	taskQuery := query
-	if ref != nil && ref.OwnMessageURL != "" {
-		taskQuery = strings.TrimPrefix(taskQuery, ref.Full)
-	}
-	add("task_state", (workspaceStateChecker{e}).taskSnapshot(session, sessionKey, taskQuery))
 	add("outbound", session.takeOutboundContext())
 	add("lead_handoff", e.leadHandoffBlock(session, sessionKey))
-	add("handoff", handoffWithBudget(e, session, sessionKey, checkpoint != "", envelope.remaining(session), content))
-	add("memory", e.memoryBlock(session)) // before the handoff: the index, then what the old context did
-	// A workspace chat does one handed-over job by itself (#1625): the life page, the member-directory note and
-	// the teammate status are written for the lead chatting in its channel, so a workspace turn skips them.
-	// Measured 11-11 (#1469) and 11-14 (#1625): Fable 5.2 reads every block it gets, so this noise cost it most.
+	add("handoff", handoffWithBudget(e, session, sessionKey, checkpoint != "", taskTurn, envelope.remaining(session), content))
 	ws := e.isTeamWorkspaceChat(sessionKey)
-	if !ws {
-		add("life_page", e.lifePageBlock())   // once per context, cron and timer included (lifepage.go)
-		add("member", e.memberBlock(session)) // once per context and note kind, with or without the gate
-	}
-	// What the user approved in this chat's open tasks: once per context, a workspace too, since that is
-	// where the approved product gets changed (deliver_approved.go).
-	add("approved", e.deliverApprovedBlock(session, sessionKey))
-	// once per context, when it nears the size limit (handoff_note.go); every agent, with or without turn context
-	add("handoff_note", handoffNotePrompt(session, e.i18n))
-	// Every role, a workspace too: who has no quota right now (team_quota_block.go, #2868).
-	add(teamQuotaBlockName, teamQuotaBlock(e, session))
-	if turnCtx {
-		add("turn_ctx", e.turnContext(session, sessionKey, query, sender, trigger, &envelope))
+	if taskTurn || envelope.recall {
+		add("memory", e.memoryBlock(session))
 		if !ws {
+			add("life_page", e.lifePageBlock())
+		}
+	}
+	if taskTurn {
+		if !ws {
+			add("member", e.memberBlock(session))
+		}
+		add("approved", e.deliverApprovedBlock(session, sessionKey))
+		add(teamQuotaBlockName, teamQuotaBlock(e, session))
+	}
+	add("handoff_note", handoffNotePrompt(session, e.i18n))
+	if turnCtx {
+		if taskTurn || envelope.recall {
+			add("turn_ctx", e.turnContext(session, sessionKey, query, sender, trigger, &envelope))
+		}
+		if taskTurn && !ws {
 			add("team", e.teamBlock(session, sessionKey))
 		}
 		add("interrupted", session.takeInterrupted())
+	}
+	// A plain turn skips /context, so the gate cannot retract a previous
+	// speaker's profile. Keep the marker in Once so failed sends roll it back.
+	var owner string
+	session.UpdateTurnCtx(func(sent *TurnCtxSent) { owner = sent.Once["profile_sender"] })
+	if owner != "" && owner != sealAheadHash(sender) && session.takeOnce("profile_sender", "") {
+		envelope.add("profile", "【个人资料已失效】发送人已变更，不沿用前一人的资料。")
 	}
 	return envelope.render(e, session, sessionKey, content)
 }

@@ -81,6 +81,8 @@ type turnOutcome struct {
 	CallerTold bool `json:"caller_told,omitempty"`
 	// card: the turn's progress card it closed as failed (not stored; turn_break_cards.go).
 	card *compactProgressWriter
+	// A terminal error ends the turn but cannot clear a prior failed card.
+	resultFailed bool
 }
 
 func outcomeDone() turnOutcome { return turnOutcome{Kind: turnOutcomeDone} }
@@ -115,7 +117,7 @@ func turnOutcomeKeepsEntry(out turnOutcome) bool {
 // turnOutcomeSupervised: out is a break the supervisor (turn_supervise.go) owns: it broke off,
 // nobody meant it to, and the bridge has no retry of its own under way for it.
 func turnOutcomeSupervised(out turnOutcome) bool {
-	if out.Kind != turnOutcomeBroken {
+	if out.Kind != turnOutcomeBroken || out.ErrClass == errClassReplyFailure.String() {
 		return false
 	}
 	switch out.Reason {
@@ -138,9 +140,9 @@ func brokenHopeless(out turnOutcome) bool {
 }
 
 // processDiedWith: the turn's agent process is gone after an error of class, and the error
-// is not one that names its own cause (login, quota: classed permanent; those keep it).
+// is not one that names its own cause (login, quota or public answer failure).
 func processDiedWith(as AgentSession, class errorClass) bool {
-	return as != nil && !as.Alive() && class != errClassPermanent
+	return as != nil && !as.Alive() && class != errClassPermanent && class != errClassReplyFailure
 }
 
 // String names an error class for logs and outcomes.
@@ -156,6 +158,8 @@ func (c errorClass) String() string {
 		return "retry_once"
 	case errClassPermanent:
 		return "permanent"
+	case errClassReplyFailure:
+		return "reply_failed"
 	default:
 		return "other"
 	}

@@ -1,11 +1,13 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -831,15 +833,40 @@ func spaceExitLines(s string) string {
 	return strings.Join(out, "\n\n")
 }
 
-// readNotes reads a board item's handoff file (its Where); "" when it is not a readable file.
+// maxNotesFileBytes bounds full handoff-note reads in readNotes so pointing Where
+// at a huge log or media artifact cannot trigger a gigabyte-scale transient spike.
+const maxNotesFileBytes = 4 << 20 // 4 MiB
+
+// readNotes reads a board item's handoff file (its Where); "" when it is not a readable text file.
 func readNotes(where string) string {
 	path := team.ExpandHome(strings.TrimSpace(where))
 	if path == "" || !filepath.IsAbs(path) {
 		return ""
 	}
-	b, err := os.ReadFile(path)
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return ""
+	}
+	f, err := os.Open(path)
 	if err != nil {
 		return ""
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxNotesFileBytes+1))
+	if err != nil {
+		return ""
+	}
+	probe := len(b)
+	if probe > 8192 {
+		probe = 8192
+	}
+	if bytes.IndexByte(b[:probe], 0) >= 0 {
+		return ""
+	}
+	if len(b) > maxNotesFileBytes {
+		// The prefix, not "": exit checks read "" as a handoff without requirements.
+		slog.Warn("team exit: notes file is oversized; only its start is checked", "path", path, "limit", maxNotesFileBytes)
+		b = cutAtRune(b, maxNotesFileBytes)
 	}
 	return string(b)
 }

@@ -1,0 +1,39 @@
+.hv-form-body:has(.hv-contract) { grid-template-columns:minmax(0,1fr) }
+.hv-responsibilities:empty { display:none }
+.hv-assignment,.hv-responsibilities,.hv-workflow-fields,.hv-contract {
+  display:grid;grid-template-columns:minmax(0,1fr);gap:10px;overflow-wrap:anywhere
+}
+.hv-assignment { gap:6px }
+.hv-contract { padding:12px 14px;border:var(--hv-border);border-radius:12px;scroll-margin-block:72px }
+.hv-contract:has(input:checked) { background:var(--hv-wash);border-color:transparent }
+.hv-contract .hv-edit input { flex:none }
+.hv-contract .hv-edit:has(input:disabled),.hv-assignment .hv-edit:has(input:disabled) { color:var(--muted);cursor:default }
+.hv-limit { display:grid;gap:12px;grid-template-columns:100px 1fr;align-items:end }
+.hv-limit small { padding-bottom:2px }
+.hv-dialog .hv-workflow-fields .hv-input { background:var(--paper) }
+.hv-form-body :is(select,input,textarea) { scroll-margin-block:80px }
+.bh-group .g-review {
+  padding:7px 12px;width:calc(100% - 20px);margin:0 10px 8px;gap:8px;
+  color:var(--g-green);background:var(--g-soft);font-size:13px
+}
+.bh-group .g-review.g-capped { color:var(--g-gold);background:var(--g-warm) }
+.bh-group .g-review:hover { filter:brightness(.95) }
+.bh-group .g-usage { margin-right:auto;font-size:12px;font-variant-numeric:tabular-nums }
+.bh-group .g-tokens { font-size:13px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;line-height:1.65 }
+.bh-group .g-tokens summary { cursor:pointer;color:var(--g-green) }
+.bh-group .g-tokens div { margin-top:6px }
+.bh-group .g-tokens small { display:block }
+.bh-group .g-proof { display:grid;gap:4px;padding-block:10px;border-bottom:1px solid var(--g-line) }
+.bh-group .g-proof p { overflow:auto;max-height:24dvh }
+.bh-group .g-workflow label textarea { padding:10px;font-size:14px }
+.bh-group .g-export { display:grid;gap:6px }
+.bh-group .g-export label { display:flex;align-items:center;gap:7px;font-size:13px }
+.bh-group .g-export input { width:16px;height:16px;accent-color:var(--g-green) }
+.bh-group :is(.g-export,.g-proof)>.g-quiet { justify-self:start;padding-left:0 }
+@container group (max-width:420px) {
+  .bh-group .g-review { padding:6px;gap:4px;font-size:12px }
+  .bh-group .g-workflow label textarea { font-size:16px }
+}
+@media (max-width:390px) {
+  .hv-limit { grid-template-columns:minmax(0,1fr);gap:6px }
+}

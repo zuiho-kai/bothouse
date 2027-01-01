@@ -53,7 +53,7 @@ func (s *capacityScriptSession) Send(prompt string, _ string, _ []ImageAttachmen
 		} else if next == "rlra" {
 			s.events <- Event{Type: EventError, Error: errors.New("429 Too Many Requests; Retry-After: 0.2s")}
 		} else if next == "once" {
-			s.events <- Event{Type: EventError, Error: errors.New("json-rpc -32603: Internal error: turn failed: 公开答复生成失败；工具操作可能已完成，请核对成果后再要求补充结论。")}
+			s.events <- Event{Type: EventError, Error: errors.New("json-rpc -32603: Internal error: turn failed: 原模型请求失败：上游模型请求失败；已完成的工具操作可能已生效，请先核对成果。")}
 		} else if next == "relay" {
 			s.events <- Event{Type: EventError, Error: errors.New(relayRefusalText)}
 		} else if next == "quota" {

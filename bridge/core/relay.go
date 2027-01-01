@@ -274,7 +274,7 @@ func (rm *RelayManager) Send(ctx context.Context, req RelayRequest) (*RelayRespo
 	if req.Workspace != "" && req.TaskID == "" {
 		return nil, fmt.Errorf("relay: workspace requires a task dispatch (task_id and request_id)")
 	}
-	platform, chatID, err := parseSessionKeyParts(req.SessionKey)
+	platform, chatID, err := rm.parseSessionKeyParts(req.SessionKey)
 	if err != nil {
 		return nil, fmt.Errorf("relay: invalid session key: %w", err)
 	}
@@ -383,7 +383,15 @@ func (rm *RelayManager) Send(ctx context.Context, req RelayRequest) (*RelayRespo
 	relayCtx, cancel := rm.relayContext(ctx)
 	defer cancel()
 
-	response, err := targetEngine.HandleRelay(relayCtx, req.From, req.SessionKey, req.Message)
+	agent, sessions, relaySessionKey, err := targetEngine.relayContextForSourceSessionKey(req.From, req.SessionKey)
+	if err != nil {
+		return nil, fmt.Errorf("relay: %w", err)
+	}
+	response, err := targetEngine.handleTrackedRelay(relayCtx, req.From, req.SessionKey, req.SessionKey, req.Message, agent, sessions, relaySessionKey, false, nil, nil, func(partial string, runErr error) {
+		if sourceEngine != nil && errors.Is(runErr, errRelayDrainTimedOut) {
+			wakeRelayDrainTimeout(sourceEngine, req, toName, partial)
+		}
+	})
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(relayCtx.Err(), context.DeadlineExceeded) {
 			return nil, fmt.Errorf("%w within %s; the target was reached and may still be working, so this is not a failure and the same assignment must not be resent: read its answer from the target's task thread or card", ErrRelayNoReplyYet, rm.configuredTimeout())
@@ -406,6 +414,34 @@ func (rm *RelayManager) Send(ctx context.Context, req RelayRequest) (*RelayRespo
 		resp.Partial = true
 	}
 	return resp, nil
+}
+
+// wakeRelayDrainTimeout notifies the dispatching session when a plain relay's
+// background drain hits its safety limit and closes the target session.
+func wakeRelayDrainTimeout(e *Engine, req RelayRequest, worker, response string) {
+	if e.timerScheduler == nil {
+		slog.Warn("relay: no timer scheduler; dispatcher not notified of closed session", "from", req.From, "to", req.To)
+		return
+	}
+	prompt := fmt.Sprintf("[转发已关闭] 发给%s的会话在后台等待超时，已被桥关闭，没有收到最终结果。先核对实际产物，再决定是否重新发起或接手处理。", worker)
+	if out := strings.TrimSpace(response); out != "" {
+		prompt += "\n\n关闭前已收到的部分内容：\n" + truncateRelayMore(e.dataDir, "relay-closed-"+req.To, out, relayLeadWakeLimit)
+	}
+	silent := true
+	job := &TimerJob{
+		ID:            GenerateTimerID(),
+		Project:       e.name,
+		SessionKey:    req.SessionKey,
+		ScheduledAt:   time.Now(),
+		Prompt:        prompt,
+		Description:   "转发会话已关闭 " + worker,
+		Silent:        &silent,
+		WaitUserQuiet: true,
+		CreatedAt:     time.Now(),
+	}
+	if err := e.timerScheduler.AddJob(job); err != nil {
+		slog.Error("relay: notify dispatcher of closed session failed", "from", req.From, "to", req.To, "error", err)
+	}
 }
 
 // sendToGroup sends a message to the group chat for visibility.
@@ -485,9 +521,13 @@ func (rm *RelayManager) relayContext(ctx context.Context) (context.Context, cont
 	return context.WithTimeout(ctx, timeout)
 }
 
+func isSessionKeyTypeTag(segment string) bool {
+	return len(segment) == 1 && segment[0] >= 'a' && segment[0] <= 'z'
+}
+
 func parseSessionKeyParts(sessionKey string) (platform, chatID string, err error) {
-	// Format: "platform:chatID:userID"
-	// Relay session format: "relay:sourceProject:chatID"
+	// Format: "platform:chatID:userID", "platform:<typeTag>:chatID[:userID]",
+	// or "relay:sourceProject:chatID".
 	parts := strings.SplitN(sessionKey, ":", 3)
 	if len(parts) < 2 {
 		return "", "", fmt.Errorf("invalid session key format: %q", sessionKey)
@@ -496,7 +536,64 @@ func parseSessionKeyParts(sessionKey string) (platform, chatID string, err error
 		// For relay sessions, chatID is the third part: "relay:sourceProject:chatID"
 		return parts[0], parts[2], nil
 	}
+	if len(parts) == 3 && isSessionKeyTypeTag(parts[1]) {
+		return parts[0], extractChannelID(sessionKey), nil
+	}
 	return parts[0], parts[1], nil
+}
+
+func parseSessionKeyPartsForPlatform(p Platform, sessionKey string) (platform, chatID string, err error) {
+	parts := strings.SplitN(sessionKey, ":", 3)
+	if len(parts) < 2 {
+		return "", "", fmt.Errorf("invalid session key format: %q", sessionKey)
+	}
+	if parts[0] == "relay" && len(parts) == 3 {
+		return parts[0], parts[2], nil
+	}
+	if parser, ok := p.(SessionKeyParser); ok {
+		if parsedChat, handled := parser.ParseSessionKey(sessionKey); handled && parsedChat != "" {
+			return parts[0], parsedChat, nil
+		}
+	}
+	return parseSessionKeyParts(sessionKey)
+}
+
+func (e *Engine) parseSessionKeyParts(sessionKey string) (platform, chatID string, err error) {
+	if e == nil {
+		return parseSessionKeyParts(sessionKey)
+	}
+	plat, _, _ := strings.Cut(sessionKey, ":")
+	return parseSessionKeyPartsForPlatform(e.platformForName(plat), sessionKey)
+}
+
+func (rm *RelayManager) parseSessionKeyParts(sessionKey string) (platform, chatID string, err error) {
+	if rm == nil {
+		return parseSessionKeyParts(sessionKey)
+	}
+	plat, _, ok := strings.Cut(sessionKey, ":")
+	if !ok || plat == "relay" {
+		return parseSessionKeyParts(sessionKey)
+	}
+	var matched Platform
+	rm.mu.RLock()
+	for _, eng := range rm.engines {
+		if eng == nil {
+			continue
+		}
+		for _, p := range eng.platforms {
+			if strings.EqualFold(p.Name(), plat) {
+				if _, ok := p.(SessionKeyParser); ok {
+					matched = p
+					break
+				}
+			}
+		}
+		if matched != nil {
+			break
+		}
+	}
+	rm.mu.RUnlock()
+	return parseSessionKeyPartsForPlatform(matched, sessionKey)
 }
 
 // resolveGroupVisibilityKey computes the session key used for relay

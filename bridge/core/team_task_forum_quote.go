@@ -10,21 +10,19 @@ import (
 	"sync"
 )
 
-// Who said each line of a post's 原话 (user 11-16 16:0x「原话来源 要加上角色 就是谁说的原话」, 16:09「写到帖子硬规则」):
-// every quote line shows 「名字：原话」. The name comes from the handoff line itself
-// (「- [11-16 16:0x] zzzx0757：「…」」) or, when the line only says 用户 or nothing,
-// from the source channel's history (the message that holds the quote, its author).
-// A name found in <team dir>/speaker_names.json is shown as the name people use (zuiho_kai → 瑞凤).
-// A line whose speaker cannot be found stays as written.
+// Formats each line of a post's quoted source as 「name：quote」. The name comes from the
+// handoff line itself (e.g. 「- [MM-DD HH:MM] alice：「…」」) or, when the line uses a generic
+// label or none, from the source channel's history. A name found in <team dir>/speaker_names.json
+// is mapped to its configured display name; otherwise it stays as written.
 
 // speakerNamesFile: Discord name → the name the group calls that person.
 const speakerNamesFile = "speaker_names.json"
 
 var (
-	// 「[11-16 16:0x] zzzx0757：…」: optional time, then a name before the first colon, before any quote mark.
+	// 「[MM-DD HH:MM] alice：…」: optional time, then a name before the first colon, before any quote mark.
 	forumQuoteHead = regexp.MustCompile(`^(\[[^\]\n]*\]\s*)?([^：:「」『』（）()\[\]\n]{1,24}?)\s*((?:[（(][^）)\n]*[）)])?)\s*[：:]\s*`)
 	forumQuoteTime = regexp.MustCompile(`^\[[^\]\n]*\]\s*`)
-	// 「（2026-11-16 15:08，zuiho_kai）」: a by-line (a clock time, then the name last) naming who said the lines under it.
+	// 「（2026-01-01 12:00，alice）」: a by-line (a clock time, then the name last) naming who said the lines under it.
 	forumQuoteByline = regexp.MustCompile(`^[（(][^）)\n]*\d{1,2}:\d{2}[^）)\n]*[，,、\s]([^，,、\s（）()]{1,24})\s*[）)]$`)
 	forumQuoteNoise  = regexp.MustCompile(`[\s「」『』"“”'‘’]+`)
 )
@@ -101,7 +99,7 @@ func quoteDepth(s string) int {
 	return strings.Count(s, "「") - strings.Count(s, "」")
 }
 
-// taskForumSpeakerNames reads <team dir>/speaker_names.json ({"zuiho_kai": "瑞凤"}); missing = none.
+// taskForumSpeakerNames reads <team dir>/speaker_names.json ({"platform_user": "Display Name"}); missing = none.
 func (e *Engine) taskForumSpeakerNames() map[string]string {
 	if e.team == nil || e.team.dir == "" {
 		return nil
@@ -116,10 +114,8 @@ func (e *Engine) taskForumSpeakerNames() map[string]string {
 }
 
 // taskForumQuoteCache: chat + quote start → author ("" = looked, not found), so a sync does not read
-// the channel again for the same line. Also kept on disk (<team dir>/task_forum_quotes.json): when it
-// lived only in memory, the first syncs after each restart re-read up to 4 history pages for every
-// quote on every open card, and a new item's post opened 1-5 minutes after its claim instead of
-// seconds (#2504: 11 of the 12 slow opens on 12-07 came within 5 minutes of a restart).
+// the channel again for the same line. Persisted on disk (<team dir>/task_forum_quotes.json) so restarts
+// do not re-fetch multiple history pages for every quote on open cards.
 var taskForumQuoteCache sync.Map
 
 const taskForumQuoteCacheFile = "task_forum_quotes.json"

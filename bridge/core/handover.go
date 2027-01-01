@@ -192,10 +192,13 @@ func retireSessionOwners(engine *Engine, busy []HandoverKey) []HandoverKey {
 	return busy
 }
 
-// sessionsBusy: some session of this process is locked by a turn (also turns the journal does
-// not record: relays, input turns).
-func (r *Retirement) sessionsBusy() bool {
+// Shell commands and unjournaled turns (relays, input) keep this worker
+// alive after release without reserving a chat on the new worker.
+func (r *Retirement) workerBusy() bool {
 	for _, e := range r.engines {
+		if e.nextShells.Load() != 0 {
+			return true
+		}
 		for _, sm := range e.allSessionManagers() {
 			for _, s := range sm.AllSessions() {
 				if s.Busy() {
@@ -229,7 +232,7 @@ func (r *Retirement) Wait() int {
 			slog.Info("handover: still finishing", "busy", len(busy), "keys", text)
 			last = text
 		}
-		if len(busy) == 0 && !r.sessionsBusy() {
+		if len(busy) == 0 && !r.workerBusy() {
 			return 0
 		}
 		if r.abort.Load() {
@@ -504,7 +507,7 @@ func holdMessageForPeer(e *Engine, p Platform, msg *Message, interactiveKey, wor
 		return true
 	}
 	en := TurnJournalEntry{SessionKey: msg.SessionKey, InteractiveKey: interactiveKey, WorkspaceDir: workspaceDir,
-		Platform: msg.Platform, Trigger: trigger, TimerJobID: msg.timerJobID, MessageID: msg.MessageID}
+		Platform: msg.Platform, Trigger: trigger, TimerJobID: msg.timerJobID, Supplement: msg.supplement, MessageID: msg.MessageID, CronPin: msg.cronPin}
 	if session != nil {
 		en.AgentSessionID = session.GetAgentSessionID()
 	}
@@ -540,6 +543,8 @@ func splitPeerEntries(e *Engine, entries []TurnJournalEntry) (mine, deferred []T
 // takeover state of one engine
 type handoverTakeover struct {
 	mu       sync.Mutex
+	wg       sync.WaitGroup
+	stopped  bool
 	running  bool
 	deferred map[string]TurnJournalEntry // inherited entries left to a retiring process, by TurnID
 	adopted  map[string]bool             // peer side-journal TurnIDs already taken over
@@ -547,11 +552,29 @@ type handoverTakeover struct {
 }
 
 // takeovers: per engine, kept off Engine (engine_shape_test.go ratchet).
-var takeovers sync.Map // *Engine -> *handoverTakeover
+var (
+	takeoversMu sync.Mutex
+	takeovers   = map[*Engine]*handoverTakeover{}
+)
 
 func takeover(e *Engine) *handoverTakeover {
-	t, _ := takeovers.LoadOrStore(e, &handoverTakeover{deferred: map[string]TurnJournalEntry{}, adopted: map[string]bool{}, again: map[string]bool{}})
-	return t.(*handoverTakeover)
+	takeoversMu.Lock()
+	defer takeoversMu.Unlock()
+	if e.ctx.Err() != nil {
+		return nil
+	}
+	t := takeovers[e]
+	if t == nil {
+		t = &handoverTakeover{deferred: map[string]TurnJournalEntry{}, adopted: map[string]bool{}, again: map[string]bool{}}
+		takeovers[e] = t
+	}
+	return t
+}
+
+func takeoverExisting(e *Engine) *handoverTakeover {
+	takeoversMu.Lock()
+	defer takeoversMu.Unlock()
+	return takeovers[e]
 }
 
 // deferToPeer remembers inherited entries a retiring process still works on and starts the loop.
@@ -560,6 +583,9 @@ func deferToPeer(e *Engine, entries []TurnJournalEntry) {
 		return
 	}
 	t := takeover(e)
+	if t == nil {
+		return
+	}
 	t.mu.Lock()
 	for _, en := range entries {
 		t.deferred[en.TurnID] = en
@@ -576,16 +602,27 @@ func deferToPeer(e *Engine, entries []TurnJournalEntry) {
 var handoverTakeoverEvery = 2 * time.Second
 
 func startHandoverTakeover(e *Engine) {
+	every := handoverTakeoverEvery
 	t := takeover(e)
+	if t == nil {
+		return
+	}
 	t.mu.Lock()
-	if t.running {
+	if t.stopped || t.running || e.ctx.Err() != nil {
 		t.mu.Unlock()
 		return
 	}
 	t.running = true
+	t.wg.Add(1)
 	t.mu.Unlock()
 	go func() {
-		tick := time.NewTicker(handoverTakeoverEvery)
+		defer func() {
+			t.mu.Lock()
+			t.running = false
+			t.mu.Unlock()
+			t.wg.Done()
+		}()
+		tick := time.NewTicker(every)
 		defer tick.Stop()
 		for {
 			select {
@@ -594,13 +631,25 @@ func startHandoverTakeover(e *Engine) {
 			case <-tick.C:
 			}
 			if done := takeoverStep(e); done {
-				t.mu.Lock()
-				t.running = false
-				t.mu.Unlock()
 				return
 			}
 		}
 	}()
+}
+
+// stopHandoverTakeover waits for any active takeover loop on e to exit. Call after e.cancel().
+func stopHandoverTakeover(e *Engine) {
+	takeoversMu.Lock()
+	t := takeovers[e]
+	delete(takeovers, e)
+	takeoversMu.Unlock()
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	t.stopped = true
+	t.mu.Unlock()
+	t.wg.Wait()
 }
 
 // takeoverStep takes over the chats the retiring processes let go of; true when nothing is left
@@ -617,6 +666,9 @@ func takeoverStep(e *Engine) bool {
 		return false // a drain holds messages for the next process; not ours to run now
 	}
 	t := takeover(e)
+	if t == nil {
+		return true
+	}
 	resetHandoverPeerCache()
 	peers := handoverPeerStates(e.dataDir)
 	side, busy, waiting := readPeerSides(e, peers)
@@ -750,9 +802,12 @@ func settleDeferred(e *Engine) {
 	if e.turnJournalStore() == nil {
 		return
 	}
+	t := takeoverExisting(e)
+	if t == nil {
+		return
+	}
 	resetHandoverPeerCache()
 	side, busy, _ := readPeerSides(e, handoverPeerStates(e.dataDir))
-	t := takeover(e)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	settleDeferredLocked(e, t, side, busy)
@@ -808,11 +863,12 @@ func keepResumed(e *Engine, turnID string) bool {
 	}
 	slog.Info("handover: resume held; its entry stays for later", "project", e.name, "turn", turnID)
 	if !ProcessRetiring() {
-		t := takeover(e)
-		t.mu.Lock()
-		t.again[turnID] = true
-		t.mu.Unlock()
-		startHandoverTakeover(e)
+		if t := takeover(e); t != nil {
+			t.mu.Lock()
+			t.again[turnID] = true
+			t.mu.Unlock()
+			startHandoverTakeover(e)
+		}
 	}
 	return true
 }

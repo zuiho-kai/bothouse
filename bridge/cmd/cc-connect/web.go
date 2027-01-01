@@ -67,7 +67,10 @@ func runWeb(args []string) {
 			announceSetupWizard(strings.TrimSpace(string(link)), setupLinkFile(configPath), setupPortFromLink(string(link)), !overSSH())
 			return
 		}
-		startSetupWizard(configPath, lock.Release)
+		_, dataDirLock := startSetupWizard(configPath, lock.Release)
+		if dataDirLock != nil {
+			dataDirLock.Release()
+		}
 		return
 	}
 

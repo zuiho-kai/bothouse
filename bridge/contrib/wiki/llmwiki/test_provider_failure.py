@@ -274,6 +274,43 @@ class ProviderFailure(unittest.TestCase):
         self.assertEqual([c.args[1] for c in self.alerts.call_args_list], [["route_down"]])
         self.assertEqual(db.execute("SELECT id,n FROM fails").fetchall(), [("aaaaaaaa", I.MAX_FAILS - 1)])  # uncounted
 
+    def test_outage_standby_takes_the_batch_and_the_route_rests(self):
+        if not hasattr(I, "OUTAGE_ENGINE"):
+            self.skipTest("role wiki ingest only")
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.executescript("CREATE TABLE ingested(id TEXT PRIMARY KEY, offset INT, at REAL);"
+                         "CREATE TABLE reviewed(id TEXT PRIMARY KEY, offset INT, at REAL);"
+                         "CREATE TABLE pending_parts(id TEXT PRIMARY KEY, end INT, chunk TEXT, part INT);"
+                         "CREATE TABLE fails(id TEXT PRIMARY KEY, n INT, offset INT)")
+        items = [dict(id=sid, start=0, end=10, path=ROOT / (sid + ".jsonl"), title="配置", cwd="/test",
+                      date="2026-12-19", text="USER: 配置有变化") for sid in ("aaaaaaaa", "bbbbbbbb")]
+        def prepare(root, text, rules, call, label, **kw):
+            self.assertIsNone(call("facts", I.propose.FACTS_SCHEMA, label + " facts"))
+            return None
+        with ExitStack() as stack:
+            stack.enter_context(patch.multiple(I, WIKI=ROOT, WORK=ROOT, REPO=ROOT, PREFETCH=None, OUTAGE_ENGINE="haiku"))
+            for name in ("sync_work", "propose_dir", "discard", "candidates_note", "reject_streaks", "alert",
+                         "lint_errors", "episodes_pass"):
+                stack.enter_context(patch.object(I, name, return_value=""))
+            stack.enter_context(patch.object(I, "role_rules", return_value=([], None)))
+            stack.enter_context(patch.object(I, "log"))
+            standby = stack.enter_context(patch.object(I, "model_pass", return_value="changed"))
+            invoke = stack.enter_context(patch.object(
+                I, "codex_json", return_value=(False, failure("503 Service Unavailable"), 0, "thread")))
+            stack.enter_context(patch.object(I.propose, "prepare", side_effect=prepare))
+            I._ingest_batches(db, [[(it, it["text"])] for it in items], ["codex"], False)
+        # the first batch met the outage and went to the standby; the second went straight to it
+        self.assertEqual({call.args[2] for call in invoke.call_args_list}, {"ingest aaaaaaaa facts"})
+        self.assertEqual([call.kwargs["engine"] for call in standby.call_args_list], ["haiku", "haiku"])
+        self.assertEqual(sorted(r[0] for r in db.execute("SELECT id FROM ingested")), ["aaaaaaaa", "bbbbbbbb"])
+        self.assertEqual(db.execute("SELECT * FROM fails").fetchall(), [])
+        self.assertIn("route:codex", I.codex_retry.skipped(I.STATE))
+        # once the rest window is over the configured route is first again
+        with patch.object(I.codex_retry.time, "time", return_value=I.time.time() + I.ROUTE_DOWN_HOURS * 3600 + 1), \
+                patch.object(I, "OUTAGE_ENGINE", "haiku"), patch.object(I, "log"):
+            self.assertEqual(I.live_engines(["codex"]), ["codex"])
+
 
 if __name__ == "__main__":
     unittest.main()

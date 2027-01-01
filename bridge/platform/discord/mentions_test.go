@@ -80,17 +80,17 @@ func TestNameCalled(t *testing.T) {
 }
 
 func TestLinkTeamMentionsPerson(t *testing.T) {
-	personNames.Store("zzzx0757", "1498889779377602672")
-	personNames.Store("小翟", "1498889779377602672")
-	defer personNames.Delete("zzzx0757")
+	personNames.Store("alice_dev", "1000000000000000105")
+	personNames.Store("小翟", "1000000000000000105")
+	defer personNames.Delete("alice_dev")
 	defer personNames.Delete("小翟")
 	cases := map[string]string{
-		"@zzzx0757 ③做完了":              "<@1498889779377602672> ③做完了",
-		"请 @小翟 拍板":                    "请 <@1498889779377602672> 拍板",
-		"@zzzx07578 别人":               "@zzzx07578 别人",
-		"```\n@zzzx0757 in code\n```": "```\n@zzzx0757 in code\n```",
+		"@alice_dev ③做完了":              "<@1000000000000000105> ③做完了",
+		"请 @小翟 拍板":                    "请 <@1000000000000000105> 拍板",
+		"@alice_dev8 别人":               "@alice_dev8 别人",
+		"```\n@alice_dev in code\n```": "```\n@alice_dev in code\n```",
 		"@陌生人 保持原样":                   "@陌生人 保持原样",
-		"zzzx0757 开头不带 @ 不转":          "zzzx0757 开头不带 @ 不转",
+		"alice_dev 开头不带 @ 不转":          "alice_dev 开头不带 @ 不转",
 	}
 	for in, want := range cases {
 		if got := linkTeamMentions(in, "self"); got != want {

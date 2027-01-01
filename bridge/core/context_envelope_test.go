@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,35 @@ import (
 
 func TestContextEnvelopeBaseline(t *testing.T) { measureContextEnvelope(t, false) }
 func TestContextEnvelopeContract(t *testing.T) { measureContextEnvelope(t, true) }
+
+func TestContextEnvelopeKeepsChannelConversation(t *testing.T) {
+	const key = "discord:200"
+	p := &historyPlatform{history: []ChannelHistoryMessage{
+		{ID: "101", Time: time.Now(), Author: "alice", AuthorID: "1", Content: "请对比这两份报告"},
+		{ID: "102", Time: time.Now(), Author: "bob", AuthorID: "2", Content: "周报和月报"},
+		{ID: "103", Time: time.Now(), Author: "alice", AuthorID: "1", Content: "重点看第三页"},
+	}}
+	e := &Engine{name: "fixture", dataDir: t.TempDir()}
+	for _, body := range []string{MentionOnlyPrompt, "就按上面说的做"} {
+		s := &Session{}
+		m := &Message{SessionKey: key, ChannelID: "200", MessageID: "104", UserID: "1", Mentioned: true, Content: body}
+		content := e.withCallContext(p, m, s, mentionedNote+"\n"+body, nil)
+		env := turnEnvelope{standing: strings.Repeat("甲", 3666), background: m.background}
+		env.add("handoff", strings.Repeat("乙", 1320))
+		got := env.render(e, s, key, content)
+		if !strings.HasSuffix(got, content) {
+			t.Fatalf("conversation moved or folded: %s", got)
+		}
+		last := -1
+		for _, text := range []string{"alice: 请对比这两份报告", "bob: 周报和月报", "alice: 重点看第三页", latestMark, body} {
+			pos := strings.Index(got, text)
+			if pos <= last || strings.Count(got, text) != 1 {
+				t.Fatalf("missing, duplicated or reordered %q: %s", text, got)
+			}
+			last = pos
+		}
+	}
+}
 
 func measureContextEnvelope(t *testing.T, enforce bool) {
 	t.Run("usage", func(t *testing.T) { measureContextUsage(t, enforce) })
@@ -42,19 +72,20 @@ func measureContextEnvelope(t *testing.T, enforce bool) {
 		text := fmt.Sprintf("接着做 %d", step)
 		engine.ReceiveMessage(platform, &Message{SessionKey: key, Platform: "discord", ChannelID: "200", MessageID: fmt.Sprint(900 + step), UserID: who, UserName: who, Content: text, Mentioned: true, ReplyCtx: key})
 		prompt := inputPrompt(t, receiver)
-		background := strings.Replace(prompt, text, "", 1)
+		background := fixedPaths(strings.Replace(prompt, text, "", 1))
 		cost := sealTokens(background)
 		t.Logf("envelope step=%d chars=%d tokens=%d", step, utf8.RuneCountInString(background), cost)
 		if enforce {
 			limit := 500
 			if step == 0 {
 				limit = 5000
-				for _, required := range []string{rulesHead, "定案：用蓝色，不用红色。", "纠正：保留原始编号。", "workspace check"} {
+				for _, required := range []string{"定案：用蓝色，不用红色。", "纠正：保留原始编号。"} {
 					if !strings.Contains(prompt, required) {
 						t.Errorf("cold start lost %q", required)
 					}
 				}
-			} else if strings.Contains(prompt, "fixed-directory") || strings.Contains(prompt, rulesHead) {
+			}
+			if strings.Contains(prompt, "fixed-directory") || strings.Contains(prompt, rulesHead) || strings.Contains(prompt, "workspace check") {
 				t.Errorf("step %d replayed shared context", step)
 			}
 			if cost > limit || strings.Contains(prompt, `"board":119`) || !strings.Contains(prompt, text) {
@@ -64,6 +95,14 @@ func measureContextEnvelope(t *testing.T, enforce bool) {
 		inputDone(receiver, "ok")
 		inputWait(t, func() bool { return !session.Busy() })
 	}
+}
+
+var randomTempName = regexp.MustCompile(`(go-build|conest-test-home-)\d+`)
+
+// fixedPaths drops the random digits of the test binary's and test home's temp
+// dirs. Their number varies per run, so the same prompt would differ in size.
+func fixedPaths(prompt string) string {
+	return randomTempName.ReplaceAllString(prompt, "$1")
 }
 
 func measureContextUsage(t *testing.T, enforce bool) {
@@ -94,7 +133,7 @@ func measureContextUsage(t *testing.T, enforce bool) {
 	session := engine.sessions.GetOrCreateActive(key)
 	session.SetLastSeenMsgID("100")
 	back, _, ok := engine.channelBackfill(history, &Message{ChannelID: "200", MessageID: "200"}, session)
-	logCost("history", back)
+	logCost("history", fixedPaths(back))
 	if !ok || !strings.Contains(back, "108 ") || enforce && utf8.RuneCountInString(back) > 4000 {
 		t.Error("history unavailable, missing latest message or oversized")
 	}

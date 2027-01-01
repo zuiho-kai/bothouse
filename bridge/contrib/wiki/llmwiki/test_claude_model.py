@@ -26,11 +26,12 @@ class ClaudeModel(unittest.TestCase):
         subprocess.run(["git", "-C", str(self.root), "-c", "user.name=test", "-c", "user.email=test@localhost",
                         "commit", "-qm", "baseline"], check=True)
         self.usage = self.root / "usage.tsv"
-        self.model = "claude-haiku-5-5"
+        self.model = "claude-haiku-4-5-20251001"
         self.result = {"result": "done", "num_turns": 1, "total_cost_usd": 0.25,
                        "modelUsage": {self.model: {"inputTokens": 10, "outputTokens": 2, "costUSD": 0.25}}}
         self.scope = patch.multiple(I, WIKI=self.root, REPO=self.root, WORK=self.root, USAGE=self.usage,
-                                    LOG=self.root / "ingest.log", MODELS=dict(I.MODELS, claude="haiku"))
+                                    LOG=self.root / "ingest.log", MODELS=dict(I.MODELS, claude="haiku"),
+                                    CLAUDE_MODELS={})
         self.scope.start()
         self.addCleanup(self.scope.stop)
 
@@ -40,7 +41,7 @@ class ClaudeModel(unittest.TestCase):
             answer = I.claude("work", **kwargs)
         return answer, run.call_args
 
-    def test_alias_is_pinned_before_cli_and_global_mapping_cannot_replace_it(self):
+    def test_alias_pinned_by_config_and_unpinned_catches_family_hijack(self):
         fake = self.root / "claude"
         fake.write_text("#!" + sys.executable + '\n' + r'''
 import json, os, sys
@@ -52,25 +53,31 @@ print(json.dumps({'result': 'done', 'modelUsage': {actual: {'costUSD': 0.25}}}))
 ''')
         fake.chmod(0o700)
         env = {"PATH": str(self.root), "HOME": str(self.root), "USERPROFILE": str(self.root),
-               "ANTHROPIC_DEFAULT_HAIKU_MODEL": "claude-opus-5-5", "ANTHROPIC_MODEL": "claude-opus-5-5"}
+               "ANTHROPIC_DEFAULT_HAIKU_MODEL": "claude-opus-4-1", "ANTHROPIC_MODEL": "claude-opus-4-1"}
+        # Unpinned shorthand passes "haiku" and rejects a mismatched family reported back by the CLI.
         with patch.dict(os.environ, env, clear=True):
+            with self.assertRaisesRegex(SystemExit, "expected haiku, reported claude-opus-4-1"):
+                I.claude("work", model="haiku")
+        self.assertEqual((self.root / "requested.txt").read_text(), "haiku")
+        # Configured CLAUDE_MODELS pins the alias to an exact model ID before invoking the CLI.
+        with patch.dict(I.CLAUDE_MODELS, {"haiku": self.model}), patch.dict(os.environ, env, clear=True):
             ok, _, _ = I.claude("work", model="haiku")
         self.assertTrue(ok)
         self.assertEqual((self.root / "requested.txt").read_text(), self.model)
         self.assertIn(self.model, self.usage.read_text())
 
     def test_mismatch_is_fatal_but_actual_usage_is_kept(self):
-        self.result["modelUsage"] = {"claude-opus-5-5": {"costUSD": 0.25}}
+        self.result["modelUsage"] = {"claude-opus-4-1": {"costUSD": 0.25}}
         with self.assertRaisesRegex(SystemExit, "expected.*haiku.*reported.*opus"):
             self.call(model="haiku")
-        self.assertIn("claude-opus-5-5", self.usage.read_text())
+        self.assertIn("claude-opus-4-1", self.usage.read_text())
         self.assertNotIn(self.model, self.usage.read_text())
 
     def test_missing_and_multiple_models_cannot_be_delivered(self):
-        for models in ({}, {self.model: {"costUSD": 0.25}, "claude-opus-5-5": {"costUSD": 0.5}}):
+        for models in ({}, {self.model: {"costUSD": 0.25}, "claude-opus-4-1": {"costUSD": 0.5}}):
             with self.subTest(models=models), self.assertRaises(SystemExit):
                 self.call(result=dict(self.result, modelUsage=models), model="haiku")
-        self.assertIn("claude-opus-5-5", self.usage.read_text())
+        self.assertIn("claude-opus-4-1", self.usage.read_text())
 
     def test_explicit_model_and_api_job_use_same_identity(self):
         for api in (False, True):
@@ -90,10 +97,14 @@ print(json.dumps({'result': 'done', 'modelUsage': {actual: {'costUSD': 0.25}}}))
                 (ok, _, _), args = self.call(**kwargs)
                 self.assertTrue(ok)
                 if kwargs.get("api"):
-                    self.assertEqual(json.loads(args.kwargs["input"])["model"], self.model)
+                    self.assertEqual(json.loads(args.kwargs["input"])["model"], "haiku")
                 else:
                     cmd = args.args[0]
-                    self.assertEqual(cmd[cmd.index("--model") + 1], self.model)
+                    self.assertEqual(cmd[cmd.index("--model") + 1], "haiku")
+        with patch.dict(I.CLAUDE_MODELS, {"haiku": self.model}):
+            (ok, _, _), args = self.call(model="haiku", api=True)
+            self.assertTrue(ok)
+            self.assertEqual(json.loads(args.kwargs["input"])["model"], self.model)
 
     def test_failure_usage_stays_actual_and_quota_failure_needs_no_model(self):
         (ok, _, _), _ = self.call(rc=1, model=self.model)
@@ -133,7 +144,7 @@ print(json.dumps({'result': 'done', 'modelUsage': {actual: {'costUSD': 0.25}}}))
     def test_mismatch_reverts_batch_and_exits_before_fallback_or_delivery(self):
         page = self.root / "page.md"
         page.write_text("original")
-        self.result["modelUsage"] = {"claude-opus-5-5": {"costUSD": 0.25}}
+        self.result["modelUsage"] = {"claude-opus-4-1": {"costUSD": 0.25}}
 
         def invoke(*args, **kwargs):
             page.write_text("wrong-model edits")

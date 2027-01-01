@@ -307,3 +307,52 @@ func TestWatchQuietLiveRunNotNudged(t *testing.T) {
 		t.Fatalf("a run whose process is gone must still nudge: %+v", got)
 	}
 }
+
+func TestBackgroundRunWaitingNotProgress(t *testing.T) {
+	previous := watchCheckAfter()
+	SetTeamWatchCheckAfter(time.Second)
+	defer SetTeamWatchCheckAfter(previous)
+	e, _, p := exitFixture(t, nil)
+	data, _ := roleEnvFixture(t, e)
+	e.SetTeam(data, "isolated", true)
+	e.markPlatformReady(p)
+	e.handoffWatchOn.Store(true)
+	if err := e.ClaimTeamWorkspaceTask("discord:chatA", "ws1", "工作区1", "", "wait on condition", 0); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(e.backgroundRunsDir(), "waiting-run")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeRunArtifact(t, dir, "session", "discord:ws1\n", time.Time{})
+	writeRunArtifact(t, dir, "pid", itoa(os.Getpid())+"\n", time.Time{})
+	writeRunArtifact(t, dir, "cmd", "echo ran\n", time.Now())
+	writeRunArtifact(t, dir, "waiting", "test -s /nonexistent\n", time.Now())
+
+	if got := e.watchBackgroundRun("discord:ws1"); got != "" {
+		t.Fatalf("waiting run must not count as active work, got %q", got)
+	}
+
+	got := handoffsOf(e, "discord:ws1")[0]
+	w := newHandoffWatch(e)
+	if _, err := w.updateHandoff("discord:ws1", got, func(row *TeamHandoff) {
+		row.Owner = "isolated"
+		row.Due = time.Now().Add(-time.Minute)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	w.tick(time.Now())
+	got = handoffsOf(e, "discord:ws1")[0]
+	if !got.Nudged || got.Renewed != 0 {
+		t.Fatalf("condition-only waiting run must nudge without renewing: %+v", got)
+	}
+
+	// Once waiting ends and the command runs, the live process counts as work again.
+	if err := os.Remove(filepath.Join(dir, "waiting")); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.watchBackgroundRun("discord:ws1"); got != "waiting-run" {
+		t.Fatalf("started run must count as active work, got %q", got)
+	}
+}

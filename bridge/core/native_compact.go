@@ -186,7 +186,19 @@ func (e *Engine) applyPendingAutoCompact(iKey, sessionKey string, turnSession *S
 		agent = state.agent
 	}
 	state.mu.Unlock()
-	if !due || p == nil {
+	if !due {
+		return
+	}
+	// drainPendingMessages deferred the turn-end idle close while autoCompactDue
+	// was set so the state stays addressable here. Re-arm it on any skip path
+	// unless another turn now owns the session.
+	releaseIdle := true
+	defer func() {
+		if releaseIdle && !sessions.GetOrCreateActive(sessionKey).Busy() {
+			e.scheduleAgentSessionIdleClose(iKey, state)
+		}
+	}()
+	if p == nil {
 		return
 	}
 	if agent == nil {
@@ -196,11 +208,11 @@ func (e *Engine) applyPendingAutoCompact(iKey, sessionKey string, turnSession *S
 	if !ok {
 		return
 	}
-	// The compaction tears the interactive state down (cleanupInteractiveState),
-	// so its lastAutoCompressAt is lost; min_gap_mins is kept per key here.
+	// Keep min_gap_mins per interactive key on Engine so turn-end closes and
+	// cleanupInteractiveState do not reset the cooldown.
 	now := time.Now()
 	e.interactiveMu.Lock()
-	last := e.nativeAutoCompactAt[iKey]
+	last := e.autoCompressAt[iKey]
 	e.interactiveMu.Unlock()
 	if !last.IsZero() && now.Sub(last) < e.autoCompressMinGap {
 		return
@@ -210,14 +222,16 @@ func (e *Engine) applyPendingAutoCompact(iKey, sessionKey string, turnSession *S
 		return
 	}
 	if !session.TryLock() {
+		releaseIdle = false
 		return
 	}
 	e.interactiveMu.Lock()
-	if e.nativeAutoCompactAt == nil {
-		e.nativeAutoCompactAt = make(map[string]time.Time)
+	if e.autoCompressAt == nil {
+		e.autoCompressAt = make(map[string]time.Time)
 	}
-	e.nativeAutoCompactAt[iKey] = now
+	e.autoCompressAt[iKey] = now
 	e.interactiveMu.Unlock()
+	releaseIdle = false
 	slog.Info("auto-compress (native): triggering", "session", sessionKey)
 	notice := e.i18n.T(MsgCompressing)
 	if tokens > 0 {

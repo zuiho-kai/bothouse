@@ -4,7 +4,6 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"log/slog"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -34,8 +33,7 @@ func (s *APIServer) startMemberSocket() {
 		return
 	}
 	path := MemberSocketPath(s.dataDir)
-	os.Remove(path)
-	ln, err := net.Listen("unix", path)
+	ln, err := listenOwnedUnixSocket(path)
 	if err != nil {
 		slog.Warn("member socket unavailable", "error", err)
 		return
@@ -58,7 +56,6 @@ func (s *APIServer) startMemberSocket() {
 func (s *APIServer) stopMemberSocket() {
 	if s.memberSrv != nil {
 		_ = s.memberSrv.Close()
-		os.Remove(MemberSocketPath(s.dataDir))
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -22,24 +23,33 @@ const (
 	followBusyDefer = 10 * time.Minute
 	// Source: cap busy deferrals at the existing goal review interval.
 	followMaxBusyDefer = followInterval
-	goalEscalateDesc   = "目标升级 #"
+	// Source: non-author stage reviews read diffs and run checks; avoid re-dispatching while in progress.
+	stageReviewTimeout      = 60 * time.Minute
+	stageReviewQueueTimeout = 20 * time.Minute
+	goalEscalateDesc        = "目标升级 #"
 )
 
 // followNow is the clock for goal events (tests replay an incident on a fixed timeline).
 var followNow = time.Now
 
 type followRecord struct {
-	StepKey, WorkKey                                            string
-	IdleRounds                                                  int
-	Snapshots                                                   map[int]string
-	Owner, Version, Snapshot, Pending, EscalationID, LastNotice string
-	Reason, Result, Failure, Risk, Decision                     string
-	Plan, Actor                                                 string
-	Due, Checked, LastProgress, Started, BusySince              time.Time
-	Attempts, Failures                                          int
-	Paused, Escalated                                           bool
-	Promises                                                    []followPromiseRecord
-	Seen                                                        []string
+	StepKey, WorkKey                                                  string
+	IdleRounds                                                        int
+	Snapshots                                                         map[int]string
+	Owner, Version, Snapshot, Pending, EscalationID, LastNotice       string
+	Reason, Result, Failure, Risk, Decision                           string
+	Plan, Actor                                                       string
+	Due, Checked, LastProgress, Started, BusySince                    time.Time
+	Attempts, Failures                                                int
+	Paused, Escalated                                                 bool
+	StageManaged, StageReview, StageReviewDone, StageFallbackNotified bool
+	StageAuthor, StageRemaining, ReviewAssignee                       string
+	StageRequestedAt                                                  time.Time
+	ManualReviewID                                                    int
+	ManualReviewBound                                                 string
+	StageReviewJobs                                                   []string
+	Promises                                                          []followPromiseRecord
+	Seen                                                              []string
 }
 
 type followPromiseRecord struct {
@@ -92,6 +102,9 @@ func followBlocked(items []teamTaskBoardItem) map[int]bool {
 				for _, step := range item.GoalSteps {
 					blocked[step] = true
 				}
+				for _, dep := range item.DependsOn {
+					blocked[dep] = true
+				}
 			}
 		}
 	}
@@ -120,6 +133,26 @@ func followVersionOf(item teamTaskBoardItem) string {
 	return followKey(item.ID, item.GoalOwner, item.GoalVersion, item.DependsOn, item.PausedAt, item.Bound, followHalted(item))
 }
 
+func (record *followRecord) clearStage() {
+	record.StageManaged = false
+	record.StageReview = false
+	record.StageReviewDone = false
+	record.StageFallbackNotified = false
+	record.StageAuthor = ""
+	record.StageRemaining = ""
+	record.ReviewAssignee = ""
+	record.StageRequestedAt = time.Time{}
+	record.ManualReviewID = 0
+	record.ManualReviewBound = ""
+	record.StageReviewJobs = nil
+	record.Pending = ""
+	record.Due = time.Time{}
+	record.Attempts = 0
+	record.Escalated = false
+	record.EscalationID = ""
+	record.Started = time.Time{}
+}
+
 func (book followBook) bind(item teamTaskBoardItem, fallback string, now time.Time) *followRecord {
 	record := book[item.ID]
 	if record == nil {
@@ -128,10 +161,14 @@ func (book followBook) bind(item teamTaskBoardItem, fallback string, now time.Ti
 	}
 	version := followVersionOf(item)
 	if record.Version != version {
+		wasStageManaged := record.StageManaged
 		wasPaused := record.Paused
 		pending := record.Pending != ""
+		if wasStageManaged {
+			record.clearStage()
+		}
 		record.Pending = ""
-		if record.Version != "" && (wasPaused || pending || item.GoalOwner != "" && item.GoalOwner != record.Owner) {
+		if !wasStageManaged && record.Version != "" && (wasPaused || pending || item.GoalOwner != "" && item.GoalOwner != record.Owner) {
 			record.request("交接或恢复，核对最新事实", now)
 		}
 		record.Owner = firstNonEmpty(item.GoalOwner, record.Owner, fallback)
@@ -265,6 +302,463 @@ func followMatch(items []teamTaskBoardItem, chat, text string, board int) (teamT
 	return candidate, candidate.ID > 0
 }
 
+func findBoardItem(items []teamTaskBoardItem, id int) (teamTaskBoardItem, bool) {
+	if id <= 0 {
+		return teamTaskBoardItem{}, false
+	}
+	for _, item := range items {
+		if item.ID == id && !item.Probe && item.Backlog == "" {
+			return item, true
+		}
+	}
+	return teamTaskBoardItem{}, false
+}
+
+var (
+	reviewActionLeadRe  = regexp.MustCompile(`^(?:修|修复|补修|返修|续修|处理|解决|排查|合入|合并|上线|部署|发布|等|等待|待|需要|需|落实|整改|返工|把|将|给|收口|优化|加固|补正)`)
+	reviewByFixHeadRe   = regexp.MustCompile(`^(?:按|按照|根据|依据|沿|照)\s*(?:(?:#[1-9][0-9]*\s*)?(?:原单|原任务)?|(?:[\p{L}\p{N}_-]{1,12}\s*)?(?:复审|审稿|终审|代码审查|独立审查|独立复核|交叉审查)(?:\s*#[1-9][0-9]*)?)\s*(?:的?(?:意见|问题|阻塞|缺陷))?\s*(?:返工|返修|续修|修复|修|整改|落实|处理)`)
+	reviewBadTailRe     = regexp.MustCompile(`^(?:返工|返修|意见|问题|阻塞|缺陷|修复|整改|加固|通过|不通过|后|完|人|单派发|派发|按钮|入口|弹窗|开关|图标|样式|组件|界面|面板|看板|表单|字段|接口|服务|工具|机器人|页面|系统|功能|脚本|流程|机制|规则|提示|模板|日志|指标|统计|配置|权限|策略|能力|支持|改造|优化)`)
+	reviewPostFixHeadRe = regexp.MustCompile(`^(?:(?:#[1-9][0-9]*\s*)?(?:非作者|异模型|交叉|独立|只读|增量){0,3}(?:复审|审稿|代码审查|独立审查|独立复核|交叉审查|终审)\s*(?:#[1-9][0-9]*\s*)?(?:提出的?(?:问题|意见|阻塞|缺陷)|的?(?:问题|意见|阻塞|缺陷)(?:修|修复|处理|整改|清零|消))|(?:对|针对)\s*(?:非作者|异模型|交叉|独立|只读|增量){0,3}(?:复审|审稿|代码审查|独立审查|独立复核|交叉审查|终审)[^。；;\n]*(?:问题|意见|阻塞|缺陷|修复|返工|返修|整改)|[^，。,；;：:\n]{0,20}(?:复审|审稿|代码审查|独立审查|独立复核|交叉审查|终审)(?:通过后|通过|不通过|返工|返修|意见修复))`)
+	reviewCardPrefixRe  = regexp.MustCompile(`^(?:【(?:非作者|异模型|交叉|独立|只读|增量|终)?(?:复审|审稿|代码审查|独立审查|独立复核|交叉审查|终审)】|(?:第?[0-9一二三四五六七八九十百]+轮)?(?:非作者|异模型|交叉|独立|只读|增量){0,3}(?:复审|交叉审查|交叉复审|代码审查|独立审查|独立复核|审稿|终审))`)
+	reviewTargetFirstRe = regexp.MustCompile(`^#([1-9][0-9]*)\s*(?:非作者|异模型|交叉|独立|只读|增量){0,3}(?:复审|交叉审查|交叉复审|代码审查|独立审查|独立复核|审稿|终审)(?:\s|：|:|$)`)
+	reviewActorQualRe   = regexp.MustCompile(`^[\p{L}\p{N}_-]{1,12}\s*(?:作为[^\s，。,；;]{1,12}|按[^\s，。,；;]{1,12})?\s*(?:非作者|异模型|交叉|独立|只读|增量){1,3}(?:复审|交叉审查|交叉复审|代码审查|独立审查|独立复核|审稿|终审)`)
+	reviewActorTargetRe = regexp.MustCompile(`^[\p{L}\p{N}_-]{1,12}\s*(?:复审|交叉审查|交叉复审|代码审查|独立审查|独立复核|审稿|终审)\s*#[1-9][0-9]*`)
+	reviewForTargetRe   = regexp.MustCompile(`^(?:[\p{L}\p{N}_-]{1,12}\s*作为[^，。,；;\n]{1,16}[，,]\s*)?(?:对|针对)[^。；;\n]*(?:(?:做|进行)(?:第?[0-9一二三四五六七八九十百]+轮)?(?:非作者|异模型|交叉|独立|只读|增量){0,3}(?:复审|审稿|代码审查|独立审查|独立复核|交叉审查|终审)|(?:非作者|异模型|交叉|独立|只读|增量){1,3}(?:复审|审稿|代码审查|独立审查|独立复核|交叉审查|终审))`)
+	reviewContextLeadRe = regexp.MustCompile(`^(?:按|按照|根据|依据|沿|照)`)
+	reviewQualWordRe    = regexp.MustCompile(`(?:非作者|异模型|交叉|独立|只读|增量){1,3}(?:复审|交叉审查|交叉复审|代码审查|独立审查|独立复核|审稿|终审|复核|审查)`)
+	reviewPriorMarkerRe = regexp.MustCompile(`(?:待|准备|安排|完成|通过|已|根据|依据|按|针对|上次|此前|之前)$`)
+	reviewForHashRe     = regexp.MustCompile(`^(?:对|针对|沿(?:原单|原任务)?)\s*#([1-9][0-9]*)`)
+	reviewVerbLocRe     = regexp.MustCompile(`(?:复审|交叉审查|交叉复审|代码审查|独立审查|独立复核|审稿|终审)`)
+	reviewBareNumberRe  = regexp.MustCompile(`(?:复审|交叉审查|交叉复审|代码审查|独立审查|独立复核|审稿|终审)\s*([1-9][0-9]*)(?:[^0-9A-Za-z]|$)`)
+	reviewHashPrefixRe  = regexp.MustCompile(`(?i)(?:PR\s*|[A-Za-z0-9_/-])$`)
+)
+
+func reviewTitleHead(s string) string {
+	if cut := strings.IndexAny(s, "\n。；;：:"); cut >= 0 {
+		return strings.TrimSpace(s[:cut])
+	}
+	return strings.TrimSpace(s)
+}
+
+func reviewOpeningSentence(s string) string {
+	if cut := strings.IndexAny(s, "\n。；;"); cut >= 0 {
+		return strings.TrimSpace(s[:cut])
+	}
+	return strings.TrimSpace(s)
+}
+
+func isExplicitNonReviewHead(s string) bool {
+	head := reviewTitleHead(s)
+	if head == "" {
+		return false
+	}
+	return reviewActionLeadRe.MatchString(head) || reviewByFixHeadRe.MatchString(head) || reviewPostFixHeadRe.MatchString(head)
+}
+
+func matchLegacyReviewTitle(s string) bool {
+	if s == "" || isExplicitNonReviewHead(s) {
+		return false
+	}
+	opening := reviewOpeningSentence(s)
+	if loc := reviewCardPrefixRe.FindStringIndex(opening); loc != nil {
+		tail := strings.TrimSpace(opening[loc[1]:])
+		if !reviewBadTailRe.MatchString(tail) {
+			return true
+		}
+	}
+	if loc := reviewTargetFirstRe.FindStringIndex(opening); loc != nil {
+		tail := strings.TrimSpace(opening[loc[1]:])
+		if !reviewBadTailRe.MatchString(tail) {
+			return true
+		}
+	}
+	if loc := reviewActorQualRe.FindStringIndex(opening); loc != nil {
+		tail := strings.TrimSpace(opening[loc[1]:])
+		if !reviewBadTailRe.MatchString(tail) && !strings.Contains(opening[:loc[1]], "已") {
+			return true
+		}
+	}
+	if loc := reviewActorTargetRe.FindStringIndex(opening); loc != nil {
+		tail := strings.TrimSpace(opening[loc[1]:])
+		if !reviewBadTailRe.MatchString(tail) {
+			return true
+		}
+	}
+	if loc := reviewForTargetRe.FindStringIndex(opening); loc != nil {
+		tail := strings.TrimSpace(opening[loc[1]:])
+		if !reviewBadTailRe.MatchString(tail) {
+			return true
+		}
+	}
+	if reviewContextLeadRe.MatchString(opening) {
+		for _, loc := range reviewQualWordRe.FindAllStringIndex(opening, -1) {
+			prefix := strings.TrimSpace(opening[:loc[0]])
+			tail := strings.TrimSpace(opening[loc[1]:])
+			if reviewPriorMarkerRe.MatchString(prefix) || reviewBadTailRe.MatchString(tail) {
+				continue
+			}
+			return true
+		}
+	}
+	return false
+}
+
+func firstBoardHashTarget(s string, selfID int) int {
+	for _, loc := range followNumber.FindAllStringSubmatchIndex(s, -1) {
+		if len(loc) < 4 {
+			continue
+		}
+		prefix := s[:loc[0]]
+		if reviewHashPrefixRe.MatchString(prefix) {
+			continue
+		}
+		n, err := strconv.Atoi(s[loc[2]:loc[3]])
+		if err == nil && n > 0 && n != selfID {
+			return n
+		}
+	}
+	return 0
+}
+
+func isReviewCard(item teamTaskBoardItem) bool {
+	if item.ReviewTarget > 0 {
+		return true
+	}
+	if kind := strings.TrimSpace(item.TaskKind); kind != "" {
+		return strings.EqualFold(kind, "review")
+	}
+	short := strings.TrimSpace(item.Short)
+	what := strings.TrimSpace(item.What)
+	if (short != "" && isExplicitNonReviewHead(short)) || (what != "" && isExplicitNonReviewHead(what)) {
+		return false
+	}
+	return matchLegacyReviewTitle(what) || matchLegacyReviewTitle(short)
+}
+
+func reviewTargetOf(item teamTaskBoardItem) int {
+	if item.ReviewTarget > 0 {
+		return item.ReviewTarget
+	}
+	if !isReviewCard(item) {
+		return 0
+	}
+	candidates := []string{strings.TrimSpace(item.What), strings.TrimSpace(item.Short)}
+	for _, s := range candidates {
+		if s == "" {
+			continue
+		}
+		for _, re := range []*regexp.Regexp{reviewTargetFirstRe, reviewForHashRe} {
+			if m := re.FindStringSubmatch(s); m != nil {
+				if n, err := strconv.Atoi(m[1]); err == nil && n > 0 && n != item.ID {
+					return n
+				}
+			}
+		}
+		if loc := reviewVerbLocRe.FindStringIndex(s); loc != nil {
+			tail := s[loc[1]:]
+			if cut := strings.IndexAny(tail, "\n，。,；;（("); cut >= 0 {
+				tail = tail[:cut]
+			}
+			if n := firstBoardHashTarget(tail, item.ID); n > 0 {
+				return n
+			}
+		}
+	}
+	for _, s := range candidates {
+		if s == "" {
+			continue
+		}
+		if m := reviewBareNumberRe.FindStringSubmatch(s); m != nil {
+			if n, err := strconv.Atoi(m[1]); err == nil && n > 0 && n != item.ID {
+				return n
+			}
+		}
+	}
+	for _, s := range candidates {
+		if s == "" {
+			continue
+		}
+		if n := firstBoardHashTarget(s, item.ID); n > 0 {
+			return n
+		}
+	}
+	return 0
+}
+
+type manualReviewState int
+
+const (
+	manualReviewNone manualReviewState = iota
+	manualReviewActive
+	manualReviewConcluded
+)
+
+func manualReviewStatus(e *Engine, items []teamTaskBoardItem, target teamTaskBoardItem, record *followRecord, now time.Time) (manualReviewState, int, string) {
+	if target.ID <= 0 {
+		return manualReviewNone, 0, ""
+	}
+	chatRaw := firstNonEmpty(target.Chat, target.SK)
+	targetChat := teamChatKey(chatRaw)
+	plat, _, _ := strings.Cut(chatRaw, ":")
+	targetBound := boundTime(&target)
+	stageReqAt := time.Time{}
+	if record != nil {
+		stageReqAt = record.StageRequestedAt
+	}
+	fromPriorRound := func(other teamTaskBoardItem) bool {
+		if other.ReturnedAt.IsZero() {
+			return false
+		}
+		if record != nil && record.ManualReviewID > 0 && other.ID == record.ManualReviewID && (record.ManualReviewBound == "" || other.Bound == record.ManualReviewBound) {
+			return false
+		}
+		if !stageReqAt.IsZero() && !other.ReturnedAt.After(stageReqAt) {
+			return true
+		}
+		if !target.ReturnedAt.IsZero() && other.ReturnedAt.Before(target.ReturnedAt) {
+			return true
+		}
+		if !targetBound.IsZero() && other.ReturnedAt.Before(targetBound) {
+			return true
+		}
+		return false
+	}
+	trackedStillOnBoard := false
+	for _, other := range items {
+		if record != nil && record.ManualReviewID > 0 && other.ID == record.ManualReviewID {
+			trackedStillOnBoard = true
+		}
+		if other.ID == target.ID || other.Probe || other.Backlog != "" || other.Paused != "" || other.ReviewRejected != "" || other.DoneAt != "" {
+			continue
+		}
+		if targetChat != "" && teamChatKey(firstNonEmpty(other.Chat, other.SK)) != targetChat {
+			continue
+		}
+		if reviewTargetOf(other) != target.ID {
+			continue
+		}
+		if !other.ReturnedAt.IsZero() {
+			if fromPriorRound(other) {
+				continue
+			}
+			if other.ReviewAccepted != "" {
+				return manualReviewConcluded, other.ID, other.Bound
+			}
+			if e != nil && plat != "" && e.reportHeldForLead(plat, other.ID) {
+				return manualReviewActive, other.ID, other.Bound
+			}
+			return manualReviewConcluded, other.ID, other.Bound
+		}
+		if other.WS != "" || !other.idleWithoutWorkspace(now) {
+			return manualReviewActive, other.ID, other.Bound
+		}
+	}
+	var doneSnap *boardFileSnapshot
+	if e != nil && e.team != nil && e.team.dir != "" {
+		doneSnap, _ = loadTeamTaskBoardSnapshot(e.team.dir, team.TaskBoardDoneFile)
+	}
+	if record != nil && record.ManualReviewID > 0 {
+		if trackedStillOnBoard {
+			return manualReviewNone, 0, ""
+		}
+		if done, ok := doneSnap.itemRefByID(record.ManualReviewID); ok {
+			if done.notCompleted() || done.ReviewRejected != "" {
+				return manualReviewNone, 0, ""
+			}
+			return manualReviewConcluded, done.ID, done.Bound
+		}
+		return manualReviewConcluded, record.ManualReviewID, record.ManualReviewBound
+	}
+	if doneSnap != nil {
+		for id, idx := range doneSnap.byID {
+			if id <= 0 || idx < 0 || idx >= len(doneSnap.items) {
+				continue
+			}
+			done := doneSnap.items[idx]
+			if done.ID == target.ID || done.notCompleted() || done.ReviewRejected != "" {
+				continue
+			}
+			if targetChat != "" && teamChatKey(firstNonEmpty(done.Chat, done.SK)) != targetChat {
+				continue
+			}
+			if reviewTargetOf(done) != target.ID {
+				continue
+			}
+			if !done.ReturnedAt.IsZero() && !fromPriorRound(done) {
+				return manualReviewConcluded, done.ID, done.Bound
+			}
+		}
+	}
+	return manualReviewNone, 0, ""
+}
+
+func hasStageReceipt(dir string, item *teamTaskBoardItem) (*goalReceipt, bool) {
+	if dir == "" || item == nil {
+		return nil, false
+	}
+	receipt, err := readGoalReceipt(dir, item.ID)
+	if err != nil || receipt == nil || !receipt.matches(item) || receipt.Result != "stage" {
+		return nil, false
+	}
+	return receipt, true
+}
+
+// followTargetItem resolves the board item owned by followBook entry id.
+// Only step records explicitly created via structured stage review (StageManaged) are tracked
+// independently under a parent Goal; legacy records remain under their Goal root.
+func followTargetItem(items []teamTaskBoardItem, roots map[int]teamTaskBoardItem, id int, record *followRecord, dir string) (teamTaskBoardItem, bool) {
+	if root, ok := roots[id]; ok && root.ID == id {
+		return root, true
+	}
+	if record != nil && record.StageManaged {
+		return findBoardItem(items, id)
+	}
+	return teamTaskBoardItem{}, false
+}
+
+func authorMatchesEngine(author string, cand *Engine) bool {
+	author = strings.TrimSpace(author)
+	if author == "" || cand == nil {
+		return false
+	}
+	if strings.EqualFold(author, cand.name) {
+		return true
+	}
+	dn := strings.TrimSpace(cand.DisplayName())
+	if dn != "" && strings.EqualFold(author, dn) {
+		return true
+	}
+	if strings.HasPrefix(author, "工作区") {
+		if strings.HasSuffix(author, cand.name) || (dn != "" && strings.HasSuffix(author, dn)) {
+			return true
+		}
+	}
+	return false
+}
+
+func isStageReviewAuthor(item teamTaskBoardItem, record *followRecord, cand *Engine) bool {
+	if cand == nil {
+		return true
+	}
+	if taskReviewAuthor(item, cand) {
+		return true
+	}
+	if record != nil && authorMatchesEngine(record.StageAuthor, cand) {
+		return true
+	}
+	if item.Who == "" && (record == nil || record.StageAuthor == "") {
+		if (record != nil && cand.name == record.Owner) || (item.Dispatcher != "" && cand.name == item.Dispatcher) {
+			return true
+		}
+	}
+	return false
+}
+
+func stageReviewerMentioned(text string, cand *Engine) bool {
+	if text == "" || cand == nil {
+		return false
+	}
+	if strings.Contains(text, cand.name) {
+		return true
+	}
+	if dn := strings.TrimSpace(cand.DisplayName()); dn != "" && strings.Contains(text, dn) {
+		return true
+	}
+	return false
+}
+
+func stageReviewJobActive(e *Engine, record *followRecord, chat string) bool {
+	if e == nil || record == nil || record.Pending == "" || record.ReviewAssignee == "" {
+		return false
+	}
+	reviewer := e.watchTarget(chat, record.ReviewAssignee)
+	if reviewer == nil {
+		return false
+	}
+	scheduledTurnsMu.Lock()
+	running := reviewer.scheduledTurns[record.Pending] != ""
+	scheduledTurnsMu.Unlock()
+	if running {
+		return true
+	}
+	if record.Started.IsZero() && reviewer.timerScheduler != nil {
+		if job := reviewer.timerScheduler.Store().Get(record.Pending); job != nil && !job.Fired {
+			return true
+		}
+	}
+	return false
+}
+
+func pickStageReviewer(e *Engine, item teamTaskBoardItem, record *followRecord, chat string, now time.Time, load map[string]int) *Engine {
+	platform, _, ok := strings.Cut(chat, ":")
+	if !ok {
+		return nil
+	}
+	hint := ""
+	if record != nil {
+		hint = firstNonEmpty(record.StageRemaining, record.Reason)
+	}
+	var candidates []*Engine
+	for _, cand := range e.watchEngines() {
+		if cand == nil || cand.timerScheduler == nil || cand.lookupReadyPlatform(platform) == nil || cand.IsPaused() || cand.isChatDenied(chat, nil) {
+			continue
+		}
+		if isStageReviewAuthor(item, record, cand) {
+			continue
+		}
+		scope := cand.admissionQuotaScope(cand.agent, chat)
+		if _, status := cand.quotaAvailabilityFor(scope, now); status != "available" {
+			continue
+		}
+		candidates = append(candidates, cand)
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	sort.SliceStable(candidates, func(i, j int) bool {
+		a, b := candidates[i], candidates[j]
+		am, bm := stageReviewerMentioned(hint, a), stageReviewerMentioned(hint, b)
+		if am != bm {
+			return am
+		}
+		ao := record != nil && a.name == record.Owner
+		bo := record != nil && b.name == record.Owner
+		if ao != bo {
+			return !ao
+		}
+		ab, bb := a.quotaBusy(chat), b.quotaBusy(chat)
+		if ab != bb {
+			return !ab
+		}
+		if load != nil && load[a.name] != load[b.name] {
+			return load[a.name] < load[b.name]
+		}
+		return a.name < b.name
+	})
+	return candidates[0]
+}
+
+func (record *followRecord) stageReviewPrompt(item teamTaskBoardItem) string {
+	remaining := strings.TrimSpace(record.StageRemaining)
+	if remaining == "" {
+		remaining = record.Reason
+	}
+	return fmt.Sprintf("[阶段非作者复审] 本频道任务板 #%d【%s】已完成阶段放行，待非作者只读复审：%s。\n"+
+		"你是本轮非作者复审人，负责人 %s。请直接核对本单改动、提交、测试证据与回归风险，只做只读审查，不要自行合入、不要另开无关任务或扩权。\n"+
+		"审查完成后必须按行输出「成果：PASS（无阻塞，可合入）」或「成果：不放行，阻塞项：...」，以便负责人立即衔接下一步。",
+		item.ID, teamTaskBoardShort(item), remaining, record.Owner)
+}
+
+func (record *followRecord) stageNoReviewerPrompt(item teamTaskBoardItem) string {
+	remaining := strings.TrimSpace(record.StageRemaining)
+	if remaining == "" {
+		remaining = record.Reason
+	}
+	return fmt.Sprintf("[阶段待审提醒] 本频道任务板 #%d【%s】已阶段放行并待非作者复审（%s），但当前没有可用且未冷却的非作者队友，桥已跳过自动派审并严禁作者自审。\n"+
+		"请主角色统筹处理：等待非作者队友额度恢复（恢复后桥会自动续派）或安排替代方案；若无需立即动作可回 NO_REPLY。",
+		item.ID, teamTaskBoardShort(item), remaining)
+}
+
 func followEvent(e *Engine, chat, source, text string, board int, input bool, job *TimerJob) bool {
 	if e.team == nil || e.team.dir == "" || chat == "" {
 		return false
@@ -279,14 +773,25 @@ func followEvent(e *Engine, chat, source, text string, board int, input bool, jo
 		return false
 	}
 	items := readTeamTaskBoard(e.team.dir)
-	item, ok := followMatch(items, teamChatKey(chat), text, board)
+	var item teamTaskBoardItem
+	var ok bool
+	if internal && board > 0 {
+		if direct, found := findBoardItem(items, board); found && followVersionOf(direct) == job.FollowVersion {
+			item, ok = direct, true
+		}
+	}
+	if !ok {
+		item, ok = followMatch(items, teamChatKey(chat), text, board)
+	}
 	if !ok {
 		return internal
 	}
 	quiet := internal
 	err := followTransaction(e.team.dir, func(book followBook) bool {
 		record := book.bind(item, e.name, now)
-		if internal && (record.Pending != job.ID || record.Version != job.FollowVersion) {
+		isStageRoundJob := internal && record.Version == job.FollowVersion && !record.StageReviewDone &&
+			(slices.Contains(record.StageReviewJobs, job.ID) || (record.Pending == job.ID && (record.ReviewAssignee != "" || strings.HasPrefix(job.Description, "阶段非作者复审"))))
+		if internal && !isStageRoundJob && (record.Pending != job.ID || record.Version != job.FollowVersion) {
 			return false
 		}
 		if !record.remember(followKey(source, input, text)) {
@@ -298,10 +803,33 @@ func followEvent(e *Engine, chat, source, text string, board int, input bool, jo
 			}
 			return true
 		}
+		wasStageFallback := internal && record.StageReview && record.ReviewAssignee == "" && record.StageFallbackNotified &&
+			(record.Pending == job.ID || strings.HasPrefix(job.Description, "阶段待审提醒"))
+		wasStageReviewer := isStageRoundJob
 		responsible := internal || record.Owner == e.name || item.WS == chat
 		record.observe(evidence, e.name, now, responsible)
 		if record.Paused {
 			return true
+		}
+		if wasStageFallback {
+			// Lead acknowledged the no-reviewer notice; keep polling for a recovered non-author reviewer.
+			record.StageReview = true
+			record.StageFallbackNotified = true
+			record.Pending = ""
+			record.Started = time.Time{}
+			record.Due = now.Add(followBusyDefer)
+		}
+		if wasStageReviewer && (evidence.Result != "" || evidence.Decision != "" || evidence.Failure != "" || strings.HasPrefix(evidence.Risk, "风险")) {
+			record.StageReview = false
+			record.StageReviewDone = true
+			record.ReviewAssignee = ""
+			record.StageReviewJobs = nil
+			record.StageFallbackNotified = false
+			record.Pending = ""
+			record.Started = time.Time{}
+			if record.Owner != "" {
+				record.request("非作者复审已有结论，请核实结果并继续推进合入或返工", now)
+			}
 		}
 		if !responsible && (evidence.Result != "" || evidence.Promise != "" || evidence.Failure != "") {
 			record.request("队友有新反馈，核实结果与未兑现承诺", now)
@@ -334,10 +862,19 @@ func (record *followRecord) dueNow(item teamTaskBoardItem, now time.Time) bool {
 		return false
 	}
 	if record.Pending != "" {
-		if now.Before(record.Checked.Add(10 * time.Minute)) {
+		deadline := record.Checked.Add(10 * time.Minute)
+		if record.StageReview && record.ReviewAssignee != "" {
+			if !record.Started.IsZero() {
+				deadline = record.Started.Add(stageReviewTimeout)
+			} else {
+				deadline = record.Checked.Add(stageReviewQueueTimeout)
+			}
+		}
+		if now.Before(deadline) {
 			return false
 		}
 		record.Pending = ""
+		record.Started = time.Time{}
 		if record.Attempts >= 3 {
 			return false
 		}
@@ -387,18 +924,85 @@ func (record *followRecord) reviewPrompt(item teamTaskBoardItem) string {
 	return prompt.String()
 }
 
-func queueFollow(e *Engine, item teamTaskBoardItem, record *followRecord, now time.Time) bool {
+func queueFollow(e *Engine, item teamTaskBoardItem, record *followRecord, now time.Time, stageLoad map[string]int) bool {
 	chat := firstNonEmpty(item.Chat, item.SK)
 	platform, _, ok := strings.Cut(chat, ":")
 	if !ok {
 		return false
 	}
+	if record.StageReview {
+		if isReviewCard(item) {
+			record.StageReview = false
+			record.StageManaged = false
+			return false
+		}
+		if reviewer := pickStageReviewer(e, item, record, chat, now, stageLoad); reviewer != nil {
+			id := "goal-review-" + followKey(item.ID, record.Version, record.Due.UnixNano(), record.Attempts, reviewer.name)
+			silent := true
+			job := &TimerJob{
+				ID: id, Project: reviewer.name, SessionKey: chat, SessionMode: "new_per_run",
+				ScheduledAt: now, CreatedAt: now, Silent: &silent, OwnerOnly: true,
+				Prompt:        record.stageReviewPrompt(item),
+				Description:   fmt.Sprintf("阶段非作者复审 #%d", item.ID),
+				ReplyBoard:    item.ID,
+				FollowVersion: record.Version,
+			}
+			if err := reviewer.timerScheduler.addJob(job, true); err != nil {
+				slog.Warn("stage review queue failed", "board", item.ID, "project", reviewer.name, "error", err)
+				return false
+			}
+			record.ReviewAssignee = reviewer.name
+			record.Pending, record.Checked, record.Started, record.BusySince = id, now, time.Time{}, time.Time{}
+			if !slices.Contains(record.StageReviewJobs, id) {
+				record.StageReviewJobs = append(record.StageReviewJobs, id)
+				if len(record.StageReviewJobs) > 8 {
+					record.StageReviewJobs = record.StageReviewJobs[len(record.StageReviewJobs)-8:]
+				}
+			}
+			record.Attempts++
+			if stageLoad != nil {
+				stageLoad[reviewer.name]++
+			}
+			slog.Info("stage non-author review queued", "board", item.ID, "project", reviewer.name, "attempt", record.Attempts, "id", id)
+			return true
+		}
+		if record.StageFallbackNotified {
+			return false
+		}
+		lead := e.reportLead(platform)
+		if lead == nil {
+			lead = e.watchTarget(chat, record.Owner)
+		}
+		if lead == nil || lead.timerScheduler == nil || lead.lookupReadyPlatform(platform) == nil || lead.IsPaused() || lead.isChatDenied(chat, nil) || !lead.quotaCoolingForAt(lead.admissionQuotaScope(lead.agent, chat), now).IsZero() {
+			return false
+		}
+		id := "goal-review-" + followKey(item.ID, record.Version, "no-reviewer", now.UnixNano())
+		silent := true
+		job := &TimerJob{
+			ID: id, Project: lead.name, SessionKey: chat, SessionMode: "new_per_run",
+			ScheduledAt: now, CreatedAt: now, Silent: &silent, OwnerOnly: true,
+			Prompt:        record.stageNoReviewerPrompt(item),
+			Description:   fmt.Sprintf("阶段待审提醒 #%d", item.ID),
+			ReplyBoard:    item.ID,
+			FollowVersion: record.Version,
+		}
+		if err := lead.timerScheduler.addJob(job, true); err != nil {
+			slog.Warn("stage fallback notice queue failed", "board", item.ID, "project", lead.name, "error", err)
+			return false
+		}
+		record.StageFallbackNotified = true
+		record.ReviewAssignee = ""
+		record.Pending, record.Checked, record.Started, record.BusySince = id, now, time.Time{}, time.Time{}
+		record.Due = now.Add(followBusyDefer)
+		slog.Info("stage non-author review deferred; notified lead", "board", item.ID, "project", lead.name, "id", id)
+		return true
+	}
 	target := e.watchTarget(chat, record.Owner)
-	if record.Attempts >= 2 || record.Failures >= 2 || target == nil || target.IsPaused() || !target.quotaCoolingFor(target.admissionQuotaScope(target.agent, chat)).IsZero() {
+	if record.Attempts >= 2 || record.Failures >= 2 || target == nil || target.IsPaused() || !target.quotaCoolingForAt(target.admissionQuotaScope(target.agent, chat), now).IsZero() {
 		target = e.reportLead(platform)
-		if target == nil || target.name == record.Owner || target.IsPaused() || !target.quotaCoolingFor(target.admissionQuotaScope(target.agent, chat)).IsZero() {
+		if target == nil || target.name == record.Owner || target.IsPaused() || !target.quotaCoolingForAt(target.admissionQuotaScope(target.agent, chat), now).IsZero() {
 			for _, candidate := range e.watchEngines() {
-				if candidate.name != record.Owner && candidate.timerScheduler != nil && candidate.lookupReadyPlatform(platform) != nil && !candidate.IsPaused() && candidate.quotaCoolingFor(candidate.admissionQuotaScope(candidate.agent, chat)).IsZero() && !candidate.isChatDenied(chat, nil) {
+				if candidate.name != record.Owner && candidate.timerScheduler != nil && candidate.lookupReadyPlatform(platform) != nil && !candidate.IsPaused() && candidate.quotaCoolingForAt(candidate.admissionQuotaScope(candidate.agent, chat), now).IsZero() && !candidate.isChatDenied(chat, nil) {
 					target = candidate
 					break
 				}
@@ -493,6 +1097,12 @@ func followSuperseded(e *Engine, job *TimerJob, claim bool) bool {
 	blocked := followBlocked(items)[board]
 	if strings.HasPrefix(job.Description, goalEscalateDesc) {
 		valid := false
+		boardVersionOK := false
+		if direct, found := findBoardItem(items, board); found && followVersionOf(direct) == job.FollowVersion {
+			boardVersionOK = true
+		} else if root, ok := followRoots(items)[board]; ok && followVersionOf(root) == job.FollowVersion {
+			boardVersionOK = true
+		}
 		err = followTransaction(e.team.dir, func(book followBook) bool {
 			record := book[board]
 			if record == nil || record.EscalationID != job.ID {
@@ -501,7 +1111,7 @@ func followSuperseded(e *Engine, job *TimerJob, claim bool) bool {
 			if !record.Started.IsZero() {
 				return false // already delivered once
 			}
-			valid = !blocked && !record.Paused && record.Escalated && record.Version == job.FollowVersion
+			valid = !blocked && boardVersionOK && !record.Paused && record.Escalated && record.Version == job.FollowVersion
 			if !valid {
 				// #3065: an escalation dropped before delivery woke nobody, so it does not count;
 				// the next stall of this round can escalate again.
@@ -529,12 +1139,22 @@ func followSuperseded(e *Engine, job *TimerJob, claim bool) bool {
 	if job.FollowVersion == "" {
 		return ok && root.GoalOwner != "" && strings.HasPrefix(job.Description, goalWakeDesc) && root.GoalOwner != job.Project && e.watchTarget(job.SessionKey, root.GoalOwner) != nil
 	}
-	if !ok || followVersionOf(root) != job.FollowVersion || protectedGoal(&root) && goalBlocked(&root) {
+	targetItem := root
+	if !ok || root.ID != board {
+		if direct, found := findBoardItem(items, board); found && followVersionOf(direct) == job.FollowVersion {
+			targetItem, ok = direct, true
+		}
+	}
+	if !ok || followVersionOf(targetItem) != job.FollowVersion || protectedGoal(&targetItem) && goalBlocked(&targetItem) || targetItem.StepGoal > 0 && goalBlocked(stepGroup(items, &targetItem)) {
 		return true
 	}
 	valid := false
 	err = followTransaction(e.team.dir, func(book followBook) bool {
-		record := book[root.ID]
+		record := book[targetItem.ID]
+		if record != nil && record.StageReviewDone && strings.HasPrefix(job.Description, "阶段非作者复审") {
+			valid = false
+			return false
+		}
 		valid = record != nil && !record.Paused && record.Version == job.FollowVersion && record.Pending == job.ID && record.Started.IsZero()
 		if valid && claim {
 			record.Started = followNow()
@@ -599,12 +1219,75 @@ func followPass(e *Engine, items []teamTaskBoardItem, now time.Time) {
 				}
 			}
 		}
-		for id, record := range book {
-			item, ok := roots[id]
-			if !ok || item.ID != id || blocked[id] || protectedGoal(&item) && goalBlocked(&item) {
+		stageLoad := map[string]int{}
+		bookIDs := make([]int, 0, len(book))
+		for id, rec := range book {
+			bookIDs = append(bookIDs, id)
+			if rec != nil && rec.StageReview && rec.Pending != "" && rec.ReviewAssignee != "" {
+				stageLoad[rec.ReviewAssignee]++
+			}
+		}
+		sort.Ints(bookIDs)
+		for _, id := range bookIDs {
+			record := book[id]
+			item, ok := followTargetItem(items, roots, id, record, e.team.dir)
+			if !ok {
 				continue
 			}
+			if record.StageManaged && (record.Version != followVersionOf(item) || item.WS != "" || item.ReturnedAt.IsZero() || item.ReviewRejected != "") {
+				record.clearStage()
+				record.Version = followVersionOf(item)
+				changed = true
+				continue
+			}
+			if blocked[id] || protectedGoal(&item) && goalBlocked(&item) || item.StepGoal > 0 && goalBlocked(stepGroup(items, &item)) {
+				continue
+			}
+			chat := firstNonEmpty(item.Chat, item.SK)
+			if record.StageReview && record.Pending != "" && stageReviewJobActive(e, record, chat) {
+				continue
+			}
+			if record.StageReview && record.ReviewAssignee == "" {
+				mState, mID, mBound := manualReviewStatus(e, items, item, record, now)
+				switch mState {
+				case manualReviewActive:
+					if record.ManualReviewID != mID || record.ManualReviewBound != mBound {
+						record.ManualReviewID = mID
+						record.ManualReviewBound = mBound
+						changed = true
+					}
+					nextDue := now.Add(followBusyDefer)
+					if record.Due.Before(nextDue) {
+						record.Due = nextDue
+						changed = true
+					}
+					continue
+				case manualReviewConcluded:
+					record.StageReview = false
+					record.StageReviewDone = true
+					record.StageFallbackNotified = false
+					record.ReviewAssignee = ""
+					record.StageReviewJobs = nil
+					record.ManualReviewID = 0
+					record.ManualReviewBound = ""
+					record.Pending = ""
+					record.Started = time.Time{}
+					if mID > 0 {
+						record.request(fmt.Sprintf("人工复审 #%d 已有结论，请核实结果并继续推进合入或返工", mID), now)
+					} else {
+						record.request("非作者复审已有结论，请核实结果并继续推进合入或返工", now)
+					}
+					changed = true
+				default:
+					if record.ManualReviewID != 0 || record.ManualReviewBound != "" {
+						record.ManualReviewID = 0
+						record.ManualReviewBound = ""
+						changed = true
+					}
+				}
+			}
 			before := *record
+			beforeJobs := len(record.StageReviewJobs)
 			switch {
 			case record.dueNow(item, now):
 				busy := followWorkActive(e, items, roots, id)
@@ -619,8 +1302,12 @@ func followPass(e *Engine, items []teamTaskBoardItem, now time.Time) {
 					if !busy {
 						record.BusySince = time.Time{}
 					}
-					if !queueFollow(e, item, record, now) {
-						record.Due = now.Add(time.Minute)
+					if !queueFollow(e, item, record, now, stageLoad) {
+						deferFor := time.Minute
+						if record.StageReview && record.StageFallbackNotified {
+							deferFor = followBusyDefer
+						}
+						record.Due = now.Add(deferFor)
 						slog.Warn("goal review has no available recipient", "board", id)
 					}
 				}
@@ -629,7 +1316,7 @@ func followPass(e *Engine, items []teamTaskBoardItem, now time.Time) {
 					slog.Error("goal escalation has no available recipient", "board", id, "owner", record.Owner)
 				}
 			}
-			if before.Pending != record.Pending || before.Due != record.Due || before.BusySince != record.BusySince || before.Escalated != record.Escalated || before.EscalationID != record.EscalationID {
+			if before.Pending != record.Pending || before.Due != record.Due || before.BusySince != record.BusySince || before.Escalated != record.Escalated || before.EscalationID != record.EscalationID || before.ReviewAssignee != record.ReviewAssignee || before.StageFallbackNotified != record.StageFallbackNotified || before.StageReview != record.StageReview || before.StageReviewDone != record.StageReviewDone || before.StageManaged != record.StageManaged || before.StageRequestedAt != record.StageRequestedAt || before.ManualReviewID != record.ManualReviewID || before.Started != record.Started || beforeJobs != len(record.StageReviewJobs) {
 				changed = true
 			}
 		}
@@ -658,7 +1345,7 @@ func followStep(e *Engine, item teamTaskBoardItem, now time.Time) bool {
 		if receipt, err := readGoalReceipt(e.team.dir, item.ID); err == nil && receipt != nil && receipt.matches(&item) && receipt.Result == "stage" {
 			record.Reason = fmt.Sprintf("本阶段通过，按原目标补齐 %q", receipt.Remaining)
 		}
-		queued = queueFollow(e, item, record, now)
+		queued = queueFollow(e, item, record, now, nil)
 		return queued
 	})
 	if err != nil {
@@ -708,8 +1395,10 @@ func followWorkActive(e *Engine, items []teamTaskBoardItem, roots map[int]teamTa
 		if row.WS == "" || row.Paused != "" {
 			continue
 		}
-		if root, ok := roots[row.ID]; !ok || root.ID != rootID {
-			continue
+		if row.ID != rootID {
+			if root, ok := roots[row.ID]; !ok || root.ID != rootID {
+				continue
+			}
 		}
 		if e.watchBusy(row.WS) || watchSessionBusy(e, row.WS) || e.watchBackgroundRun(row.WS) != "" {
 			return true

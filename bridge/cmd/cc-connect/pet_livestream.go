@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -33,6 +34,7 @@ func runLivestreamPreview(args []string) {
 	})
 	flags.StringVar(&options.AllowFrom, "allow-from", "", "comma-separated viewer IDs or all")
 	flags.StringVar(&options.Pet, "pet", "main", "preview pet ID")
+	flags.StringVar(&options.Pets, "pets", "", "comma-separated public stage pet IDs")
 	flags.StringVar(&options.Model.Topic, "topic", "", "current public topic to return to after an answer")
 	flags.StringVar(&options.Model.Name, "model", "", "local chat model name")
 	flags.IntVar(&options.Model.Port, "model-port", 0, "loopback chat model port")
@@ -60,6 +62,9 @@ func runLivestreamPreview(args []string) {
 	output := json.NewEncoder(os.Stdout)
 	send := func(_ context.Context, cue livestream.SayCue) error { return output.Encode(cue) }
 	if *port > 0 {
+		if options.Pets != "" {
+			options.Pet = strings.TrimSpace(strings.SplitN(options.Pets, ",", 2)[0])
+		}
 		stage, stop, err := livestage.Follow(ctx, *port, options.Pet, options.Model.Topic)
 		if err != nil {
 			if ctx.Err() == nil {
@@ -96,7 +101,11 @@ func configuredLivestreamBroadcast(opts map[string]any) livestream.Broadcast {
 	}
 	client := newLivePetClient(int(port))
 	return func(ctx context.Context, reply livestream.PublicReply) error {
-		return client.sayLive(ctx, livestream.SayCue{Type: "say", Pet: pet, Text: reply.Text})
+		target := reply.Pet
+		if target == "" {
+			target = pet
+		}
+		return client.sayLive(ctx, livestream.SayCue{Type: "say", Pet: target, Text: reply.Text})
 	}
 }
 
@@ -131,8 +140,8 @@ func (client *dshPetClient) sayLive(ctx context.Context, cue livestream.SayCue) 
 	if err := client.sendJSON(request, &receipt); err != nil {
 		return errors.New("local live cue failed: check the active preview, pet and voice service")
 	}
-	if !receipt.OK || receipt.Type != "say" || receipt.Pet != cue.Pet || receipt.Receivers < 2 {
-		return errors.New("local preview did not confirm delivery to the selected pet")
+	if !receipt.OK || receipt.Type != "say" || receipt.Pet != cue.Pet || receipt.Receivers < 1 {
+		return errors.New("local preview did not accept the reply for the selected pet")
 	}
 	return nil
 }

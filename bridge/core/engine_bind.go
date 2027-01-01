@@ -27,7 +27,7 @@ func (e *Engine) cmdBind(p Platform, msg *Message, args []string) {
 		return
 	}
 
-	_, chatID, err := parseSessionKeyParts(msg.SessionKey)
+	_, chatID, err := parseSessionKeyPartsForPlatform(p, msg.SessionKey)
 	if err != nil {
 		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgRelayNotAvailable))
 		return

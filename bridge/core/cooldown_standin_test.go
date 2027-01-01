@@ -114,16 +114,14 @@ func TestCooldownStandIn_NoFreeTeammateKeepsSkip(t *testing.T) {
 	}
 }
 
-// 2026-12-11 11:00 60cc2f25 (project=maomao, stood in by jingyu): the prompt kept
-// ~/.bothouse/roles/maomao/diary.md and .../maomao/bin/say, so the teammate was
-// sent to the owner's diary and say. Both spellings must follow the stand-in,
-// while the stored job keeps the owner's.
+// When a stand-in runs a cron job, role-dir paths referencing the owner's role must be
+// rewritten to the stand-in's role dir while the stored job keeps the owner's original prompt.
 func TestCooldownStandIn_CronPromptUsesStandInRoleDir(t *testing.T) {
 	engines, agents, _, _ := quotaReassignFixture(t)
 	quotaReassignCool(engines["caihongmao"], time.Now().Add(40*time.Hour))
 	cs, job := standInCron(t, engines)
-	job.Prompt = "读 ~/.bothouse/roles/caihongmao/diary.md，再用 /Users/zuiho/.bothouse/roles/caihongmao/bin/say 发消息；" +
-		"相对路径 roles/caihongmao/bin/say 也别漏；顺带看 /Users/zuiho/.bothouse/roles/orange/notes.md"
+	job.Prompt = "读 ~/.bothouse/roles/caihongmao/diary.md，再用 /Users/alice/.bothouse/roles/caihongmao/bin/say 发消息；" +
+		"相对路径 roles/caihongmao/bin/say 也别漏；顺带看 /Users/alice/.bothouse/roles/orange/notes.md"
 
 	done := make(chan struct{})
 	go func() { cs.runJob(job, false); close(done) }()
@@ -133,9 +131,9 @@ func TestCooldownStandIn_CronPromptUsesStandInRoleDir(t *testing.T) {
 
 	for _, want := range []string{
 		"~/.bothouse/roles/jingyu/diary.md",
-		"/Users/zuiho/.bothouse/roles/jingyu/bin/say",
+		"/Users/alice/.bothouse/roles/jingyu/bin/say",
 		"相对路径 roles/jingyu/bin/say",
-		"/Users/zuiho/.bothouse/roles/orange/notes.md",
+		"/Users/alice/.bothouse/roles/orange/notes.md",
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("stand-in prompt missing %q: %q", want, prompt)

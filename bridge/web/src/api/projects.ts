@@ -2,7 +2,7 @@ import api from './client';
 
 export interface ProjectSummary {
   name: string;
-  /** the name people see: team_name, e.g. the user's 鲸鱼娘 for project role-1 (falls back to name) */
+  /** the name people see: team_name, e.g. a custom display label for project role-1 (falls back to name) */
   display_name?: string;
   agent_type: string;
   platforms: string[];

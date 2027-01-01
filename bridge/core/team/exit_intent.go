@@ -8,12 +8,12 @@ import (
 	"strings"
 )
 
-// Report intent check (user 11-07「如果我没有兜底的话，你就一坨屎……不可能每个事情我都精通」): before a
-// workspace [report] reaches the chat channel, contrib/lead/report-intent-check asks a small model
-// whether it tested what the user's words named, whether a conclusion against the user's settled
-// direction rests on testing the user's version, and whether its remedy is one the user rejected.
-// A clear fail goes back like any other check (bounceWorkspaceExit, wake_limit); past the limit the
-// report is posted with IntentFailLine first. A doubt never blocks: it goes with the report.
+// Report intent check: before a workspace [report] reaches the chat channel,
+// contrib/lead/report-intent-check asks a small model whether it tested what the request named,
+// whether a conclusion against a settled direction rests on testing that version, and whether its
+// remedy was previously rejected. A clear fail goes back like any other check (bounceWorkspaceExit,
+// wake_limit); past the limit the report is posted with IntentFailLine first. A doubt never blocks:
+// it goes with the report.
 
 const (
 	intentFailPrefix  = "对题检查没过："

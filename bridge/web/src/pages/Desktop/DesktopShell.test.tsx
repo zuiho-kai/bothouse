@@ -3,6 +3,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import DesktopShell from './DesktopShell';
+import i18n from '@/i18n';
 
 const mocks = vi.hoisted(() => ({
   inbox: vi.fn(),
@@ -11,12 +12,6 @@ const mocks = vi.hoisted(() => ({
   token: vi.fn(),
   channelPage: vi.fn(),
   openChannelPage: vi.fn(),
-}));
-
-vi.mock('react-i18next', () => ({
-  useTranslation: () => ({
-    t: (key: string, fallback?: unknown) => (typeof fallback === 'string' ? fallback : key),
-  }),
 }));
 
 vi.mock('@/api/inbox', () => ({
@@ -114,9 +109,11 @@ beforeEach(() => {
   });
 });
 
-afterEach(() => {
+afterEach(async () => {
   act(() => root?.unmount());
   container?.remove();
+  window.localStorage.removeItem('cc_lang');
+  await i18n.changeLanguage('zh');
 });
 
 it.each([undefined, { windows: [] }, { windows: [{ name: 'unmeasured' }] }])('missing quota never reports sufficient in the desktop footer: %j', async quota => {
@@ -130,6 +127,26 @@ it.each([undefined, { windows: [] }, { windows: [{ name: 'unmeasured' }] }])('mi
 });
 
 describe('DesktopShell (#2461 unified 44px rail & State A quota bar)', () => {
+  it('updates the rail and an open quota popover without reloading the current page', async () => {
+    await renderShell('/desktop?panel=/roles');
+    const frame = container.querySelector('[data-testid="desktop-frame-team"]')!;
+    const chip = container.querySelector<HTMLButtonElement>('[data-testid="desktop-quota-chip-ju"]')!;
+    await act(async () => chip.click());
+    const popover = container.querySelector('[data-testid="desktop-quota-popover"]')!;
+    expect(popover.getAttribute('aria-label')).toContain('额度');
+
+    await act(async () => {
+      window.localStorage.setItem('cc_lang', 'en');
+      window.dispatchEvent(new StorageEvent('storage', { key: 'cc_lang', storageArea: window.localStorage }));
+    });
+
+    expect(container.querySelector('[data-testid="desktop-nav-settings"]')?.getAttribute('aria-label')).toBe('Settings');
+    expect(container.querySelector('[data-testid="desktop-quota-popover"]')).toBe(popover);
+    expect(popover.getAttribute('aria-label')).toBe('Quota of 橘');
+    expect(container.querySelector('[data-testid="desktop-frame-team"]')).toBe(frame);
+    expect(frame.getAttribute('src')).toBe('/roles?embed=desktop');
+  });
+
   it('opens Channels when an embedded empty-state action asks the desktop shell', async () => {
     await renderShell('/desktop?panel=/inbox');
     const inbox = container.querySelector<HTMLIFrameElement>('[data-testid="desktop-frame-inbox"]')!;

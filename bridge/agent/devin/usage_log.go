@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -28,6 +30,14 @@ const devinDBFile = "sessions.db"
 // message_id fold into one record by message_id, keyed "devin:<message_id>".
 type UsageLogSource struct {
 	Dir string // the Devin CLI data directory holding sessions.db
+
+	mu        sync.Mutex
+	cachedDB  string
+	dbStamp   core.FileStamp
+	walStamp  core.FileStamp
+	loaded    bool
+	files     []string
+	bySession map[string]string
 }
 
 // NewUsageLogSource returns a source pointed at the Devin CLI's data
@@ -56,37 +66,94 @@ func openDevinDB(path string) (*sql.DB, error) {
 	return sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(1000)")
 }
 
-// Files lists one virtual file per session id that ever wrote a message node.
-func (s *UsageLogSource) Files() ([]string, error) {
+func (s *UsageLogSource) refreshLocked() ([]string, map[string]string, error) {
 	if s.Dir == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
 	dbPath := filepath.Join(s.Dir, devinDBFile)
-	if _, err := os.Stat(dbPath); err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil // devin not installed or never ran a session
-		}
-		return nil, err
+	dbStamp, err := core.StatFileStamp(dbPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !dbStamp.Exists() {
+		s.cachedDB = dbPath
+		s.dbStamp = core.FileStamp{}
+		s.walStamp = core.FileStamp{}
+		s.loaded = false
+		s.files = nil
+		s.bySession = nil
+		return nil, nil, nil // devin not installed or never ran a session
+	}
+	walStamp, _ := core.StatFileStamp(dbPath + "-wal")
+	if s.loaded && s.cachedDB == dbPath && s.dbStamp == dbStamp && s.walStamp == walStamp {
+		return s.files, s.bySession, nil
 	}
 	db, err := openDevinDB(dbPath)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer db.Close()
 	rows, err := db.Query(`SELECT DISTINCT session_id FROM message_nodes`)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer rows.Close()
 	var out []string
+	bySession := map[string]string{}
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		out = append(out, dbPath+"#"+id)
+		vpath := dbPath + "#" + id
+		out = append(out, vpath)
+		bySession[id] = vpath
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	s.cachedDB = dbPath
+	s.dbStamp = dbStamp
+	s.walStamp = walStamp
+	s.loaded = true
+	s.files = out
+	s.bySession = bySession
+	return out, bySession, nil
+}
+
+// Files lists one virtual file per session id that ever wrote a message node.
+func (s *UsageLogSource) Files() ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	files, _, err := s.refreshLocked()
+	return files, err
+}
+
+// FilesForSessions implements core.UsageSessionFileLocator using the cached
+// session index without re-opening sqlite when the db and WAL are unchanged.
+func (s *UsageLogSource) FilesForSessions(ids map[string]bool) ([]string, error) {
+	if s.Dir == "" || len(ids) == 0 {
+		return nil, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, bySession, err := s.refreshLocked()
+	if err != nil || len(bySession) == 0 {
+		return nil, err
+	}
+	var out []string
+	for id, ok := range ids {
+		if !ok {
+			continue
+		}
+		if p, exists := bySession[id]; exists {
+			out = append(out, p)
+		}
+	}
+	if len(out) > 1 {
+		sort.Strings(out)
+	}
+	return out, nil
 }
 
 // SessionID is the fragment after the last '#' of the virtual file path.

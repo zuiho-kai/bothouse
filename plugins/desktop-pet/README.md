@@ -8,6 +8,8 @@
 
 Right-click the desktop pet and choose **Menu language…** to open the language picker. Choose **System**, **English**, or **中文**, then save. The tray and right-click menus update when the desktop helper reloads. Refresh the standalone settings page to see it in the selected language. **System** uses the desktop language for Electron and the browser language for the settings page. See the [bothouse desktop pet guide](../../docs/plugins/desktop-pet.md) for the configuration-file option.
 
+For **Local rehearsal** on Windows or Linux, install eSpeak NG or classic eSpeak and restart the desktop pet from a new terminal. The pet looks for `espeak` on PATH first, then `espeak-ng` if the first command is missing. You can keep the original executable name. On macOS the pet uses the built-in `say` command.
+
 To use the pet in OBS, add the transparent overlay as a **Browser Source**. The [OBS overlay guide](BOTHOUSE.md#obs-overlay) lists the URL and subtitle options.
 
 许可：代码 MIT；素材禁止商用；二创在公开渠道须署名（同上链接）。

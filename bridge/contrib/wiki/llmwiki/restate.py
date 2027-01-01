@@ -52,28 +52,30 @@ SCHEMA = {"type": "object", "additionalProperties": False, "required": ["groups"
 
 
 def codex_ask(prompt):
-    """同 invalidate.codex_ask，换成本脚本的 schema。"""
-    with tempfile.TemporaryDirectory() as tmp:  # Windows（#2184）：开着的 NamedTemporaryFile 别的进程写不进去
+    """Same read-only codex invocation as invalidate.codex_ask, with restate's output schema."""
+    with tempfile.TemporaryDirectory() as tmp:
         sf, out = Path(tmp) / "schema.json", Path(tmp) / "out.txt"
         sf.write_text(json.dumps(SCHEMA), encoding="utf-8")
-        r = subprocess.run([shutil.which("codex") or "codex", "exec", "-m", os.environ.get("WIKI_CODEX_MODEL", "gpt-6-luna"), "-c", "notify=[]", "--skip-git-repo-check",
-                            "-s", "read-only", "--output-schema", str(sf), "-o", str(out), "-"],
-                           input=prompt, capture_output=True, text=True)
+        model = os.environ.get("WIKI_CODEX_MODEL", "").strip()
+        cmd = [shutil.which("codex") or "codex", "exec", *(["-m", model] if model else []), "-c", "notify=[]",
+               "--skip-git-repo-check", "-s", "read-only", "--output-schema", str(sf), "-o", str(out), "-"]
+        r = subprocess.run(cmd, input=prompt, capture_output=True, text=True)
         if r.returncode != 0:
             raise RuntimeError(f"codex 失败：rc={r.returncode} {r.stderr[-400:]}")
         return out.read_text(encoding="utf-8")
 
 
 def claude_ask(prompt, model="sonnet"):
-    """claude -p（命令行引擎，同 ingest 的 api-sonnet|sonnet 那一档）；RESTATE_ENGINE=claude:<模型> 选它。"""
-    r = subprocess.run(["claude", "-p", "--model", model, prompt], capture_output=True, text=True, cwd=tempfile.gettempdir())
+    """claude -p CLI engine; select via RESTATE_ENGINE=claude:<model>."""
+    cmd = ["claude", "-p", *(["--model", model] if model else []), prompt]
+    r = subprocess.run(cmd, capture_output=True, text=True, cwd=tempfile.gettempdir())
     if r.returncode != 0:
         raise RuntimeError(f"claude 失败：rc={r.returncode} {r.stderr[-400:]}")
     return r.stdout
 
 
 def default_ask():
-    eng = os.environ.get("RESTATE_ENGINE", "claude:sonnet")  # 11-13 试跑：codex luna 一批 3 页 16.7 万字 23 分钟没回，sonnet 一页 20–45 秒
+    eng = os.environ.get("RESTATE_ENGINE", "claude:sonnet")
     if eng == "codex":
         return codex_ask
     return lambda pr: claude_ask(pr, eng.partition(":")[2] or "sonnet")

@@ -4,7 +4,6 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"log/slog"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -26,8 +25,7 @@ func (s *APIServer) startIdentitySocket() {
 		return
 	}
 	path := IdentitySocketPath(s.dataDir)
-	os.Remove(path)
-	ln, err := net.Listen("unix", path)
+	ln, err := listenOwnedUnixSocket(path)
 	if err != nil {
 		slog.Warn("identity socket unavailable", "error", err)
 		return
@@ -50,7 +48,6 @@ func (s *APIServer) startIdentitySocket() {
 func (s *APIServer) stopIdentitySocket() {
 	if s.identitySrv != nil {
 		_ = s.identitySrv.Close()
-		os.Remove(IdentitySocketPath(s.dataDir))
 	}
 }
 

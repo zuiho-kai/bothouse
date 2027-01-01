@@ -18,17 +18,17 @@ function inlineJson(id) {
   return JSON.parse(match[1]);
 }
 
-test('inline roster equals roster.json and maps the six known members', () => {
+test('inline roster equals roster.json and maps the six neutral model members', () => {
   const inline = inlineJson('roster');
   assert.deepEqual(inline, rosterFile);
   assert.equal(inline.members.length, 6);
   assert.equal(inline.defaultAvatar, '');
   const byProject = Object.fromEntries(inline.members.map((m) => [m.project, m]));
-  for (const project of ['gge', 'cjiang', 'deep', 'gjiang', 'cursor', 'grok']) assert.ok(byProject[project], project);
-  assert.equal(byProject.gge.avatar, 'dragon');
-  assert.equal(byProject.deep.name, 'DeepSeek');
-  assert.equal(byProject.cursor.avatar, '', 'cursor must fall back to an initial badge');
-  assert.equal(byProject.grok.avatar, '', 'grok must fall back to an initial badge');
+  for (const project of ['gpt', 'claude', 'deepseek', 'gemini', 'cursor', 'grok']) assert.ok(byProject[project], project);
+  assert.equal(byProject.gpt.name, 'GPT');
+  assert.equal(byProject.deepseek.name, 'DeepSeek');
+  assert.equal(byProject.cursor.avatar, '', 'cursor must fall back to CLI icon or initial badge');
+  assert.equal(byProject.grok.avatar, '', 'grok must fall back to CLI icon or initial badge');
   assert.doesNotMatch(JSON.stringify(inline), /cc-connect|\/Users\/|~\/|notes\/desk/, 'no internal paths in the shipped roster');
 });
 
@@ -48,16 +48,16 @@ test('inline fixture equals fixture.sample.jsonl and keeps the dispatcher -> wor
     assert.ok(Number.isFinite(ts));
     assert.ok(ts >= last, 'ordered');
     last = ts;
-    // 橘自己在工作区里干的活（分身演示）：派活人空着，干活的人是 ju。
-    if ((row.kind === 'returned' || row.kind === 'done') && !(row.from === '' && row.to === 'ju')) {
-      assert.equal(row.from, 'ju', 'from is the dispatcher');
-      assert.ok(ids.has(row.to) && row.to !== 'ju', 'to is the worker');
+    // Self-assigned workspace demo tasks: empty dispatcher, worker is lead (claude).
+    if ((row.kind === 'returned' || row.kind === 'done') && !(row.from === '' && row.to === 'claude')) {
+      assert.equal(row.from, 'claude', 'from is the dispatcher');
+      assert.ok(ids.has(row.to) && row.to !== 'claude', 'to is the worker');
     }
     for (const ref of [row.from, row.to]) if (ref) assert.ok(ids.has(ref), 'unknown member ' + ref);
   }
-  assert.equal(inline.find((row) => row.id === '21' && row.kind === 'created').to, 'jingyu');
+  assert.equal(inline.find((row) => row.id === '21' && row.kind === 'created').to, 'deepseek');
   assert.equal(inline.find((row) => row.id === '25' && row.kind === 'created').to, '', 'created without an assignee');
-  assert.equal(inline.find((row) => row.id === '25' && row.kind === 'assigned').to, 'caihongmao');
+  assert.equal(inline.find((row) => row.id === '25' && row.kind === 'assigned').to, 'gemini');
 });
 
 test('page is self-contained and only talks to the three agreed endpoints', () => {
@@ -140,7 +140,7 @@ test('preview server: page, state and replay window', async () => {
 
     const state = await (await fetch(base + '/collab/api/state')).json();
     assert.equal(state.members.length, 5);
-    assert.equal(state.effective_lead_id, 'ju');
+    assert.equal(state.effective_lead_id, 'claude');
 
     const from = encodeURIComponent('2026-11-03T09:02:00+08:00');
     const to = encodeURIComponent('2026-11-03T09:14:00+08:00');
@@ -152,7 +152,7 @@ test('preview server: page, state and replay window', async () => {
   }
 });
 
-// 用户 12-10「codex cli 没有对应龙娘的形象 dsh 也没有对应」：像素造型跟成员卡片同一套头像规则（cli → 模型 → 名字，按头像风格）。
+// Pixel look follows the same avatar rule as member cards (cli -> model -> neutral vendor name).
 test('pixel look follows the member card avatar: cli/model/name per avatar style, uploads hashed apart from built-ins', () => {
   const code = html.slice(html.indexOf('const AVATAR_SETS = {'), html.indexOf('function avatarSpec(m) {'));
   const hashStart = html.indexOf('const HASH_HAIR = ');
@@ -165,8 +165,8 @@ test('pixel look follows the member card avatar: cli/model/name per avatar style
     { id: 'codex-cli', name: 'Codex CLI', kind: 'dsh', cli: 'codex' },
     { id: 'claude-code', name: 'Claude Code', kind: 'dsh', cli: 'claude' },
     { id: 'antigravity-cli', name: 'Antigravity CLI', kind: 'dsh', cli: 'antigravity' },
-    { id: 'acp', name: '岚汐', kind: 'bot', cli: 'acp' },
-    { id: 'x', name: '小白', kind: 'dsh', cli: 'codex', avatar: 'upload:u-1.png' },
+    { id: 'acp', name: 'MiniMax', kind: 'bot', cli: 'acp' },
+    { id: 'x', name: 'Custom', kind: 'dsh', cli: 'codex', avatar: 'upload:u-1.png' },
     { id: 'cur', name: 'Cursor', kind: 'bot', cli: 'cursor' },
   ];
   const looks = () => Object.fromEntries(members.map(m => [m.id, [api.avatarSlugOf(m) ?? null, api.lookOf(m) ?? null]]));

@@ -178,6 +178,78 @@ type keepArm struct {
 	Idle time.Time `json:"idle,omitzero"`
 }
 
+// keepRunningWorkActive reports whether chat currently has active execution or live
+// in-flight verification. Unlike teamTaskBoardLive (which keeps returned cards visible on
+// the pinned summary card), stale returned items, stage-released steps, and idle container
+// or waiting cards (goals without an active workspace, deploy/release holds, dependency-only
+// rows, queued steps, user/release waits, or closed-status rows) must not indefinitely block
+// keep-running from waking the lead once after keepRunningAfter.
+func keepRunningWorkActive(e *Engine, items []teamTaskBoardItem, chat string, now time.Time) bool {
+	plat, _, _ := strings.Cut(chat, ":")
+	dir := ""
+	if e != nil && e.team != nil {
+		dir = e.team.dir
+	}
+	openIDs := make(map[int]bool, len(items))
+	for _, it := range items {
+		if it.ID > 0 {
+			openIDs[it.ID] = true
+		}
+	}
+	var closed map[int]bool
+	hasUnclosedDep := func(deps []int) bool {
+		if len(deps) == 0 {
+			return false
+		}
+		for _, d := range deps {
+			if openIDs[d] {
+				return true
+			}
+		}
+		if dir == "" {
+			return true
+		}
+		if closed == nil {
+			closed = closedBoardIDs(dir)
+		}
+		return !boardDepsClosed(deps, closed, 0)
+	}
+	for _, it := range items {
+		if !it.shownIn(chat) || it.Backlog != "" || it.Paused != "" {
+			continue
+		}
+		if !it.ReturnedAt.IsZero() {
+			if e != nil && e.reportHeldForLead(plat, it.ID) {
+				return true
+			}
+			if !teamReviewDisabled.Load() && !taskReviewOverdue(it, now) {
+				if dir != "" {
+					if receipt, err := readGoalReceipt(dir, it.ID); err == nil && receipt != nil && receipt.matches(&it) && receipt.Result == "stage" {
+						continue
+					}
+				}
+				return true
+			}
+			continue
+		}
+		if it.WS != "" {
+			if !it.wsEnded {
+				return true
+			}
+			continue
+		}
+		if it.Goal || hasUnclosedDep(it.DependsOn) || it.StepPending ||
+			it.AwaitDeploy != nil || it.ReleaseHold != nil ||
+			it.waitsOn(teamWaitUser) || it.waitsOn(teamWaitLead) ||
+			it.waitsOn(teamWaitRelease) || it.waitsOn(teamWaitExternal) ||
+			it.statusClosed() || it.idleWithoutWorkspace(now) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
 // wakeKeepRunning: for every keep-running chat, arm while it has work in progress; once it has had
 // none for keepRunningAfter, wake its lead once and disarm. Reports whether st changed.
 func (e *Engine) wakeKeepRunning(st *teamChatState, items []teamTaskBoardItem, now time.Time) bool {
@@ -225,7 +297,7 @@ func (e *Engine) wakeKeepRunning(st *teamChatState, items []teamTaskBoardItem, n
 			changed = true
 		}
 		a := st.KeepArm[chat]
-		if teamTaskBoardLive(items, chat, now) {
+		if keepRunningWorkActive(e, items, chat, now) {
 			if a == nil || !a.Idle.IsZero() {
 				st.KeepArm[chat] = &keepArm{}
 				changed = true
@@ -521,6 +593,12 @@ func goalStepPrompt(it teamTaskBoardItem) string {
 		deps[i] = fmt.Sprintf("#%d", d)
 	}
 	cur := strings.Join(deps, "、")
+	orig, origErr := it.closureOriginal()
+	originalText := firstNonEmpty(orig, it.What)
+	if origErr != nil {
+		slog.Error("goal step prompt: failed to load closure_original", "board", it.ID, "file", it.ClosureOriginalFile, "error", origErr)
+		originalText = fmt.Sprintf("（目标原文读取失败：%v，请先核查 %s）", origErr, it.ClosureOriginalFile)
+	}
 	return fmt.Sprintf("[长程目标下一步] 本频道任务板 #%d【%s】这一步 %s 已收口。目标原话：\n%s\n\n"+
 		"下一步归你派（这一步是你派的，或派的人不在），这一轮就派下一步：看这一步的交回，按目标原话挑下一项，写任务文件（用户原话、验收标准），th give 交活时带 --goal %d，不问用户、不等用户说做；"+
 		"能撤回的自己定；不按步数设上限，不做完几步就回头问。按结果停：连着两步量不出进展、要花钱、撤不回、换方向才停下找用户；"+
@@ -528,7 +606,7 @@ func goalStepPrompt(it teamTaskBoardItem) string {
 		"手上在救别的火也先把下一步派出去再回去救火。"+
 		// 放行那一轮已经派了下一棒（#2483 passNextLine），这条排在它后面到：板上当前一步已不是它就不再派。
 		"放行时已经派过下一步（任务板上 #%d 的当前一步已不是 %s）就回 NO_REPLY。",
-		it.ID, teamTaskBoardShort(it), cur, firstNonEmpty(it.ClosureOriginal, it.What)+strings.Join(it.ClosureChanges, "\n"), it.ID, it.ID, it.ID, it.ID, cur)
+		it.ID, teamTaskBoardShort(it), cur, originalText+strings.Join(it.ClosureChanges, "\n"), it.ID, it.ID, it.ID, it.ID, cur)
 }
 
 // goalWakeDesc: the description prefix of the goal-step wake job (wakeDepsReady queues it).
@@ -556,12 +634,7 @@ func goalWakeSuperseded(e *Engine, job *TimerJob) (int, string) {
 	if goal == nil || goal.Paused != "" {
 		return 0, "goal_closed"
 	}
-	closed := map[int]bool{}
-	for _, it := range readTeamTaskBoardFile(e.team.dir, team.TaskBoardDoneFile) {
-		if it.AutoPruned == "" {
-			closed[it.ID] = true
-		}
-	}
+	closed := closedBoardIDs(e.team.dir)
 	for _, d := range goal.DependsOn {
 		if !closed[d] {
 			return d, "next_step_out"
@@ -582,14 +655,14 @@ func depsWokeKey(it teamTaskBoardItem) string {
 	return fmt.Sprintf("%d@%s", it.ID, strings.Join(deps, ","))
 }
 
+// closedBoardIDs returns a cached read-only set of closed board IDs from
+// board-done.jsonl. Callers must not mutate the returned map.
 func closedBoardIDs(dir string) map[int]bool {
-	closed := map[int]bool{}
-	for _, it := range readTeamTaskBoardFile(dir, team.TaskBoardDoneFile) {
-		if it.AutoPruned == "" {
-			closed[it.ID] = true
-		}
+	snap, _ := loadTeamTaskBoardSnapshot(dir, team.TaskBoardDoneFile)
+	if snap == nil {
+		return emptyClosedBoardIDs
 	}
-	return closed
+	return snap.closedIDSet()
 }
 
 func boardDepsClosed(deps []int, closed map[int]bool, assumeClosed int) bool {
@@ -643,6 +716,10 @@ func wakeDepsReady(e *Engine, st *teamChatState, items []teamTaskBoardItem, now 
 		chat := e.leadChatOf(it)
 		desc, prompt := fmt.Sprintf("前置齐了 #%d", it.ID), depsReadyPrompt(it)
 		if it.Goal {
+			if _, err := it.closureOriginal(); err != nil {
+				slog.Error("wake deps ready: skipping goal wake because closure_original cannot be loaded", "board", it.ID, "file", it.ClosureOriginalFile, "error", err)
+				continue
+			}
 			desc, prompt = fmt.Sprintf("长程目标下一步 #%d", it.ID), goalStepPrompt(it)
 		}
 		if chat == "" {

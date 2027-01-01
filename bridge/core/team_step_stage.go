@@ -22,7 +22,7 @@ func postedStepStage(owner *Engine, source *pendingReport, step *teamTaskBoardIt
 		return false
 	}
 	proof := source.Closure
-	if proof == nil || proof.Result != "stage" || proof.Report != source.Key || proof.validate(nil) != nil || strings.TrimSpace(proof.Coverage) == "" ||
+	if proof == nil || proof.Result != "stage" || proof.Report != source.Key || proof.validateArchived(nil) != nil || strings.TrimSpace(proof.Coverage) == "" ||
 		goalModelID(proof.Worker) == "" || proof.Worker != source.WorkModel || goalModelID(proof.Reviewer) == "" || goalModelID(proof.Reviewer) == goalModelID(proof.Worker) {
 		return false
 	}

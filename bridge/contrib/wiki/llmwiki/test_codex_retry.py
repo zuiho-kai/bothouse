@@ -212,6 +212,46 @@ class RoleCodexRetry(unittest.TestCase):
             self.assertEqual(calls, ['codex:a'] * 4 + ['codex:b'] * 4)
         self.assertEqual(retry.skipped(store), {})
 
+    def test_outage_standby_only_when_every_model_is_down(self):
+        retry = self.m.codex_retry
+        store = self.root / 'skip.sqlite'
+        down = retry.Failure('HTTP 503 分组 auto 下模型 deepseek 无可用渠道', 'provider', provider_down=True)
+        calls = []
+        def invoke(model, _tid):
+            calls.append(model)
+            return (True, 'ok', 0, None) if model == 'haiku' else (False, down, 0, None)
+        ok, out, _, _, model = retry.run(invoke, ['dsh'], lambda: None, 1, lambda msg: None, skip_db=store,
+                                         outage='haiku')
+        self.assertEqual((ok, out, model, calls), (True, 'ok', 'haiku', ['dsh', 'haiku']))
+        # dsh is now skipped: the next call goes to the standby without calling it
+        calls.clear()
+        self.assertTrue(retry.run(invoke, ['dsh'], lambda: None, 1, lambda msg: None, skip_db=store,
+                                  outage='haiku')[0])
+        self.assertEqual(calls, ['haiku'])
+        # a model that answered and failed is not an outage: no standby
+        calls.clear()
+        bad = retry.Failure('SPLIT: unknown or repeated group 21', 'failure')
+        ok, out, *_ = retry.run(lambda m, _t: (calls.append(m), (False, bad, 0, None))[1], ['codex:a'],
+                                lambda: None, 1, lambda msg: None, skip_db=store, outage='haiku')
+        self.assertEqual((ok, calls), (False, ['codex:a'] * 4))
+        self.assertFalse(out.provider_down)
+        # the standby down too: the caller sees an outage (uncounted), not a failed batch
+        calls.clear()
+        ok, out, *_ = retry.run(lambda m, _t: (calls.append(m), (False, 'connect ECONNREFUSED 127.0.0.1:3425', 0, None))[1],
+                                ['codex:b'], lambda: None, 1, lambda msg: None, skip_db=store, outage='sonnet')
+        self.assertEqual((ok, calls), (False, ['codex:b'] * 4 + ['sonnet'] * 4))
+        self.assertTrue(out.provider_down)
+
+    def test_skip_hours_argument(self):
+        retry = self.m.codex_retry
+        store = self.root / 'skip.sqlite'
+        with patch.object(retry.time, 'time', return_value=1000.0):
+            retry.skip(store, 'route:openai', '线路不可用', hours=1)
+        with patch.object(retry.time, 'time', return_value=1000.0 + 3599):
+            self.assertIn('route:openai', retry.skipped(store))
+        with patch.object(retry.time, 'time', return_value=1000.0 + 3601):
+            self.assertEqual(retry.skipped(store), {})
+
     def test_skip_expires_after_hours(self):
         retry = self.m.codex_retry
         store = self.root / 'skip.sqlite'

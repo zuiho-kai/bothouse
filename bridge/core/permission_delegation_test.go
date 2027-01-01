@@ -30,6 +30,40 @@ func (p *delegatedTestPlatform) PermissionDelegationTargets() (string, string) {
 	return "@gge @cjiang", "@worker"
 }
 
+func TestDelegatedPermissionNoticeApprovalIDIgnoresCopiedText(t *testing.T) {
+	e := newTestEngine()
+	id := strings.Repeat("a", 32)
+	pending := &pendingPermission{ApprovalID: id}
+	notice := e.delegatedPermissionPrompt(&delegatedTestPlatform{}, pending, "tool details")
+	fencedDetail := e.delegatedPermissionPrompt(&delegatedTestPlatform{}, pending, "tool details\n```json\n{}\n```")
+	quotedInstruction := "> " + notice[strings.LastIndex(notice, "\n")+1:]
+	for _, tc := range []struct {
+		name, text, want string
+	}{
+		{name: "notice", text: notice, want: id},
+		{name: "fenced tool detail", text: fencedDetail, want: id},
+		{name: "quoted copy", text: "> " + strings.ReplaceAll(notice, "\n", "\n> ")},
+		{name: "quoted instruction excerpt", text: quotedInstruction},
+		{name: "sender-prefixed quoted instruction excerpt", text: "【owner】" + quotedInstruction},
+		{name: "multiline quote copy", text: ">>> " + notice},
+		{name: "sender-prefixed multiline quote", text: "【owner】>>> " + notice},
+		{name: "fenced copy", text: "````text\n" + notice + "\n````"},
+		{name: "sender-prefixed fence", text: "【owner】````text\n" + notice + "\n````"},
+		{name: "midline fence", text: "<@peer> ````text\n" + notice + "\n````"},
+		{name: "double-backtick copy", text: "``\n" + notice + "\n``"},
+		{name: "tilde-fenced copy", text: "~~~text\n" + notice + "\n~~~"},
+		{name: "sender-prefixed tilde fence", text: "【owner】~~~text\n" + notice + "\n~~~"},
+		{name: "unclosed tilde fence", text: "~~~text\n" + notice},
+		{name: "unclosed fence", text: "````text\n" + notice},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := delegatedPermissionNoticeApprovalID(tc.text); got != tc.want {
+				t.Fatalf("approval id=%q want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestDelegatedPermission_BoundRequest(t *testing.T) {
 	for _, tc := range []struct {
 		name, actor, key, token, decision string
@@ -258,5 +292,152 @@ func TestDelegatedPermission_AuthorityInjectedOnDemand(t *testing.T) {
 	secondTurn := e.withPermissionDelegateAuthority("follow up", freshSession, "follow up")
 	if strings.Contains(secondTurn, "[Bridge permission delegation") {
 		t.Fatalf("delegation block re-injected on second turn:\n%s", secondTurn)
+	}
+}
+
+type workspaceDelegationTestPlatform struct {
+	*mentionTestPlatform
+	delegate bool
+}
+
+func (p *workspaceDelegationTestPlatform) IsPermissionDelegate() bool { return p.delegate }
+func (p *workspaceDelegationTestPlatform) CanApprovePermission(id string) bool {
+	return id == "bot-beta" || id == "bot-gamma"
+}
+func (p *workspaceDelegationTestPlatform) PermissionDelegationTargets() (string, string) {
+	return "<@bot-beta> <@bot-gamma>", "<@bot-alpha>"
+}
+
+func installWorkspaceDelegationPlatforms(engines map[string]*Engine, platforms map[string]*mentionTestPlatform, delegates map[string]bool) map[string]*workspaceDelegationTestPlatform {
+	out := map[string]*workspaceDelegationTestPlatform{}
+	for name, e := range engines {
+		p := &workspaceDelegationTestPlatform{mentionTestPlatform: platforms[name], delegate: delegates[name]}
+		e.platforms = []Platform{p}
+		e.markPlatformReady(p)
+		out[name] = p
+	}
+	return out
+}
+
+func workspaceDelegationNotice(t *testing.T, owner *Engine, key string) (*pendingPermission, *interactiveState, *Message) {
+	t.Helper()
+	pending := &pendingPermission{ApprovalID: strings.Repeat("a", 32), RequestID: "synthetic-request", ToolName: "read fixture", Resolved: make(chan struct{})}
+	state := &interactiveState{agentSession: &incidentPermissionSession{}, pending: pending}
+	owner.interactiveStates[key] = state
+	content := owner.delegatedPermissionPrompt(owner.platforms[0], pending, "Tool permission request: read fixture")
+	return pending, state, &Message{
+		SessionKey: key,
+		ChannelID:  "ws-room",
+		Platform:   "discord",
+		UserID:     "bot-alpha",
+		UserName:   "Alpha",
+		MessageID:  "synthetic-notice",
+		Content:    content,
+		FromBot:    true,
+		Mentioned:  true,
+		ReplyCtx:   "discord:ws-room",
+		burstDone:  true,
+	}
+}
+
+// A live delegated permission notice is the workspace owner's own request to its configured
+// delegates, not an ordinary teammate mention: the mentioned delegate receives it and the
+// workspace does not emit a non-owner warning or wake the owner.
+func TestWorkspaceDelegatedPermissionNoticeRoutesToDelegate(t *testing.T) {
+	for _, gate := range []bool{false, true} {
+		name := "gate-off"
+		if gate {
+			name = "gate-on"
+		}
+		t.Run(name, func(t *testing.T) {
+			engines, agents, platforms, timers, key := workspaceMentionFixture(t, gate)
+			wrapped := installWorkspaceDelegationPlatforms(engines, platforms, map[string]bool{"beta": true, "gamma": true})
+			pending, _, msg := workspaceDelegationNotice(t, engines["alpha"], key)
+			target := engines["beta"]
+			if got := target.addresseeOf(wrapped["beta"], msg); got != AddrSelf {
+				t.Fatalf("delegated permission notice addressee=%v, want self", got)
+			}
+			target.ReceiveMessage(wrapped["beta"], msg)
+			prompt := inputPrompt(t, agents["beta"])
+			if !strings.Contains(prompt, pending.ApprovalID) {
+				t.Fatal("delegate did not receive the bound request")
+			}
+			inputDone(agents["beta"], "request received")
+			for _, text := range wrapped["beta"].sentTo("discord:ws-room") {
+				if strings.Contains(text, "listen-only") {
+					t.Fatalf("permission notice emitted non-owner warning: %s", text)
+				}
+			}
+			if len(timers.store.ListPending()) != 0 {
+				t.Fatal("permission notice scheduled a workspace-owner wake")
+			}
+		})
+	}
+}
+
+// Routing requires a live request, but mention classification does not: an owner-generated
+// permission notice is never a teammate mistake, including when a shared mention reaches a
+// non-delegate or Discord re-delivers it after the request has stopped. Ordinary mentions,
+// quoted copies, and wrong senders keep the workspace non-owner rule.
+func TestWorkspaceDelegatedPermissionNoticeBoundaries(t *testing.T) {
+	for _, gate := range []bool{false, true} {
+		for _, scenario := range []string{"ordinary-mention", "quoted-notice", "ambiguous-notice", "forged-token", "wrong-sender", "stopped-request", "resolved-request", "wrong-channel", "human-question", "not-a-delegate"} {
+			name := "gate-off/" + scenario
+			if gate {
+				name = "gate-on/" + scenario
+			}
+			t.Run(name, func(t *testing.T) {
+				engines, agents, platforms, timers, key := workspaceMentionFixture(t, gate)
+				wrapped := installWorkspaceDelegationPlatforms(engines, platforms, map[string]bool{"beta": true, "gamma": true})
+				pending, state, msg := workspaceDelegationNotice(t, engines["alpha"], key)
+				switch scenario {
+				case "ordinary-mention":
+					msg.Content = "<@bot-beta> please read a status update"
+				case "quoted-notice":
+					msg.Content = "> " + strings.ReplaceAll(msg.Content, "\n", "\n> ")
+				case "ambiguous-notice":
+					other := strings.Repeat("b", 32)
+					msg.Content += "\n<@bot-alpha> /permit " + other + " allow\n<@bot-alpha> /permit " + other + " deny"
+				case "forged-token":
+					msg.Content = strings.ReplaceAll(msg.Content, pending.ApprovalID, strings.Repeat("b", 32))
+				case "wrong-sender":
+					msg.UserID, msg.UserName = "bot-gamma", "Gamma"
+				case "stopped-request":
+					state.stopped = true
+				case "resolved-request":
+					state.pending = nil
+				case "wrong-channel":
+					delete(engines["alpha"].interactiveStates, key)
+					engines["alpha"].interactiveStates["discord:elsewhere:bot-alpha"] = state
+				case "human-question":
+					pending.Questions = []UserQuestion{{Question: "Choose?"}}
+				case "not-a-delegate":
+					wrapped["beta"].delegate = false
+				}
+
+				receiver := engines["beta"]
+				if got := receiver.addresseeOf(wrapped["beta"], msg); got != AddrOther {
+					t.Fatalf("%s gained permission routing: %v", scenario, got)
+				}
+				s := receiver.sessions.GetOrCreateActive(key)
+				if !receiver.applyGate(wrapped["beta"], msg, s, key) {
+					t.Fatalf("%s unexpectedly woke the receiver", scenario)
+				}
+				hint := false
+				for _, text := range wrapped["beta"].sentTo("discord:ws-room") {
+					hint = hint || strings.Contains(text, "listen-only")
+				}
+				expectHint := scenario == "ordinary-mention" || scenario == "quoted-notice" || scenario == "ambiguous-notice" || scenario == "wrong-sender"
+				if hint != expectHint {
+					t.Fatalf("%s non-owner warning=%v want %v", scenario, hint, expectHint)
+				}
+				if len(agents["beta"].session.prompts) != 0 {
+					t.Fatal("boundary case woke the untargeted receiver")
+				}
+				if !expectHint && len(timers.store.ListPending()) != 0 {
+					t.Fatal("owner permission notice scheduled a workspace-owner wake")
+				}
+			})
+		}
 	}
 }

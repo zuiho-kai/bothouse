@@ -328,5 +328,28 @@ class ReflectHistory(T.BlockContract):
         self.assertFalse(pending.get("advanced"))
         self.assertIn("- kept render", (I.WORK / "log.md").read_text())
 
+    def test_saved_apply_fix_candidate_without_answer_runs_fresh(self):
+        # archived-manuals split-plan 12-16 08:21 → 12-19: the fix candidate kept no answer, so every resume asked for
+        # 「Finish the saved incomplete model turn」 with an empty previous output and was RETAINED
+        def apply(answer):
+            if answer != "good":
+                return "synthetic refusal"
+            (I.WORK / "log.md").write_text((I.WORK / "log.md").read_text() + "- " + answer + "\n", encoding="utf-8")
+            return ""
+        with patch.object(I, "runner", return_value=lambda *a, **k: (True, "bad", 0)):
+            self.assertFalse(I.model_pass("orphan apply", "write", engine="fake", apply=apply))
+        key = I.block_contract.digest(["orphan apply", "ingest", None])
+        saved = self.git("rev-parse", "refs/wiki-ingest/pending/" + key)
+        calls = []
+        def model(*a, **k):
+            calls.append(k.get("label"))
+            return True, "good", 0
+        with patch.object(I, "runner", return_value=model):
+            self.assertEqual(I.model_pass("orphan apply", "write", engine="fake", apply=apply), "changed")
+        self.assertEqual(calls, ["orphan apply"])  # one fresh call, no 「Finish the saved」 repair round
+        self.assertIn("- good", (self.repo / "log.md").read_text())
+        self.assertNotIn("Finish the saved incomplete model turn", I.LOG.read_text())
+        self.assertEqual(self.git("rev-parse", f"refs/wiki-ingest/stale/{key}/{saved}"), saved)
+
 if __name__ == "__main__":
     unittest.main()

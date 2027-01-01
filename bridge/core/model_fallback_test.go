@@ -122,9 +122,9 @@ func TestRetryOnceErrorFromLiveLogs(t *testing.T) {
 	once := []string{
 		"acp: prompt did not complete successfully",
 		"json-rpc -32603: Internal error: turn failed: 原模型请求失败：上游模型请求失败；已完成的工具操作可能已生效，请先核对成果。",
-		"json-rpc -32603: Internal error: turn failed: 公开答复生成失败；工具操作可能已完成，请核对成果后再要求补充结论。",
 	}
 	never := []string{
+		"json-rpc -32603: Internal error: turn failed: 公开答复生成失败；工具操作可能已完成，请核对成果后再要求补充结论。",
 		"antigravity: stream turn failed (ERROR; command_step=9965 exit_code=1 kind=shell-or-unknown nonzero_commands=1)",
 		"codex app-server: turn interrupted",
 		"json-rpc -32603: Internal error: turn failed: 原模型请求失败：上游认证失败；已完成的工具操作可能已生效，请先核对成果。",
@@ -154,7 +154,7 @@ func TestRetryOnce_SecondSendSucceeds(t *testing.T) {
 	if n := sess.sends(); n != 2 {
 		t.Fatalf("sends = %d, want 2", n)
 	}
-	if out := joined(p); strings.Contains(out, "公开答复生成失败") || strings.Contains(out, "冷却") {
+	if out := joined(p); strings.Contains(out, "上游模型请求失败") || strings.Contains(out, "冷却") {
 		t.Fatalf("the first failure leaked or cooled down:\n%s", out)
 	}
 }
@@ -168,7 +168,7 @@ func TestRetryOnce_SecondFailureIsNormalError(t *testing.T) {
 	p := &stubPlatformEngine{n: "test"}
 	e := NewEngine("test", &resultAgent{session: sess}, []Platform{p}, "", LangEnglish)
 	e.handleMessage(p, &Message{SessionKey: "test:c1", Platform: "test", UserID: "u", UserName: "u", Content: "hello", ReplyCtx: "ctx"})
-	waitFor(t, "error reported", func() bool { return strings.Contains(joined(p), "公开答复生成失败") })
+	waitFor(t, "error reported", func() bool { return strings.Contains(joined(p), "上游模型请求失败") })
 	time.Sleep(100 * time.Millisecond)
 	if n := sess.sends(); n != 2 {
 		t.Fatalf("sends = %d, want 2 (one re-send only)", n)

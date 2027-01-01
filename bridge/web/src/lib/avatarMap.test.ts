@@ -14,7 +14,7 @@ vi.mock('@/api/settings', () => ({
 import { DEFAULT_AVATAR_STYLE, normalizeAvatarStyle, resolveRoleAvatar, useAvatarStyleStore } from './avatarMap';
 import { updateGlobalSettings } from '@/api/settings';
 
-// Two sets, default the vendors' own icons (user 2026-11-10「默认是各家原本的图标，内置另一套娘化图标」).
+// Two built-in avatar sets; defaults to vendor brand icons.
 describe('role avatar sets', () => {
   beforeEach(() => { mount.path = ''; useAvatarStyleStore.setState({ style: DEFAULT_AVATAR_STYLE, loaded: false }); });
   afterEach(() => vi.unstubAllGlobals());
@@ -23,11 +23,11 @@ describe('role avatar sets', () => {
     expect(DEFAULT_AVATAR_STYLE).toBe('brand');
     expect(normalizeAvatarStyle(undefined)).toBe('brand');
     expect(normalizeAvatarStyle('pixel')).toBe('brand');
-    expect(resolveRoleAvatar({ model: 'claude-opus-5-5' })).toMatch(/\/avatars\/brand-claude\.png$/);
+    expect(resolveRoleAvatar({ model: 'claude-sonnet-4' })).toMatch(/\/avatars\/brand-claude\.png$/);
   });
 
   it('maps each family in the brand set', () => {
-    expect(resolveRoleAvatar({ model: 'gpt-6.1-sol' }, 'brand')).toMatch(/brand-openai\.png$/);
+    expect(resolveRoleAvatar({ model: 'gpt-5' }, 'brand')).toMatch(/brand-openai\.png$/);
     expect(resolveRoleAvatar({ agentType: 'dsh' }, 'brand')).toMatch(/brand-deepseek\.png$/);
     expect(resolveRoleAvatar({ model: 'gemini-3-pro' }, 'brand')).toMatch(/brand-gemini\.png$/);
     expect(resolveRoleAvatar({ model: 'grok-4' }, 'brand')).toMatch(/brand-grok\.png$/);
@@ -35,12 +35,12 @@ describe('role avatar sets', () => {
   });
 
   it('maps each family in the chibi set', () => {
-    expect(resolveRoleAvatar({ model: 'claude-opus-5-5' }, 'chibi')).toMatch(/\/avatars\/orange\.png$/);
-    expect(resolveRoleAvatar({ name: 'G哥' }, 'chibi')).toMatch(/dragon\.png$/);
-    expect(resolveRoleAvatar({ name: '肥鱼' }, 'chibi')).toMatch(/whale\.png$/);
+    expect(resolveRoleAvatar({ model: 'claude-sonnet-4' }, 'chibi')).toMatch(/\/avatars\/orange\.png$/);
+    expect(resolveRoleAvatar({ name: 'codex' }, 'chibi')).toMatch(/dragon\.png$/);
+    expect(resolveRoleAvatar({ name: 'deepseek' }, 'chibi')).toMatch(/whale\.png$/);
     expect(resolveRoleAvatar({ agentType: 'gemini' }, 'chibi')).toMatch(/rainbow\.png$/);
     expect(resolveRoleAvatar({ model: 'grok-4' }, 'chibi')).toMatch(/grok\.png$/);
-    expect(resolveRoleAvatar({ name: 'lanxi' }, 'chibi')).toMatch(/lanxi\.png$/);
+    expect(resolveRoleAvatar({ name: 'minimax' }, 'chibi')).toMatch(/lanxi\.png$/);
   });
 
   it('keeps a user-chosen avatar above either set', () => {

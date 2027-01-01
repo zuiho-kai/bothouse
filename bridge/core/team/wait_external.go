@@ -13,43 +13,36 @@ import (
 
 const (
 	WaitExternalWhy = "等外部："
-	// WaitAgainHint: how a workspace writes when to look again — one wording for every prompt that
-	// teaches it (exit intent, hand-back, PR news). #1993: #1973 knew the quota came
-	// back 11-27 14:00 and still asked to be retried the next morning, a hand-back that could only fail.
-	// #2052: waiting on another board item or a pull request needs no 再看 — the event wakes it.
+	// WaitAgainHint instructs workspaces how to declare the earliest retry time when blocked externally.
+	// Waiting on another task ID or PR URL needs no explicit retry time because events wake it directly.
 	WaitAgainHint = "「再看：<卡的那件事最早能好的时候，如 2h、11-23 18:00；知道它几点才好就写那个点或更晚，不写更早的例行时刻>」" +
 		"（等另一件任务板的活就在「等外部：」里写它的 #编号、等合并请求就贴链接，不用写再看：那件交回或收口、合并请求有动静，桥当场叫醒）"
-	// WaitExternalDefault: retry time when the report names none. Source: 橘 1283 — the guard timer was
-	// 30 minutes and woke the workspace for nothing; an hour is one hourly 收口.
+	// WaitExternalDefault: default retry interval when none is specified (1h matches hourly check-in).
 	WaitExternalDefault = time.Hour
 	WaitExternalMin     = 10 * time.Minute // the watch's own cadence (watchCheckAfterDefault)
-	// WaitExternalMax: a week. It was 24h (board auto-prune's idle threshold), so a wait the writer knew
-	// ran to 11-27 was retried the next day for nothing (#1993); board.py now spares an item whose
-	// wait_until is still ahead from that prune.
+	// WaitExternalMax: upper cap on wait_until (7 days; board auto-prune skips items with future wait_until).
 	WaitExternalMax = 7 * 24 * time.Hour
 )
 
-// waitNone: a 「等外部：」 reason that says there is nothing outside — 「无」「无。」「没有（…）」「不用」 — but not
-// 「无法推送」「没空卡」, which are blockers. board.py WAIT_NONE is the same pattern; both run the same cases
-// (testdata/wait_external_cases.json). Before #2219 only a bare 「无」「没有」 counted, and 「无。」 parked #2050,
-// #2082 and #2217 after they were done.
+// waitNone matches 「等外部：」 values meaning "no external blocker" (e.g. 「无」「无。」「没有」),
+// without matching real blockers like 「无法推送」 or 「没空卡」. Shared with board.py WAIT_NONE via
+// testdata/wait_external_cases.json.
 var waitNone = regexp.MustCompile(`(?i)^(?:无|没有|没|不用|不需要|无需|暂无|none|n/?a)(?:$|[\s。．.，,；;：:（(、!！\-—])`)
 
 var (
 	waitExternalLine = regexp.MustCompile(`(?m)^[\s>*\-【\[]*等外部[】\]]?[ \t]*[：:][ \t]*(.+?)\s*$`)
 	waitAgainLine    = regexp.MustCompile(`(?m)^[\s>*\-【\[]*再看[】\]]?\s*[：:]\s*(.+?)\s*$`)
-	// waitAgainInline: 「再看：」 written on the 「等外部：」 line itself (#1815: 「等外部：X。再看：7h」 fell to the 1h default).
+	// waitAgainInline matches an inline 「再看：」 clause on the 「等外部：」 line itself.
 	waitAgainInline = regexp.MustCompile(`再看[】\]]?\s*[：:]\s*(.+)$`)
 	waitDuration    = regexp.MustCompile(`(\d+(?:\.\d+)?)\s*(h|小时|个小时|m|min|分钟|分)`)
 	// waitTaskRef: another board item named on the 「等外部：」 line (board.py TASK_REF).
 	waitTaskRef = regexp.MustCompile(`#\d{3,6}`)
-	// waitClock: a clock time 「11-23 18:00 JST」「11/23 18:00」「11月23日 18:00 美东」 (#1836 wrote one; it fell to 1h).
+	// waitClock matches calendar clock expressions such as 「11-23 18:00」「11/23 18:00」「11月23日 18:00 美东」.
 	waitClock = regexp.MustCompile(`(\d{1,2})\s*[-/月]\s*(\d{1,2})\s*日?\s*(\d{1,2})[:：](\d{2})\s*(ET|EST|EDT|美东|美东时间)?`)
 )
 
-// waitOnUserWords: a 「等外部：」 reason that is in fact the user's word to wait for (#1976: #1929 wrote
-// 「等外部：用户 12:34 原话…主角色转达“别重跑，等用户下一步”；他说继续就分开跑…」, was parked with an 11-hour
-// retry that would rerun what the user stopped, and never reached ①等你定).
+// waitOnUserWords matches 「等外部：」 reasons that actually wait on user input rather than an
+// external system; those belong in an [ask] rather than an auto-retried external wait.
 var waitOnUserWords = regexp.MustCompile(`等待?用户|等你|用户(?:说继续|说接着|下一步|发话|拍板|答复|回话)|[他你]说(?:继续|接着)`)
 
 // WaitUserProblems: a [report] whose 「等外部：」 line waits on the user goes back — the user is not

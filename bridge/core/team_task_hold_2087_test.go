@@ -12,7 +12,7 @@ func TestTeamTaskHold2087RealStops(t *testing.T) {
 	loc := time.FixedZone("JST", 9*3600)
 	ext := teamWaitExternal
 	none := ""
-	chat := "discord:1559487673729687685"
+	chat := "discord:1000000000000000111"
 	type tc struct {
 		it   teamTaskBoardItem
 		now  time.Time

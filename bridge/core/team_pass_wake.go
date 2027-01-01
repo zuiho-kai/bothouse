@@ -149,7 +149,7 @@ func goalStepTarget(e *Engine, chat string, it teamTaskBoardItem) *Engine {
 	}
 	done := readTeamTaskBoardFile(e.team.dir, team.TaskBoardDoneFile)
 	for i := len(done) - 1; i >= 0; i-- {
-		if done[i].AutoPruned == "" && slices.Contains(it.DependsOn, done[i].ID) {
+		if !done[i].notCompleted() && slices.Contains(it.DependsOn, done[i].ID) {
 			return resolvePassWakeTarget(e, plat, &done[i])
 		}
 	}

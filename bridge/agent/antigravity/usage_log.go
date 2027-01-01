@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"sync"
 	"time"
@@ -51,6 +52,14 @@ type UsageLogSource struct {
 
 	mu     sync.Mutex
 	models map[string]*convModels
+
+	filesMu    sync.Mutex
+	filesDir   string
+	brainStamp core.FileStamp
+	filesReady bool
+	found      map[string]string
+	pending    map[string]struct{}
+	filesCache []string
 }
 
 type convModels struct {
@@ -68,11 +77,117 @@ func NewUsageLogSource() core.UsageLogSource {
 
 func (*UsageLogSource) Name() string { return "agy" }
 
+func (s *UsageLogSource) transcriptPath(brainDir, entry string) string {
+	return filepath.Join(brainDir, entry, ".system_generated", "logs", "transcript.jsonl")
+}
+
+// FilesForSessions implements core.UsageSessionFileLocator by stating each
+// requested conversation's transcript directly instead of globbing every brain directory.
+func (s *UsageLogSource) FilesForSessions(ids map[string]bool) ([]string, error) {
+	if s.Dir == "" || len(ids) == 0 {
+		return nil, nil
+	}
+	brainDir := filepath.Join(s.Dir, "brain")
+	var out []string
+	for id, ok := range ids {
+		if !ok || !conversationIDPattern.MatchString(id) {
+			continue
+		}
+		p := s.transcriptPath(brainDir, id)
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+			out = append(out, p)
+		}
+	}
+	if len(out) > 1 {
+		sort.Strings(out)
+	}
+	return out, nil
+}
+
 func (s *UsageLogSource) Files() ([]string, error) {
 	if s.Dir == "" {
 		return nil, nil
 	}
-	return filepath.Glob(filepath.Join(s.Dir, "brain", "*", ".system_generated", "logs", "transcript.jsonl"))
+	brainDir := filepath.Join(s.Dir, "brain")
+	stamp, err := core.StatFileStamp(brainDir)
+	if err != nil {
+		return nil, err
+	}
+	s.filesMu.Lock()
+	defer s.filesMu.Unlock()
+	if !stamp.Exists() {
+		s.filesDir = brainDir
+		s.brainStamp = core.FileStamp{}
+		s.filesReady = false
+		s.found = nil
+		s.pending = nil
+		s.filesCache = nil
+		return nil, nil
+	}
+	if s.filesReady && s.filesDir == brainDir && s.brainStamp == stamp {
+		changed := false
+		for name := range s.pending {
+			p := s.transcriptPath(brainDir, name)
+			if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+				s.found[name] = p
+				delete(s.pending, name)
+				changed = true
+			}
+		}
+		if changed {
+			s.rebuildFilesCacheLocked()
+		}
+		return s.filesCache, nil
+	}
+	entries, err := os.ReadDir(brainDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	prevFound := s.found
+	if s.filesDir != brainDir {
+		prevFound = nil
+	}
+	nextFound := make(map[string]string, len(entries))
+	nextPending := make(map[string]struct{})
+	for _, e := range entries {
+		name := e.Name()
+		if len(name) == 0 || name[0] == '.' {
+			continue
+		}
+		if prevPath, ok := prevFound[name]; ok {
+			nextFound[name] = prevPath
+			continue
+		}
+		p := s.transcriptPath(brainDir, name)
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+			nextFound[name] = p
+		} else {
+			nextPending[name] = struct{}{}
+		}
+	}
+	s.filesDir = brainDir
+	s.brainStamp = stamp
+	s.filesReady = true
+	s.found = nextFound
+	s.pending = nextPending
+	s.rebuildFilesCacheLocked()
+	return s.filesCache, nil
+}
+
+func (s *UsageLogSource) rebuildFilesCacheLocked() {
+	if len(s.found) == 0 {
+		s.filesCache = nil
+		return
+	}
+	out := make([]string, 0, len(s.found))
+	for _, p := range s.found {
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	s.filesCache = out
 }
 
 // SessionID is the brain directory name, which is the conversation id the

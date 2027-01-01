@@ -1,5 +1,93 @@
 # bothouse 软件架构
 
+## Next Mac 整包
+
+[Next Mac 工作流](../.github/workflows/next-mac.yml)用 `nextmac` 构建应用，将 Next 的 JavaScript 打包为 `Resources/next/core.js`。网关进程用 macOS 的 JavaScriptCore 运行它，通过系统 SQLite 继续读写数据目录中的 `next/native.sqlite`。所有项目共用这套运行环境，按项目隔离记录。Next 不再启动 Node 子进程。Mac 安装流程使用带进程号和期限的 `run/next-clock-hold` 暂停旧进程的时钟。通过原时钟键和到期时间交接周期任务，保留原执行去重标识。
+
+```mermaid
+flowchart TD
+  IM[原聊天] <--> G[Go 网关核对权限和会话]
+  G --> Q[Next 队列和执行许可]
+  T[Go 解析计划并设置唤醒] -->|登记期限| C[Next 时钟]
+  C -->|到期项和下次唤醒时间| T
+  T -->|到期任务| Q
+  Q -->|获准执行的版本| E[Go 调用执行器或脚本]
+  E -->|状态和已报用量| Q
+  E -->|核对当前回执| G
+  UI[管理页 Next 项目任务] <--> API[Go 管理接口]
+  API <--> Q
+  Q <--> DB[(SQLite)]
+```
+
+- **时钟**。周期计划、一次性定时器和心跳共用一个系统定时器。Go 保存计划和回调，计算日历日期。Next 在内存中按期限选出到期项。手动执行和事件触发不等待日历时点。
+- **执行**。普通聊天新轮次、定时模型调用和脚本须取得 Next 许可。会话忙时，需要另起一轮的定时任务先登记排队，取得会话后再申请开始。排队不算完成。原生层保留传输、会话、工作区和执行器适配器。
+
+[项目委托](../README.zh-CN.md#next-mac)按项目、平台、会话和发送人区分。群内须单独点名，访客和机器人不能发起委托。有效的 `disabled_commands` 可禁用单条命令或以 `next` 禁用整组。后台执行拒绝额外的交互式授权请求，沿用 CLI 已有的直接执行权限。改口后旧版不能覆盖新版结果，取消不会撤销已发生的操作。
+
+管理页 `/tasks` 在 `next_ready` 为真时显示「Next 项目任务」。[管理接口](../bridge/core/management_next.go)要求 Bearer 认证。可按项目筛选进行中和待验收任务，查看委托历史版本。只有已完成、尚未验收的当前版可通过或退回。Next 队列只为明确委托保存要求、结果和判定。普通聊天与定时任务只保存运行信息和已报用量，原会话记录规则不变。
+
+### Discord 开发委托
+
+前台会话空闲时，桥为本人发给可编辑 Claude Code 或 Codex 角色的文字请求签发本轮票据。Discord 可随同这条请求附送文件或图片。群内发送人还须是已配置的管理员且只 @ 该角色。原会话的 API 模型在同一轮理解意图。普通聊天直接回答，管理已有定时安排走原调度工具。引用、否定和假设不授权执行，意思不明时先问清。
+
+- 现有项目、PR、issue 和联网操作留在原会话。独立文件交付或明确要求在后台处理的离线文字任务才使用 `propose_work`。文字任务须随调用引用本人要求后台处理的原话。模型根据完成及核验所需的访问条件选择环境。初次派工、确认和改口由结构化工具标明环境。需要实时访问或更改现有项目的请求留在原会话，单独处理已提供的材料可以离线派工。标题与原文不参与关键词匹配。桥复核本轮来源和权限，队列核对分工，将派工和消息去重放在同一事务中。群内交付文件时先询问附件能否公开，等本人确认后入队。放弃或重启会使待确认提议失效。
+- `follow_work` 跟进已有委托。桥按本人、项目、平台、会话和原代理确定本轮候选，普通消息不附带旧委托标题。直接回复有效回执时，桥只提供对应版本的序号。其他单项追问先用 `lookup` 查询本轮序号和标题，再选择目标。查询不消耗票据，查总进度无需选单。桥与队列复验来源、权限和当前版本。查询和本人验收沿用相应命令的权限，不要求启动开发进程。查询单笔进度的回执可直接回复，不能用作终稿送达凭据。改口把本人新增要求附到原要求和验收条件后，冲突处以新要求为准。分工、文件名和参考路径保持不变。原显式改口命令仍替换完整要求。
+
+```mermaid
+flowchart TD
+  A[原会话本人消息] --> B{原模型判断意图}
+  B -->|普通对话、仓库操作、联网或定时管理| C[沿用原会话和工具]
+  B -->|独立离线任务| D{在群内交付附件}
+  D -->|否| F[Next 队列领取当前版]
+  D -->|是| P[询问是否公开附件]
+  B -->|follow_work| E{复验目标和权限}
+  P -->|本人跟进| B
+  E -->|确认或明确重做| F[Next 队列领取当前版]
+  E -->|执行中改口| G[停止旧版并更新要求]
+  G --> F
+  E -->|查进度或结果、放弃、取消| H[原会话回执]
+  F --> I[作者在新版目录开发]
+  I -->|要求复核| J[独立复核会话]
+  I -->|文字任务返回 BLOCKED| M[记为失败并回复具体原因]
+  I -->|完成且无需复核| K
+  J -->|可修正且符合本人确认的返修安排| I
+  J -->|实跑记录与文件摘要匹配| K[在原会话交付最新版结果]
+  K -->|本人明确签收或退回| B
+  E -->|验收| L[记录结论，退回后等待重做要求]
+```
+
+交付前，桥复验权限和当前版本。Discord 适配器核对原消息和原频道，只在终稿回执附上已核对的文件。主动回复只发结果或失败原因，查询进度或结果可看各版用量和费用，不重发附件。明细从原始耗时中拆出前台处理和后台执行，接单后总耗时按入队至结束的时间差计算。缓存读取量计入输入，并在明细中单列。
+
+桥将提议所附的原件保存在私有数据目录。每版按原摘要校验并复制给作者和复核者。多文件交付按作者清单从项目目录收集普通文件，生成 ZIP 和同源复核目录。独立复核运行该目录下的项目并核对 ZIP 摘要。Discord 保存按项目和原消息来源索引的任务编号、版本，不保存回复正文。重启后可继续跟进已入队任务，待确认提议仍仅在内存中。
+
+回复回执时，Discord 适配器核对本人、频道、机器人和对应回执的消息标识。桥只允许跟进匹配的版本，操作依据只取本人新增文字。
+
+执行端只拿本次要求和职责。作者与复核者各用独立的新会话，可用同一个 CLI。复核者只读，不能改稿。复核结果需要成功的工具事件、观察值与文件摘要。回执来自工具输出，检查是否覆盖了真实要求仍需独立验收。所有步骤共用一个任务编号，`work_usage` 保存按版汇总和各步已报告的数据。费用来自执行端，不能推算服务商账单。改口会新建作者目录。多文件开发中通过原会话改口时，桥将同一单上一版仍在开发的项目文件复制到新目录的 `draft/project/` 供作者参考。复核与交付只读取新版 `project/` 中清单列出的文件。
+
+## 可选的个人助手预览
+
+`next/start.mjs` 启动[独立预览](../next/README.md)，使用本机 HTTP 和单独的 SQLite 文件。预览不会自动接管已配置的项目。
+
+[项目试迁](../next/docs/transition.md)由 `next/migrate/project.mjs` 在内存预检，指定输出时仅写全新目录。笔记只读取顶层。单独选择 wiki 副本时，文库用全角斜杠保留层级，网页只在当前账号的资料列表中查找相对链接。账号、频道和调度仍由旧版管理。[单私聊交接](../next/adapters/IM.md#旧桥保留网关时交接一条-discord-私聊)复用旧网关。Next 只取旧端跳过的消息，核对私聊双方，等即时回信投递后才向旧项目的已答记录追加该输入编号。停止时排空在途回信，交还未确认编号。
+
+预览版的 `app.mjs` 只在服务入口装配身份、会话、住户、任务和适配器。网页和私聊使用同一套账号与角色，公开字幕只接受主动发布的台词。`conversation.mjs` 决定本轮需要的事实、资料或回执，`work/` 负责有版本的后台委托。个人设备上的前台对话跟随请求结束，后台委托通过持久化回执恢复。两条路径共用设备绑定。
+
+对话里的新委托有两个入口。显式命令和表单直接检查权限。开启智能接单时，`adapters/models.mjs` 解析前台请求中的单个原生工具调用。`delegation.mjs` 只保留原会话最新的待确认提议。本人确认时复核模型连接，单人交给现有队列，多人进入蜂巢。提议本身不能执行代码、设置目录或授权编辑。重启会丢弃未确认提议，已提交的工作仍保留。中文自动新建委托仅供显式启用旧兼容方式的账号使用。
+
+提醒和改口的自然语言预览共用原会话的提议。确认时重新核对时间、目标编号、当前版本及执行状态。显式命令按编号操作。个人模型任务的交付状态和人工判定分开保存，`work_verdicts` 以账号、编号和版本关联回执，保存说明不会重新派工或更新知识库。
+
+在网页添加的模型连接有独立标识。重启后恢复原连接时沿用标识。主动删除再连接会获得新标识，即使显示名没变。排队任务、后续汇总和蜂巢成员按原标识执行。连接已移除时不再把原文交给替代连接。静态配置文件由操作人管理，改动配置前应先核对在途任务。
+
+蜂巢通过 `hive/workflow.mjs` 校验负责人、分项、验收标准和派发上限。`hive/coordinator.mjs` 以数据库里实际派发的任务计次。成员回执与人的验收结论分开，任务改版后重新核对。包含验收的群记录留在原服务。可在界面编辑并下载不自动带出对话正文的简报。流程图和复验入口见[接续记录](../next/docs/continuity.md)。
+
+`next/adapters/models.mjs` 在解释工具提议和判断文本是否截断前提取用量，只保留输入、输出与缓存计数。本机原生 Codex 取 `turn.completed` 的整轮用量，回复只取最终消息。Codex 和 Chat Completions 的读缓存已计入输入。Anthropic Messages 的输入另加读、写缓存。前台计数随本轮回复保存，后台按账号、任务和版本写入 `work_usage`，验收群从本地队列汇总。计数不进入下轮提示，也不改变派发上限。
+
+同一个角色可以参与两种不同的对话。私聊通过 `conversation.mjs` 读取当前用户、当前角色的个人约定和必要对话。只有用户点「一起聊」时才加载 `gather.mjs`，每位受邀者通过现有任务队列各回复一次。话题、显式保留的上一轮节选和该角色自己的设定是这一轮的全部输入。结果留在共居空间，写入共同记录需由用户确认。多模型分工则由 `work/collaboration.mjs` 在所有分项返回后发起一次汇总，按任务编号与版本保留依据。
+
+每位用户独立绑定网页、私聊、设备和模型。多人配置下的 CLI、命令及工作目录仅放在个人执行端。桌面小窗请求专用的角色视图，排队、进度变化不会触发它下载任务正文。模型答复和实际运行回执分别展示。
+
+新增接入时运行 `node --test next/test/*.test.mjs`。`boundaries.test.mjs` 会检查普通本地聊天实际加载的模块，`ordinary.test.mjs` 会检查角色数量、日程和后台任务有没有增加一次普通对话的模型输入或调用。`gather.test.mjs`、`snapshot.test.mjs` 分别检查共居话题和客户端读取范围。可在有 Chrome 和 Playwright 的开发机运行 `node --test next/test/browser.cjs` 复测用户操作。
+
 ## 模块总览
 
 按 develop 2026-11-27 核过（行数不含测试）。每个模块的「符号 文件:行」见代码地图。
@@ -40,11 +128,17 @@
 
 依赖方向：cmd → core、config、agent、platform；agent 和 platform 只依赖 core（及 core/model），彼此不互相导入；core 不导入 agent 和 platform。Python、Node 部分和 Go 之间只走 HTTP、api.sock、文件和子进程。
 
-Livestream adapters depend on the shared `bridge/platform/livestream` room. Each source handles its platform protocol and emits normalized viewer events. The room owns viewer admission, the priority queue, readiness and reconnects. Core exposes idle session status and routes queued guest messages to the project agent. The role event stream delivers the reply to the bound pet. See [livestream chat](platforms/livestream.md).
+Each `[[livestream_rooms]]` entry owns its inputs, model endpoint, optional topic and stage target. The bridge starts each enabled input independently of project engines. Legacy project entries use the same startup path until explicitly moved. Each source uses `bridge/platform/livestream` for admission, queueing, reconnects and isolated public model turns. A room shares settings across sources while each keeps a separate queue. The authenticated `/livestreams/rooms` endpoint returns a credential-free view and handles creation, migration and public settings. The setup wizard checks credentials against a store scoped to one room. Room tests and live turns POST to the configured HTTP(S) Chat Completions URL without following redirects. Legacy port-only rooms and the older catalog action use loopback. The room editor stores header values in the secret store and exposes only a presence flag. Saved headers apply to the exact room and URL. The selected server receives the public topic and admitted chat during live turns. See [livestream chat](platforms/livestream.md).
+
+The visible dashboard polls the authenticated `GET /api/v1/livestreams/status` endpoint every two seconds. The management server matches saved inputs to running listeners by room or legacy project, input kind and ID. Each listener snapshots its status and pending queue separately. A refresh restarts one input attempt while dispatch continues. The panel receives fixed error categories and admitted messages only.
+
+A configured multi-character room selects a public pet using viewer mentions. The pet host has one playback FIFO shared by all participating pets across public-stage and private desktop replies. Each enqueue event's pet and destination select a playback consumer, event stream, playback receipt and audio handling. Private replies require an authenticated desktop stream. The queue advances after the active playback completes or its receivers disconnect. See the [reply playback API](platforms/livestream.md#reply-playback-queue-api).
 
 单文件最大（不含测试）：`platform/feishu/feishu.go` 6704 行、`contrib/wiki/llmwiki/ingest.py` 6274、`core/i18n.go` 5164、`config/config.go` 4400、`core/setup_wizard.go` 3068、`contrib/gate/board.py` 2830、`core/team_workspace.go` 2586、`cmd/cc-connect/main.go` 2504。
 
 ## 会话与进程寿命
+
+桥进程除配置锁外，在初始化共享状态前还须持有 data_dir/.instance.lock 的文件锁；配置不同但指向同一实际目录的实例不能并行。首次设置向导和 web 向导也持有此锁，同进程转入正常运行时沿用。向导保存项目保持 data_dir 不变。管理 socket 拒绝替换可连接的端点，关闭时只删除自己创建的 inode；新版本也会避让先启动的旧版本。旧版本不认识目录锁，仍须避免在新版本之后启动旧入口。
 
 原生会话号和历史属于对话，agent 进程属于轮次。支持 `StrictResumeAgent` 的适配器，在轮次结束、队列为空且没有后台任务或存活子任务时关闭进程；发送失败也结束进程，下一条消息按保存的会话号恢复。ACP 还须通过 `ResumableSession` 暴露服务器实际声明的恢复能力。未提供这些能力的适配器保留原有关闭策略。
 
@@ -58,7 +152,7 @@ DSH Channels discovery first reads the channel data directory's private `collab.
 
 桌宠对话按绑定的 bridge 角色在项目会话存储里使用独立键。桌宠宿主通过带令牌的本机接口转接到 bridge socket，桌面适配器把消息交给普通聊天入口，沿用命令、审批、排队、空闲重置和上下文续接。适配器将普通文本输出通过本机事件流送回桌宠，角色事件流保留工作状态。历史由 bridge 会话提供，桌宠设置中的删除只隐藏显示记录。
 
-Each desktop chat turn carries the original message in its reply context. The private desktop reply stream and the pet's `/broadcast` route carry it separately from the answer. The host bounds the preview before publishing pet state, and the desktop renderer uses the per-pet preview setting.
+Each desktop chat turn carries the original message in its reply context. The private desktop reply stream and the pet's `/broadcast` route carry it separately from the answer. The host bounds the preview and submits the user reply with its target pet to the shared playback queue when a standalone desktop player is connected. The desktop renderer uses the per-pet preview setting and reports completion after speech or the text-only bubble interval. With no desktop player, the existing pet-state reply delivery is used.
 
 管理 API [`GET /api/v1/activity`](../bridge/docs/management-api.md#get-apiv1activity) 为任务追踪插件提供当前运行状态的快照。桥接项目汇总主会话、工作区会话和正在执行的转交任务；DSH 按频道列出正在工作的成员。接口返回活动元数据，DSH 读取失败时仍返回桥接项目的状态。
 管理面板的任务追踪页轮询该接口，按不透明频道标识汇总会话，并用桥接转交的来源与执行频道绘制方向。
@@ -156,7 +250,7 @@ QQ 独立手写记忆可经 [qq-memory-quote](../integrations/qq-memory-quote/RE
 - 平台把作者、点名和是否来自机器人带进 Engine。未触发回复的队友消息可作为上下文，作者身份保留。
 - 主角色与队员的路由通过 gate 与 fallback 配置决定。`team_lead_bot` 把被主角色派发任务的最终回复交回主角色；这不自动迁移另一个角色已经运行的任务。
 - 工作区身份由当前归属、历史交接或平台上的工作区名称确认；释放不清除身份。`new` 的规划和 `claim` 共用此判断，`claim` 拒绝以工作区为来源（包括已有父频道的工作区），要求从原聊天频道发起；拒绝不新增归属、交接或看门记录。
-- 工作区规则按频道身份注入，主角色和副手被队友点名时都使用工作区规则，需要真人决定的问题走 `th ask`。Discord 沿用工作区静默发送边界，对新消息、编辑、附件及交互回复设置原生提及权限，只允许已登记的机器人身份，并保留调用者更窄的限制；正文不改写，真人、身份组及全体提及不触发通知，聊天频道沿用原提及行为。
+- 工作区规则按频道身份注入，主角色和副手被队友点名时都使用工作区规则，遇阻先自行排障，仍需裁决时先做完独立步骤，再用 `th ask` 交给原频道派活者。提问成功就结束本轮，让出工作区。派活者单独一轮核对问题是否仍待答，原授权内用 `th again` 接续，确需用户决定时才转问。Discord 沿用工作区静默发送边界，对新消息、编辑、附件及交互回复设置原生提及权限，只允许已登记的机器人身份，并保留调用者更窄的限制；正文不改写，真人、身份组及全体提及不触发通知，聊天频道沿用原提及行为。
 - 工作区只有首行明确标记 `[report]` / `[ask]` 的回复进入交付校验；定时回查和普通进度文字不因存在未完交接而自动变成报告。任务板新转完成、等用户或请求清会话时，缺报告恢复仍会保留会话并要求补交。
 - 报告批次与整件任务的终态分开：`workspace exit --kind batch` 把批次属性存入待验报告，交回与放行均保留任务、工作区和会话；最终交回才释放工作区，最终放行才关卡。报告引擎负责自身会话，当前主角色负责任务板写入；明确退回的报告记录允许同文重交，任务板的实时交接绑定是脚本选任务的依据。
 - 报告全部先保存为待验状态，通过验收后才允许对聊天交付。验收超时、无法安排验收或交付失败保留原报告并在收件箱显示异常，超时不会自动发布未核实成果。已交付且有验收结论的成果持久保存在收件箱，关联原事项编号、负责人和原帖。

@@ -88,7 +88,7 @@ func TestDSHResumePermissionAllowed(t *testing.T) {
 			if c.log != "" {
 				writeDSHLog(t, a.home, id, c.log)
 			}
-			if err := a.checkResumePermission(id); err != nil {
+			if err := a.checkResumePermission(context.Background(), id); err != nil {
 				t.Fatalf("checkResumePermission = %v, want resume allowed", err)
 			}
 		})
@@ -96,8 +96,99 @@ func TestDSHResumePermissionAllowed(t *testing.T) {
 	// Fresh sessions and the continue sentinel are never checked.
 	a, _ := newPermTestAgent(t, "default", nil)
 	for _, sid := range []string{"", "__continue__"} {
-		if err := a.checkResumePermission(sid); err != nil {
+		if err := a.checkResumePermission(context.Background(), sid); err != nil {
 			t.Fatalf("checkResumePermission(%q) = %v", sid, err)
 		}
+	}
+}
+
+func TestDSHResumePermissionContextOverride(t *testing.T) {
+	readOnlyLog := strings.ReplaceAll(strings.ReplaceAll(pinnedFullAccessLog, "danger-full-access", "read-only"), "never", "ask")
+	cases := []struct {
+		name       string
+		agentMode  string
+		ctxMode    string
+		log        string
+		wantRefuse bool
+		wantEnv    string
+	}{
+		{
+			name:      "workspace-write member resumes readonly channel session",
+			agentMode: "workspace-write",
+			ctxMode:   "read-only",
+			log:       readOnlyLog,
+			wantEnv:   dshReadOnly,
+		},
+		{
+			name:      "workspace-write member resumes full-access channel session",
+			agentMode: "workspace-write",
+			ctxMode:   "danger-full-access",
+			log:       pinnedFullAccessLog,
+			wantEnv:   dshFullAccess,
+		},
+		{
+			name:       "full-access member refuses resume when channel downgrades to readonly",
+			agentMode:  "danger-full-access",
+			ctxMode:    "read-only",
+			log:        pinnedFullAccessLog,
+			wantRefuse: true,
+		},
+		{
+			name:       "full-access member refuses resume when channel downgrades to workspace-write",
+			agentMode:  "danger-full-access",
+			ctxMode:    "workspace-write",
+			log:        pinnedFullAccessLog,
+			wantRefuse: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a, record := newPermTestAgent(t, tc.agentMode, nil)
+			const id = "aaaaaaaa-0000-0000-0000-000000000005"
+			writeDSHLog(t, a.home, id, tc.log)
+			ctx, cancel := context.WithTimeout(
+				core.WithSessionSettings(context.Background(), core.SessionSettings{Mode: tc.ctxMode}),
+				20*time.Second,
+			)
+			defer cancel()
+
+			s, err := a.StartSession(ctx, id)
+			if s != nil {
+				s.Close()
+			}
+			if tc.wantRefuse {
+				if !errors.Is(err, core.ErrSessionPermissionChanged) {
+					t.Fatalf("StartSession err = %v, want ErrSessionPermissionChanged", err)
+				}
+				s2, err2 := a.StartSessionStrict(ctx, id)
+				if s2 != nil {
+					s2.Close()
+				}
+				if !errors.Is(err2, core.ErrSessionPermissionChanged) {
+					t.Fatalf("StartSessionStrict err = %v, want ErrSessionPermissionChanged", err2)
+				}
+				if _, statErr := os.Stat(record); !os.IsNotExist(statErr) {
+					t.Fatalf("a DSH process was started for a refused resume (record: %v)", statErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("StartSession err = %v, want resume allowed", err)
+			}
+			s2, err2 := a.StartSessionStrict(ctx, id)
+			if s2 != nil {
+				s2.Close()
+			}
+			if err2 != nil {
+				t.Fatalf("StartSessionStrict err = %v, want resume allowed", err2)
+			}
+			envs, requests := recorded(t, record)
+			if len(envs) != 2 || envs[0] != tc.wantEnv || envs[1] != tc.wantEnv {
+				t.Fatalf("DSH_PERMISSION_MODE = %v, want [%s %s]", envs, tc.wantEnv, tc.wantEnv)
+			}
+			if strings.Count(requests, "session/load\n") != 2 || strings.Contains(requests, "session/new\n") {
+				t.Fatalf("expected two session/load without session/new:\n%s", requests)
+			}
+		})
 	}
 }

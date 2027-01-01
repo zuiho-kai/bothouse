@@ -192,6 +192,7 @@ func runSetupOnly(cfg *config.Config, configPath string, release func()) bool {
 	srv.SetUsageImporter(core.NewUsageImporter(cfg.DataDir, usageLedger, usageLogSources(cfg.Projects)...))
 	srv.SetSetupFeishuSave(saveFeishuSetup)
 	srv.SetWizard(configWizardStore{}, cfg.DataDir)
+	wireLivestreamRooms(srv, configPath, cfg.DataDir, nil)
 	// The 系统 page belongs to the wizard and edits global settings (language, log level, …);
 	// without these two it answered 503 to every load and save on a fresh install (#1370).
 	// Same wiring as normal mode, so the two cannot drift apart.
@@ -436,8 +437,9 @@ func pruneRetiredHooks(cli, workDir string) {
 }
 
 // startSetupWizard serves only the setup wizard for a config without projects
-// (writing the first-run config when there is none). lock is already held. True: go on starting the bridge.
-func startSetupWizard(configPath string, release func()) bool {
+// (writing the first-run config when there is none). The config lock is already
+// held. On in-process continuation the caller inherits the data directory lock.
+func startSetupWizard(configPath string, release func()) (bool, *core.DataDirLock) {
 	if _, err := os.Stat(configPath); os.IsNotExist(err) {
 		if err := bootstrapSetupConfig(configPath); err != nil {
 			fmt.Fprintf(os.Stderr, "Error creating config: %v\n", err)
@@ -452,11 +454,25 @@ func startSetupWizard(configPath string, release func()) bool {
 		release()
 		os.Exit(1)
 	}
+	dataDirLock, err := core.AcquireDataDirLock(pc.DataDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		release()
+		os.Exit(1)
+	}
+	releaseAll := func() {
+		dataDirLock.Release()
+		release()
+	}
 	config.ConfigPath = configPath
 	// #1727: this path returns into the wizard instead of continuing through main.go's startup,
 	// so the upgrade refresh of installed hook scripts has to happen here too.
 	refreshInstalledHookScripts(pc.DataDir)
-	return runSetupOnlyFn(pc, configPath, release)
+	if runSetupOnlyFn(pc, configPath, releaseAll) {
+		return true, dataDirLock
+	}
+	dataDirLock.Release()
+	return false, nil
 }
 
 // runSetupOnlyFn is the blocking wizard server; swapped in tests.
@@ -471,7 +487,7 @@ func needsSetup(configPath string) bool {
 		return true
 	}
 	pc, err := config.LoadForSetup(configPath)
-	return err == nil && len(pc.Projects) == 0
+	return err == nil && len(pc.Projects) == 0 && len(pc.LivestreamRooms) == 0
 }
 
 // instanceRunning reports whether a cc-connect process holds the lock for this config.
@@ -747,6 +763,13 @@ func wizardApplyCLI(req core.WizardRequest, configFile string) (*core.WizardResu
 		// #2590: the saved gate port is this install's. Without it the apply planned from 9930 and, with another
 		// install's gate there, saved a new port every time, which restarted the bridge on every channel page start.
 		core.SetLocalGatePort(cfg.Gate.Port)
+	}
+	if req.Room != "" {
+		if !core.ValidRoomName(req.Room) || !config.IsLivestream(req.Platform) || len(req.Roles) != 0 {
+			return nil, fmt.Errorf("use --room with Twitch or YouTube and omit --project")
+		}
+		store = config.RoomStore{Name: req.Room}
+		req.Roles = []core.WizardRole{{ReuseProject: core.RoomScope(req.Room)}}
 	}
 	env := core.WizardEnv{Store: store, DataDir: dataDir, AlwaysWriteCmd: true, WikiSubScript: wikiSub, CLIs: wizardCLIs}
 	if sock := resolveSocketPath(dataDir); !req.DryRun && fileExistsCmd(sock) && instanceRunning(config.ConfigPath) {

@@ -31,11 +31,26 @@ type AutostartState struct {
 // a process that the bothouse service does not run.
 var ErrAutostartNotSelf = errors.New("autostart is managed outside bothouse for this process")
 
+type namedTaskAutostart interface {
+	installerTaskAutostart(taskName string) (enabled bool, found bool, err error)
+	setInstallerTaskAutostart(taskName string, enabled bool) error
+}
+
 // CurrentAutostart reports the autostart state for the running process.
 func CurrentAutostart() (AutostartState, error) {
 	sup, label := supervisedBySelf()
 	st := AutostartState{Supervisor: sup, Label: label}
 	if sup != SupervisorSelf {
+		if task := installerAutostartTask(); task != "" {
+			if mgr, err := NewManager(); err == nil {
+				if t, ok := mgr.(namedTaskAutostart); ok {
+					on, found, qerr := t.installerTaskAutostart(task)
+					if qerr == nil && found {
+						return AutostartState{Supervisor: SupervisorSelf, Enabled: on, Platform: mgr.Platform(), Label: task}, nil
+					}
+				}
+			}
+		}
 		return st, nil
 	}
 	mgr, err := NewManager()
@@ -57,6 +72,20 @@ func CurrentAutostart() (AutostartState, error) {
 func SetCurrentAutostart(enabled bool) (AutostartState, error) {
 	sup, label := supervisedBySelf()
 	if sup != SupervisorSelf {
+		if task := installerAutostartTask(); task != "" {
+			mgr, err := NewManager()
+			if err != nil {
+				return AutostartState{Supervisor: sup, Label: label}, err
+			}
+			if t, ok := mgr.(namedTaskAutostart); ok {
+				if _, found, qerr := t.installerTaskAutostart(task); qerr == nil && found {
+					if err := t.setInstallerTaskAutostart(task, enabled); err != nil {
+						return AutostartState{Supervisor: sup, Label: task, Platform: mgr.Platform()}, fmt.Errorf("set autostart: %w", err)
+					}
+					return CurrentAutostart()
+				}
+			}
+		}
 		return AutostartState{Supervisor: sup, Label: label}, ErrAutostartNotSelf
 	}
 	mgr, err := NewManager()

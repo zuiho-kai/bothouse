@@ -274,7 +274,7 @@ class InIngest(Fake):
     def test_bridged_session_quotes_nothing(self):
         p = self.root / "bridge" / "aaaaaaaa.jsonl"
         p.parent.mkdir(parents=True, exist_ok=True)
-        jsonl(p, [user("zuiho_kai: 这句只是背景", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))])
+        jsonl(p, [user("bob_dev: 这句只是背景", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))])
         with mock.patch.object(I, "bridged", return_value=True):
             d = I.dialog(p, 0, citations={})
         self.assertEqual((d["quotable"], d["said"]), ([], []))
@@ -343,7 +343,7 @@ class InIngest(Fake):
     def test_bridge_guessed_user_backs_no_candidate(self):
         p = self.root / "bridge" / "bbbbbbbb.jsonl"
         ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        jsonl(p, [user("zuiho_kai: 你又加了没要的开关", ts), user("zuiho_kai: 你又加了没要的开关！", ts)])
+        jsonl(p, [user("bob_dev: 你又加了没要的开关", ts), user("bob_dev: 你又加了没要的开关！", ts)])
         cites = {}
         with mock.patch.object(I, "bridged", side_effect=lambda q: q.parent.name == "bridge"):
             d = I.dialog(p, 0, citations=cites)
@@ -358,7 +358,7 @@ class InIngest(Fake):
         p = self.root / "bridge" / "dddddddd.jsonl"
         first = time.mktime(time.strptime("2026-10-23 00:00:30", "%Y-%m-%d %H:%M:%S"))
         iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
-        jsonl(p, [user("zuiho_kai: 别这样", iso(first))])
+        jsonl(p, [user("bob_dev: 别这样", iso(first))])
         said = [D.Msg(first - 40, "c", "#c", "别再加没要的开关")]  # 23:59:50 the night before
         asked = []
         def words(lo, hi, strict=False, only=None):

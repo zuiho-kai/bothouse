@@ -17,52 +17,37 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/chenhg5/cc-connect/core/team"
 )
 
-// Session seal (user 2026-11-04 「可以」 on copying clowder-ai F065: when the bridge swaps an agent context for a
-// fresh one, the new one gets meeting minutes, not the old context's raw transcript). At the swap:
-//  1. the old context's operations come from the bridge's own event stream (events.jsonl, every CLI alike) and
-//     are pressed by rules into one line per call: tool, input head, failed or not, time taken;
-//  2. a cheap model writes the minutes from the rule summary (time range, tools, files, failures), the last
-//     chat entries and the call lines, input capped at sealDigestMaxInput; on timeout or error the rule
-//     summary stands in;
-//  3. one line goes into the channel's rolling memory: the goal, the user's decisions and the user's
-//     corrections from those minutes, or the rule summary when there are none (no second model call).
+// Session seal archives structured handoff minutes alongside the old dialogue:
+//  1. the old context's operations come from the bridge's own event stream (events.jsonl, uniform across CLIs)
+//     and are compressed by rules into one line per call (tool, input head, failure, elapsed time);
+//  2. an auxiliary model writes concise handoff minutes from the rule summary and call lines, capped at
+//     sealDigestMaxInput; on timeout or error the rule summary stands in;
+//  3. one line goes into the channel's rolling memory (goal, user decisions, and user corrections), or
+//     the rule summary when minutes are unavailable.
 //
-// The handoff block is head + the user's words + stop point + open tasks + minutes + rolling memory, capped at
-// sealBootstrapTokens; the full old handoff stays in the context store under [#id].
-// Reference: clowder-ai SessionSealer.ts doFinalize, HandoffDigestGenerator.ts, buildThreadMemory.ts,
-// SessionBootstrap.ts.
+// Minutes and statistics stay in the full handoff in the context store under [#id].
+// Reference: clowder-ai SessionSealer.ts, HandoffDigestGenerator.ts, buildThreadMemory.ts, SessionBootstrap.ts.
 const (
-	sealDigestMaxInput  = 16000 // 沿用 clowder-ai HandoffDigestGenerator.ts:101 MAX_INPUT_CHARS（用户 11-04 认可）
-	sealDigestChatRunes = 200   // 沿用 HandoffDigestGenerator.ts:132 slice(0, 200)（用户 11-04 认可）
-	sealCallInputRunes  = 80    // 沿用 clowder-ai TranscriptFormatter.ts:32 MAX_KEY_MESSAGE_LEN
-	// 原 2000，沿用 clowder-ai SessionBootstrap.ts:37 MAX_BOOTSTRAP_TOKENS（用户 11-04 认可）。12-08 用户「都搞」：
-	// 用户原话从 3 条 120 字放到 5 条 200 字、停点多带末行，2000 会把纪要挤掉，改 3000（首轮多写约 1000 token 缓存）。
-	sealBootstrapTokens = 3000
-	sealMemoryKeep      = 3000 // 沿用 SessionSealer.ts:263 min(3000, 3% 窗口)；200k 窗口的 3% 超过 3000
+	sealDigestMaxInput  = 16000 // from clowder-ai HandoffDigestGenerator.ts MAX_INPUT_CHARS
+	sealDigestChatRunes = 200   // from clowder-ai HandoffDigestGenerator.ts slice(0, 200)
+	sealCallInputRunes  = 80    // from clowder-ai TranscriptFormatter.ts MAX_KEY_MESSAGE_LEN
+	sealMemoryKeep      = 3000  // from clowder-ai SessionSealer.ts min(3000, 3% window)
 	sealStreamToolDone  = "tool_done"
 )
 
-// sealDigestTimeout bounds the cheap model call. clowder-ai uses 5 s on the HTTP API (HandoffDigestGenerator.ts:13);
-// 实测 11-04：CLI 一次性调用 Haiku 写一句话 3.5 s，读 1.5 万字写纪要 18 s、读 1.1 万字 26 s，5 s 必然退回规则摘要。
-// It only runs on a swap (idle over an hour with a big context, or a full context), before that turn.
-//
-// #2711: 60 s held the first reply of a fresh context for a whole minute (2026-12-10 彩虹猫: the minutes written
-// ahead were still running, then timed out at 5 min; the person's two messages waited behind it). Minutes are
-// written ahead now (seal_ahead.go, 92 seals on 12-07: 5.6 s in the middle), and a later answer still reaches the
-// stored handoff (Late, sealLate): the turn waits 8 s at most, then starts on the rule summary.
+// Only task turns without a checkpoint wait up to sealDigestTimeout for minutes.
+// Chat and checkpoint turns archive the minutes in the background.
 var sealDigestTimeout = 8 * time.Second
 
-// sealDigestLateTimeout: past sealDigestTimeout the turn goes on with the rule summary, and the call keeps
-// running this long in the background; minutes that arrive late are added to the stored full handoff
-// ([#id], sealLate). agentm 11-09/11-10: the cheap model there (deepseek-v4.1-flash behind
-// `claude --model haiku`) took 5–52 s on nine seals and was killed at 60 s on two (one long session, one of
-// 92 events), so the wait was the gateway's latency, not the input (capped at sealDigestMaxInput); a 16 000
-// 字 probe on the same box took 7 s. Holding the first reply longer is not the fix; not throwing the call
-// away is.
+// sealDigestLateTimeout bounds background completion after sealDigestTimeout expires so late minutes
+// can still be appended to the stored full handoff ([#id], sealLate) instead of discarding the call.
 var sealDigestLateTimeout = 5 * time.Minute
 
 // sealDigestFn writes the minutes; tests replace it. "" or an error means the rule summary is used.
@@ -139,10 +124,8 @@ func sealRead(dataDir, project, sessionKey string, since time.Time) []sealEvent 
 	return out
 }
 
-// sealUntil cuts the events at the first message after the old context's last model reply: that message
-// (and what follows) is the turn the new context answers, not the old one. sealRead has only a lower
-// bound and the seal runs inside the new turn, after its message is on the stream, so without this cut
-// the minutes took the new message for the old context's goal (#2410). A zero last keeps everything.
+// sealUntil cuts the events at the first message after the old context's last model reply so the new
+// turn's message is not misattributed to the old context's goal. A zero last keeps everything.
 func sealUntil(evs []sealEvent, last time.Time) []sealEvent {
 	if last.IsZero() {
 		return evs
@@ -155,11 +138,9 @@ func sealUntil(evs []sealEvent, last time.Time) []sealEvent {
 	return evs
 }
 
-// sealKeepCorrected drops from the minutes' 「用户纠正过的」 section every entry whose quoted words are not in a
-// message the person wrote in the sealed events. The section is the cheap model's reading of the chat and it
-// took a teammate's or the assistant's own words for the user's (#2410: 「橘一直在等你一个字」 went to the other
-// channels as a user correction); the user's corrections are the user's words, so they are checked against them.
-// tail is the old context's last chat the minutes also read: its backfilled lines of people count too.
+// sealKeepCorrected drops from the minutes' 「用户纠正过的」 section every entry whose quoted words
+// do not appear in a human message from the sealed events or backfilled chat tail, preventing bot or
+// assistant lines from being logged as user corrections.
 func sealKeepCorrected(digest string, evs []sealEvent, tail []HistoryEntry) string {
 	var said []string
 	for _, ev := range evs {
@@ -242,11 +223,9 @@ func sealUserSaid(item string, said []string) bool {
 	return true
 }
 
-// sealPersonText is what people wrote in a message on the stream: the backfilled channel lines of people
-// (not of bots or of this account: 「（bot）」, 「（你这个账号…」, historyPrefix), and the message's own lines only
-// when a person sent it (own). Quoted replies are left out. The backfill carries a person's words into any turn,
-// a timer's too (12-02 18:49 「为什么工作区还是没有1」 reached 鲸鱼娘 in a timer turn), and a teammate's words
-// into a person's turn (#2410: 鲸鱼娘's 「橘一直在等你一个字」).
+// sealPersonText extracts only human-authored lines from a stream message: backfilled lines from
+// humans (excluding bot/self lines) plus the message's own body when own is true. Quoted replies
+// are omitted so bot messages echoed into a turn are never misread as human corrections.
 func sealPersonText(text string, own bool) string {
 	var out []string
 	backfill, skip, inQuote := false, false, false
@@ -256,7 +235,7 @@ func sealPersonText(text string, own bool) string {
 		case inQuote:
 			inQuote = !strings.HasSuffix(t, "]")
 			continue
-		case strings.HasPrefix(t, "（频道里你上次看到之后的消息"):
+		case isBackfillHeading(t):
 			backfill, skip = true, false
 			continue
 		case isReplyMarkLine(t):
@@ -268,7 +247,7 @@ func sealPersonText(text string, own bool) string {
 		}
 		if backfill {
 			if who, ok := sealBackfillAuthor(t); ok {
-				skip = strings.Contains(who, "（bot）") || strings.Contains(who, "（你这个账号")
+				skip = strings.Contains(who, "（bot）") || strings.Contains(who, "（你这个账号") || strings.Contains(who, "（你的回复）")
 			}
 			if skip {
 				continue
@@ -386,11 +365,9 @@ func capList(s []string, n int) []string {
 	return append(append([]string{}, s[:n]...), fmt.Sprintf("等 %d 个", len(s)))
 }
 
-// sealDigestInput is what the cheap model reads: the rule summary and the call lines (newest kept when over
-// the cap), sealDigestMaxInput runes at most. The raw transcript never goes in, nor the dialogue: the new
-// context gets that word for word (handoffDialogue), and the minutes are about the execution (user 12-08
-// 「原生压缩会把执行也一起压缩」). The user's words still reach the model as the 收到：/回复： call lines, which
-// the 用户纠正过的 column (#1902) is written from.
+// sealDigestInput builds the bounded execution summary fed to the digest model (rule summary plus
+// newest call lines up to sealDigestMaxInput runes). Dialogue is delivered verbatim separately,
+// while incoming/outgoing message lines preserve user corrections for the minutes.
 func sealDigestInput(rules string, evs []sealEvent) string {
 	var head strings.Builder
 	head.WriteString("## 规则摘要\n" + rules + "\n")
@@ -418,11 +395,9 @@ func sealDigestInput(rules string, evs []sealEvent) string {
 	return b.String()
 }
 
-// The minutes prompt: 沿用 clowder-ai HandoffDigestGenerator.ts:94 「Keep it under 500 words」; the sections follow
-// Raven's History Checkpoint (goal, constraints, decisions, artifacts, findings, pointers), with the
-// user's own decisions kept apart from what the assistant added (用户 11-09 定), and the user's corrections in
-// their own words (#1902, 用户 11-23 「都做吧」: they go into the rolling memory and to the other channels). Open work and next steps are
-// not the model's to guess (#758, user 11-14 「找根因修一下」): handoffOwed and handoffTaskLines list them from records.
+// Built-in session-seal digest prompt template (overridable via [session_seal] prompt_file).
+// Keeps the structured seven-section layout required by rolling memory extraction, while leaving
+// open-work and next-step tracking to structured task/timer records.
 const sealDigestPrompt = `下面是一个 AI 助手上一段会话的操作记录摘要。请用中文写一份交接纪要，给接手的新会话看，不超过 500 字，只写事实。
 固定按下面七栏写，每栏一行开头写栏名加冒号，栏名照抄、顺序不变；一栏有几件事就在栏名下一行一件、以「- 」开头；没有内容的栏写「无」：
 目标：这段会话经手的每件活各一条，一件不漏，各写要做成什么。
@@ -437,34 +412,127 @@ const sealDigestPrompt = `下面是一个 AI 助手上一段会话的操作记�
 
 `
 
-// magpieDigestURL is the local magpie gateway (DeepSeek through the free pool, no key; wiki bin/llmjson.py).
-var magpieDigestURL = "http://127.0.0.1:3425/v1/chat/completions" // a var so the test can point it at httptest
+const sealDigestHead = "目标："
 
-const (
-	magpieDigestModel = "auto/deepseek-v4.1-flash"
-	magpieDigestHead  = "目标："
+var (
+	sealPromptMu     sync.RWMutex
+	sealPromptCustom string
+
+	auxDigestMu     sync.RWMutex
+	auxDigestURL    string
+	auxDigestModel  string
+	auxDigestAPIKey string
+
+	errAuxDigestUnconfigured = errors.New("auxiliary digest endpoint not configured")
 )
 
-// magpieDigest writes the minutes with DeepSeek through magpie. Thinking cannot be switched off there: thinking
-// disabled, reasoning_effort none and enable_thinking false all still think (12-04 probe: 35 reasoning tokens for
-// 1+1). A last assistant message with prefix:true skips it (wiki reply-check.md; probe: 0 reasoning tokens, 1.8 s
-// against 3.5–4.5 s), and the minutes already start with 「目标：」, so the prefix also pins the first section.
-func magpieDigest(ctx context.Context, input string) (string, error) {
+// SetSealDigestPromptFile loads a custom session-seal digest prompt template from path
+// ([session_seal] prompt_file). An empty path resets to the built-in default template.
+// The template must include the required section headings parsed into rolling memory
+// (sealMemoryCols: 目标, 用户拍板的, 用户纠正过的). On error, the active prompt stays unchanged.
+func SetSealDigestPromptFile(path string) error {
+	p := strings.TrimSpace(path)
+	if p == "" {
+		sealPromptMu.Lock()
+		sealPromptCustom = ""
+		sealPromptMu.Unlock()
+		return nil
+	}
+	b, err := os.ReadFile(team.ExpandHome(p))
+	if err != nil {
+		return fmt.Errorf("read session seal prompt %q: %w", p, err)
+	}
+	text := strings.TrimSpace(string(b))
+	if text == "" {
+		return fmt.Errorf("session seal prompt %q is empty", p)
+	}
+	for _, col := range sealMemoryCols {
+		if !strings.Contains(text, col) {
+			return fmt.Errorf("session seal prompt %q missing required section heading %q", p, col)
+		}
+	}
+	sealPromptMu.Lock()
+	sealPromptCustom = text + "\n\n"
+	sealPromptMu.Unlock()
+	return nil
+}
+
+// activeSealDigestPrompt returns the configured custom digest prompt or the built-in default.
+func activeSealDigestPrompt() string {
+	sealPromptMu.RLock()
+	custom := sealPromptCustom
+	sealPromptMu.RUnlock()
+	if custom != "" {
+		return custom
+	}
+	return sealDigestPrompt
+}
+
+// SetAuxDigestEndpoint configures the optional OpenAI-compatible endpoint used for session seal
+// digests ([aux_models.digest] / [aux_models]). Empty values disable HTTP digest and fall through
+// to installed CLIs.
+func SetAuxDigestEndpoint(baseURL, model, apiKey string) {
+	auxDigestMu.Lock()
+	defer auxDigestMu.Unlock()
+	auxDigestURL = strings.TrimSpace(baseURL)
+	auxDigestModel = strings.TrimSpace(model)
+	auxDigestAPIKey = strings.TrimSpace(apiKey)
+}
+
+func resolveAuxDigestEndpoint() (endpoint, model, apiKey string) {
+	auxDigestMu.RLock()
+	base, mdl, key := auxDigestURL, auxDigestModel, auxDigestAPIKey
+	auxDigestMu.RUnlock()
+	if base == "" {
+		base = strings.TrimSpace(os.Getenv("BOTHOUSE_DIGEST_URL"))
+	}
+	if base == "" {
+		base = strings.TrimSpace(os.Getenv("BOTHOUSE_AUX_BASE_URL"))
+	}
+	if mdl == "" {
+		mdl = strings.TrimSpace(os.Getenv("BOTHOUSE_DIGEST_MODEL"))
+	}
+	if mdl == "" {
+		mdl = strings.TrimSpace(os.Getenv("BOTHOUSE_AUX_MODEL"))
+	}
+	if key == "" {
+		key = strings.TrimSpace(os.Getenv("BOTHOUSE_DIGEST_API_KEY"))
+	}
+	if key == "" {
+		key = strings.TrimSpace(os.Getenv("BOTHOUSE_AUX_API_KEY"))
+	}
+	if base != "" && !strings.HasSuffix(base, "/chat/completions") {
+		base = strings.TrimRight(base, "/") + "/chat/completions"
+	}
+	return base, mdl, key
+}
+
+// auxHTTPDigest writes the minutes through an explicitly configured OpenAI-compatible endpoint.
+// The trailing prefix:true assistant message pins the first section and skips reasoning output
+// on gateways that support prefix continuation.
+func auxHTTPDigest(ctx context.Context, input string) (string, error) {
+	endpoint, model, apiKey := resolveAuxDigestEndpoint()
+	if endpoint == "" || model == "" {
+		return "", errAuxDigestUnconfigured
+	}
 	body, err := json.Marshal(map[string]any{
-		"model": magpieDigestModel,
+		"model": model,
 		"messages": []map[string]any{
-			{"role": "user", "content": sealDigestPrompt + input},
-			{"role": "assistant", "content": magpieDigestHead, "prefix": true},
+			{"role": "user", "content": activeSealDigestPrompt() + input},
+			{"role": "assistant", "content": sealDigestHead, "prefix": true},
 		},
 	})
 	if err != nil {
 		return "", err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, magpieDigestURL, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return "", err
@@ -491,17 +559,16 @@ func magpieDigest(ctx context.Context, input string) (string, error) {
 		return "", fmt.Errorf("no choices")
 	}
 	s := got.Choices[0].Message.Content
-	// Long inputs still think: the model writes <think>…</think> inside the content (12-04 live run, 12 s). The minutes
-	// are what follows the last closing tag; an open tag with no close is a failed run.
+	// Drop any <think>…</think> block embedded in content; an unclosed tag is treated as failed output.
 	if i := strings.LastIndex(s, "</think>"); i >= 0 {
 		s = s[i+len("</think>"):]
 	} else if strings.Contains(s, "<think>") {
 		return "", fmt.Errorf("thinking not closed")
 	}
 	s = strings.TrimSpace(s)
-	// The gateway may return the continuation only or the whole message; either way the head comes first once.
-	if !strings.HasPrefix(s, magpieDigestHead) {
-		s = magpieDigestHead + s
+	// The endpoint may return only the continuation or the full message; ensure the heading appears once.
+	if !strings.HasPrefix(s, sealDigestHead) {
+		s = sealDigestHead + s
 	}
 	if s == "" {
 		return "", fmt.Errorf("empty output")
@@ -509,22 +576,27 @@ func magpieDigest(ctx context.Context, input string) (string, error) {
 	return s, nil
 }
 
-// cheapModelDigest writes the minutes with DeepSeek on magpie first (user 12-04 「帮我会话整理改成优先ds，其次haiku」),
-// then Claude Code on Haiku, then Codex (the wiki ingest's last resort). No tools, no hooks, no session saved.
+// cheapModelDigest writes session handoff minutes using the configured auxiliary HTTP endpoint first
+// (when configured), then falls back to installed local CLIs (claude, codex) with tools and hooks disabled.
 func cheapModelDigest(ctx context.Context, input string) (string, error) {
-	prompt := sealDigestPrompt + input
+	prompt := activeSealDigestPrompt() + input
 	var lastErr error
-	if out, err := magpieDigest(ctx, input); err == nil {
+	if out, err := auxHTTPDigest(ctx, input); err == nil {
 		return out, nil
-	} else {
-		lastErr = fmt.Errorf("magpie: %w", err)
+	} else if !errors.Is(err, errAuxDigestUnconfigured) {
+		lastErr = fmt.Errorf("aux_digest: %w", err)
 	}
+	claudeArgs := []string{"-p"}
+	if m := strings.TrimSpace(os.Getenv("BOTHOUSE_DIGEST_CLAUDE_MODEL")); m != "" {
+		claudeArgs = append(claudeArgs, "--model", m)
+	}
+	claudeArgs = append(claudeArgs, "--no-session-persistence", "--strict-mcp-config",
+		"--settings", `{"hooks":{}}`, "--tools", "", "--output-format", "text")
 	tries := []struct {
 		bin  string
 		args []string
 	}{
-		{"claude", []string{"-p", "--model", "haiku", "--no-session-persistence", "--strict-mcp-config",
-			"--settings", `{"hooks":{}}`, "--tools", "", "--output-format", "text"}},
+		{"claude", claudeArgs},
 		{"codex", []string{"exec", "-c", "notify=[]", "--skip-git-repo-check", "-s", "read-only", "-"}},
 	}
 	for _, t := range tries {
@@ -575,7 +647,7 @@ func sanitizeDigest(s string) string {
 		if strings.HasPrefix(u, "IMPORTANT") || strings.HasPrefix(u, "SYSTEM") || strings.HasPrefix(u, "INSTRUCTION") {
 			continue
 		}
-		// Claude Code's own notice on stdout for a gateway model id (agentm 11-10), not part of the minutes
+		// Strip CLI notice lines emitted on stdout for unknown gateway model IDs.
 		if strings.HasPrefix(u, "[CLAUDE-CODE:") || strings.HasPrefix(u, "CLAUDE CODE DOESN'T RECOGNIZE THE MODEL") {
 			continue
 		}
@@ -631,9 +703,8 @@ func saveSealMemory(path string, m sealMemory) {
 	}
 }
 
-// The minutes sections an older session keeps in the rolling memory, sealMemoryColItems entries each (#1902,
-// 用户 11-23 「都做吧」: the goal, what the user decided and what the user corrected, not only counts and file
-// names). The names are the ones in sealDigestPrompt.
+// Rolling-memory sections extracted from session minutes (goal, user decisions, and user corrections),
+// capped at sealMemoryColItems entries each. Section names match sealDigestPrompt.
 const (
 	sealColCorrected   = "用户纠正过的"
 	sealMemoryColItems = 2
@@ -666,17 +737,6 @@ func sealDigestItems(digest, col string) []string {
 
 // sealMemoryLine is a sealed session's line in the rolling memory, from its minutes:
 // 「时间段｜目标：…｜用户拍板的：…｜用户纠正过的：…」; "" when the minutes have none of the three.
-// sealMemoryByModel: a rolling memory line built from the cheap model's minutes (sealMemoryLine), not the
-// program's rule summary.
-func sealMemoryByModel(line string) bool {
-	for _, col := range sealMemoryCols {
-		if strings.Contains(line, "｜"+col+"：") {
-			return true
-		}
-	}
-	return false
-}
-
 func sealMemoryLine(evs []sealEvent, digest string) string {
 	var parts []string
 	for _, col := range sealMemoryCols {
@@ -694,10 +754,9 @@ func sealMemoryLine(evs []sealEvent, digest string) string {
 	return sealSpan(evs) + "｜" + strings.Join(parts, "｜")
 }
 
-// sealCorrectedPath is the log of what the user corrected, one line per sealed session, append only:
-// {"at": last event of the session (unix seconds), "bot": the gate request's bot, "key": session key, "lines": […]}.
-// ctxsvc.py corrected_items reads it and pushes the lines to the same bot's other channels until the
-// nightly wiki ingest has them (#1902).
+// sealCorrectedPath is the append-only log of user corrections per sealed session:
+// {"at": last event unix seconds, "bot": gate bot name, "key": session key, "lines": [...]}.
+// ctxsvc.py corrected_items reads it to surface recent corrections across channels until wiki ingest.
 func sealCorrectedPath(dataDir string) string {
 	return filepath.Join(SealMemoryDir(dataDir), "corrected.jsonl")
 }
@@ -755,42 +814,12 @@ func sealTokens(s string) int {
 	return cjk + other/4
 }
 
-// sealCut keeps the head of s within tokens (whole lines first; a single long line is cut).
-func sealCut(s string, tokens int) string {
-	if tokens <= 0 {
-		return ""
-	}
-	if sealTokens(s) <= tokens {
-		return s
-	}
-	var out []string
-	used := 0
-	for _, l := range strings.Split(s, "\n") {
-		n := sealTokens(l) + 1
-		if used+n > tokens {
-			if len(out) == 0 {
-				r := []rune(l)
-				for len(r) > 0 && sealTokens(string(r))+1 > tokens {
-					r = r[:len(r)*9/10]
-				}
-				if len(r) > 0 {
-					out = append(out, string(r)+"…")
-				}
-			}
-			break
-		}
-		used += n
-		out = append(out, l)
-	}
-	return strings.Join(out, "\n")
-}
-
 // sealResult is what sealing the old context produced for the new one's handoff.
 type sealResult struct {
 	Digest  string                // minutes (model) or the rule summary ("" when the stream had nothing)
 	ByModel bool                  // Digest came from the model
 	Rules   string                // the rule summary, written by the program from the event stream (Digest when !ByModel)
-	Late    <-chan sealLateDigest // the model is still writing past sealDigestTimeout (nil otherwise)
+	Late    <-chan sealLateDigest // minutes to append in the background (nil otherwise)
 	Memory  []string              // rolling memory of the earlier contexts, newest first (the one just sealed excluded)
 	Events  int
 	Calls   int
@@ -822,7 +851,7 @@ func (e *Engine) sealOldContext(sessionKey string, h *SessionHandoff) sealResult
 	return sealContextForTurn(e, sessionKey, h, false)
 }
 
-func sealContextForTurn(e *Engine, sessionKey string, h *SessionHandoff, checkpoint bool) sealResult {
+func sealContextForTurn(e *Engine, sessionKey string, h *SessionHandoff, async bool) sealResult {
 	var res sealResult
 	if e.dataDir == "" || sessionKey == "" {
 		return res
@@ -849,13 +878,18 @@ func sealContextForTurn(e *Engine, sessionKey string, h *SessionHandoff, checkpo
 		defer cancel()
 		out, err := e.sealDigest(ctx, sessionKey, input)
 		if err == nil {
-			out = sealKeepCorrected(sanitizeDigest(out), evs, h.Tail) // also for minutes that come late
+			out = sealKeepCorrected(sanitizeDigest(out), evs, h.Tail)
+			bot := ""
+			if g := e.gate.Load(); g != nil {
+				bot = g.bot()
+			}
+			appendSealCorrected(e.dataDir, bot, sessionKey, evs[len(evs)-1].At, sealDigestItems(out, sealColCorrected))
 		}
 		done <- sealLateDigest{Out: out, Err: err}
 	}()
 	var out string
 	var err error
-	if checkpoint {
+	if async {
 		res.Late = done
 	} else {
 		select {
@@ -872,12 +906,7 @@ func sealContextForTurn(e *Engine, sessionKey string, h *SessionHandoff, checkpo
 		if l := sealMemoryLine(evs, d); l != "" {
 			line = l
 		}
-		bot := ""
-		if g := e.gate.Load(); g != nil {
-			bot = g.bot()
-		}
-		appendSealCorrected(e.dataDir, bot, sessionKey, evs[len(evs)-1].At, sealDigestItems(d, sealColCorrected))
-	} else if !checkpoint {
+	} else if !async {
 		slog.Warn("session seal: minutes fell back to the rule summary", "session", sessionKey, "error", err, "took", time.Since(start))
 	}
 	mem = mergeSealMemory(mem, line, sealMemoryKeep)

@@ -34,21 +34,22 @@ func houseTurn(t *testing.T, e *Engine, a *inputTestAgent, p *exitTestPlatform, 
 func TestHouseRulesAppendedAndResentWhenEdited(t *testing.T) {
 	e, a, p := exitFixture(t, nil)
 	e.SetTeam(t.TempDir(), "橘", false)
+	exitBoardItemChat(t, e, 42, "本频道任务", teamChatKey(exitWSKey))
 	writeHouseRules(t, e.dataDir, "第一版守则\n")
 
-	first := houseTurn(t, e, a, p, "一")
+	first := houseTurn(t, e, a, p, "#42 一")
 	if !strings.Contains(first, rulesHead) || !strings.Contains(first, houseRulesHead+"\n第一版守则") {
 		t.Fatalf("first turn lacks the house rules:\n%s", first)
 	}
 	if strings.Index(first, houseRulesHead) < strings.Index(first, rulesHead) {
 		t.Fatalf("house rules must follow the team-mode rules:\n%s", first)
 	}
-	if got := houseTurn(t, e, a, p, "二"); strings.Contains(got, houseRulesHead) {
+	if got := houseTurn(t, e, a, p, "#42 二"); strings.Contains(got, houseRulesHead) {
 		t.Fatalf("unchanged house rules resent:\n%s", got)
 	}
 
 	writeHouseRules(t, e.dataDir, "第二版守则\n")
-	third := houseTurn(t, e, a, p, "三")
+	third := houseTurn(t, e, a, p, "#42 三")
 	if !strings.Contains(third, "第二版守则") || strings.Contains(third, "第一版守则") {
 		t.Fatalf("edited house rules not resent on the next turn:\n%s", third)
 	}
@@ -94,7 +95,8 @@ func TestReadHouseRules(t *testing.T) {
 func TestHouseRulesMissingFileNotSent(t *testing.T) {
 	e, a, p := exitFixture(t, nil)
 	e.SetTeam(t.TempDir(), "橘", false)
-	if got := houseTurn(t, e, a, p, "一"); strings.Contains(got, houseRulesHead) || !strings.Contains(got, rulesHead) {
+	exitBoardItemChat(t, e, 42, "本频道任务", teamChatKey(exitWSKey))
+	if got := houseTurn(t, e, a, p, "#42 一"); strings.Contains(got, houseRulesHead) || !strings.Contains(got, rulesHead) {
 		t.Fatalf("missing house file changed the delivery:\n%s", got)
 	}
 }

@@ -31,10 +31,11 @@ type Platform struct {
 
 	// maomao fork: progress card, same options and meaning as the Discord platform
 	// (platform/discord/discord.go progress_style / progress_card_entries / ...).
-	progressStyle    string
-	cardEntries      int
-	cardLineLen      int
-	cardHideThinking bool
+	progressStyle         string
+	progressStyleExplicit bool
+	cardEntries           int
+	cardLineLen           int
+	cardHideThinking      bool
 
 	mu               sync.RWMutex
 	handler          core.MessageHandler
@@ -149,10 +150,12 @@ func New(opts map[string]any) (core.Platform, error) {
 	groupReplyAll, _ := opts["group_reply_all"].(bool)
 
 	progressStyle := defaultProgressStyle
+	progressStyleExplicit := false
 	if v, ok := opts["progress_style"].(string); ok && strings.TrimSpace(v) != "" {
 		switch v = strings.ToLower(strings.TrimSpace(v)); v {
 		case "legacy", "compact", "card":
 			progressStyle = v
+			progressStyleExplicit = true
 		default:
 			return nil, fmt.Errorf("cloud_web: invalid progress_style %q (want legacy, compact, or card)", v)
 		}
@@ -220,26 +223,27 @@ func New(opts map[string]any) (core.Platform, error) {
 	}
 
 	return &Platform{
-		name:             name,
-		project:          project,
-		token:            token,
-		transportKind:    transportKind,
-		allowFrom:        allowFrom,
-		shareInChannel:   shareInChannel,
-		groupReplyAll:    groupReplyAll,
-		progressStyle:    progressStyle,
-		cardEntries:      cardEntries,
-		cardLineLen:      cardLineLen,
-		cardHideThinking: cardHideThinking,
-		tp:               tp,
-		replyCtxs:        make(map[string]string),
-		historyBase:      historyBaseURL(baseURL, wsURL),
-		localDSH:         localDSH,
-		selfID:           selfID,
-		botName:          botName,
-		teamLead:         strings.TrimSpace(teamLead),
-		startOpts:        maps.Clone(opts),
-		outbox:           outbox,
+		name:                  name,
+		project:               project,
+		token:                 token,
+		transportKind:         transportKind,
+		allowFrom:             allowFrom,
+		shareInChannel:        shareInChannel,
+		groupReplyAll:         groupReplyAll,
+		progressStyle:         progressStyle,
+		progressStyleExplicit: progressStyleExplicit,
+		cardEntries:           cardEntries,
+		cardLineLen:           cardLineLen,
+		cardHideThinking:      cardHideThinking,
+		tp:                    tp,
+		replyCtxs:             make(map[string]string),
+		historyBase:           historyBaseURL(baseURL, wsURL),
+		localDSH:              localDSH,
+		selfID:                selfID,
+		botName:               botName,
+		teamLead:              strings.TrimSpace(teamLead),
+		startOpts:             maps.Clone(opts),
+		outbox:                outbox,
 	}, nil
 }
 
@@ -290,6 +294,9 @@ func (p *Platform) ProgressStyle() string {
 	}
 	return p.progressStyle
 }
+
+// ProgressStyleExplicit reports whether progress_style was configured explicitly.
+func (p *Platform) ProgressStyleExplicit() bool { return p != nil && p.progressStyleExplicit }
 
 // SupportsProgressCardPayload: card style sends the structured payload
 // (core.ProgressCardPayloadPrefix + JSON); the gateway renders it, like Discord's embed.
@@ -494,7 +501,7 @@ func (p *Platform) handleMessage(raw []byte) {
 	}
 	p.storeReplyCtx(sessionKey, replyCtx)
 
-	rc := replyContext{SessionKey: sessionKey, ReplyCtx: replyCtx, MsgID: msgID}
+	rc := replyContext{SessionKey: sessionKey, ReplyCtx: replyCtx, MsgID: msgID, next: p.nextCommandOrigin(&m)}
 	// maomao fork: the lead's turn to hand back (lead_return.go). A teammate bot's name-call counts
 	// as its @ here, as on Discord; only lead-bot dispatches return to the lead.
 	rc.lead = p.dispatchedBy(m, explicit || (m.FromBot && calledByName))
@@ -506,9 +513,9 @@ func (p *Platform) handleMessage(raw []byte) {
 		ChatName:   m.ChatName, // maomao fork: team status shows the channel name (core/team.go)
 		// #2751: a chat frame states the room's folder; no work_dir = the room has none
 		// (core/channel_folder.go). The messages this platform makes itself state nothing.
-		Folder:   &core.MessageFolder{WorkDir: m.WorkDir, AddDirs: m.AddDirs},
+		Folder: &core.MessageFolder{WorkDir: m.WorkDir, AddDirs: m.AddDirs},
 		// Every chat frame states the member's channel level; absent clears it.
-		Access: &m.Access,
+		Access:   &m.Access,
 		UserID:   m.UserID,
 		UserName: firstNonEmpty(m.UserName, m.UserID),
 		Content:  m.Content,
@@ -520,6 +527,7 @@ func (p *Platform) handleMessage(raw []byte) {
 		Mentioned:          mentioned,
 		FromBot:            m.FromBot,
 		Guest:              m.Guest && !m.FromBot,
+		AddressedOther:     addressedElsewhere,
 		AddressedElsewhere: addressedElsewhere,
 		// A private chat calls the bot (core/gate_local.go built-in busy rules). Only the documented
 		// chat_type "direct" (docs/cloud-web.md); a missing chat_type is not taken as a DM.
@@ -671,6 +679,11 @@ func (p *Platform) Reply(ctx context.Context, replyCtx any, content string) erro
 	rc, err := parseReplyCtx(replyCtx)
 	if err != nil {
 		return err
+	}
+	if ctx != nil {
+		if event, stage := core.NextDelivery(ctx); event != "" {
+			return p.sendNextReply(ctx, rc, event, stage, content)
+		}
 	}
 	rc = p.answerToItsChannel(rc)
 	frame := map[string]any{

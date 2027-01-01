@@ -18,10 +18,10 @@ func TestVoiceQuiet355_GroupChatMessageSuppressesNotices(t *testing.T) {
 
 	e.handleMessage(p, msg)
 
-	waitFor(t, "turn sent with transcript", func() bool { return len(sess.sentPrompts) > 0 })
+	waitFor(t, "turn sent with transcript", func() bool { return len(sess.getSentPrompts()) > 0 })
 
 	// Verify model received the prompt with transcript and voice mark
-	prompt := sess.sentPrompts[0]
+	prompt := sess.getSentPrompts()[0]
 	if !strings.Contains(prompt, voiceNoteMark) {
 		t.Fatalf("prompt missing voiceNoteMark:\n%s", prompt)
 	}
@@ -51,9 +51,9 @@ func TestVoiceQuiet355_QuietPlatformSuppressesNoticesEvenWithoutGroupChatFlag(t 
 
 	e.handleMessage(p, msg)
 
-	waitFor(t, "turn sent with transcript", func() bool { return len(sess.sentPrompts) > 0 })
+	waitFor(t, "turn sent with transcript", func() bool { return len(sess.getSentPrompts()) > 0 })
 
-	prompt := sess.sentPrompts[0]
+	prompt := sess.getSentPrompts()[0]
 	if !strings.Contains(prompt, "1235") {
 		t.Fatalf("prompt missing transcript:\n%s", prompt)
 	}
@@ -74,7 +74,7 @@ func TestVoiceQuiet355_PrivateChatWithoutQuietKeepsNotices(t *testing.T) {
 
 	e.handleMessage(p, msg)
 
-	waitFor(t, "turn sent with transcript", func() bool { return len(sess.sentPrompts) > 0 })
+	waitFor(t, "turn sent with transcript", func() bool { return len(sess.getSentPrompts()) > 0 })
 
 	sent := p.getSent()
 	hasTranscribing := false

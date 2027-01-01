@@ -6,11 +6,10 @@ import (
 	"unicode/utf8"
 )
 
-// Blocker reconciliation at hand-back (#2301, user 12-03 「遇到拦路的,只绕开, 不查为什么,也不回头看
-// 结果」, 15:52 「做」). Every 卡点 recorded for the task (`bothouse vent`, written by hand, by bgrun when
-// most of a background run's output is failures, or before a foreground retry with changed arguments)
-// must come back in the [report] with its cause, or 「没核」 when it could not be checked. The vent list
-// itself is the ledger; nothing new is stored.
+// Blocker reconciliation at hand-back: every blocker recorded for the task (`bothouse vent`,
+// written manually, by bgrun when most of a background run's output is failures, or before a
+// foreground retry with changed arguments) must come back in the [report] with its cause, or
+// 「没核」 when it could not be checked. The vent list itself is the ledger; nothing new is stored.
 
 // ventKeyRunes is how much of a vent's text a report line must quote to be matched to it.
 const ventKeyRunes = 16

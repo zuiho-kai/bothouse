@@ -516,6 +516,12 @@ export default function SessionChat() {
     if (!readingEarlier.current) messagesEnd.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, typing, readingEarlier]);
 
+  useEffect(() => {
+    if (!sending) return;
+    const timer = setTimeout(() => setSending(false), 300);
+    return () => clearTimeout(timer);
+  }, [sending]);
+
   const handleSend = useCallback(() => {
     if (target.readOnly || !input.trim() || bridgeStatus !== 'connected') return;
     const content = input.trim();
@@ -533,7 +539,6 @@ export default function SessionChat() {
         content,
       }]);
     }
-    setTimeout(() => setSending(false), 300);
   }, [input, bridgeStatus, bridgeSend, target.readOnly]);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -645,7 +650,7 @@ export default function SessionChat() {
               <div className={cn(
                 'group/msg relative rounded-2xl px-5 py-3.5 text-sm',
                 isUser
-                  ? 'max-w-[70%] bg-accent text-white dark:text-black yellow:text-gray-900 rounded-br-md'
+                  ? 'bh-own-message max-w-[70%] bg-accent text-white dark:text-black yellow:text-gray-900 rounded-br-md'
                   : 'max-w-[85%] bg-white dark:bg-gray-800/80 border border-gray-200 dark:border-gray-700/60 text-gray-900 dark:text-gray-100 rounded-bl-md',
                 msg.streaming && 'animate-pulse-subtle',
               )}>

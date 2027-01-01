@@ -28,6 +28,9 @@ func (fixtureModel) RoundTrip(request *http.Request) (*http.Response, error) {
 	if strings.Contains(string(body), `"content":"hello"`) {
 		text = "Public greeting"
 	}
+	if strings.Contains(string(body), "前一位主持人") {
+		text = "Public co-host follow-up"
+	}
 	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"` + text + `"}}]}`))}, nil
 }
 
@@ -65,6 +68,38 @@ func (l roomLifecycle) OnPlatformUnavailable(_ core.Platform, err error) {
 }
 
 func discardBroadcast(context.Context, PublicReply) error { return nil }
+
+func TestRoomRoutesPublicMentionsToSelectedPet(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		room := NewRoom(fixtureSource(func(_ context.Context, ready func(), emit func(Message)) error {
+			ready()
+			emit(Message{ViewerID: "first", Text: "@other hello"})
+			emit(Message{ViewerID: "second", Text: "@unknown hello"})
+			emit(Message{ViewerID: "third", Text: "hello"})
+			emit(Message{ViewerID: "fourth", Text: "@main, hello"})
+			emit(Message{ViewerID: "fifth", Text: "@other @main @other discuss together"})
+			return nil
+		}), Options{Queue: Config{Capacity: 5}, AllowAll: true, PublicPets: []string{"main", "other"}})
+		var pets []string
+		var texts []string
+		if err := startFixture(t, room, func(_ context.Context, reply PublicReply) error {
+			pets = append(pets, reply.Pet)
+			texts = append(texts, reply.Text)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		defer room.Stop()
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if !slices.Equal(pets, []string{"other", "main", "main", "other", "main"}) {
+			t.Fatalf("public reply consumers = %q", pets)
+		}
+		if texts[4] != "Public co-host follow-up" {
+			t.Fatalf("co-host did not receive the preceding public reply: %q", texts)
+		}
+	})
+}
 
 func TestRoomDrainsAdmittedMessagesToPublicBroadcast(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

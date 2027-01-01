@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-const watchPersonID = "1567378737698439248" // a user (not a bot) who asked for the task
+const watchPersonID = "1000000000000000122" // a user (not a bot) who asked for the task
 
 // #1280: a claim that names a person (the user who asked for the task) is claimed for the lead:
 // the watch must never mention that person to hand back or carry on.

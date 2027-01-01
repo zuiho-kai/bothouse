@@ -9,7 +9,7 @@ import (
 )
 
 func TestWindowsCmdLineUTF16Len_OversizeChinese(t *testing.T) {
-	exe := `C:\Users\20106\AppData\Local\Temp\cursor-agent-direct.exe`
+	exe := `C:\Users\alice\AppData\Local\Temp\cursor-agent-direct.exe`
 	extra := strings.Repeat("验", 33000)
 	args := []string{extra, "--print", "--output-format", "stream-json", "--force", "--workspace", `C:\work`, "--", "hi"}
 	n := windowsCmdLineUTF16Len(exe, args)

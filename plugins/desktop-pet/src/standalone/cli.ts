@@ -24,6 +24,8 @@ import { configPathsFor, describePets, isDesktopVisible, parseArgs, USAGE } from
 import { listenStandaloneServer } from './server.ts';
 import { ROUTE_SEGMENT } from '../shared/constants.ts';
 import { flattenConfigPets } from '../shared/config.ts';
+import { createReplyPlaybackQueue } from './server/reply-playback.ts';
+import { liveVoice } from './server/live-voice.ts';
 
 /** 启动独立模式：先起服务拿到端口，再 apply。 */
 async function run(logger: StandaloneLogger, options: { port: number }): Promise<void> {
@@ -47,12 +49,15 @@ async function run(logger: StandaloneLogger, options: { port: number }): Promise
   const portRef = { value: options.port };
   const ai = createStandaloneAi(home, logger);
   const security = createRequestSecurity();
+  const replyPlayback = createReplyPlaybackQueue(liveVoice);
   const context = createStandaloneContext({
     port: () => portRef.value,
     logger,
     routes,
     ai,
     authenticatedUrl: security.authenticatedUrl,
+    queueDesktopReply: (pet, { text, ...presentation }) =>
+      replyPlayback.enqueue({ pet, destination: 'desktop', text, presentation }),
     // 托盘退出与 POST /shutdown 走同一条收尾路径。
     shutdown: (reason) => forwardShutdown(reason),
   });
@@ -62,6 +67,7 @@ async function run(logger: StandaloneLogger, options: { port: number }): Promise
     logger,
     port: options.port,
     security,
+    replyPlayback,
     ai,
     readSettingsLocale: () => readUserConfig(paths)?.locale,
     liveActor: (id) => {

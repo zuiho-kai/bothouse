@@ -64,7 +64,7 @@
 ## 任务板、过会儿回来、安全重启
 
 - `board`（实现在 `../gate/board.py`）：谁手上有哪件事、做在哪、做到哪。`board add <事情> <分支/PR/路径> <状态> <谁> [--next 几点看]`、
-  `board update <编号> <状态> …`、`board done <编号> <返工次数> [原因]`（返工次数必填，大于 0 时原因必填）、`board pause <编号> [原因]` / `board resume <编号>`。
+  `board update <编号> <状态> …`、`board done <编号> <返工次数> [原因]`（返工次数必填，大于 0 时原因必填）、`board archive <编号> <理由> [--superseded-by <替代编号或依据>]`（留痕归档已过时或被替代的条目，不算已完成、不削弱正常验收门禁）、`board pause <编号> [原因]` / `board resume <编号>`。
 
   待办（排在 bug 后面的小问题、非阻塞的验收发现）用 `board backlog <编号...> [--why 原因]` 挪进去，`board backlog` 单列：
   它们留在 `board.jsonl`（不删、不算做完），但默认列表和置顶团队板都不显示，只在板末留一行「待办 N 件」；`board resume` 拿出来。
@@ -112,6 +112,7 @@ the example team is only a template. The scripts are installed, not a gate servi
 `bothouse`, then `cc-connect`. DSH exports `CC_SESSION`
 from its runtime session key before its subprocess environment filter.
 `board done <id> <rework-count> "<reason>"` archives rework data (count required, reason required when it is above 0);
+`board archive <id> "<reason>" [--superseded-by <ref>]` retires obsolete or superseded items with audit fields without marking them completed;
 `board add` refuses pure look-back items (use `later <id>`), and `board next` is reserved for `later` (`BOARD_LATER=1`);
 `board rework [days]` summarizes the last 14 days by default.
 `safe-restart` restarts through `bothouse daemon restart` by default (or `launchctl kickstart` when `CC_LAUNCHD_LABEL` is set);

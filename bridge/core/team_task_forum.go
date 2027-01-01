@@ -113,8 +113,9 @@ type taskForumPostState struct {
 	Tag      string `json:"tag"`
 	Title    string `json:"title"`
 	// Card: the 现状卡 without its update time, to tell whether anything changed.
-	Card     string `json:"card"`
-	Archived bool   `json:"archived,omitempty"`
+	Card       string `json:"card"`
+	Archived   bool   `json:"archived,omitempty"`
+	ArchiveWhy string `json:"archive_why,omitempty"`
 	// Linked: the post's link is on the board item (board post).
 	Linked bool `json:"linked,omitempty"`
 	// Rejected / Deployed / Merged: the review_rejected, deployed and pr_merge the last pass saw,
@@ -158,6 +159,9 @@ type taskForumRuntime struct {
 	checkedForums map[string]bool // reconciled once per process, including forums remembered before this version
 	mu            sync.Mutex
 	state         taskForumState
+	statePath     string
+	stateStamp    FileStamp
+	stateLoaded   bool
 	// failedOpen / failedSync track chats that failed to open a post and existing posts that hit
 	// transient sync errors. Transient errors back off 1, 2, 4 … up to 60 minutes; permanent
 	// refusals in failedOpen stop until newer chat activity (existing posts persist GaveUpAt).
@@ -257,20 +261,46 @@ func (e *Engine) taskForumRT() *taskForumRuntime {
 	if e.team != nil {
 		dir = filepath.Clean(e.team.dir)
 	}
+	if rt, ok := taskForumRuntimes.Load(dir); ok {
+		return rt.(*taskForumRuntime)
+	}
 	rt, _ := taskForumRuntimes.LoadOrStore(dir, &taskForumRuntime{})
 	return rt.(*taskForumRuntime)
 }
 
-// taskForumLoadLocked reads the team's state file on every pass (a bridge restarted with another
-// lead, or another process of the team, may have written it); t.mu is held.
+// taskForumLoadLocked returns the team's state, reloading from disk only when
+// the state file stamp has changed (a bridge restarted with another lead, or
+// another process of the team, may have written it); t.mu is held.
 func (e *Engine) taskForumLoadLocked() *taskForumState {
 	t := e.taskForumRT()
-	t.state = taskForumState{}
-	if path := e.taskForumPath(); path != "" {
-		if raw, err := os.ReadFile(path); err == nil {
-			if err := json.Unmarshal(raw, &t.state); err != nil {
-				slog.Warn("task forum: bad state file", "path", path, "error", err)
+	path := e.taskForumPath()
+	if path == "" {
+		t.state = taskForumState{}
+		t.statePath = ""
+		t.stateStamp = FileStamp{}
+		t.stateLoaded = false
+	} else if stamp, err := StatFileStamp(path); err == nil && stamp.Exists() && t.stateLoaded && t.statePath == path && t.stateStamp == stamp {
+		// Cached in-memory state matches task_forum.json on disk.
+	} else {
+		t.state = taskForumState{}
+		t.statePath = path
+		if err == nil && stamp.Exists() {
+			if raw, rErr := os.ReadFile(path); rErr == nil {
+				if uErr := json.Unmarshal(raw, &t.state); uErr != nil {
+					slog.Warn("task forum: bad state file", "path", path, "error", uErr)
+					t.stateStamp = FileStamp{}
+					t.stateLoaded = false
+				} else {
+					t.stateStamp = stamp
+					t.stateLoaded = true
+				}
+			} else {
+				t.stateStamp = FileStamp{}
+				t.stateLoaded = false
 			}
+		} else {
+			t.stateStamp = FileStamp{}
+			t.stateLoaded = false
 		}
 	}
 	s := &t.state
@@ -303,13 +333,21 @@ func (e *Engine) taskForumSaveLocked() {
 	if path == "" {
 		return
 	}
-	out, err := json.MarshalIndent(&e.taskForumRT().state, "", "  ")
+	t := e.taskForumRT()
+	out, err := json.MarshalIndent(&t.state, "", "  ")
 	if err == nil {
 		err = AtomicWriteFile(path, out, 0o600)
 	}
 	if err != nil {
+		t.stateLoaded = false
 		slog.Warn("task forum: save state failed", "error", err)
+		return
 	}
+	// Invalidate rather than restating path, so a concurrent writer replacing
+	// task_forum.json between write and stat cannot pair our state with its stamp.
+	t.statePath = path
+	t.stateStamp = FileStamp{}
+	t.stateLoaded = false
 }
 
 // taskForumTagOf maps the board's own state (teamTaskBoardStateOf, the same reading the pinned
@@ -346,6 +384,9 @@ func taskForumTagOf(it teamTaskBoardItem, now time.Time) (string, string) {
 		}
 		if it.wsEnded {
 			return TaskForumTagPaused, "工作区已释放，等派活人处理"
+		}
+		if it.Archived {
+			return TaskForumTagDone, "已归档" + taskForumWhy(it.ArchiveWhy)
 		}
 		return TaskForumTagDone, "已完成"
 	}
@@ -432,6 +473,9 @@ func taskForumCard(it teamTaskBoardItem, tag, sentence string, limit int) string
 		who = teamChatRef(ws, firstNonEmpty(it.wsName, who))
 	}
 	head := fmt.Sprintf("**%s %s**", TaskForumTagEmoji(tag), tag)
+	if tag == TaskForumTagDone && it.Archived {
+		head = "**📦 已归档**"
+	}
 	if tag == TaskForumTagReview && it.Reviewer != "" {
 		head += " · 等 " + firstNonEmpty(it.reviewerName, it.Reviewer) + " 核对"
 	}
@@ -442,7 +486,9 @@ func taskForumCard(it teamTaskBoardItem, tag, sentence string, limit int) string
 	// 方案甲 (user 11-16 「让帖子显示的更精华一些」): 「现在」 shows only progress a person wrote,
 	// never the state sentence again or the bridge's auto-filled tool step.
 	var nowParts []string
-	if st := taskForumHumanStatus(it, sentence); st != "" {
+	if it.Archived && strings.TrimSpace(it.ArchiveWhy) != "" {
+		nowParts = append(nowParts, "归档："+boardLabel(it.ArchiveWhy))
+	} else if st := taskForumHumanStatus(it, sentence); st != "" {
 		nowParts = append(nowParts, st)
 	}
 	if it.ReviewRejected != "" {
@@ -452,8 +498,8 @@ func taskForumCard(it teamTaskBoardItem, tag, sentence string, limit int) string
 		nowParts = append(nowParts, it.Where)
 	}
 	now := strings.Join(nowParts, " · ")
-	notes := readNotes(it.Where)
-	goal := firstNonEmpty(notesSection(notes, "总目标"), boardLabel(it.What))
+	goalSection, originalSection := readTaskForumNotes(it.Where)
+	goal := firstNonEmpty(goalSection, boardLabel(it.What))
 	src := ""
 	if chat := taskForumChat(it); chat != "" {
 		src = "来源 " + teamChatRef(chat, "") + " · "
@@ -505,7 +551,7 @@ func taskForumCard(it teamTaskBoardItem, tag, sentence string, limit int) string
 		}
 	}
 	original := ""
-	if words := notesSection(notes, "用户原话"); words != "" {
+	if words := originalSection; words != "" {
 		words = taskForumQuotes(words, it.speakerNames, it.quoteWho)
 		original = "**原话**：\n> " + strings.ReplaceAll(strings.TrimSpace(words), "\n", "\n> ") + "\n"
 		room := budget - runeLen(head+ask+current+result+target+foot)
@@ -674,10 +720,7 @@ func (e *Engine) syncTaskForum() {
 	}
 	now := time.Now()
 	open := e.dropGoneTeamTaskBoard(placeTeamTaskBoard(e.teamTaskBoardPlacer(), readTeamTaskBoard(e.team.dir)))
-	done := map[int]teamTaskBoardItem{}
-	for _, it := range readTeamTaskBoardFile(e.team.dir, team.TaskBoardDoneFile) {
-		done[it.ID] = it // the last record of an id wins (a reopened then closed item)
-	}
+	doneSnap, _ := loadTeamTaskBoardSnapshot(e.team.dir, team.TaskBoardDoneFile)
 	// One item at a time under the lock, not the whole board: each item may wait on Discord (up
 	// to 30 s, taskForumApplyLocked), and a held report's release takes the same lock in
 	// taskForumDestination. Holding it for the whole pass made the lead's pass wait 57-150 s
@@ -702,25 +745,34 @@ func (e *Engine) syncTaskForum() {
 			return updated
 		})
 	}
-	var gone []string
-	locked(func(s *taskForumState) bool {
-		for key, ps := range s.Posts {
-			if _, ok := done[atoiOr0(key)]; ok && !seen[key] && (ps.Tag != TaskForumTagDone || !ps.Archived) {
-				gone = append(gone, key)
+	type goneItem struct {
+		key string
+		it  teamTaskBoardItem
+	}
+	var gone []goneItem
+	if doneSnap != nil {
+		locked(func(s *taskForumState) bool {
+			for key, ps := range s.Posts {
+				if seen[key] {
+					continue
+				}
+				if it, ok := doneSnap.itemRefByID(atoiOr0(key)); ok && (ps.Tag != TaskForumTagDone || !ps.Archived || taskForumDoneCardStale(ps, it)) {
+					gone = append(gone, goneItem{key: key, it: cloneTeamTaskBoardItem(it)})
+				}
 			}
-		}
-		return false
-	})
-	for _, key := range gone {
-		it := done[atoiOr0(key)]
+			return false
+		})
+	}
+	for _, g := range gone {
+		key, it := g.key, g.it
 		locked(func(s *taskForumState) bool {
 			ps := s.Posts[key]
 			if ps == nil {
 				return false
 			}
 			changed := false
-			if ps.Tag != TaskForumTagDone {
-				updated, ok := e.taskForumApplyLocked(s, it, TaskForumTagDone, "已完成", now)
+			if ps.Tag != TaskForumTagDone || taskForumDoneCardStale(ps, it) {
+				updated, ok := e.taskForumApplyLocked(s, it, TaskForumTagDone, taskForumDoneSentence(it), now)
 				changed = updated
 				if ps = s.Posts[key]; !ok || ps == nil || ps.Tag != TaskForumTagDone {
 					return changed
@@ -734,6 +786,49 @@ func (e *Engine) syncTaskForum() {
 			return changed
 		})
 	}
+}
+
+func taskForumDoneSentence(it teamTaskBoardItem) string {
+	if it.Archived {
+		return "已归档" + taskForumWhy(it.ArchiveWhy)
+	}
+	return "已完成"
+}
+
+func taskForumArchiveWhy(raw string) string {
+	if strings.TrimSpace(raw) == "" {
+		return ""
+	}
+	return strings.TrimSpace(boardLabel(raw))
+}
+
+func taskForumDoneCardStale(ps *taskForumPostState, it teamTaskBoardItem) bool {
+	if ps == nil || ps.Tag != TaskForumTagDone {
+		return false
+	}
+	cardArchived := strings.HasPrefix(ps.Card, "**📦 已归档**")
+	if it.Archived != cardArchived {
+		return true
+	}
+	if !it.Archived {
+		return false
+	}
+	wantWhy := taskForumArchiveWhy(it.ArchiveWhy)
+	if ps.ArchiveWhy != "" {
+		return ps.ArchiveWhy != wantWhy
+	}
+	if wantWhy == "" {
+		return false
+	}
+	return !strings.Contains(ps.Card, "归档："+wantWhy)
+}
+
+func taskForumSetDoneMeta(ps *taskForumPostState, it teamTaskBoardItem, tag string) {
+	if tag == TaskForumTagDone && it.Archived {
+		ps.ArchiveWhy = taskForumArchiveWhy(it.ArchiveWhy)
+		return
+	}
+	ps.ArchiveWhy = ""
 }
 
 func atoiOr0(s string) int {
@@ -1034,6 +1129,7 @@ func (e *Engine) taskForumApplyLocked(s *taskForumState, it teamTaskBoardItem, t
 			Owner: e.name, Platform: plat, Guild: forum.GuildID, Forum: forum.ID, Chat: chat, Thread: id, Tag: tag, Title: title, Card: card,
 			Rejected: it.ReviewRejected, Deployed: it.Deployed != nil, Merged: taskForumMerged(it),
 		}
+		taskForumSetDoneMeta(s.Posts[key], it, tag)
 		if tag == TaskForumTagDone {
 			s.Posts[key].DoneAt = now
 		}
@@ -1107,6 +1203,7 @@ func (e *Engine) taskForumApplyLocked(s *taskForumState, it teamTaskBoardItem, t
 			if taskForumHandlePostErrLocked(e, ctx, p, chat, it, ps, tag, err, now, active) {
 				ps.Tag, ps.Title, ps.Card, ps.Archived = tag, title, card, false
 				ps.Rejected, ps.Deployed, ps.Merged = it.ReviewRejected, it.Deployed != nil, taskForumMerged(it)
+				taskForumSetDoneMeta(ps, it, tag)
 				return true, false
 			}
 			nodeFailed = true
@@ -1126,6 +1223,7 @@ func (e *Engine) taskForumApplyLocked(s *taskForumState, it teamTaskBoardItem, t
 	}
 	ps.Tag, ps.Title, ps.Card, ps.Archived = tag, title, card, false
 	ps.Rejected, ps.Deployed, ps.Merged = it.ReviewRejected, it.Deployed != nil, taskForumMerged(it)
+	taskForumSetDoneMeta(ps, it, tag)
 	e.taskForumLinkLocked(ps, it)
 	return true, true
 }

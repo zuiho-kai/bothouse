@@ -147,6 +147,7 @@ type RateLimitCfg struct {
 
 // Engine routes messages between platforms and the agent for a single project.
 type Engine struct {
+	next                   NextRuntime
 	taskForumOff           atomic.Bool
 	mentionAssignerOn      atomic.Bool
 	keepRunningOn          atomic.Bool
@@ -192,10 +193,7 @@ type Engine struct {
 
 	ttsSaveFunc func(mode string) error
 
-	commandSaveAddFunc func(name, description, prompt, exec, workDir string) error
-	commandSaveDelFunc func(name string) error
-
-	displaySaveFunc  func(mode *string, thinkingMessages *bool, thinkingMaxLen, toolMaxLen *int, toolMessages *bool) error
+	save             EngineSaveFuncs
 	configReloadFunc func() (*ConfigReloadResult, error)
 
 	hooks              *HookManager
@@ -209,9 +207,6 @@ type Engine struct {
 	paused   atomic.Bool
 	aliases  map[string]string // trigger → command (e.g. "帮助" → "/help")
 	aliasMu  sync.RWMutex
-
-	aliasSaveAddFunc func(name, command string) error
-	aliasSaveDelFunc func(name string) error
 
 	bannedWords []string
 	bannedMu    sync.RWMutex
@@ -280,8 +275,8 @@ type Engine struct {
 	autoCompressEnabled   bool
 	autoCompressMaxTokens int
 	autoCompressMinGap    time.Duration
-	// nativeAutoCompactAt: last auto native compaction per interactive key, guarded by interactiveMu (native_compact.go).
-	nativeAutoCompactAt map[string]time.Time
+	// autoCompressAt: last auto-compress trigger per interactive key, guarded by interactiveMu.
+	autoCompressAt map[string]time.Time
 	// Cold-cache fresh start (maomao fork, see handoff.go)
 	coldFreshEnabled   bool
 	coldFreshIdle      time.Duration
@@ -322,8 +317,8 @@ type Engine struct {
 	fallbackModels    []string          // #134: fallback_models from config (model_fallback.go)
 	sessionModelsMu   sync.RWMutex
 	sessionModels     map[string]string
-	turnModels        map[string]string // interactive key → model one scheduled side turn starts on
-	workspaceExec     workspaceExec     // team workspaces start on this provider/model (session_models.go)
+	turnModels        map[string]string      // interactive key → model one scheduled side turn starts on
+	workspaceRouting  WorkspaceRoutingConfig // named split execution lanes for team workspaces (workspace_route.go)
 	sessionSelections map[string]sessionModelSelection
 	handoffModelBases map[string]sessionModelSelection // projectState nil: see projectStateData.HandoffModelBases
 	// Per-session base-instruction files (maomao fork, see session_models.go)
@@ -385,8 +380,8 @@ type Engine struct {
 	roleEvents        atomic.Pointer[roleEventBroker]
 	interactiveStates map[string]*interactiveState // key = sessionKey
 	// #739: admission order is independent of queue priority; keep it across state replacement.
-	queueOrder        atomic.Uint64
-	scheduledTurns    map[string]string            // scheduled run id -> interactive key (scheduled_timeout.go)
+	queueOrder atomic.Uint64
+	scheduledWork
 	nativeCompactions map[string]*nativeCompaction // guarded by interactiveMu
 
 	// handoffWatchOn: the API server's handoff watch runs on this engine (team_watch.go
@@ -447,13 +442,18 @@ type workspaceInitFlow struct {
 // The message is NOT sent to agent stdin at queue time; the event loop
 // sends it after the current turn completes to avoid mid-turn interference.
 type queuedMessage struct {
-	human bool // a person sent it (Message.steersWork, trigger user); a batch only when every part is
+	historyImages int
+	nativeOrigin  bool
+	channelID     string
+	human         bool // a person sent it (Message.steersWork, trigger user); a batch only when every part is
 	// eventEmitted: its message event is already on the stream from admission (#3160), so the
 	// dequeue write and a batch that folds it in do not write it again.
 	eventEmitted  bool
 	panelTarget   *bridgeSessionTarget
 	authorization *AuthorizationTurn
 	taskForum     *TaskForumReply // keep post delivery separate within the source conversation
+	nextRunning   *NextRequest    // grant held during a capacity cooldown
+	nextStarted   func()          // start notice still owed to this timer
 	turnTrigger   string          // #618 K1: Message.turnTrigger, kept across the queue
 	// #618 K4: Message.resumedFrom/timerJobID/resumeNoProgress/resumeFallback, kept across the queue.
 	resumedFrom      string
@@ -499,6 +499,8 @@ type queuedMessage struct {
 	// maomao fork: set for a queued cron/timer turn to its unmuted platform. When the turn starts
 	// it gets the same team note and channel backfill as a cron/timer turn run directly.
 	scheduledFrom Platform
+	nextEvent     string
+	nextTicket    *NextRequest
 	// maomao fork: the backfill is already in content (a capacity re-delivery must not redo it).
 	scheduledBackfilled bool
 	// maomao fork: the channel task board's text for this message (boardDescOf).
@@ -564,6 +566,7 @@ type interactiveState struct {
 	stopReplace              string // the hook let the turn end but the draft must not go out: send this instead (#1907); guarded by mu
 	workspaceDir             string
 	agent                    Agent
+	session                  *Session
 	mu                       sync.Mutex
 	stopCh                   chan struct{}
 	stopped                  bool
@@ -580,7 +583,6 @@ type interactiveState struct {
 	deleteMode               *deleteModeState
 	modelSwitch              *modelSwitchState
 	pendingProviderAdd       *pendingProviderAddState
-	lastAutoCompressAt       time.Time
 	lastAutoCompressTokens   int
 	// autoCompactDue: the auto-compress check passed at a turn's end for an agent
 	// with native compaction; applyPendingAutoCompact runs it once the session is free.
@@ -628,6 +630,9 @@ type interactiveState struct {
 	// turn_outcome.go); read when its journal entry ends. Cleared when the next turn starts.
 	// Guarded by mu.
 	turnOutcome turnOutcome
+	// Owned by the session's foreground turn, including its synchronous retries.
+	nextRun    *NextRequest
+	nextCaller *Message // return receipt failures to the scheduler that owns this run
 	// failedCard: the progress card the running turn closed as failed; a break the supervisor
 	// resumes flips it once the work is done (turn_break_cards.go). Cleared when the next turn
 	// starts. Guarded by mu.
@@ -1020,7 +1025,7 @@ func (e *Engine) Stop() error {
 		}
 	}
 	// #624 K4: agent sessions relays started themselves are not in states.
-	for i, as := range e.takeLiveRelaySessions() {
+	for i, as := range e.relaySessions.liveSessions() {
 		sessions[fmt.Sprintf("relay#%d", i)] = as
 	}
 	// Close in parallel under one budget; stragglers get their process group
@@ -1042,7 +1047,11 @@ func (e *Engine) Stop() error {
 	// Cancellation requests shutdown; joining ensures no accepted message or
 	// event reader can persist state after Stop returns.
 	e.messageWorkers.Wait()
-	e.productPyWG.Wait()  // the role-PATH python3 link is not written into the data dir after Stop
+	e.productPyWG.Wait() // the role-PATH python3 link is not written into the data dir after Stop
+	waitTeamBoard(e)
+	stopIdleWatches(e)
+	stopHandoverTakeover(e)
+	stopRelayProbe(e)
 	stopTurnSupervisor(e) // no broken-turn supervisor writes the journal after Stop
 	if len(errs) > 0 {
 		return fmt.Errorf("engine stop errors: %v", errs)
@@ -1640,7 +1649,7 @@ func (e *Engine) handleMessage(p Platform, msg *Message) {
 
 	// #2186: a guest's "/…", "!…" and "允许" are plain text for the role, never commands or a decision.
 	if !msg.Guest && len(msg.Images) == 0 && strings.HasPrefix(content, "/") {
-		if e.handleCommand(p, msg, content) {
+		if handleNativeOrder(e, p, msg, route) || e.handleCommand(p, msg, content) {
 			if t := msg.panelTarget; t != nil {
 				if active := route.sessions.ActiveSessionID(msg.SessionKey); active != "" && active != t.id {
 					t.bound(active)
@@ -1892,7 +1901,7 @@ func (e *Engine) dispatchMessage(p Platform, msg *Message, route messageRoute) {
 	// 任务帖里的回话不过 gate。会话正忙、agent 又收得下中途输入时，
 	// 直接插进当前这一轮，回执发回帖子；插不进（不支持、这一轮卡住、
 	// 发送失败）就照旧往下走排队。写法同 injectLocal（gate_local.go）。
-	if msg.TaskForum != nil && msg.Mentioned && session.Busy() && e.canInjectInto(agent, interactiveKey) {
+	if msg.TaskForum != nil && msg.Mentioned && session.Busy() && e.canInjectInto(agent, interactiveKey) && canInjectFromSender(e, msg) {
 		content := msg.Content
 		if strings.TrimSpace(content) == "" {
 			content = "（补充附件，和刚才的消息是一起发的）"
@@ -1909,6 +1918,14 @@ func (e *Engine) dispatchMessage(p Platform, msg *Message, route messageRoute) {
 	if e.nativeCompactRejectsUser(interactiveKey) {
 		e.replyToAuthorizedMessage(p, msg, e.i18n.T(MsgPreviousProcessing))
 		return
+	}
+
+	// A /new or /cancel during the gate wait drops the record this message was routed to; a turn
+	// on it would never be saved.
+	if sessions.FindByID(session.ID) != session {
+		if session = sessions.activeForMessage(msg.SessionKey, msg.panelTarget); session == nil {
+			return
+		}
 	}
 
 	// Ensure an interactiveState entry exists before taking the session lock.
@@ -2090,6 +2107,10 @@ func (e *Engine) enqueueForBusySession(p Platform, msg *Message, interactiveKey 
 		e.logStaleUserMessageDropped("reject_before_queue", msg, interactiveKey, snap)
 		return queueRejected
 	}
+	// A redelivery must not take another place or send a second queue notice.
+	if e.next != nil && scheduledFrom == nil && pendingChatReplay(state.pendingMessages, msg) {
+		return queueRejected
+	}
 	// Only a person's message makes room; a cron/timer or teammate turn keeps the old rule.
 	groupQueue := groupChatQueue(p, msg.ReplyCtx, msg.Direct) && !msg.FromBot && scheduledFrom == nil &&
 		msg.timerJobID == "" && !scheduledTurnUser(msg.UserID)
@@ -2099,11 +2120,16 @@ func (e *Engine) enqueueForBusySession(p Platform, msg *Message, interactiveKey 
 		return queueRejected // handled: queue-full reply sent
 	}
 	q := queuedMessage{
+		historyImages:       msg.historyImages,
+		nativeOrigin:        msg.nativeOrigin && !msg.Guest && !msg.Recalled && msg.inputTurn == nil && msg.authorization == nil,
+		channelID:           msg.ChannelID,
 		human:               msg.steersWork() && turnTriggerOf(msg) == TurnTriggerUser,
 		panelTarget:         msg.panelTarget,
 		authorization:       msg.authorization,
 		taskForum:           msg.TaskForum,
 		messageID:           msg.MessageID,
+		nextRunning:         msg.nextRunning,
+		nextStarted:         msg.nextStarted,
 		platform:            p,
 		replyCtx:            msg.ReplyCtx,
 		content:             msg.Content,
@@ -2123,6 +2149,8 @@ func (e *Engine) enqueueForBusySession(p Platform, msg *Message, interactiveKey 
 		turnCtxSender:       msg.TurnCtxSender,
 		modeOverride:        msg.ModeOverride,
 		scheduledFrom:       scheduledFrom,
+		nextEvent:           msg.nextEvent,
+		nextTicket:          msg.nextTicket,
 		turnTrigger:         msg.turnTrigger,
 		resumedFrom:         msg.resumedFrom,
 		timerJobID:          msg.timerJobID,
@@ -2322,6 +2350,13 @@ func (e *Engine) drainOrphanedQueue(session *Session, sessions *SessionManager, 
 
 	// The drain owns the event reader until it atomically returns to idle.
 	unlocked = e.drainPendingMessages(state, session, sessions, interactiveKey)
+	if unlocked {
+		if isScheduledSideKey(interactiveKey) {
+			e.scheduleAgentSessionIdleClose(interactiveKey, state)
+		} else {
+			e.applyPendingAutoCompact(interactiveKey, sessionOfInteractiveKey(interactiveKey), session, sessions, agent, workspaceDir)
+		}
+	}
 }
 
 // restoreActiveProviderFromSession syncs the agent's active provider to the

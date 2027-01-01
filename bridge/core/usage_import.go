@@ -22,7 +22,7 @@ import (
 type UsageLogSource interface {
 	// Name prefixes record keys and state entries, e.g. "claudecode".
 	Name() string
-	// Files lists candidate log files.
+	// Files lists candidate log files. Callers treat the returned slice as read-only.
 	Files() ([]string, error)
 	// SessionID returns the agent session id that owns path, or "".
 	SessionID(path string) string
@@ -41,13 +41,36 @@ type UsageFileReader interface {
 	ReadUsage(path, sessionID string, st *UsageFileState) ([]UsageRecord, error)
 }
 
+// UsageSessionFileLocator is an optional interface for sources that can locate
+// log files for a known set of session IDs directly without scanning all
+// session directories on disk.
+type UsageSessionFileLocator interface {
+	FilesForSessions(ids map[string]bool) ([]string, error)
+}
+
 // UsageFileState is the import progress of one log file.
 type UsageFileState struct {
-	Offset int64  `json:"offset"`
-	Model  string `json:"model,omitempty"`
+	Device   uint64 `json:"device,omitempty"`
+	Inode    uint64 `json:"inode,omitempty"`
+	Modified int64  `json:"modified,omitempty"`
+	Changed  int64  `json:"changed,omitempty"`
+	Offset   int64  `json:"offset"`
+	Model    string `json:"model,omitempty"`
 	// LastTotal is the last cumulative token count seen (Codex): a repeated
 	// token_count with the same total is the same call, even on another day.
 	LastTotal int64 `json:"last_total,omitempty"`
+}
+
+// An append keeps the cursor. A replacement or equal-length rewrite may
+// contain different records even though the old offset is still in bounds.
+func (st *UsageFileState) observe(info os.FileInfo) {
+	stamp := newFileStamp(info)
+	if stamp.size < st.Offset || (st.Modified != 0 && (st.Inode != stamp.ino || st.Device != stamp.dev ||
+		(stamp.size == st.Offset && (stamp.modNano != st.Modified || stamp.ctimeNano != st.Changed)))) {
+		*st = UsageFileState{}
+	}
+	st.Device, st.Inode = stamp.dev, stamp.ino
+	st.Modified, st.Changed = stamp.modNano, stamp.ctimeNano
 }
 
 type usageImportState struct {
@@ -63,6 +86,19 @@ type UsageImporter struct {
 	dataDir string
 	ledger  *UsageLedger
 	sources []UsageLogSource
+
+	rolesDirStamp  FileStamp
+	rolesFilePaths []string
+	rolesFileStamp map[string]FileStamp
+	rolesPerFile   map[string]map[string]string
+	rolesMerged    map[string]string
+	ownedIDs       map[string]bool
+	rolesLoaded    bool
+
+	stateStamp  FileStamp
+	stateLoaded bool
+	stateDirty  bool
+	state       usageImportState
 }
 
 func NewUsageImporter(dataDir string, ledger *UsageLedger, sources ...UsageLogSource) *UsageImporter {
@@ -73,31 +109,173 @@ func (im *UsageImporter) statePath() string {
 	return filepath.Join(im.dataDir, "usage", "import-state.json")
 }
 
-func (im *UsageImporter) loadState() usageImportState {
-	st := usageImportState{Files: map[string]*UsageFileState{}}
-	b, err := os.ReadFile(im.statePath())
-	if err == nil {
-		_ = json.Unmarshal(b, &st)
+func (im *UsageImporter) loadStateLocked() usageImportState {
+	path := im.statePath()
+	stamp, err := StatFileStamp(path)
+	if err == nil && im.stateLoaded && stamp == im.stateStamp {
+		return im.state
 	}
+	st := usageImportState{Files: map[string]*UsageFileState{}}
+	b, readErr := os.ReadFile(path)
+	valid := readErr == nil && json.Unmarshal(b, &st) == nil
 	if st.Files == nil {
 		st.Files = map[string]*UsageFileState{}
 	}
+	im.state = st
+	im.stateStamp = stamp
+	im.stateLoaded = err == nil && valid
 	return st
 }
 
-func (im *UsageImporter) saveState(st usageImportState) error {
-	if err := os.MkdirAll(filepath.Dir(im.statePath()), 0o700); err != nil {
+func (im *UsageImporter) saveStateLocked(st usageImportState) error {
+	path := im.statePath()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
 	b, err := json.Marshal(st)
 	if err != nil {
 		return err
 	}
-	tmp := im.statePath() + ".tmp"
+	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, im.statePath())
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	// A concurrent replacement after rename must not pair our offsets with another writer's stamp.
+	im.stateLoaded = false
+	return nil
+}
+
+func readSessionRolesFile(path string) (map[string]string, bool) {
+	base := strings.TrimSuffix(filepath.Base(path), ".json")
+	project := base
+	if i := strings.LastIndex(base, "_"); i > 0 {
+		project = base[:i]
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, false
+	}
+	var snap struct {
+		Sessions map[string]struct {
+			AgentSessionID      string   `json:"agent_session_id"`
+			PastAgentSessionIDs []string `json:"past_agent_session_ids"`
+		} `json:"sessions"`
+		PastAgentSessionIDs []string `json:"past_agent_session_ids"`
+	}
+	if json.Unmarshal(b, &snap) != nil {
+		return nil, false
+	}
+	out := make(map[string]string, len(snap.PastAgentSessionIDs)+len(snap.Sessions))
+	for _, id := range snap.PastAgentSessionIDs {
+		out[id] = project
+	}
+	for _, s := range snap.Sessions {
+		if s.AgentSessionID != "" {
+			out[s.AgentSessionID] = project
+		}
+		for _, id := range s.PastAgentSessionIDs {
+			if id != "" {
+				out[id] = project
+			}
+		}
+	}
+	return out, true
+}
+
+func (im *UsageImporter) sessionRolesLocked() map[string]string {
+	sessionsDir := filepath.Join(im.dataDir, "sessions")
+	dirStamp, err := StatFileStamp(sessionsDir)
+	if err != nil || !dirStamp.Exists() {
+		im.rolesDirStamp = FileStamp{}
+		im.rolesFilePaths = nil
+		im.rolesFileStamp = nil
+		im.rolesPerFile = nil
+		im.rolesMerged = map[string]string{}
+		im.ownedIDs = nil
+		im.rolesLoaded = true
+		return im.rolesMerged
+	}
+	changed := !im.rolesLoaded
+	if !im.rolesLoaded || dirStamp != im.rolesDirStamp {
+		entries, err := os.ReadDir(sessionsDir)
+		if err != nil {
+			im.rolesLoaded = false
+			im.ownedIDs = nil
+			return nil
+		}
+		paths := make([]string, 0, len(entries))
+		present := make(map[string]struct{}, len(entries))
+		for _, e := range entries {
+			name := e.Name()
+			if !strings.HasSuffix(name, ".json") {
+				continue
+			}
+			p := filepath.Join(sessionsDir, name)
+			paths = append(paths, p)
+			present[p] = struct{}{}
+		}
+		for p := range im.rolesFileStamp {
+			if _, ok := present[p]; !ok {
+				delete(im.rolesFileStamp, p)
+				delete(im.rolesPerFile, p)
+				changed = true
+			}
+		}
+		im.rolesFilePaths = paths
+		im.rolesDirStamp = dirStamp
+	}
+	if im.rolesFileStamp == nil {
+		im.rolesFileStamp = map[string]FileStamp{}
+	}
+	if im.rolesPerFile == nil {
+		im.rolesPerFile = map[string]map[string]string{}
+	}
+	for _, p := range im.rolesFilePaths {
+		fStamp, err := StatFileStamp(p)
+		if err != nil || !fStamp.Exists() {
+			if _, had := im.rolesFileStamp[p]; had {
+				delete(im.rolesFileStamp, p)
+				delete(im.rolesPerFile, p)
+				changed = true
+			}
+			continue
+		}
+		if prev, ok := im.rolesFileStamp[p]; ok && prev == fStamp {
+			continue
+		}
+		per, ok := readSessionRolesFile(p)
+		if ok {
+			im.rolesFileStamp[p] = fStamp
+			im.rolesPerFile[p] = per
+		} else {
+			slog.Warn("usage import: read session roles failed", "path", p)
+			delete(im.rolesFileStamp, p)
+			delete(im.rolesPerFile, p)
+		}
+		changed = true
+	}
+	if changed || im.rolesMerged == nil {
+		total := 0
+		for _, p := range im.rolesFilePaths {
+			total += len(im.rolesPerFile[p])
+		}
+		merged := make(map[string]string, total)
+		for _, p := range im.rolesFilePaths {
+			for id, proj := range im.rolesPerFile[p] {
+				merged[id] = proj
+			}
+		}
+		im.rolesMerged = merged
+		im.ownedIDs = make(map[string]bool, len(merged))
+		for id := range merged {
+			im.ownedIDs[id] = true
+		}
+	}
+	im.rolesLoaded = true
+	return im.rolesMerged
 }
 
 // SessionRoles maps agent session ids to bridge project names.
@@ -105,30 +283,12 @@ func SessionRoles(dataDir string) map[string]string {
 	roles := map[string]string{}
 	files, _ := filepath.Glob(filepath.Join(dataDir, "sessions", "*.json"))
 	for _, f := range files {
-		base := strings.TrimSuffix(filepath.Base(f), ".json")
-		project := base
-		if i := strings.LastIndex(base, "_"); i > 0 {
-			project = base[:i]
-		}
-		b, err := os.ReadFile(f)
-		if err != nil {
+		per, ok := readSessionRolesFile(f)
+		if !ok {
 			continue
 		}
-		var snap struct {
-			Sessions map[string]struct {
-				AgentSessionID      string   `json:"agent_session_id"`
-				PastAgentSessionIDs []string `json:"past_agent_session_ids"`
-			} `json:"sessions"`
-		}
-		if json.Unmarshal(b, &snap) != nil {
-			continue
-		}
-		for _, s := range snap.Sessions {
-			for _, id := range append([]string{s.AgentSessionID}, s.PastAgentSessionIDs...) {
-				if id != "" {
-					roles[id] = project
-				}
-			}
+		for id, project := range per {
+			roles[id] = project
 		}
 	}
 	return roles
@@ -141,11 +301,17 @@ func (im *UsageImporter) Sync() error {
 	}
 	im.mu.Lock()
 	defer im.mu.Unlock()
-	roles := SessionRoles(im.dataDir)
-	st := im.loadState()
+	roles := im.sessionRolesLocked()
+	st := im.loadStateLocked()
 	var firstErr error
 	for _, src := range im.sources {
-		files, err := src.Files()
+		var files []string
+		var err error
+		if locator, ok := src.(UsageSessionFileLocator); ok {
+			files, err = locator.FilesForSessions(im.ownedIDs)
+		} else {
+			files, err = src.Files()
+		}
 		if err != nil {
 			slog.Debug("usage import: list files", "source", src.Name(), "error", err)
 			continue
@@ -158,6 +324,7 @@ func (im *UsageImporter) Sync() error {
 			}
 			key := src.Name() + ":" + path
 			fs := st.Files[key]
+			existed := fs != nil
 			if fs == nil {
 				fs = &UsageFileState{}
 			}
@@ -186,11 +353,20 @@ func (im *UsageImporter) Sync() error {
 					continue
 				}
 			}
-			st.Files[key] = &next
+			if !existed || next != *fs {
+				st.Files[key] = &next
+				im.stateDirty = true
+			}
 		}
 	}
-	if err := im.saveState(st); err != nil && firstErr == nil {
-		firstErr = err
+	if im.stateDirty || !im.stateStamp.Exists() {
+		if err := im.saveStateLocked(st); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+		} else {
+			im.stateDirty = false
+		}
 	}
 	return firstErr
 }
@@ -200,18 +376,24 @@ func (im *UsageImporter) Sync() error {
 // A file shorter than the offset was replaced, so it is read from the start;
 // record keys make the re-read idempotent.
 func readUsageLines(path string, src UsageLogSource, sid string, st *UsageFileState) ([]UsageRecord, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	st.observe(info)
+	if info.Size() == st.Offset {
+		return nil, nil
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	info, err := f.Stat()
+	info, err = f.Stat()
 	if err != nil {
 		return nil, err
 	}
-	if info.Size() < st.Offset {
-		st.Offset, st.Model, st.LastTotal = 0, "", 0
-	}
+	st.observe(info)
 	if info.Size() == st.Offset {
 		return nil, nil
 	}

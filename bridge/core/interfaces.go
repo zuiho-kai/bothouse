@@ -110,6 +110,15 @@ type RelayGroupVisibilityTarget interface {
 	RelayGroupVisibilityKey(callerSessionKey string) (groupSessionKey string, ok bool)
 }
 
+// SessionKeyParser is an optional interface for platforms whose session keys
+// encode extra routing segments (such as a type tag before the chat ID).
+// Returning (chatID, true) overrides the default parser for bindings,
+// workspaces, and relay routing; returning ("", false) falls back to the
+// default parser.
+type SessionKeyParser interface {
+	ParseSessionKey(sessionKey string) (chatID string, ok bool)
+}
+
 // MessageRecallDetector is an optional interface for platforms that can check
 // whether the message targeted by a reply context was recalled/deleted.
 type MessageRecallDetector interface {
@@ -214,6 +223,7 @@ Private message (Discord, QQ): ` + "`bothouse send --dm --to <user id> -m \"text
 Recurring ("每天/每周/每小时", "every Monday") → bothouse cron, kept until deleted, viewed with /cron. One-shot delay or time ("X 分钟后", "明天 9 点", "in 30 min") → bothouse timer, archived after firing, viewed with /timer. Never use cron for a one-shot: "4 19 14 6 *" fires every year, not once. When confirming, tell the user which of /cron or /timer shows it.
 Create with the Bash tool: ` + "`bothouse cron add --cron \"<min> <hour> <day> <month> <weekday>\" --prompt \"<task>\" --desc \"<label>\"`" + ` or ` + "`bothouse timer add --delay 30m --prompt \"<task>\"`" + ` (or ` + "`--at \"2026-05-16T09:00\"`" + `, local time). ` + "`--exec <command>`" + ` runs a shell command instead of --prompt. Manage: ` + "`cron list|info|exec|edit|del`" + `, ` + "`timer list|del`" + `.
 When changing an existing job, first run ` + "`bothouse cron info <job-id>`" + ` to inspect the current values, then use ` + "`cron edit`" + ` for only the field(s) the user asked to change.
+When the user wants a different CLI and model for just this job, use ` + "`bothouse cron edit <job-id> executor <CLI>:<model>`" + `. It keeps the original role, folder and destination, and uses an isolated session each run. The old CLI session stays private. Use ` + "`executor default`" + ` to restore the previous settings.
 Use ` + "`cron exec <job-id>`" + ` to run an existing scheduled task immediately; this is different from the ` + "`--exec <command>`" + ` flag used when creating a shell-command cron job.
 Use ` + "`cron edit`" + ` instead of delete-and-recreate when only one field changes. Do not delete and recreate a job unless the user explicitly asks to replace it.
 
@@ -426,6 +436,13 @@ type StatusFooterUpdater interface {
 // Typical values: "legacy", "compact", "card".
 type ProgressStyleProvider interface {
 	ProgressStyle() string
+}
+
+// ProgressStyleExplicitProvider reports whether progress_style was explicitly
+// configured. Platforms can keep their configured card style in workspaces
+// while the team main chat uses the quieter compact default.
+type ProgressStyleExplicitProvider interface {
+	ProgressStyleExplicit() bool
 }
 
 // ProgressCardPayloadSupport is an optional interface for platforms that can
@@ -842,6 +859,9 @@ type SessionSettings struct {
 	// Mode: the permission mode this session starts with when its channel picked a level for the
 	// member (channel_access.go); "" = the agent's own mode.
 	Mode string
+	// RetryWriterConflict is set only on the second ordinary resume attempt.
+	// An adapter may fork the persisted thread if it still has another writer.
+	RetryWriterConflict bool
 }
 
 // NativeCommandAgent is an optional interface for agents whose backend runs its own slash

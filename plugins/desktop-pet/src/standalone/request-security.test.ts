@@ -123,6 +123,26 @@ test('all private reads and mutations need the header, never a query capability'
     );
   }
 });
+test('playback receipts allow a same-origin capability while stage controls require the pet token', () => {
+  const security = createRequestSecurity();
+  const origin = 'http://127.0.0.1:3080';
+  assert.equal(
+    security.authorize(request({ origin }, '/live/played', 'POST'), response() as unknown as ServerResponse),
+    true,
+  );
+  assert.equal(
+    security.authorize(request({ origin }, '/live/cue', 'POST'), response() as unknown as ServerResponse),
+    false,
+  );
+  assert.equal(
+    security.authorize(
+      request({ origin: 'https://foreign.test' }, '/live/played', 'POST'),
+      response() as unknown as ServerResponse,
+    ),
+    false,
+  );
+});
+
 test('DNS rebinding, null/foreign origins, wrong ports and cross-site fetches fail before auth', () => {
   const security = createRequestSecurity();
   const headersList: Array<Record<string, string>> = [

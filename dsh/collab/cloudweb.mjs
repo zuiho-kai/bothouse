@@ -100,6 +100,11 @@ export function accessFields(store, roomId, memberId, table) {
   return { access: level };
 }
 
+function hasFullAccessLevel(table, memberId) {
+  const levels = table?.get?.(memberId)?.levels;
+  return levels !== undefined && levels !== null && typeof levels === 'object' && Object.hasOwn(levels, 'full') && Boolean(levels.full);
+}
+
 export function chatType(store, roomId) { return store?.dmMember?.(roomId) !== undefined ? 'direct' : 'group'; }
 
 /** Room id from a frame's reply_ctx or session_key ("<platform>:room-<id>"), or undefined. */
@@ -795,18 +800,23 @@ export class CloudWebGateway {
         }
         // cc-connect keeps one pending permission per session: a new prompt supersedes older ones.
         this.approvals.expireWhere(p => p.meta?.gateway === this && p.meta.bot === member.id && p.meta.sessionKey === d.session_key);
+        this.access?.touch?.();
         const sessionKey = d.session_key;
         const replyCtx = typeof d.reply_ctx === 'string' ? d.reply_ctx : roomKey(room);
+        const canAllowChannel = this.hub.store.boundPath(room) && hasFullAccessLevel(this.access?.table?.(), member.id);
         this.approvals.open({
           room, author: member, text, purpose: permissionPurpose(text),
           actions: [...decisions.map(([decision, data]) => ({ decision, label: buttons.find(b => b.data === data).label })),
-            ...(this.hub.store.boundPath(room) && decisions.some(([decision]) => decision === 'allow_all') ? [{ decision: CHANNEL_DECISION, label: '本频道不再询问' }] : [])],
+            ...(canAllowChannel && decisions.some(([decision]) => decision === 'allow_all') ? [{ decision: CHANNEL_DECISION, label: '本频道不再询问' }] : [])],
           meta: { gateway: this, bot: member.id, sessionKey },
           check: () => {
             if (!this.bots.has(member.id)) throw new CollabError('offline', `${member.name} 已断线，权限请求还在等待，重连后会失效`);
           },
           mapDecision: decision => {
-            if (decision === CHANNEL_DECISION && !this.hub.store.boundPath(room)) throw new CollabError('invalid', '请先选择频道文件夹，再开启完全访问');
+            if (decision === CHANNEL_DECISION) {
+              if (!this.hub.store.boundPath(room)) throw new CollabError('invalid', '请先选择频道文件夹，再开启完全访问');
+              if (!hasFullAccessLevel(this.access?.table?.(), member.id)) throw new CollabError('invalid', '该成员不支持按频道切换权限，不能开启本频道不再询问');
+            }
             return decision;
           },
           onDecide: (decision) => {

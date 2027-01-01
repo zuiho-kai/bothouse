@@ -56,6 +56,40 @@ type previewCapturePlatform struct {
 	updated []string
 }
 
+type teamProgressPlatform struct {
+	previewCapturePlatform
+	explicit bool
+}
+
+func (p *teamProgressPlatform) ProgressStyle() string             { return progressStyleCard }
+func (p *teamProgressPlatform) SupportsProgressCardPayload() bool { return true }
+func (p *teamProgressPlatform) ProgressStyleExplicit() bool       { return p.explicit }
+
+func TestQuietMainTeamProgressKeepsCardAndHidesThinking(t *testing.T) {
+	p := &teamProgressPlatform{}
+	e := &Engine{team: &teamState{}, workspaceChatForTest: func(string) bool { return false }}
+	w := newCompactProgressWriter(context.Background(), p, "ctx", "cc", LangChinese, nil)
+	quietMainTeamProgress(e, "discord:main", p, w)
+	if w.style != progressStyleCard || !w.usePayload || !w.hideThink {
+		t.Fatalf("main team progress = style %q payload %v hideThink %v, want card/true/true", w.style, w.usePayload, w.hideThink)
+	}
+
+	e.workspaceChatForTest = func(string) bool { return true }
+	w = newCompactProgressWriter(context.Background(), p, "ctx", "cc", LangChinese, nil)
+	quietMainTeamProgress(e, "discord:workspace", p, w)
+	if w.style != progressStyleCard || !w.usePayload {
+		t.Fatalf("workspace progress = style %q payload %v, want card/true", w.style, w.usePayload)
+	}
+
+	e.workspaceChatForTest = func(string) bool { return false }
+	p.explicit = true
+	w = newCompactProgressWriter(context.Background(), p, "ctx", "cc", LangChinese, nil)
+	quietMainTeamProgress(e, "discord:main", p, w)
+	if w.style != progressStyleCard || !w.usePayload {
+		t.Fatalf("explicit card progress = style %q payload %v, want card/true", w.style, w.usePayload)
+	}
+}
+
 func (p *previewCapturePlatform) Name() string                             { return "bridge" }
 func (p *previewCapturePlatform) Start(MessageHandler) error               { return nil }
 func (p *previewCapturePlatform) Reply(context.Context, any, string) error { return nil }

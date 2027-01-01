@@ -21,14 +21,21 @@ export function publicReplyTool() {
 }
 
 export function parseReply(raw) {
-  if (raw.length > MAX_REPLY_CHARS + 2048) return null;
+  return decodeReply(raw).reply;
+}
+
+function decodeReply(raw) {
+  if (raw.length > MAX_REPLY_CHARS + 2048) return {reply:null,validation:'reply_too_large'};
   try {
     const value = JSON.parse(raw);
-    if (!value || Array.isArray(value) || Object.keys(value).length !== 1 || typeof value.reply !== 'string') return null;
+    if (!value || Array.isArray(value) || Object.keys(value).length !== 1 || typeof value.reply !== 'string') return {reply:null,validation:'invalid_shape'};
     const reply = value.reply.trim();
-    if (!reply || reply.length > MAX_REPLY_CHARS || privateMarker.test(reply) || reply === 'NO_REPLY') return null;
-    return reply;
-  } catch { return null; }
+    if (!reply) return {reply:null,validation:'empty_reply'};
+    if (reply.length > MAX_REPLY_CHARS) return {reply:null,validation:'reply_too_large'};
+    if (privateMarker.test(reply)) return {reply:null,validation:'private_marker'};
+    if (reply === 'NO_REPLY') return {reply:null,validation:'silence_marker'};
+    return {reply};
+  } catch { return {reply:null,validation:'invalid_json'}; }
 }
 
 const jsonEncoding = '输出必须能被 JSON.parse 直接解析。JSON 字符串中的换行、双引号、反斜线必须转义；不要把实际换行写进字符串。编码示例（仅说明格式，不是任务结果）：' + JSON.stringify({reply:'第一行\n第二行含"引号"与反斜线\\。'});
@@ -45,11 +52,11 @@ export function finalRequest(options, signal = options.signal, retry = false, hi
   // request. Feedback is fixed text: rejected prose and private drafts are
   // never fed back as evidence or published. The original task is not rerun.
   const correction = retry && !historyEnvelope ? '上一次输出未通过公开答复格式校验，尚未发布。请依据同一份事实重新生成，不要重复执行任务。请只通过 conest_public_reply 的非空 reply 参数提交，不得输出普通正文、私密推理或其他字段；参数编码尤其检查字符串转义。\n' + jsonEncoding + '\n' : '';
-  messages.push({id: randomUUID(), role:'user', source:{kind:'plugin',plugin:'conest-public-output'}, content:[{type:'text',text:historyEnvelope ? (retry ? '上一次未通过公开格式校验。' : '')+'执行阶段已经结束，请根据以上事实给出公开答复，不再执行任何操作。'+jsonReplyInstruction : correction+'执行阶段已结束。请依据以上已发生的事实生成公开答复，不再执行任何任务操作。只通过 conest_public_reply 的 reply 参数提交，不要用普通正文作答。'}]});
+  messages.push({id: randomUUID(), role:'user', source:{kind:'plugin',plugin:'conest-public-output'}, content:[{type:'text',text:historyEnvelope ? (retry ? '上一次未通过公开格式校验。' : '')+'执行阶段已经结束，请根据以上事实给出公开答复，不再执行任何操作。'+jsonReplyInstruction+'\n'+jsonEncoding : correction+'执行阶段已结束。请依据以上已发生的事实生成公开答复，不再执行任何任务操作。只通过 conest_public_reply 的 reply 参数提交，不要用普通正文作答。'}]});
   return {
     provider: options.provider, model: options.model, sessionId: options.sessionId,
     ...(options.reasoningEffort === undefined ? {} : {reasoningEffort:options.reasoningEffort}),
-    messages, system:historyEnvelope ? '你负责依据已发生的事实发布公开答复，不执行操作，不承诺继续操作。'+jsonReplyInstruction : system+'\n答复参数的 JSON 编码要求：'+jsonEncoding, signal, maxTokens:8192,
+    messages, system:historyEnvelope ? '你负责依据已发生的事实发布公开答复，不执行操作，不承诺继续操作。'+jsonReplyInstruction+'\n'+jsonEncoding : system+'\n答复参数的 JSON 编码要求：'+jsonEncoding, signal, maxTokens:8192,
     // This schema is data-only. The one-shot stream is collected below, never
     // passed to the agent loop or tool executor. Do not copy execution tools,
     // stop sequences, or the loop request marker from the original request.
@@ -250,8 +257,8 @@ function terminalCause(kind) {
 export async function* guard(options, next, complete, onDiagnostic = ()=>{}, directReply = false, streamPublic = false, historyEnvelope = false) {
   // Only module-owned enums and counters reach diagnostics. Never include
   // exception messages, unknown provider codes/bodies, requests or identifiers.
-  const report = (stage, attempt, cause, failure) => {
-    try { onDiagnostic(Object.freeze({stage,attempt,cause,...(failure ? {providerCode:failure.code} : {})})); } catch {}
+  const report = (stage, attempt, cause, failure, validation) => {
+    try { onDiagnostic(Object.freeze({stage,attempt,cause,...(failure ? {providerCode:failure.code} : {}),...(validation ? {validation} : {})})); } catch {}
   };
   const caughtCause = error => error instanceof PublicStreamError ? error.code : 'transport';
   if (directReply && !historyEnvelope && !options.tools?.some(tool=>tool.name === REPLY_TOOL)) {
@@ -347,12 +354,12 @@ export async function* guard(options, next, complete, onDiagnostic = ()=>{}, dir
     } else if (finalKind === 'stop' && result.blocks.every(b=>b.type==='text' || b.type==='reasoning')) {
       raw = result.blocks.filter(b=>b.type==='text').map(b=>b.text).join('');
     } else { report('finalize',attempt+1,'unexpected_block'); if (finalPublished.text) break; continue; }
-    const reply = parseReply(raw);
+    const {reply,validation} = decodeReply(raw);
     if (reply !== null) {
       yield* emitReply(reply,usage,finalPublished,historyEnvelope);
       return;
     }
-    report('finalize',attempt+1,'invalid_reply');
+    report('finalize',attempt+1,'invalid_reply',undefined,validation);
     if (finalPublished.text) break;
   }
   yield* emit([],usage,options.signal?.aborted ? aborted : unavailable);

@@ -136,21 +136,20 @@ func (e *Engine) archiveTeamWorkspace(ctx context.Context, key string, rec teamW
 		if x.sessions == nil {
 			continue
 		}
-		for _, k := range x.sessions.UserKeys() {
-			if chatOf(k) != key {
-				continue
-			}
-			_, sm := x.sessionContextForKey(k)
-			if sm == nil {
-				continue
-			}
-			for _, s := range sm.ListSessions(k) {
-				sessions = append(sessions, sessionDump{Project: x.name, SessionKey: k, ID: s.ID,
-					AgentSessionID: s.GetAgentSessionID(), History: s.GetHistory(0)})
+		// Load a persisted binding before scanning the in-memory workspace pool.
+		x.sessionContextForKey(key)
+		for _, sm := range x.allSessionManagers() {
+			for _, k := range sm.UserKeys() {
+				if normIsoChat(k) != key {
+					continue
+				}
+				for _, s := range sm.ListSessions(k) {
+					sessions = append(sessions, sessionDump{Project: x.name, SessionKey: k, ID: s.ID,
+						AgentSessionID: s.GetAgentSessionID(), History: s.GetHistory(0)})
+				}
 			}
 		}
 	}
-
 	dir := filepath.Join(e.dataDir, teamWorkspaceArchiveDir)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err

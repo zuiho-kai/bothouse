@@ -382,10 +382,20 @@ func stopTurnSupervisor(e *Engine) {
 }
 
 func startTurnSupervisor(e *Engine) {
-	turnSupOf(e).loop.Do(func() {
+	scan := turnSuperviseScan
+	s := turnSupOf(e)
+	s.loop.Do(func() {
+		s.mu.Lock()
+		if s.stopped || e.ctx.Err() != nil {
+			s.mu.Unlock()
+			return
+		}
+		s.wg.Add(1)
+		s.mu.Unlock()
 		go func() {
+			defer s.wg.Done()
 			for {
-				if !e.sleepCtx(turnSuperviseScan) {
+				if !e.sleepCtx(scan) {
 					return
 				}
 				superviseScan(e)

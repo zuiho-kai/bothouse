@@ -23,9 +23,13 @@ func taskOwnerOf(it teamTaskBoardItem) string {
 	if !strings.Contains(c, ":") {
 		c = "discord:" + c
 	}
-	plat, id, _ := strings.Cut(chatOf(c), ":")
+	chat := normSecretaryChatKey(c)
+	plat, id, _ := strings.Cut(chat, ":")
 	if plat == "" || id == "" {
 		return ""
+	}
+	if plat == "qq" && id == "g" {
+		return chat
 	}
 	return plat + ":" + id
 }

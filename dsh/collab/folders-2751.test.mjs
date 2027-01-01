@@ -405,6 +405,7 @@ test('permission card: allow_channel switches the channel to full access and ans
   const hub = makeHub();
   hub.store.setWorkspacePath(1, '/project');
   const gw = new CloudWebGateway(hub, { token: 't', logger: quiet });
+  gw.access = { table: () => TABLE };
   const changed = []; gw.onAccessChanged = r => changed.push(r);
   const bot = connect(gw, 'bot=ju&name=橘');
   hub.store.setChannelAccess(1, 'ask');
@@ -453,12 +454,60 @@ test('unbound channels use least access in settings and outgoing tool requests',
     assert.equal(cleared.status, 200);
     assert.equal(cleared.result.folder_set, false);
     assert.deepEqual(gateway.accessOf(1, 'cc'), { access: 'readonly' });
+    // Re-binding a new folder must not silently restore full access from before clearing.
+    const rebound = await call(route, 'PATCH', '/collab/api/rooms/1/settings', { workspace_path: f.docs });
+    assert.equal(rebound.status, 200);
+    assert.equal(rebound.result.access.choice, 'readonly');
+    assert.deepEqual(gateway.accessOf(1, 'cc'), { access: 'readonly' });
+    // Member-level full access is cleared too when the main folder is removed.
+    hub.store.setChannelAccess(1, 'ask');
+    hub.store.setMemberAccess(1, 'cc', 'full');
+    assert.deepEqual(gateway.accessOf(1, 'cc'), { access: 'full' });
+    hub.store.setWorkspacePath(1, null);
+    hub.store.setWorkspacePath(1, f.proj);
+    assert.equal(hub.store.accessChoices(1).channel, 'ask');
+    assert.equal(hub.store.accessChoices(1).members.has('cc'), false);
+    assert.deepEqual(gateway.accessOf(1, 'cc'), { access: 'ask' });
+  } finally { hub.store.close(); }
+});
+
+test('binding an unbound channel clears stale legacy full access rows', async () => {
+  const f = fixture();
+  const hub = makeHub();
+  try {
+    const levels = { readonly: { mode: 'plan', level: 'readonly', fence: 'half' }, ask: { mode: 'default', level: 'ask', fence: 'half' }, full: { mode: 'bypassPermissions', level: 'full' } };
+    const table = new Map([['cc', { own: levels.readonly, levels }], ['ju', { own: levels.readonly, levels }]]);
+    const gateway = new CloudWebGateway(hub, quiet, { token: 'test' });
+    gateway.access = { table: () => table };
+    // Simulate a legacy DB where an unbound channel still holds channel-level full access.
+    hub.store.setChannelAccess(1, 'full');
+    assert.equal(hub.store.boundPath(1), undefined);
+    assert.equal(hub.store.accessChoices(1).channel, 'readonly');
+    hub.store.setWorkspacePath(1, f.proj, '/fallback');
+    assert.equal(hub.store.accessChoices(1).channel, 'readonly');
+    assert.deepEqual(gateway.accessOf(1, 'cc'), { access: 'readonly' });
+
+    // Simulate stale member-level full access beside a channel-level ask on an unbound channel.
+    hub.store.setChannelAccess(2, 'ask');
+    hub.store.setMemberAccess(2, 'cc', 'full');
+    assert.equal(hub.store.boundPath(2), undefined);
+    hub.store.setWorkspacePath(2, f.docs, '/fallback');
+    assert.equal(hub.store.accessChoices(2).channel, 'ask');
+    assert.equal(hub.store.accessChoices(2).members.has('cc'), false);
+    assert.deepEqual(gateway.accessOf(2, 'cc'), { access: 'ask' });
+
+    // Rebinding an already-bound channel preserves a freshly granted full level.
+    hub.store.setChannelAccess(1, 'full');
+    hub.store.setWorkspacePath(1, f.docs, '/fallback');
+    assert.equal(hub.store.accessChoices(1).channel, 'full');
+    assert.deepEqual(gateway.accessOf(1, 'cc'), { access: 'full' });
   } finally { hub.store.close(); }
 });
 
 test('permission cards cannot grant channel-wide full access without a folder', async () => {
   const hub = makeHub();
   const gw = new CloudWebGateway(hub, { token: 't', logger: quiet });
+  gw.access = { table: () => TABLE };
   const bot = connect(gw, 'bot=ju&name=Agent');
   const prompt = () => bot.frame({ type: 'buttons', session_key: 'cloud_web:room-1', reply_ctx: 'room-1', content: 'Permission', buttons: [[{ Text: 'Allow all', Data: 'perm:allow_all' }]] });
   try {
@@ -475,5 +524,57 @@ test('permission cards cannot grant channel-wide full access without a folder', 
     assert.throws(() => gw.decidePermission(msg.id, 'allow_channel'), /选择频道文件夹/);
     assert.equal(JSON.parse(hub.store.message(msg.id).card).state, 'pending');
     assert.equal(bot.of('card_action').length, 0);
+  } finally { hub.store.close(); }
+});
+
+test('permission cards gate allow_channel on bridge access levels.full', async () => {
+  const hub = makeHub();
+  hub.store.setWorkspacePath(1, '/project');
+  hub.store.setChannelAccess(1, 'ask');
+  let table;
+  let touches = 0;
+  const gw = new CloudWebGateway(hub, { token: 't', logger: quiet });
+  gw.access = { table: () => table, touch: () => { touches++; } };
+  const changed = []; gw.onAccessChanged = r => changed.push(r);
+  const bot = connect(gw, 'bot=ag&name=AG');
+  const prompt = () => bot.frame({ type: 'buttons', session_key: 'cloud_web:room-1', reply_ctx: 'room-1', content: 'Permission', buttons: [[{ Text: 'Allow', Data: 'perm:allow' }, { Text: 'Deny', Data: 'perm:deny' }], [{ Text: 'Allow all', Data: 'perm:allow_all' }]] });
+  const assertBlocked = async (label, nextTable) => {
+    table = nextTable;
+    hub.store.setChannelAccess(1, 'ask');
+    prompt();
+    await tick();
+    const msg = hub.store.page(1).at(-1);
+    assert.equal(JSON.parse(msg.card).actions.some(a => a.decision === 'allow_channel'), false, label);
+    assert.throws(() => gw.decidePermission(msg.id, 'allow_channel'), label);
+    assert.equal(hub.store.accessChoices(1).channel, 'ask', `${label}: channel access unchanged`);
+    assert.equal(JSON.parse(hub.store.message(msg.id).card).state, 'pending', `${label}: card stays pending`);
+    assert.equal(bot.of('card_action').length, 0, `${label}: no card_action sent`);
+  };
+  try {
+    await assertBlocked('unknown access table', undefined);
+    await assertBlocked('member absent from table', new Map());
+    await assertBlocked('non-switchable member without levels', new Map([['ag', { own: { mode: 'default', level: 'ask', fence: 'full' } }]]));
+    await assertBlocked('member with levels missing full', new Map([['ag', { own: { mode: 'default', level: 'ask', fence: 'full' }, levels: { ask: { mode: 'default', level: 'ask', fence: 'full' }, readonly: { mode: 'read-only', level: 'readonly', fence: 'full' } } }]]));
+    assert.ok(touches > 0, 'permission button frame refreshes access table');
+
+    // Switchable member with levels.full gets allow_channel, unless revoked before click.
+    table = new Map([['ag', { own: { mode: 'default', level: 'ask', fence: 'full' }, levels: { full: { mode: 'bypassPermissions', level: 'full', fence: 'off' } } }]]);
+    prompt();
+    await tick();
+    const msg = hub.store.page(1).at(-1);
+    assert.equal(JSON.parse(msg.card).actions.some(a => a.decision === 'allow_channel'), true);
+    table = new Map([['ag', { own: { mode: 'default', level: 'ask', fence: 'full' } }]]);
+    assert.throws(() => gw.decidePermission(msg.id, 'allow_channel'), /不支持按频道切换权限/);
+    assert.equal(hub.store.accessChoices(1).channel, 'ask');
+    assert.equal(JSON.parse(hub.store.message(msg.id).card).state, 'pending');
+    assert.equal(bot.of('card_action').length, 0);
+
+    // Still switchable at decision time -> persists full and answers allow_all.
+    table = new Map([['ag', { own: { mode: 'default', level: 'ask', fence: 'full' }, levels: { full: { mode: 'bypassPermissions', level: 'full', fence: 'off' } } }]]);
+    const out = gw.decidePermission(msg.id, 'allow_channel');
+    assert.equal(JSON.parse(out.card).state, 'allowed_channel');
+    assert.equal(hub.store.accessChoices(1).channel, 'full');
+    assert.deepEqual(changed, [1]);
+    assert.deepEqual(bot.of('card_action').map(a => a.action), ['perm:allow_all']);
   } finally { hub.store.close(); }
 });

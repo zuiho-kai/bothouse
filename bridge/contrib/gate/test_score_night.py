@@ -12,6 +12,8 @@ WIKI = Path(_tmp.name) / "wiki"
 (WIKI / "bin").mkdir(parents=True)
 for f in ("invalidate.py", "lossless.py", "wikiroot.py", "forum_rules.py"):  # 同 setup_wiki.py：llmwiki/*.py 装进主 wiki 的 bin/
     (WIKI / "bin" / f).write_bytes((LLMWIKI / f).read_bytes())
+# An older wiki may still carry its own ranker with no wiki_module().
+(WIKI / "bin" / "forum_scores.py").write_text("# legacy ranker", encoding="utf-8")
 os.environ["GATE_WIKI"] = str(WIKI)
 for k in ("GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"):  # score_night 自己提交 wiki
     os.environ[k] = "t@t" if "EMAIL" in k else "t"
@@ -98,6 +100,28 @@ class T(unittest.TestCase):
         self.assertIn("score_night", log)
         st = json.loads((self.exp / "score-state.json").read_text())
         self.assertGreater(st["since"], 0)
+
+    def test_delayed_feedback_and_retry(self):
+        import scorecard
+        self.assertEqual(Path(forum_scores.__file__).resolve().parent, HERE)
+        push = self.exp / "push.jsonl"
+        first, follow, last = list(scorecard._recs(push))
+        # Another channel completes a turn while the cited channel waits.
+        other = [dict(r, key="discord:2", refs=[]) for r in (follow, last)]
+        push.write_text("".join(json.dumps(r) + "\n" for r in [first, *other]))
+        with patch.object(score_night, "judge", self.judge), patch.object(score_night, "invalidate", None):
+            self.assertEqual(score_night.main(), 0)
+            self.assertEqual(list(scorecard._recs(score_night.NIGHT))[-1]["input"], "no_matching_citations")
+            self.assertFalse([r for r in memvote._recs(memvote.VOTES) if r["by"] == "outcome"])
+            with push.open("a") as f:
+                f.write(json.dumps(dict(follow, t=last["t"])) + "\n")
+            with patch.object(scorecard, "run", return_value=([], [9])):
+                self.assertEqual(score_night.main(), 1)
+            self.assertEqual(list(scorecard._recs(score_night.NIGHT))[-1]["status"], "scorecard_failed")
+            self.assertEqual(score_night.main(), 0)
+            self.assertEqual(list(scorecard._recs(score_night.NIGHT))[-1]["input"], "no_completed_turns")
+            votes = [r for r in memvote._recs(memvote.VOTES) if r["by"] == "outcome"]
+            self.assertEqual([(v["key"], v["vote"], v["corrected"]) for v in votes], [("discord:1", -1, True)])
 
     def test_main_writes_scorecard_stat(self):
         """非 --dry 结算末尾调 scorecard.run，summary 写进当晚统计 first_try；--dry 不调（#2339）。"""

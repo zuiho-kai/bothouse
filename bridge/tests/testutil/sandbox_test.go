@@ -63,7 +63,7 @@ func TestSandboxClearsCredentialVars(t *testing.T) {
 			env = append(env, kv)
 		}
 	}
-	env = append(env, "OPENAI_API_KEY=sk-fake-from-parent", "CONEST_SANDBOX_CHILD_PROBE=1")
+	env = append(env, "OPENAI_API_KEY=sk-fake-from-parent", `CC_TEAM_RUNTIME={"version":1,"project":"worker","session_key":"discord:100"}`, "CONEST_SANDBOX_CHILD_PROBE=1")
 	cmd := exec.Command(os.Args[0], "-test.run=^TestSandboxChildSeesNoCredentials$", "-test.v")
 	cmd.Env = env
 	out, err := cmd.CombinedOutput()
@@ -81,6 +81,9 @@ func TestSandboxChildSeesNoCredentials(t *testing.T) {
 	}
 	if v := os.Getenv("OPENAI_API_KEY"); v != "" {
 		t.Fatalf("OPENAI_API_KEY=%q，沙箱应清空", v)
+	}
+	if v := os.Getenv("CC_TEAM_RUNTIME"); v != "" {
+		t.Fatalf("CC_TEAM_RUNTIME=%q，沙箱应清空", v)
 	}
 }
 

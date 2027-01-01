@@ -20,6 +20,8 @@
 
 </div>
 
+**[个人助手预览 · 看实机画面和上手步骤](next/README.md)**　装好 Node.js 24.5+ 后，Windows 可双击 `next/Start-Trial.cmd`，其他系统按[迁入演练](next/docs/transition.md)试用。要用自己的 API，运行 `node next/start.mjs --port 0 --open`，在「模型与设备」添加连接。两种方式都不下载模型。预览数据与原项目分开保存。已有项目的验收见 [Next Mac 整包](#next-mac)。
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero/pillars-zh-night.jpg" />
   <img src="docs/assets/readme/hero/pillars-zh-day.jpg" width="960" alt="为什么是 BotHouse：不跑偏（写代码的不验自己的活，换一个 AI 对照原话核对）；说人话（代码与日志留在独立工作区，主频道只回结论）；不用盯（长任务后台跑完自动续推，卡住会自己醒）；长记性（纠正一次全队记住，本地笔记跨会话不丢）" />
@@ -86,6 +88,28 @@ curl -fsSL https://raw.githubusercontent.com/zuiho-kai/bothouse/main/install.sh 
 
 本仓库即按此方式开发：至今已发布 104 个版本、合入两千余个 PR。详见[团队怎么运转](docs/readme-details.md#%E5%9B%A2%E9%98%9F%E6%80%8E%E4%B9%88%E8%BF%90%E8%BD%AC)、[Discord 任务帖子区](bridge/docs/task-forum.md)、[主角色协作脚本](bridge/contrib/lead/README.md)与[护栏和工具](bridge/contrib/hooks/README.md)。
 
+<a id="next-mac"></a>
+
+### 在 Discord 交代开发任务（Next Mac 整包）
+
+在 Discord 频道里，发起委托时只 @ 一个 Claude Code 或 Codex 角色，后续可以直接回复它的任务消息。你的账号须在该角色的允许名单中，并已明确配置为 BotHouse 管理员。该角色在此频道须有编辑权限。可以在需求消息中附上输入文件或图片。每版作者及独立复核者各获输入原件副本。多文件项目在原频道交付一个 ZIP，解压后按说明运行。新发的任务回执在重启后仍可回复，旧版未保存的回执可通过点名角色描述原任务来查询。用同一账号在原会话可跟进该角色的任务。
+
+查 PR 和 issue、合并代码、修改现有项目或访问线上服务时，角色直接用原会话已有的工具和权限处理。明确委托的离线后台文字任务和私聊独立文件交付直接开始。要先看方案，可以说「先给我方案，别动手」。群内交付文件前，角色会先问能否将附件发到本频道。直接回复即可。
+
+**能查看频道的人都能看到回信和终稿附件。** 如需保密，请从一开始就用已核实的本人账号私聊有编辑权限的角色。
+
+> 请 Claude Code 写个单文件工具 receipt.mjs，按项目和任务导出 BotHouse 各版耗时和费用，缺报标未知。请 Codex 独立运行检查，发现问题让作者修一次再复核。
+
+开发和复核可以用同一种 CLI，复核者会在新的只读会话中检查文件。如需对照源码，在要求中附上只读文件的绝对路径。群里只发可以公开的路径。你可以指定返修次数。允许返修又没指定次数时，作者按独立复核发现的问题修改，再交复核。你可以随时叫停。询问用量和费用可看到各版明细与总计，费用缺报显示未知。
+
+- **执行中**可以问「回执工具做到哪了？」或说「改成每版一行 JSON，其他照旧」。只说改动即可。每版使用新目录。要停下时说「取消回执工具这单」。
+- **交付后**从原频道或原私聊下载并运行终稿。执行中改口只交一次最新版。问「给我看回执工具的结果、耗时、用量和费用」。改口后另列从接单起的总耗时和各版已报用量、费用。缺报费用为未知。
+- **本人验收**时说明依据，例如「我跑过了，每版一行，验收通过」或「缺报显示成了零，退回这版」。退回后暂停，明确说「把缺报改为未知，重新做」才重做。
+
+改已有定时安排也可直接说「把我的每日提醒改到九点」，也可以说「只把每日提醒切到 Codex 的指定模型，保留原角色和收件人」。调度工具用 `bothouse cron edit <id> executor <CLI>:<model>` 修改原任务。每次执行沿用原工作目录，使用目标 CLI 的现有登录，新开独立会话，不导入旧聊天。说「恢复原设置」可撤销这次切换（`executor default`）。
+
+[Mac 整包](.github/workflows/next-mac.yml)沿用已有角色、频道、CLI 会话和定时任务。登录管理页，打开「全局任务与定时 → Next 项目任务」，选择项目即可查看进度、验收当前版或查阅只读历史。Discord 和支持送达确认的网页频道（`cloud_web`）仍兼容原命令。发送人须在 `allow_from` 中。仅设 `*` 时，只有已核实的 Discord 应用所有者能在私聊中使用。Next 队列保存明确委托的要求、结果和验收说明。普通聊天和定时任务只记运行信息，原会话和日志规则不变。
+
 <a id="memory"></a>
 
 ## 省 Token，也不丢记忆
@@ -138,6 +162,8 @@ BotHouse 只在本机调度，不经过第三方服务器，也不赚取 API 差
 | 飞书（Lark） | 单角色 / 团队派活 | 群聊或私聊直接对话，支持团队派活流程（[配置步骤](docs/connect-discord-feishu.md)） |
 | DSH（DeepSeek Harness） | 插件接入 | 在 DSH 桌面端或网页端打开频道页和像素工作台，支持下载 AI 生成的附件（[DSH 说明](docs/platforms/dsh.md)） |
 | QQ（官方机器人 / OneBot） | 已支持 | [官方机器人](bridge/docs/qqbot.md)群聊与私聊；接 OneBot / NapCat（开源 QQ 机器人框架）可开启[静默监听](docs/platforms/qq.md#%E9%9D%99%E9%BB%98%E7%9B%91%E5%90%AC%E7%BE%A4%E6%B6%88%E6%81%AF)，本地过滤闲聊，只把有用信息汇总私信给你 |
+
+团队频道同时有三件或更多独立事项在办时，点名主角色问「#2 做到哪了？」就能直接查看该项进度。编号用任务板上的实际编号。发「给 #2 补充：请核对手机版」可给对应的在办工作区排入补充。打开全局任务页，展开目标可查看步骤、依赖和验收依据。默认查进度不额外调用模型。
 
 <a id="extras"></a><a id="desk"></a><a id="screenshots"></a><a id="characters"></a><a id="iot"></a>
 

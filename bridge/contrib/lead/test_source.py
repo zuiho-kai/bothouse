@@ -163,7 +163,7 @@ class HeldBatchSpeakers(unittest.TestCase):
         start = now - dt.timedelta(hours=2)
         body = (_source.HELD_HEAD + "\n\n1. [bothouse sender_id=2 sender_name=\"Claude二号\" platform=discord chat_id=9]\n"
                 "（频道里你上次看到之后的消息，按时间顺序，都是本条消息之前的旧消息；这是真实记录，先读它再回答）\n"
-                f"[{now:%H:%M}，4 分钟前] zuiho_kai: 都叫你团队智能体，给团队用的\n\n（最新，回这条）\n【Claude二号】我搞反了\n\n"
+                f"[{now:%H:%M}，4 分钟前] bob_dev: 都叫你团队智能体，给团队用的\n\n（最新，回这条）\n【Claude二号】我搞反了\n\n"
                 "2. [bothouse sender_id=timer sender_name=\"timer\" platform=discord chat_id=9]\n（定时任务，回这条）\n验收提示")
         def read():
             out = _source._discussion([(now.isoformat(), "user", body)], [], start)
@@ -200,6 +200,39 @@ class TranscriptNamesTest(unittest.TestCase):
         with patch.object(Path, "home", return_value=home), patch.object(_source, "latest_parts", return_value=("", "", "做一下")):
             self.assertEqual(_source._transcript_names(["fresh", "missing"], start), {"做一下": "zz"})
             self.assertEqual(_source._transcript_names(["stale"], start), {})
+
+    def test_self_speaker_from_env_and_team_config(self):
+        with patch.dict(os.environ, {"BOTHOUSE_SELF_NAMES": "LeadBot", "CC_PROJECT": ""}):
+            self.assertTrue(_source._is_self_speaker("LeadBot"))
+            self.assertTrue(_source._is_self_speaker("LeadBot（bot）"))
+            self.assertTrue(_source._is_self_speaker("someone（你这个账号）"))
+            self.assertFalse(_source._is_self_speaker("alice"))
+
+        import importlib, lead
+
+        def check_roles():
+            lead_file = Path(tempfile.mkdtemp()) / "lead.json"
+            with patch.object(lead, "LEAD_FILE", lead_file):
+                # Default lead when CC_PROJECT is unset
+                with patch.dict(os.environ, {"CC_PROJECT": "", "BOTHOUSE_SELF_NAMES": ""}):
+                    self.assertTrue(_source._is_self_speaker("lead"))
+                    self.assertFalse(_source._is_self_speaker("helper"))
+                    self.assertFalse(_source._is_self_speaker("alice"))
+                # Sub role running with CC_PROJECT=helper must not treat default lead as self
+                with patch.dict(os.environ, {"CC_PROJECT": "helper", "BOTHOUSE_SELF_NAMES": ""}):
+                    self.assertTrue(_source._is_self_speaker("helper"))
+                    self.assertFalse(_source._is_self_speaker("lead"))
+                # Unknown CC_PROJECT must not fall back to default lead
+                with patch.dict(os.environ, {"CC_PROJECT": "external-bot", "BOTHOUSE_SELF_NAMES": ""}):
+                    self.assertTrue(_source._is_self_speaker("external-bot"))
+                    self.assertFalse(_source._is_self_speaker("lead"))
+                # Switched lead in lead.json when CC_PROJECT is unset
+                lead_file.write_text(json.dumps({"lead": "helper", "name": "helper", "at": "2026-12-23T00:00:00+00:00"}), encoding="utf-8")
+                with patch.dict(os.environ, {"CC_PROJECT": "", "BOTHOUSE_SELF_NAMES": ""}):
+                    self.assertTrue(_source._is_self_speaker("helper"))
+                    self.assertFalse(_source._is_self_speaker("lead"))
+
+        with_team(check_roles)
 
 
 if __name__ == "__main__":

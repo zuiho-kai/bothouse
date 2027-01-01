@@ -19,11 +19,29 @@ const { parseRange } = require('../range.js');
  * @param deps.token - 独立应用的访问凭据（只进请求头）。
  * @param deps.systemLanguage - 桌面系统的首选语言。
  */
-function createBridge({ isBridge, prefix, origin, token, systemLanguage }) {
+function createBridge({ isBridge, prefix, origin, token, standaloneReplySite, systemLanguage }) {
   let bridgeSeq = 0;
   /** id -> {resolve, reject}：一个请求对应宿主的一次回调应答 */
   const bridgePending = new Map();
   let bridgeCallbackUrl = '';
+  // Standalone already supplies its private settings URL to this process. Keep the
+  // capability here, and expose only the playback consumer routes to the renderer.
+  let replyToken;
+  if (standaloneReplySite) {
+    try {
+      const site = new URL(standaloneReplySite);
+      const candidate = new URLSearchParams(site.hash.slice(1)).get('token');
+      if (
+        site.origin === origin &&
+        site.pathname === '/standalone-ai/' &&
+        ['127.0.0.1', 'localhost'].includes(site.hostname) &&
+        /^[A-Za-z0-9_-]{43}$/.test(candidate || '')
+      )
+        replyToken = candidate;
+    } catch {
+      // A malformed settings URL leaves the private playback transport unavailable.
+    }
+  }
 
   /** 渲染端请求 → 宿主（请求行带回调 URL）；返回宿主应答（{status, contentType?, body?, file?}），超时抛错 */
   function bridgeRequest(method, url, body, timeoutMs = 45000, language) {
@@ -92,6 +110,41 @@ function createBridge({ isBridge, prefix, origin, token, systemLanguage }) {
   async function handleBridgeRequest(request) {
     const url = new URL(request.url); // dsh-pet-bridge://dsh-pet/dsh-pet-7340/...
     const method = request.method || 'GET';
+    if (url.pathname.startsWith('/replies/')) {
+      const expectedMethod =
+        url.pathname === '/replies/events'
+          ? 'GET'
+          : ['/replies/played', '/replies/interrupt'].includes(url.pathname)
+            ? 'POST'
+            : undefined;
+      const headers = { 'access-control-allow-origin': '*', 'cache-control': 'no-store' };
+      if (!replyToken || !expectedMethod || url.hostname !== 'dsh-pet')
+        return new Response(null, { status: 403, headers });
+      if (method === 'OPTIONS')
+        return new Response(null, {
+          status: 204,
+          headers: {
+            ...headers,
+            'access-control-allow-methods': expectedMethod,
+            'access-control-allow-headers': 'content-type',
+          },
+        });
+      if (method !== expectedMethod) return new Response(null, { status: 405, headers });
+      const response = await fetch(origin + url.pathname + url.search, {
+        method,
+        headers: {
+          'X-DSH-Pet-Token': replyToken,
+          ...(method === 'POST' ? { 'content-type': 'application/json' } : {}),
+        },
+        ...(method === 'POST' ? { body: await request.text() } : {}),
+        signal: request.signal,
+        redirect: 'error',
+      });
+      return new Response(response.body, {
+        status: response.status,
+        headers: { ...headers, 'content-type': response.headers.get('content-type') || 'application/json' },
+      });
+    }
     let body;
     // PATCH 也带体（待办的部分更新）：漏读会让宿主收到空体，把一次正常修改当成坏 JSON。
     if (method === 'POST' || method === 'PUT' || method === 'PATCH') {

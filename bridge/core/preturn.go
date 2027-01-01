@@ -128,6 +128,9 @@ const (
 // injectOrHold is injectIntoRunningTurn for a person's message: msg is queued as-is if the turn it was held for
 // ends before sending.
 func injectOrHold(e *Engine, p Platform, s *Session, msg *Message, interactiveKey, content string, images []ImageAttachment, files []FileAttachment) injectResult {
+	if e.next != nil && msg.nativeOrigin && nextReceiptReply(msg.ReplyCtx) {
+		return injectFailed // queue separately so this reply gets its own intake
+	}
 	return injectInto(e, s, interactiveKey, preTurnInput{content: content, replyCtx: msg.ReplyCtx, images: images, files: files, platform: p, msg: msg})
 }
 

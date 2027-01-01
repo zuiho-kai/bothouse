@@ -11,7 +11,7 @@ import (
 	"github.com/chenhg5/cc-connect/core"
 )
 
-// TestE2EMidTurnAfterAnswer replays 2026-11-26 20:34 (discord 1561556710097952888): a person asks
+// TestE2EMidTurnAfterAnswer replays 2026-11-26 20:34 (discord 1000000000000000115): a person asks
 // a question, then asks it again while the model is already writing its answer, so the second
 // message reaches the turn through the Stop hook. Before the fix the turn answered it a second
 // time and the bridge sent both answers as one reply.
