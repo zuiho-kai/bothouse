@@ -224,7 +224,7 @@ func keepRunningWorkActive(e *Engine, items []teamTaskBoardItem, chat string, no
 			}
 			if !teamReviewDisabled.Load() && !taskReviewOverdue(it, now) {
 				if dir != "" {
-					if receipt, err := readGoalReceipt(dir, it.ID); err == nil && receipt != nil && receipt.matches(&it) && receipt.Result == "stage" {
+					if receipt, err := readGoalReceipt(dir, it.ID); err == nil && receipt != nil && receipt.matches(&it) && swapReceiptMatchesDir(dir, &it, receipt) && receipt.Result == "stage" {
 						continue
 					}
 				}

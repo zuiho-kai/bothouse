@@ -652,7 +652,7 @@ func hasStageReceipt(dir string, item *teamTaskBoardItem) (*goalReceipt, bool) {
 		return nil, false
 	}
 	receipt, err := readGoalReceipt(dir, item.ID)
-	if err != nil || receipt == nil || !receipt.matches(item) || receipt.Result != "stage" {
+	if err != nil || receipt == nil || !receipt.matches(item) || !swapReceiptMatchesDir(dir, item, receipt) || receipt.Result != "stage" {
 		return nil, false
 	}
 	return receipt, true
@@ -2230,7 +2230,7 @@ func followStep(e *Engine, item teamTaskBoardItem, now time.Time) bool {
 			return true
 		}
 		record.request("当前步骤已交回，核实结果并安排下一步", now)
-		if receipt, err := readGoalReceipt(e.team.dir, item.ID); err == nil && receipt != nil && receipt.matches(&item) && receipt.Result == "stage" {
+		if receipt, err := readGoalReceipt(e.team.dir, item.ID); err == nil && receipt != nil && receipt.matches(&item) && swapReceiptMatchesDir(e.team.dir, &item, receipt) && receipt.Result == "stage" {
 			record.Reason = fmt.Sprintf("本阶段通过，按原目标补齐 %q", receipt.Remaining)
 		}
 		queued = queueFollow(e, item, record, now, nil)

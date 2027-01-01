@@ -666,7 +666,7 @@ func applyGoalReport(owner *Engine, report *pendingReport) error {
 	receipt := report.Closure
 	dir := taskBoardDir(owner)
 	root := owner.boardItemByID(receipt.Board)
-	if !receipt.matches(root) || root.DoneAt != "" {
+	if !receipt.matches(root) || !swapReceiptMatchesDir(dir, root, receipt) || root.DoneAt != "" {
 		return nil
 	}
 	if goalBlocked(root) {

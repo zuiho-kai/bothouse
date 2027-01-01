@@ -27,7 +27,7 @@ func postedStepStage(owner *Engine, source *pendingReport, step *teamTaskBoardIt
 		return false
 	}
 	goal := owner.boardItemByID(proof.Board)
-	if goalBlocked(goal) || !proof.matches(goal) || !goal.Goal || goal.WholeTask || goal.Chat != step.Chat || !slices.Contains(goal.GoalSteps, step.ID) || !slices.Contains(goal.DependsOn, step.ID) {
+	if goalBlocked(goal) || !proof.matches(goal) || !swapReceiptMatchesDir(taskBoardDir(owner), goal, proof) || !goal.Goal || goal.WholeTask || goal.Chat != step.Chat || !slices.Contains(goal.GoalSteps, step.ID) || !slices.Contains(goal.DependsOn, step.ID) {
 		return false
 	}
 	if proof.MilestoneGoal != 0 && (proof.MilestoneGoal != goal.ID || goal.Milestones == nil || goal.Milestones.Version != proof.MilestoneVersion || !slices.Contains(goal.Milestones.Reports, source.Key)) {
@@ -49,7 +49,7 @@ func stepSourceCurrent(owner *Engine, report *pendingReport, step *teamTaskBoard
 	}
 	owner.teamExit.mu.Unlock()
 	return source != nil && original.Key == report.StageReport && original.Body == report.Body && original.HeldBound == report.HeldBound &&
-		report.Closure.Worker == original.WorkModel && report.Closure.StepGoal > 0 && report.Closure.matches(step) && postedStepStage(owner, &original, step)
+		report.Closure.Worker == original.WorkModel && report.Closure.StepGoal > 0 && report.Closure.matches(step) && swapReceiptMatchesDir(taskBoardDir(owner), step, report.Closure) && postedStepStage(owner, &original, step)
 }
 
 func recoverStepStage(owner *Engine, source *pendingReport, step *teamTaskBoardItem) error {

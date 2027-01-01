@@ -480,10 +480,11 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 	if why := reportExecutionBlock(e, cp.Board, e.boardItemByID(cp.Board), cp.HeldBound); why != "" {
 		return errors.New(why)
 	}
-	if err := checkSwapVerifyOwner(e, e.boardItemByID(cp.Board)); err != nil {
+	boardItem := e.boardItemByID(cp.Board)
+	if err := checkSwapVerifyOwner(e, boardItem); err != nil {
 		return err
 	}
-	if err := checkSwapVerifyPass(e, &cp, cp.Board, firstNonEmpty(cp.PassedBy, e.name), ""); err != nil {
+	if err := checkSwapVerifyPass(e, &cp, cp.Board, swapVerifyPassActor(e, boardItem, cp.PassedBy), ""); err != nil {
 		return err
 	}
 	if cp.Closure != nil {

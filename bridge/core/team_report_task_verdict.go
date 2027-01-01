@@ -35,6 +35,7 @@ const teamTaskVerdictKeep = 7 * 24 * time.Hour
 type taskVerdict struct {
 	Action  string    `json:"action"` // "pass" | "reject"
 	Verdict string    `json:"verdict,omitempty"`
+	By      string    `json:"by,omitempty"`
 	At      time.Time `json:"at"`
 }
 
@@ -57,6 +58,11 @@ func readTaskVerdictsLocked(path string) map[int]taskVerdict {
 
 // recordTaskVerdict keeps the lead's pass or reject of board item hid (the newest wins).
 func recordTaskVerdict(dataDir string, hid int, action, verdict string, at time.Time) {
+	recordTaskVerdictBy(dataDir, hid, action, verdict, "", at)
+}
+
+// recordTaskVerdictBy records the verdict together with the verified caller identity.
+func recordTaskVerdictBy(dataDir string, hid int, action, verdict, by string, at time.Time) {
 	path := taskVerdictPath(dataDir)
 	if path == "" || hid <= 0 {
 		return
@@ -69,7 +75,7 @@ func recordTaskVerdict(dataDir string, hid int, action, verdict string, at time.
 			delete(all, id)
 		}
 	}
-	all[hid] = taskVerdict{Action: action, Verdict: verdict, At: at}
+	all[hid] = taskVerdict{Action: action, Verdict: verdict, By: strings.TrimSpace(by), At: at}
 	b, err := json.Marshal(all)
 	if err != nil {
 		return
@@ -149,9 +155,18 @@ func (e *Engine) settleFromTaskVerdict(key string) bool {
 		if strings.TrimSpace(v.Verdict) == "" {
 			return false
 		}
-		if err := checkSwapVerifyOwner(e, e.boardItemByID(cp.Board)); err != nil {
+		item := e.boardItemByID(cp.Board)
+		if err := checkSwapVerifyOwner(e, item); err != nil {
 			slog.Warn("report accept: skip task verdict settlement on non-reviewer engine", "board_item", cp.Board, "engine", e.name, "error", err)
 			return false
+		}
+		passer := firstNonEmpty(strings.TrimSpace(cp.PassedBy), strings.TrimSpace(v.By))
+		if err := checkSwapVerifyPass(e, &cp, cp.Board, swapVerifyPassActor(e, item, passer), ""); err != nil {
+			slog.Warn("report accept: skip task verdict settlement without verified swap passer", "board_item", cp.Board, "engine", e.name, "by", passer, "error", err)
+			return false
+		}
+		if strings.TrimSpace(cp.PassedBy) == "" && strings.TrimSpace(v.By) != "" {
+			setReportPasser(e, key, strings.TrimSpace(v.By))
 		}
 		err := e.deliverHeldReport(key, v.Verdict, false)
 		if errors.Is(err, errHeldReportSending) {

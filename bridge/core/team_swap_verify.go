@@ -513,11 +513,56 @@ func retireRehomedReport(from *Engine, key, targetName string) {
 	}
 }
 
+// swapVerifyPassActor returns the passer identity to validate against swap
+// verification rules. Active awaiting_author_verify items require an explicit
+// verified passer identity and never substitute the engine's own name.
+func swapVerifyPassActor(e *Engine, item *teamTaskBoardItem, explicitBy string) string {
+	actor := strings.TrimSpace(explicitBy)
+	if swapVerifyActive(swapVerifyAuthority(e, item)) {
+		return actor
+	}
+	if actor != "" || e == nil {
+		return actor
+	}
+	return strings.TrimSpace(e.name)
+}
+
+func heldReportByKey(e *Engine, key string) *pendingReport {
+	if e == nil || key == "" {
+		return nil
+	}
+	e.teamExit.mu.Lock()
+	defer e.teamExit.mu.Unlock()
+	rec := e.loadReportsLocked()[key]
+	if rec == nil || !rec.Held || rec.delivered() {
+		return nil
+	}
+	cp := *rec
+	return &cp
+}
+
+func sameSwapHeldReport(existing *pendingReport, report pendingReport, auth *teamTaskBoardItem) bool {
+	if existing == nil || existing.Key != report.Key || existing.Board != report.Board ||
+		existing.HeldBound != report.HeldBound || (existing.Closure != nil) != (report.Closure != nil) {
+		return false
+	}
+	if strings.TrimSpace(existing.SwapFixCommit) != "" {
+		if auth != nil && strings.TrimSpace(auth.FixCommit) != "" && !swapCommitMatches(existing.SwapFixCommit, auth.FixCommit) {
+			return false
+		}
+		if strings.TrimSpace(report.SwapFixCommit) != "" && !swapCommitMatches(existing.SwapFixCommit, report.SwapFixCommit) {
+			return false
+		}
+	}
+	return true
+}
+
 // rehomeSwapHeldReportForPass synchronously transfers an un-rehomed non-closure
 // swap report from a non-reviewer engine to the registered verifier engine
 // immediately before pass delivery and board closure, without queueing a
 // redundant wake job. Fails closed while leaving the source copy untouched if
-// the registered verifier engine is unavailable or persistence fails.
+// the registered verifier engine is unavailable, holds a conflicting closure
+// record, or persistence fails.
 func rehomeSwapHeldReportForPass(from *Engine, report pendingReport) (*Engine, *pendingReport, error) {
 	if from == nil || !report.Held || report.delivered() || report.Board <= 0 {
 		return nil, nil, fmt.Errorf("待验汇报状态无效，无法转交核验归属")
@@ -537,11 +582,18 @@ func rehomeSwapHeldReportForPass(from *Engine, report pendingReport) (*Engine, *
 	if err := checkSwapVerifyOwner(target, item); err != nil {
 		return nil, nil, err
 	}
-	if existing := target.heldReportFor(report.Board); existing != nil {
-		retireRehomedReport(from, report.Key, target.name)
-		if existing.Closure != nil && report.Closure == nil {
-			return nil, nil, fmt.Errorf("#%d 在登记核验人 %s 上已有闭环待验记录，请带 --closure 走独立验收放行", report.Board, target.name)
+	if report.Closure == nil {
+		for _, cand := range target.heldReportsFor(report.Board) {
+			if cand.Closure != nil {
+				return nil, nil, fmt.Errorf("#%d 在登记核验人 %s 上已有闭环待验记录，请带 --closure 走独立验收放行", report.Board, target.name)
+			}
 		}
+	}
+	if existing := heldReportByKey(target, report.Key); existing != nil {
+		if !sameSwapHeldReport(existing, report, auth) {
+			return nil, nil, fmt.Errorf("#%d 在登记核验人 %s 上存在不匹配的同名待验记录，保留待验", report.Board, target.name)
+		}
+		retireRehomedReport(from, report.Key, target.name)
 		return target, existing, nil
 	}
 
@@ -560,11 +612,8 @@ func rehomeSwapHeldReportForPass(from *Engine, report pendingReport) (*Engine, *
 		return nil, nil, fmt.Errorf("转交待验汇报到登记核验人 %s 失败：%w", target.name, err)
 	}
 	if !ok {
-		if existing := target.heldReportFor(report.Board); existing != nil {
+		if existing := heldReportByKey(target, report.Key); sameSwapHeldReport(existing, report, auth) {
 			retireRehomedReport(from, report.Key, target.name)
-			if existing.Closure != nil && report.Closure == nil {
-				return nil, nil, fmt.Errorf("#%d 在登记核验人 %s 上已有闭环待验记录，请带 --closure 走独立验收放行", report.Board, target.name)
-			}
 			return target, existing, nil
 		}
 		return nil, nil, fmt.Errorf("转交待验汇报到登记核验人 %s 被去重拒绝，保留待验", target.name)
@@ -613,8 +662,10 @@ func rehomeSwapHeldReport(from *Engine, report pendingReport, onlyFailed bool) b
 	if target == from {
 		return false
 	}
-	if existing := target.heldReportFor(report.Board); existing != nil {
-		retireRehomedReport(from, report.Key, target.name)
+	if existing := heldReportByKey(target, report.Key); existing != nil {
+		if sameSwapHeldReport(existing, report, auth) {
+			retireRehomedReport(from, report.Key, target.name)
+		}
 		return true
 	}
 
@@ -645,9 +696,6 @@ func rehomeSwapHeldReport(from *Engine, report pendingReport, onlyFailed bool) b
 	} else {
 		moved.JobID = ""
 		moved.Exception = ""
-		if time.Since(moved.CreatedAt) >= leadAcceptTimeout {
-			moved.CreatedAt = time.Now()
-		}
 	}
 
 	ok, err := target.rememberReportErr(&moved)
@@ -657,7 +705,7 @@ func rehomeSwapHeldReport(from *Engine, report pendingReport, onlyFailed bool) b
 		return true
 	}
 	if !ok {
-		if target.heldReportFor(report.Board) != nil {
+		if sameSwapHeldReport(heldReportByKey(target, report.Key), report, auth) {
 			retireRehomedReport(from, report.Key, target.name)
 		}
 		return true

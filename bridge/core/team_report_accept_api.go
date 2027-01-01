@@ -163,7 +163,7 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 		if action == "pass" && rec != nil && rec.Closure != nil && rec.Closure.Result == "stage" {
 			action = "stage"
 		}
-		recordTaskVerdict(engines[0].dataDir, req.Board, action, storedVerdict, time.Now())
+		recordTaskVerdictBy(engines[0].dataDir, req.Board, action, storedVerdict, strings.TrimSpace(req.By), time.Now())
 	}
 	if rec == nil {
 		http.Error(w, "no text report of this board item is waiting for the lead's acceptance", http.StatusNotFound)

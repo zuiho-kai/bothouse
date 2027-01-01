@@ -997,3 +997,287 @@ func TestNonSwapGoalIndependentAcceptanceUnchanged(t *testing.T) {
 		t.Fatalf("valid independent pass = %d %s", wOK.Code, wOK.Body.String())
 	}
 }
+
+func TestSwapVerifyRehomePreservesIdentityPasserAndTimestamp(t *testing.T) {
+	newItem := func(id int) teamTaskBoardItem {
+		return teamTaskBoardItem{
+			ID: id, What: "verify appended fix", Short: "verify fix",
+			Chat: "discord:chat1", SK: "discord:chat1", WSWas: exitWSKey,
+			Who: "工作区1DispatcherA", Dispatcher: "dispatcherA",
+			OriginalAuthor: "authorB", FixAuthor: "dispatcherA", Reviewer: "authorB",
+			FixCommit: "bbbbbbb123", FixCommits: []string{"bbbbbbb123"},
+			SwapCount: 2, SwapLimit: 2, SwapState: "awaiting_author_verify",
+			Bound:      time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano),
+			ReturnedAt: time.Now().Add(-time.Minute).UTC(),
+		}
+	}
+	seed := func(t *testing.T, e *Engine, rec pendingReport) {
+		t.Helper()
+		if ok, err := e.rememberReportErr(&rec); !ok || err != nil {
+			t.Fatalf("seed %s on %s: ok=%v err=%v", rec.Key, e.name, ok, err)
+		}
+	}
+
+	t.Run("target holding closure rejects non-closure pass without retiring source or recording verdict", func(t *testing.T) {
+		rig := newSwapVerifyRig(t, defaultSwapRoles()...)
+		rig.installRealBoardScript(t)
+		from, target := rig.engines["dispatcherA"], rig.engines["authorB"]
+		item := newItem(940)
+		rig.writeBoard(t, item)
+		cur := pendingReport{
+			Key: "current-key", Board: item.ID, Held: true, HeldBound: item.Bound,
+			Platform: "discord", Chat: "chat1", Workspace: "ws1", Session: exitWSKey,
+			Bot: "DispatcherA", Kind: "report", Body: acceptBody, Headline: "current fix",
+			CreatedAt: time.Now().Add(-time.Minute), SwapFixCommit: item.FixCommit,
+		}
+		prior := cur
+		prior.Key = "earlier-closure-key"
+		prior.CreatedAt = cur.CreatedAt.Add(-time.Minute)
+		prior.Closure = &goalReceipt{Board: item.ID, Report: prior.Key}
+		seed(t, from, cur)
+		seed(t, target, prior)
+
+		w := rig.postVerdict(t, map[string]any{
+			"board": item.ID, "action": "pass", "verdict": "增量核验通过",
+			"by": target.name, "session": "discord:chat1", "fix_commit": item.FixCommit,
+			"scope_checked": true, "no_video": true,
+		})
+		if w.Code != http.StatusConflict {
+			t.Fatalf("status = %d %s, want 409", w.Code, w.Body.String())
+		}
+		if src := from.heldReportFor(item.ID); src == nil || src.Key != cur.Key {
+			t.Fatalf("refusal retired or lost source report: %+v", src)
+		}
+		if _, recorded := taskVerdictSince(rig.dataDir, item.ID, cur.CreatedAt); recorded {
+			t.Fatal("refusal must not record task verdict")
+		}
+		target.teamExit.mu.Lock()
+		priorDelivered := target.loadReportsLocked()[prior.Key].delivered()
+		target.teamExit.mu.Unlock()
+		if priorDelivered {
+			t.Fatal("refusal must not deliver target's earlier closure report")
+		}
+	})
+
+	for _, tc := range []struct {
+		name      string
+		oldCommit string
+	}{
+		{name: "target holding older non-closure delivers current report", oldCommit: "bbbbbbb123"},
+		{name: "target holding older drifted commit delivers current report", oldCommit: "aaaaaaa123"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newSwapVerifyRig(t, defaultSwapRoles()...)
+			rig.installRealBoardScript(t)
+			from, target := rig.engines["dispatcherA"], rig.engines["authorB"]
+			item := newItem(941)
+			rig.writeBoard(t, item)
+			cur := pendingReport{
+				Key: "current-key", Board: item.ID, Held: true, HeldBound: item.Bound,
+				Platform: "discord", Chat: "chat1", Workspace: "ws1", Session: exitWSKey,
+				Bot: "DispatcherA", Kind: "report", Body: acceptBody + "\ncurrent", Headline: "current fix",
+				CreatedAt: time.Now().Add(-time.Minute), SwapFixCommit: item.FixCommit,
+			}
+			prior := cur
+			prior.Key = "earlier-key"
+			prior.CreatedAt = cur.CreatedAt.Add(-time.Minute)
+			prior.Body = acceptBody + "\nearlier"
+			prior.Headline = "earlier fix"
+			prior.SwapFixCommit = tc.oldCommit
+			seed(t, from, cur)
+			seed(t, target, prior)
+
+			w := rig.postVerdict(t, map[string]any{
+				"board": item.ID, "action": "pass", "verdict": "增量核验通过",
+				"by": target.name, "session": "discord:chat1", "fix_commit": item.FixCommit,
+				"scope_checked": true, "no_video": true,
+			})
+			if w.Code != http.StatusOK {
+				t.Fatalf("pass failed: %d %s", w.Code, w.Body.String())
+			}
+			target.teamExit.mu.Lock()
+			priorRec := target.loadReportsLocked()[prior.Key]
+			curRec := target.loadReportsLocked()[cur.Key]
+			priorVerdict := ""
+			if priorRec != nil {
+				priorVerdict = priorRec.Verdict
+			}
+			curDelivered := curRec != nil && curRec.delivered()
+			curVerdict := ""
+			if curRec != nil {
+				curVerdict = curRec.Verdict
+			}
+			target.teamExit.mu.Unlock()
+			if !strings.HasPrefix(priorVerdict, sameTaskVerdict("pass", "")) {
+				t.Fatalf("earlier report must be ended as superseded copy without posting, got verdict=%q", priorVerdict)
+			}
+			if !curDelivered || curVerdict != "增量核验通过" {
+				t.Fatalf("current report was not transferred and delivered on target: delivered=%v verdict=%q", curDelivered, curVerdict)
+			}
+			sent := strings.Join(rig.platform.sentTo("discord:chat1"), "\n")
+			if !strings.Contains(sent, "current") || strings.Contains(sent, "earlier") {
+				t.Fatalf("posted chat content must be current report only, got: %q", sent)
+			}
+			rig.assertBoardClosed(t, item.ID)
+		})
+	}
+
+	t.Run("recovery with older target report transfers newest report instead of dropping it", func(t *testing.T) {
+		rig := newSwapVerifyRig(t, defaultSwapRoles()...)
+		from, target := rig.engines["dispatcherA"], rig.engines["authorB"]
+		item := newItem(942)
+		rig.writeBoard(t, item)
+		cur := pendingReport{
+			Key: "current-key", Board: item.ID, Held: true, HeldBound: item.Bound,
+			Platform: "discord", Chat: "chat1", Workspace: "ws1", Session: exitWSKey,
+			Bot: "DispatcherA", Kind: "report", Body: acceptBody + "\ncurrent", Headline: "current fix",
+			CreatedAt: time.Now().Add(-time.Minute), SwapFixCommit: item.FixCommit,
+		}
+		prior := cur
+		prior.Key = "earlier-key"
+		prior.CreatedAt = cur.CreatedAt.Add(-time.Minute)
+		seed(t, from, cur)
+		seed(t, target, prior)
+
+		from.recoverPendingReports(false)
+		got := target.heldReportFor(item.ID)
+		if got == nil || got.Key != cur.Key {
+			t.Fatalf("target newest report = %+v, want %s", got, cur.Key)
+		}
+	})
+
+	t.Run("expired verified pass preserves original CreatedAt and settles on real board", func(t *testing.T) {
+		rig := newSwapVerifyRig(t, defaultSwapRoles()...)
+		rig.installRealBoardScript(t)
+		from, target := rig.engines["dispatcherA"], rig.engines["authorB"]
+		item := newItem(943)
+		rig.writeBoard(t, item)
+		origTime := time.Now().Add(-leadAcceptTimeout - time.Minute)
+		rec := pendingReport{
+			Key: "expired-verified-key", Board: item.ID, Held: true, HeldBound: item.Bound,
+			Platform: "discord", Chat: "chat1", Workspace: "ws1", Session: exitWSKey,
+			Bot: "DispatcherA", Kind: "report", Body: acceptBody, Headline: "verified fix",
+			CreatedAt: origTime, PassedBy: target.name, SwapFixCommit: item.FixCommit,
+		}
+		seed(t, from, rec)
+		recordTaskVerdict(rig.dataDir, item.ID, "pass", "核验通过", time.Now().Add(-time.Second))
+
+		from.recoverPendingReports(false)
+		target.recoverPendingReports(false)
+		if held := target.heldReportFor(item.ID); held != nil {
+			t.Fatalf("verified pass lost after rehome: orig=%v cur=%v", origTime, held.CreatedAt)
+		}
+		rig.assertBoardClosed(t, item.ID)
+	})
+
+	t.Run("unsigned task verdict without passer identity cannot settle or close board", func(t *testing.T) {
+		rig := newSwapVerifyRig(t, defaultSwapRoles()...)
+		rig.installRealBoardScript(t)
+		from, target := rig.engines["dispatcherA"], rig.engines["authorB"]
+		item := newItem(944)
+		rig.writeBoard(t, item)
+		rec := pendingReport{
+			Key: "unsigned-pass-key", Board: item.ID, Held: true, HeldBound: item.Bound,
+			Platform: "discord", Chat: "chat1", Workspace: "ws1", Session: exitWSKey,
+			Bot: "DispatcherA", Kind: "report", Body: acceptBody, Headline: "unsigned fix",
+			CreatedAt: time.Now().Add(-time.Minute), SwapFixCommit: item.FixCommit,
+		}
+		seed(t, from, rec)
+		recordTaskVerdict(rig.dataDir, item.ID, "pass", "未签身份放行", time.Now().Add(-time.Second))
+
+		from.recoverPendingReports(false)
+		target.recoverPendingReports(false)
+		if calls, err := os.ReadFile(rig.boardLog); err == nil && len(calls) > 0 {
+			t.Fatalf("unsigned pass must not invoke board close, got: %s", calls)
+		}
+		if held := target.heldReportFor(item.ID); held == nil {
+			t.Fatal("unsigned pass must keep pending report on target")
+		}
+	})
+
+	t.Run("signed task verdict with verified reviewer settles on real board", func(t *testing.T) {
+		rig := newSwapVerifyRig(t, defaultSwapRoles()...)
+		rig.installRealBoardScript(t)
+		from, target := rig.engines["dispatcherA"], rig.engines["authorB"]
+		item := newItem(946)
+		rig.writeBoard(t, item)
+		rec := pendingReport{
+			Key: "signed-verdict-pass-key", Board: item.ID, Held: true, HeldBound: item.Bound,
+			Platform: "discord", Chat: "chat1", Workspace: "ws1", Session: exitWSKey,
+			Bot: "DispatcherA", Kind: "report", Body: acceptBody, Headline: "signed verdict fix",
+			CreatedAt: time.Now().Add(-leadAcceptTimeout - time.Minute), SwapFixCommit: item.FixCommit,
+		}
+		seed(t, from, rec)
+		recordTaskVerdictBy(rig.dataDir, item.ID, "pass", "核验人签名放行", target.name, time.Now().Add(-time.Second))
+
+		from.recoverPendingReports(false)
+		target.recoverPendingReports(false)
+		if held := target.heldReportFor(item.ID); held != nil {
+			t.Fatalf("signed pass did not settle on target: %+v", held)
+		}
+		rig.assertBoardClosed(t, item.ID)
+	})
+}
+
+func TestSwapVerifyRecoverySkipsDriftedStageReceipt(t *testing.T) {
+	rig := newSwapVerifyRig(t, defaultSwapRoles()...)
+	reviewer := rig.engines["authorB"]
+	item := teamTaskBoardItem{
+		ID: 945, What: "verify stage drift", Short: "stage drift",
+		Chat: "discord:chat1", SK: "discord:chat1", WSWas: exitWSKey,
+		Who: "工作区1DispatcherA", Dispatcher: "dispatcherA",
+		OriginalAuthor: "authorB", FixAuthor: "dispatcherA", Reviewer: "authorB",
+		FixCommit: "bbbbbbb123", FixCommits: []string{"bbbbbbb123"},
+		SwapCount: 1, SwapLimit: 2, SwapState: "awaiting_author_verify",
+		GoalVersion: 1, ClosureOriginal: "## 验收标准\n核验增量",
+		Bound:      time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano),
+		ReturnedAt: time.Now().UTC(),
+	}
+	rig.writeBoard(t, item)
+	rec := pendingReport{
+		Board: item.ID, Key: "prior-stage-key", Held: true, HeldBound: item.Bound,
+		Platform: "discord", Chat: "chat1", WorkModel: "model-alpha", Bot: "DispatcherA",
+		SwapFixCommit: item.FixCommit, GoalPending: true, DeliveredAt: time.Now(),
+		CreatedAt: time.Now().Add(-time.Minute),
+	}
+	rec.Closure = newGoalReceipt(reviewer, &item, &rec)
+	if rec.Closure == nil {
+		t.Fatal("newGoalReceipt returned nil")
+	}
+	rec.Closure.goalDecision = goalDecision{
+		Result: "stage", NextAction: "continue",
+		Required: []string{"a", "b"}, Stages: map[string]string{"a": "done"}, Remaining: "b",
+	}
+	rec.Closure.Worker = "model-alpha"
+	rec.Closure.Reviewer = "model-beta"
+	rec.Closure.Coverage = "round 1 stage"
+	if !rec.Closure.current(reviewer) {
+		t.Fatal("round-1 stage receipt should be current before drift")
+	}
+	if ok, err := reviewer.rememberReportErr(&rec); !ok || err != nil {
+		t.Fatalf("seed stage report: ok=%v err=%v", ok, err)
+	}
+
+	// Advance to round 2 with swapped roles and new commit before restart recovery runs.
+	item.FixCommit = "ccccccc123"
+	item.FixCommits = append(item.FixCommits, item.FixCommit)
+	item.SwapCount++
+	item.FixAuthor, item.Reviewer = item.Reviewer, item.FixAuthor
+	rig.writeBoard(t, item)
+	if rec.Closure.current(reviewer) {
+		t.Fatal("receipt should no longer be current after round-2 swap")
+	}
+
+	reviewer.recoverPendingReports(false)
+	saved, err := readGoalReceipt(rig.boardDir, item.ID)
+	if err != nil {
+		t.Fatalf("readGoalReceipt: %v", err)
+	}
+	if saved != nil {
+		t.Fatalf("recovery persisted stale round-1 stage receipt after round-2 swap: %+v", saved)
+	}
+	item.own = item.Chat
+	if !keepRunningWorkActive(reviewer, []teamTaskBoardItem{item}, item.Chat, time.Now()) {
+		t.Fatal("round-2 swapped card must remain active after stale stage recovery is skipped")
+	}
+}
