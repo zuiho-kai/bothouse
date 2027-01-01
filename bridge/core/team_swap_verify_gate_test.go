@@ -2,6 +2,7 @@ package core
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -1455,4 +1456,100 @@ func TestSwapVerifyRecoveryBindingClosureAndInbox(t *testing.T) {
 			t.Fatalf("drifted commit verdict must not post: %q", sent)
 		}
 	})
+}
+
+func TestSwapVerifyBatchRecoveryPreservesLaterFinalReport(t *testing.T) {
+	for _, mode := range []string{"before-transfer", "after-transfer"} {
+		t.Run(mode, func(t *testing.T) {
+			rig := newSwapVerifyRig(t, defaultSwapRoles()...)
+			rig.installRealBoardScript(t)
+			from, target := rig.engines["dispatcherA"], rig.engines["authorB"]
+			item := teamTaskBoardItem{
+				ID: 955, What: "verify appended fix", Short: "verify appended fix",
+				Chat: "discord:chat1", SK: "discord:chat1", WS: exitWSKey, WSWas: exitWSKey,
+				Who: "工作区1DispatcherA", Dispatcher: "dispatcherA",
+				OriginalAuthor: "authorB", FixAuthor: "dispatcherA", Reviewer: "authorB",
+				FixCommit: "bbbbbbb123", FixCommits: []string{"bbbbbbb123"},
+				SwapCount: 1, SwapLimit: 2, SwapState: "awaiting_author_verify",
+				Bound: time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano),
+			}
+			rig.writeBoard(t, item)
+
+			hold := func(batch bool, label string) {
+				ctx := context.WithValue(from.ctx, exitOutcomeKey{}, &exitOutcome{batch: batch})
+				from.holdReportForLead(ctx, rig.platform, "chat1", "ws1", "DispatcherA", acceptBody+"\n"+label, exitWSKey, item.ID, label, "", "", &item)
+			}
+
+			hold(true, "EARLIER_BATCH")
+			prev := target.heldReportFor(item.ID)
+			if prev == nil || !prev.Batch {
+				t.Fatalf("expected held batch report on target, got: %+v", prev)
+			}
+
+			rig.platform.mu.Lock()
+			rig.platform.failSends = 1
+			rig.platform.mu.Unlock()
+			w := rig.postVerdict(t, map[string]any{
+				"board": item.ID, "action": "pass", "verdict": "本批已核实",
+				"by": target.name, "session": item.Chat, "fix_commit": item.FixCommit,
+				"scope_checked": true, "no_video": true,
+			})
+			if w.Code != http.StatusBadGateway {
+				t.Fatalf("batch pass status = %d, want 502: %s", w.Code, w.Body.String())
+			}
+			verdict, ok := taskVerdictSince(target.dataDir, item.ID, prev.CreatedAt)
+			if !ok || verdict.ReportKey != prev.Key {
+				t.Fatalf("expected bound batch verdict, got ok=%v verdict=%+v", ok, verdict)
+			}
+
+			// Reviewer temporarily offline while the subsequent final report is handed back.
+			target.platformReady = map[Platform]bool{}
+			hold(false, "LATER_FINAL")
+			fresh := from.heldReportFor(item.ID)
+			if fresh == nil || fresh.Batch || fresh.Closure != nil || !fresh.CreatedAt.After(verdict.At) {
+				t.Fatalf("expected fresh later final report on source, got: %+v", fresh)
+			}
+
+			target.platformReady = map[Platform]bool{rig.platform: true}
+			holder := from
+			if mode == "after-transfer" {
+				from.recoverPendingReports(false)
+				holder = target
+				if heldReportByKey(target, fresh.Key) == nil {
+					t.Fatal("expected later final report transferred to target before batch recovery")
+				}
+			}
+
+			target.recoverPendingReports(false)
+
+			holder.teamExit.mu.Lock()
+			cur := *holder.loadReportsLocked()[fresh.Key]
+			holder.teamExit.mu.Unlock()
+			sent := strings.Join(rig.platform.sentTo(item.Chat), " | ")
+			if !strings.Contains(sent, "EARLIER_BATCH") || strings.Contains(sent, "LATER_FINAL") {
+				t.Fatalf("batch recovery channel posts = %q, want only EARLIER_BATCH", sent)
+			}
+			if calls, err := os.ReadFile(rig.boardLog); err == nil && len(calls) > 0 {
+				t.Fatalf("batch recovery must not close board: %q", calls)
+			}
+			if cur.Superseded || heldReportByKey(holder, fresh.Key) == nil {
+				t.Fatalf("prior batch recovery retired later unverified final report: superseded=%v verdict=%q", cur.Superseded, cur.Verdict)
+			}
+
+			// Passing the later final report afterward succeeds and closes the board once.
+			w2 := rig.postVerdict(t, map[string]any{
+				"board": item.ID, "action": "pass", "verdict": "最终增量核验通过",
+				"by": target.name, "session": item.Chat, "fix_commit": item.FixCommit,
+				"scope_checked": true, "no_video": true,
+			})
+			if w2.Code != http.StatusOK {
+				t.Fatalf("later final pass status = %d, want 200: %s", w2.Code, w2.Body.String())
+			}
+			sentAfter := strings.Join(rig.platform.sentTo(item.Chat), " | ")
+			if !strings.Contains(sentAfter, "LATER_FINAL") {
+				t.Fatalf("later final report was not delivered: %q", sentAfter)
+			}
+			rig.assertBoardClosed(t, item.ID)
+		})
+	}
 }

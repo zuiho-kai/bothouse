@@ -167,12 +167,13 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 			return
 		}
 	}
+	verdictAt := time.Now()
 	if len(engines) > 0 {
 		action := req.Action
 		if action == "pass" && rec != nil && rec.Closure != nil && rec.Closure.Result == "stage" {
 			action = "stage"
 		}
-		recordTaskVerdictFor(engines[0].dataDir, req.Board, action, storedVerdict, strings.TrimSpace(req.By), rec, strings.TrimSpace(req.FixCommit), time.Now())
+		recordTaskVerdictFor(engines[0].dataDir, req.Board, action, storedVerdict, strings.TrimSpace(req.By), rec, strings.TrimSpace(req.FixCommit), verdictAt)
 	}
 	if rec == nil {
 		http.Error(w, "no text report of this board item is waiting for the lead's acceptance", http.StatusNotFound)
@@ -235,16 +236,9 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 			slog.Info("report accept: pass recorded; post still running, answering now", "board_item", rec.Board, "grace", verdictPostGrace)
 		}
 	}
-	// Other held copies of the same task (any engine) end with this verdict too: one post per task,
-	// the rest are not left to time out 「主角色未验收」.
-	for _, e := range engines {
-		for _, other := range e.heldReportsFor(req.Board) {
-			if other.Key == rec.Key && e == owner {
-				continue
-			}
-			e.endHeldReportAs(other.Key, sameTaskVerdict(req.Action, storedVerdict), req.Action == "reject")
-		}
-	}
+	// Other held copies of the same task covered by this verdict end with it too: one post per
+	// handback, while newer handbacks or independent final/closure reports remain pending.
+	retireSupersededHeldReports(engines, owner, rec, verdictAt, req.Action, storedVerdict)
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(res)
 }

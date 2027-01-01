@@ -179,6 +179,7 @@ func (e *Engine) settleFromTaskVerdict(key string) bool {
 			return false
 		}
 		if v.ReportKey != "" && v.ReportKey != cp.Key {
+			var boundCopy *pendingReport
 			var boundHeld, boundPosted bool
 			for _, sibling := range append([]*Engine{e}, e.watchEngines()...) {
 				if sibling == nil {
@@ -188,18 +189,20 @@ func (e *Engine) settleFromTaskVerdict(key string) bool {
 				bound := sibling.loadReportsLocked()[v.ReportKey]
 				if bound != nil {
 					if bound.Held && !bound.delivered() {
-						boundHeld = true
+						bc := *bound
+						boundHeld, boundCopy = true, &bc
 					} else if bound.delivered() && !bound.Rejected && !bound.Rehomed && !bound.Superseded {
-						boundPosted = true
+						bc := *bound
+						boundPosted, boundCopy = true, &bc
 					}
 				}
 				sibling.teamExit.mu.Unlock()
 			}
-			if boundPosted {
+			if boundPosted && verdictCoversOtherReport(boundCopy, &cp, v.At, false) {
 				e.endHeldReportAs(key, sameTaskVerdict("pass", v.Verdict), false)
 				return true
 			}
-			if boundHeld {
+			if boundHeld && verdictCoversOtherReport(boundCopy, &cp, v.At, false) {
 				// Leave settlement to the verified report bound to this verdict.
 				return true
 			}
@@ -236,17 +239,7 @@ func (e *Engine) settleFromTaskVerdict(key string) bool {
 			return false
 		}
 		slog.Info("report accept: held report settled by the task's pass", "board_item", cp.Board, "at", v.At)
-		for _, sibling := range append([]*Engine{e}, e.watchEngines()...) {
-			if sibling == nil {
-				continue
-			}
-			for _, other := range sibling.heldReportsFor(cp.Board) {
-				if other.Key == key && sibling == e {
-					continue
-				}
-				sibling.endHeldReportAs(other.Key, sameTaskVerdict("pass", v.Verdict), false)
-			}
-		}
+		retireSupersededHeldReports(append([]*Engine{e}, e.watchEngines()...), e, &cp, v.At, "pass", v.Verdict)
 		// Same as the pass call (team_report_accept_api.go): the pass is the acceptance and the
 		// board item closes, except a progress report on a task waiting outside (#1378), which
 		// stays parked and comes back by itself.
@@ -265,4 +258,55 @@ func (e *Engine) settleFromTaskVerdict(key string) bool {
 		return true
 	}
 	return false
+}
+
+// verdictCoversOtherReport reports whether a verdict issued at verdictAt for settled
+// covers another held record of the same board item, keeping newer handbacks and
+// independent final/closure reports intact.
+func verdictCoversOtherReport(settled, other *pendingReport, verdictAt time.Time, rejected bool) bool {
+	if settled == nil || other == nil {
+		return false
+	}
+	if !verdictAt.IsZero() && other.CreatedAt.After(verdictAt) {
+		return false
+	}
+	if settled.Batch || settled.Waiting {
+		if !other.Batch && !other.Waiting {
+			return false
+		}
+		if other.CreatedAt.After(settled.CreatedAt) {
+			return false
+		}
+	}
+	if !rejected && settled.Closure == nil && other.Closure != nil {
+		return false
+	}
+	if settled.HeldBound != "" && other.HeldBound != "" && other.HeldBound != settled.HeldBound && other.CreatedAt.After(settled.CreatedAt) {
+		return false
+	}
+	return true
+}
+
+// retireSupersededHeldReports ends earlier held copies of settled.Board covered by the
+// verdict issued at verdictAt while leaving later or independent held reports pending.
+func retireSupersededHeldReports(engines []*Engine, owner *Engine, settled *pendingReport, verdictAt time.Time, action, storedVerdict string) {
+	if settled == nil || settled.Board <= 0 {
+		return
+	}
+	rejected := action == "reject"
+	verdict := sameTaskVerdict(action, storedVerdict)
+	for _, sibling := range engines {
+		if sibling == nil {
+			continue
+		}
+		for _, other := range sibling.heldReportsFor(settled.Board) {
+			if other.Key == settled.Key && sibling == owner {
+				continue
+			}
+			if !verdictCoversOtherReport(settled, &other, verdictAt, rejected) {
+				continue
+			}
+			sibling.endHeldReportAs(other.Key, verdict, rejected)
+		}
+	}
 }
