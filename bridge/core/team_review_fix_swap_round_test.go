@@ -1,6 +1,7 @@
 package core
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -678,4 +679,67 @@ func TestReviewFixSwapResetCountReconcilesNewFixAndConcludesOnPass(t *testing.T)
 			t.Fatalf("post-reset verifier PASS must conclude stage review: %+v", rec)
 		}
 	})
+}
+
+// A manual review by the fix's own author cannot verify that fix, even when it started after
+// the fix was registered; the same card held by someone else still can.
+func TestReviewFixSwapRejectsFixAuthorManualReview(t *testing.T) {
+	for _, tc := range []struct {
+		name, who       string
+		archive, accept bool
+	}{
+		{name: "fix_author_on_board", who: "工作区2reviewerA"},
+		{name: "fix_author_trailing_workspace", who: "reviewerA（工作区2）"},
+		{name: "fix_author_display_name", who: "工作区2复审员"},
+		{name: "fix_author_archived", who: "工作区2reviewerA", archive: true},
+		{name: "other_member_on_board", who: "工作区2worker", accept: true},
+		{name: "other_member_archived", who: "工作区2worker", archive: true, accept: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, step, job := swapRoundRig(t, teamTaskBoardItem{ID: 821})
+			display := "复审员"
+			r.roles["reviewerA"].displayName.Store(&display)
+			r.at(2)
+			step = registerSwapFix(r, step, "deadbeef")
+			manual := teamTaskBoardItem{
+				ID: 822, What: "incremental manual review", Status: "在做", Chat: "room:main", SK: "room:main",
+				Who: tc.who, Dispatcher: "lead", TaskKind: "review", ReviewTarget: 821,
+				WS: "room:ws2", Bound: r.base.Add(4 * time.Minute).Format(time.RFC3339Nano),
+				// A linked card mirrors the target's fix, whoever holds it.
+				FixAuthor: step.FixAuthor, FixCommit: step.FixCommit, SwapState: step.SwapState, SwapCount: 1,
+			}
+			r.board(step, manual)
+			r.at(5)
+			r.answer(job, "成果：已修待互换复核（提交：deadbeef，摘要：fix）")
+			if !tc.archive {
+				r.pass(6)
+				rec := r.record(821)
+				if adopted := rec.ManualReviewID == 822; adopted != tc.accept {
+					t.Fatalf("active manual review adopted=%v, want %v: %+v", adopted, tc.accept, rec)
+				}
+			}
+
+			manual.WS, manual.Status, manual.ReturnedAt = "", "已交回", r.base.Add(7*time.Minute)
+			if tc.archive {
+				line, err := json.Marshal(manual)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(r.dir, "board-done.jsonl"), append(line, '\n'), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				r.board(step)
+			} else {
+				r.board(step, manual)
+			}
+			r.pass(8)
+			rec := r.record(821)
+			if rec.StageReviewDone != tc.accept || rec.StageSwapPending == tc.accept {
+				t.Fatalf("manual review concluded=%v pending=%v, want concluded=%v: %+v", rec.StageReviewDone, rec.StageSwapPending, tc.accept, rec)
+			}
+			if !tc.accept && rec.ReviewAssignee != "worker" {
+				t.Fatalf("want automatic verification by worker, got %+v", rec)
+			}
+		})
+	}
 }

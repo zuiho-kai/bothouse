@@ -531,10 +531,12 @@ func taskReviewAuthor(it teamTaskBoardItem, x *Engine) bool {
 	if taskReviewSwapFixAuthorLocked(it) {
 		return authorMatchesEngine(it.FixAuthor, x)
 	}
-	if it.Who == "" {
-		return false
-	}
-	return strings.Contains(it.Who, x.name) || strings.Contains(it.Who, x.DisplayName())
+	return boardWhoNames(it.Who, x)
+}
+
+// boardWhoNames: a card's owner text names role x, with or without its workspace.
+func boardWhoNames(who string, x *Engine) bool {
+	return who != "" && (strings.Contains(who, x.name) || strings.Contains(who, x.DisplayName()))
 }
 
 func (e *Engine) reviewUnavailable(chat string) bool {

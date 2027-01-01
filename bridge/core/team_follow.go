@@ -573,6 +573,11 @@ func manualReviewStatus(e *Engine, items []teamTaskBoardItem, target teamTaskBoa
 		}
 		return false
 	}
+	byFixAuthor := func(other teamTaskBoardItem) bool {
+		return swapPending && e != nil && slices.ContainsFunc(e.watchEngines(), func(x *Engine) bool {
+			return authorMatchesEngine(record.StageFixAuthor, x) && boardWhoNames(other.Who, x)
+		})
+	}
 	trackedStillOnBoard := false
 	for _, other := range items {
 		if record != nil && record.ManualReviewID > 0 && other.ID == record.ManualReviewID {
@@ -587,7 +592,7 @@ func manualReviewStatus(e *Engine, items []teamTaskBoardItem, target teamTaskBoa
 		if reviewTargetOf(other) != target.ID {
 			continue
 		}
-		if fromPriorRound(other) {
+		if fromPriorRound(other) || byFixAuthor(other) {
 			continue
 		}
 		if !other.ReturnedAt.IsZero() {
@@ -612,7 +617,7 @@ func manualReviewStatus(e *Engine, items []teamTaskBoardItem, target teamTaskBoa
 			return manualReviewNone, 0, ""
 		}
 		if done, ok := doneSnap.itemRefByID(record.ManualReviewID); ok {
-			if done.notCompleted() || done.ReviewRejected != "" {
+			if done.notCompleted() || done.ReviewRejected != "" || byFixAuthor(done) {
 				return manualReviewNone, 0, ""
 			}
 			return manualReviewConcluded, done.ID, done.Bound
@@ -634,7 +639,7 @@ func manualReviewStatus(e *Engine, items []teamTaskBoardItem, target teamTaskBoa
 			if reviewTargetOf(done) != target.ID {
 				continue
 			}
-			if !done.ReturnedAt.IsZero() && !fromPriorRound(done) {
+			if !done.ReturnedAt.IsZero() && !fromPriorRound(done) && !byFixAuthor(done) {
 				return manualReviewConcluded, done.ID, done.Bound
 			}
 		}
