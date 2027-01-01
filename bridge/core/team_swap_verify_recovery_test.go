@@ -228,3 +228,26 @@ func TestSwapVerifyRecoveryDoesNotMoveReportBeingPosted(t *testing.T) {
 		t.Fatalf("report being posted was copied to %s: %+v", target.name, held)
 	}
 }
+
+// A workspace claim made through the API rebinds the row without board.py; the registered
+// verifier must stay with the swap record there too.
+func TestSwapVerifyWorkspaceClaimKeepsRegisteredVerifier(t *testing.T) {
+	for _, tc := range []struct{ name, state, reviewer, want string }{
+		{name: "registered verifier", state: "awaiting_author_verify", reviewer: "authorB", want: "authorB"},
+		{name: "verifier is the fix author", state: "awaiting_author_verify", reviewer: "dispatcherA"},
+		{name: "no swap record", reviewer: "authorB"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newSwapVerifyRig(t, defaultSwapRoles()...)
+			item := swapRecoveryItem(975)
+			item.SwapState, item.Reviewer = tc.state, tc.reviewer
+			rig.writeBoard(t, item)
+			owner := rig.engines["authorB"]
+			owner.bindBoardRow(item.ID, "discord:ws2", "工作区2DispatcherA")
+			got := owner.boardItemByID(item.ID)
+			if got == nil || got.WS != "discord:ws2" || got.Reviewer != tc.want {
+				t.Fatalf("row after claim = %+v, want reviewer %q", got, tc.want)
+			}
+		})
+	}
+}

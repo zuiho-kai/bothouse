@@ -317,12 +317,11 @@ class ReviewSwapUnitTest(unittest.TestCase):
         before = self._rows()[0]
         self.board.rebind(30, "room:ws2", chat="room:chat")
         row = self._rows()[0]
-        for key in ("original_author", "fix_author", "fix_commit", "fix_commits",
+        for key in ("original_author", "fix_author", "fix_commit", "fix_commits", "reviewer",
                     "swap_count", "swap_limit", "swap_state", "swap_note", "swap_updated_at"):
             self.assertEqual(row[key], before[key], key)
         self.assertEqual(row["ws"], "room:ws2")
         self.assertNotIn("returned_at", row)
-        self.assertNotIn("reviewer", row)
 
     def test_continued_card_registers_second_swap_then_hits_cap(self):
         self._seed(
@@ -1465,6 +1464,57 @@ class ReviewSwapUnitTest(unittest.TestCase):
         r_esc = self._cli("accepted", "141", project="author-a")
         self.assertNotEqual(r_esc.returncode, 0)
         self.assertIn("escalated", r_esc.stderr)
+
+    def test_registered_verifier_survives_rework_pause_and_redispatch(self):
+        def rework(nid):
+            self.assertTrue(self.board.reject(nid, "needs another look"))
+            self.board.rebind(nid, "room:ws1")
+
+        def pause_resume(nid):
+            self.assertTrue(self.board.pause(nid, "later"))
+            self.board.resume(nid)
+            self.board.rebind(nid, "room:ws1")
+
+        for nid, step in ((150, rework), (151, pause_resume)):
+            with self.subTest(step=step.__name__):
+                self._seed({"id": nid, "what": "impl", "who": "工作区1author-a", "executor": "author-a",
+                            "dispatcher": "reviewer-b", "chat": "room:chat"})
+                self.board.review_fix(nid, by="reviewer-b", commit="111aaaa")
+                step(nid)
+                self.assertTrue(self.board.returned(nid, "reviewer-b"))
+                self.assertEqual(self._rows()[0]["reviewer"], "author-a")
+                self.assertNotEqual(self._cli("accepted", str(nid), project="reviewer-b").returncode, 0)
+                passed = self._cli("accepted", str(nid), project="author-a")
+                self.assertEqual(passed.returncode, 0, passed.stderr)
+
+    def test_second_round_verifier_survives_redispatch(self):
+        self._seed({"id": 152, "what": "impl", "who": "工作区1author-a", "executor": "author-a",
+                    "dispatcher": "lead-c", "chat": "room:chat"})
+        self.board.review_fix(152, by="reviewer-b", commit="111aaaa")
+        self.board.review_fix(152, by="author-a", commit="222bbbb")
+        self.assertTrue(self.board.reject(152, "needs another look"))
+        self.board.rebind(152, "room:ws1")
+        self.assertTrue(self.board.returned(152, "lead-c"))
+        self.assertEqual(self._rows()[0]["reviewer"], "reviewer-b")
+
+    def test_handback_repairs_a_verifier_that_is_the_fix_author(self):
+        for nid, reviewer in ((153, None), (154, "reviewer-b")):
+            with self.subTest(reviewer=reviewer):
+                self._seed({"id": nid, "what": "impl", "who": "工作区1author-a", "executor": "author-a",
+                            "dispatcher": "reviewer-b", "chat": "room:chat", "original_author": "author-a",
+                            "fix_author": "reviewer-b", "fix_commit": "111aaaa", "fix_commits": ["111aaaa"],
+                            "swap_count": 1, "swap_limit": 2, "swap_state": "awaiting_author_verify",
+                            **({"reviewer": reviewer} if reviewer else {})})
+                self.assertTrue(self.board.returned(nid, "reviewer-b"))
+                self.assertEqual(self._rows()[0]["reviewer"], "author-a")
+
+    def test_awaiting_verify_without_registered_verifier_blocks_pass(self):
+        self._seed({"id": 155, "what": "impl", "who": "工作区1author-a", "executor": "author-a",
+                    "dispatcher": "lead-c", "chat": "room:chat", "fix_author": "reviewer-b",
+                    "fix_commit": "111aaaa", "swap_state": "awaiting_author_verify"})
+        r = self._cli("accepted", "155", project="lead-c")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("缺少登记核验人", r.stderr)
 
 
 if __name__ == "__main__":
