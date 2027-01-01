@@ -490,9 +490,15 @@ func TestWorkspaceStageLineDoesNotLeakSkippedSentence(t *testing.T) {
 		{"ascii-bang-quote-suffix", "修复已合并! 原话：内部讨论内容", []string{"内部讨论内容", "原话"}},
 		{"version-period-quote-suffix", "修复已合并到 v1.2. 原话：内部讨论内容", []string{"内部讨论内容", "原话"}},
 		{"multi-clause-internal-quote", "修复已合并。原话：先别通知客户; 价格还在谈。", []string{"先别通知客户", "价格还在谈", "原话"}},
+		{"user-original-quote-suffix", "修复已合并。用户原话：先别通知客户; 11项隔离回归通过。", []string{"先别通知客户", "11项隔离回归通过", "用户原话"}},
+		{"period-example-suffix", "修复已合并. 例如：11项隔离回归通过。", []string{"例如", "11项隔离回归通过"}},
 		{"quoted-block-suffix", "修复已合并。「内部引用内容」", []string{"内部引用内容"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			facts := workspaceFacts(test.input)
+			if len(facts) != 1 || facts[0].Stage != MsgStageMerged || facts[0].Text != "" {
+				t.Fatalf("expected only canonical merged fact without leaked text or extra facts: %+v", facts)
+			}
 			post, engine := workspaceFactPost(t, test.input)
 			if !strings.Contains(post, engine.i18n.T(MsgStageMerged)) {
 				t.Fatalf("expected canonical merged fallback in stage post: %q", post)

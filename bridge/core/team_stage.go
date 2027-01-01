@@ -52,12 +52,13 @@ var stageCount = regexp.MustCompile(`(?:^|[^0-9/])([1-9][0-9]{0,5})项(?:隔离)
 var stageNonFact = regexp.MustCompile(`(?:通过|生效|合入|合并)(?:之后|后|前|时|才|的话)|(?:待确认|将要|即将|等到|确认是否|并未|还未|尚不|未曾|未确认|要是|假设|打算|预期|争取|希望|仅当|不能算|不代表)`)
 var stageInternal = regexp.MustCompile(`^(?:Bash\b|Read\b|Exec\b|Tool\b|Shell\b|Command\b|⏰|在做：|推了分支|后台在跑|\[report\]|\[ask\]|示例|原话|引用|>|＞)`)
 
-// stageInlineInternal locates the start of an internal/quote/attribution span anywhere on a
-// workspace progress line. When matched, fact extraction stops before the span and raw result
-// copying is refused whole (falling back to the canonical fixed stage template) instead of
-// attempting punctuation-by-punctuation slicing.
+// stageInlineInternal locates the start of an internal/quote/attribution/example span anywhere
+// on a workspace progress line. Public result text refusal and fact extraction share this single
+// boundary: when matched, fact extraction stops before the span and raw public text copying is
+// refused whole (falling back to the canonical fixed stage template).
 var stageInlineInternal = regexp.MustCompile(
-	`(?:^|[\s。；！;!,，.:：()（）])(?:原话|用户说|他说|她说|你说|(?:引用|示例|请你)(?:\s*[:：]|$|[\s「『“‘"'])|(?:>|＞)\s*|(?:Bash\b|Read\b|Exec\b|Tool\b|Shell\b|Command\b|\[report\]|\[ask\]))`,
+	`(?:原话|引用|示例|例如|比如)\s*[:：]` +
+		`|(?:^|[\s。；！;!,，.:：()（）])(?:(?:用户|真人|对方|客户|老板|他|她|你)?原话|(?:用户|真人|对方|客户|老板|他|她|你)说|例如|比如|请你|(?:引用|示例)(?:$|[\s「『“‘"'])|(?:>|＞)|Bash\b|Read\b|Exec\b|Tool\b|Shell\b|Command\b|⏰|在做[:：]|推了分支|后台在跑|\[report\]|\[ask\])`,
 )
 
 // blankPreservingNewlines blanks a quote/code span without changing the line structure, so a
@@ -106,6 +107,19 @@ type stageSentence struct {
 	scan, orig string
 }
 
+func isASCIIListNumber(runes []rune) bool {
+	trimmed := strings.TrimSpace(string(runes))
+	if trimmed == "" {
+		return false
+	}
+	for _, r := range trimmed {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 // splitStageSentences splits a scanned line and its original line in lockstep at
 // top-level sentence terminators (outside quotes/code that blankPreservingNewlines
 // already replaced rune-for-rune with spaces).
@@ -120,7 +134,7 @@ func splitStageSentences(scanLine, origLine string) []stageSentence {
 	for i, r := range scanRunes {
 		isPeriodEnd := r == '.' &&
 			(i+1 == len(scanRunes) || scanRunes[i+1] == ' ' || scanRunes[i+1] == '\t') &&
-			!(i > 0 && scanRunes[i-1] >= '0' && scanRunes[i-1] <= '9')
+			!isASCIIListNumber(scanRunes[start:i])
 		if !strings.ContainsRune("。；！;!", r) && !isPeriodEnd {
 			continue
 		}
@@ -169,8 +183,8 @@ func workspaceFacts(text string) []stageFact {
 		if !hadInternal {
 			result = publicResultText(originalLines[index])
 		}
-		for _, part := range strings.FieldsFunc(factScan, func(ch rune) bool { return strings.ContainsRune("。；！;!", ch) }) {
-			part = strings.TrimSpace(part)
+		for _, sentence := range splitStageSentences(factScan, factScan) {
+			part := sentence.scan
 			if part == "" || followSkip.MatchString(part) || stageInternal.MatchString(part) {
 				continue
 			}
