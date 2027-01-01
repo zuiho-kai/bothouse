@@ -1553,3 +1553,111 @@ func TestSwapVerifyBatchRecoveryPreservesLaterFinalReport(t *testing.T) {
 		})
 	}
 }
+
+func TestSwapVerifyRejectRecoveryRespectsVerdictScopeAndReworkCount(t *testing.T) {
+	newItem := func(id int) teamTaskBoardItem {
+		return teamTaskBoardItem{
+			ID: id, What: "verify appended fix", Short: "verify appended fix",
+			Chat: "discord:chat1", SK: "discord:chat1", WS: exitWSKey, WSWas: exitWSKey,
+			Who: "工作区1DispatcherA", Dispatcher: "dispatcherA",
+			OriginalAuthor: "authorB", FixAuthor: "dispatcherA", Reviewer: "authorB",
+			FixCommit: "bbbbbbb123", FixCommits: []string{"bbbbbbb123"},
+			SwapCount: 1, SwapLimit: 2, SwapState: "awaiting_author_verify",
+			Bound: time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano),
+		}
+	}
+
+	t.Run("batch reject recovery preserves independent final report and single rework count", func(t *testing.T) {
+		rig := newSwapVerifyRig(t, defaultSwapRoles()...)
+		rig.installRealBoardScript(t)
+		from, target := rig.engines["dispatcherA"], rig.engines["authorB"]
+		item := newItem(956)
+		rig.writeBoard(t, item)
+		hold := func(batch bool, label string) {
+			ctx := context.WithValue(from.ctx, exitOutcomeKey{}, &exitOutcome{batch: batch})
+			from.holdReportForLead(ctx, rig.platform, "chat1", "ws1", "DispatcherA", acceptBody+"\n"+label, exitWSKey, item.ID, label, "", "", &item)
+		}
+
+		target.platformReady = map[Platform]bool{}
+		hold(false, "INDEPENDENT_FINAL")
+		final := from.heldReportFor(item.ID)
+		if final == nil || final.Batch {
+			t.Fatalf("expected offline final report on source, got: %+v", final)
+		}
+		target.platformReady = map[Platform]bool{rig.platform: true}
+		hold(true, "BATCH")
+		batch := target.heldReportFor(item.ID)
+		if batch == nil || !batch.Batch {
+			t.Fatalf("expected batch report on target, got: %+v", batch)
+		}
+
+		w := rig.postVerdict(t, map[string]any{
+			"board": item.ID, "action": "reject", "verdict": "本批检查不通过",
+			"by": target.name, "session": item.Chat, "fix_commit": item.FixCommit,
+		})
+		if w.Code != http.StatusOK {
+			t.Fatalf("batch reject status = %d, want 200: %s", w.Code, w.Body.String())
+		}
+		reworkCount := func() int {
+			m, _ := parseTaskMetricFile(filepath.Join(rig.dataDir, teamTaskMetricsFile))
+			return m[item.ID].reworks
+		}
+		if got := reworkCount(); got != 1 {
+			t.Fatalf("reworks after single batch reject = %d, want 1", got)
+		}
+
+		from.recoverPendingReports(false)
+		target.recoverPendingReports(false)
+
+		if heldReportByKey(from, final.Key) == nil && heldReportByKey(target, final.Key) == nil {
+			t.Fatal("batch reject recovery retired independent final report")
+		}
+		if got := reworkCount(); got != 1 {
+			t.Fatalf("reworks after recovery = %d, want 1", got)
+		}
+	})
+
+	t.Run("final reject recovery retires covered older duplicate without double rework count", func(t *testing.T) {
+		rig := newSwapVerifyRig(t, defaultSwapRoles()...)
+		from, target := rig.engines["dispatcherA"], rig.engines["authorB"]
+		item := newItem(957)
+		rig.writeBoard(t, item)
+		current := pendingReport{
+			Key: "current-reject-key", Board: item.ID, Held: true, HeldBound: item.Bound,
+			Platform: "discord", Chat: "chat1", Workspace: "ws1", Session: exitWSKey,
+			Bot: "DispatcherA", Kind: "report", Body: acceptBody + "\nCURRENT", Headline: "current",
+			CreatedAt: time.Now().Add(-time.Minute), SwapFixCommit: item.FixCommit,
+		}
+		if ok, err := target.rememberReportErr(&current); !ok || err != nil {
+			t.Fatalf("seed current: ok=%v err=%v", ok, err)
+		}
+		w := rig.postVerdict(t, map[string]any{
+			"board": item.ID, "action": "reject", "verdict": "增量仍有问题",
+			"by": target.name, "session": item.Chat, "fix_commit": item.FixCommit,
+		})
+		if w.Code != http.StatusOK {
+			t.Fatalf("final reject status = %d, want 200: %s", w.Code, w.Body.String())
+		}
+		// Simulate an earlier duplicate copy surfacing after the reject was recorded.
+		earlier := pendingReport{
+			Key: "earlier-dup-key", Board: item.ID, Held: true, HeldBound: item.Bound,
+			Platform: "discord", Chat: "chat1", Workspace: "ws1", Session: exitWSKey,
+			Bot: "DispatcherA", Kind: "report", Body: acceptBody + "\nEARLIER", Headline: "earlier",
+			CreatedAt: current.CreatedAt.Add(-time.Minute), SwapFixCommit: item.FixCommit,
+		}
+		if ok, err := from.rememberReportErr(&earlier); !ok || err != nil {
+			t.Fatalf("seed earlier dup: ok=%v err=%v", ok, err)
+		}
+
+		from.recoverPendingReports(false)
+		target.recoverPendingReports(false)
+
+		if heldReportByKey(from, earlier.Key) != nil || heldReportByKey(target, earlier.Key) != nil {
+			t.Fatal("covered earlier duplicate should be retired by bound reject verdict")
+		}
+		m, _ := parseTaskMetricFile(filepath.Join(rig.dataDir, teamTaskMetricsFile))
+		if got := m[item.ID].reworks; got != 1 {
+			t.Fatalf("reworks after retiring earlier duplicate = %d, want 1", got)
+		}
+	})
+}

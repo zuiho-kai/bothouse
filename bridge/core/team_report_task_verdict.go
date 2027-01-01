@@ -173,31 +173,35 @@ func (e *Engine) settleFromTaskVerdict(key string) bool {
 	}
 	switch v.Action {
 	case "reject":
-		return e.rejectHeldReport(key, v.Verdict)
+		if cp.Whole {
+			return false
+		}
+		if v.ReportKey != "" && v.ReportKey != cp.Key {
+			boundCopy, boundHeld, boundRejected := lookupBoundTaskVerdictReport(append([]*Engine{e}, e.watchEngines()...), v.ReportKey, true)
+			if boundRejected && verdictCoversOtherReport(boundCopy, &cp, v.At, true) {
+				e.endHeldReportAs(key, sameTaskVerdict("reject", v.Verdict), true)
+				return true
+			}
+			if boundHeld && verdictCoversOtherReport(boundCopy, &cp, v.At, true) {
+				// Leave settlement to the report bound to this verdict.
+				return true
+			}
+			return false
+		}
+		if v.HeldBound != "" && cp.HeldBound != "" && v.HeldBound != cp.HeldBound {
+			return false
+		}
+		if !e.rejectHeldReport(key, v.Verdict) {
+			return false
+		}
+		retireSupersededHeldReports(append([]*Engine{e}, e.watchEngines()...), e, &cp, v.At, "reject", v.Verdict)
+		return true
 	case "pass":
 		if strings.TrimSpace(v.Verdict) == "" {
 			return false
 		}
 		if v.ReportKey != "" && v.ReportKey != cp.Key {
-			var boundCopy *pendingReport
-			var boundHeld, boundPosted bool
-			for _, sibling := range append([]*Engine{e}, e.watchEngines()...) {
-				if sibling == nil {
-					continue
-				}
-				sibling.teamExit.mu.Lock()
-				bound := sibling.loadReportsLocked()[v.ReportKey]
-				if bound != nil {
-					if bound.Held && !bound.delivered() {
-						bc := *bound
-						boundHeld, boundCopy = true, &bc
-					} else if bound.delivered() && !bound.Rejected && !bound.Rehomed && !bound.Superseded {
-						bc := *bound
-						boundPosted, boundCopy = true, &bc
-					}
-				}
-				sibling.teamExit.mu.Unlock()
-			}
+			boundCopy, boundHeld, boundPosted := lookupBoundTaskVerdictReport(append([]*Engine{e}, e.watchEngines()...), v.ReportKey, false)
 			if boundPosted && verdictCoversOtherReport(boundCopy, &cp, v.At, false) {
 				e.endHeldReportAs(key, sameTaskVerdict("pass", v.Verdict), false)
 				return true
@@ -260,6 +264,32 @@ func (e *Engine) settleFromTaskVerdict(key string) bool {
 	return false
 }
 
+// lookupBoundTaskVerdictReport finds the report a stored taskVerdict was bound to across
+// engines, ignoring rehomed and superseded copies.
+func lookupBoundTaskVerdictReport(engines []*Engine, reportKey string, wantRejected bool) (bound *pendingReport, held, settled bool) {
+	for _, sibling := range engines {
+		if sibling == nil {
+			continue
+		}
+		sibling.teamExit.mu.Lock()
+		rec := sibling.loadReportsLocked()[reportKey]
+		if rec != nil {
+			if rec.Held && !rec.delivered() {
+				cp := *rec
+				bound, held = &cp, true
+			} else if rec.delivered() && rec.Rejected == wantRejected && !rec.Rehomed && !rec.Superseded {
+				cp := *rec
+				bound, settled = &cp, true
+			}
+		}
+		sibling.teamExit.mu.Unlock()
+		if held || settled {
+			break
+		}
+	}
+	return bound, held, settled
+}
+
 // verdictCoversOtherReport reports whether a verdict issued at verdictAt for settled
 // covers another held record of the same board item, keeping newer handbacks and
 // independent final/closure reports intact.
@@ -278,7 +308,10 @@ func verdictCoversOtherReport(settled, other *pendingReport, verdictAt time.Time
 			return false
 		}
 	}
-	if !rejected && settled.Closure == nil && other.Closure != nil {
+	if settled.Closure == nil && other.Closure != nil {
+		return false
+	}
+	if rejected && other.Whole {
 		return false
 	}
 	if settled.HeldBound != "" && other.HeldBound != "" && other.HeldBound != settled.HeldBound && other.CreatedAt.After(settled.CreatedAt) {
