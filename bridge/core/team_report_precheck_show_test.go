@@ -304,11 +304,14 @@ func TestHeldReportForumOnlyPublishesAfterPass(t *testing.T) {
 	const pr = "https://github.com/example/repo/pull/6"
 	p := &heldMediaPlatform{forumRoutingPlatform: &forumRoutingPlatform{stubForumPlatform: newStubForumPlatform()}}
 	e := NewEngine("lead", &stubAgent{}, []Platform{p}, "", LangChinese)
-	t.Cleanup(e.cancel)
 	e.dataDir = t.TempDir()
 	e.platformReady = map[Platform]bool{p: true}
 	dir := t.TempDir()
 	e.SetTeam(dir, "lead", true)
+	t.Cleanup(func() {
+		e.cancel()
+		waitTeamBoard(e)
+	})
 	e.workspaceChatForTest = func(string) bool { return true }
 	store, err := NewTimerStore(t.TempDir())
 	if err != nil {
@@ -425,11 +428,14 @@ func heldForumTestFixture(t *testing.T, id int, what string) (*Engine, *heldMedi
 	t.Helper()
 	p := &heldMediaPlatform{forumRoutingPlatform: &forumRoutingPlatform{stubForumPlatform: newStubForumPlatform()}}
 	e := NewEngine("lead", &stubAgent{}, []Platform{p}, "", LangChinese)
-	t.Cleanup(e.cancel)
 	e.dataDir = t.TempDir()
 	e.platformReady = map[Platform]bool{p: true}
 	dir := t.TempDir()
 	e.SetTeam(dir, "lead", true)
+	t.Cleanup(func() {
+		e.cancel()
+		waitTeamBoard(e)
+	})
 	e.workspaceChatForTest = func(string) bool { return true }
 	store, err := NewTimerStore(t.TempDir())
 	if err != nil {

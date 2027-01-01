@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/chenhg5/cc-connect/core/team"
 )
@@ -61,5 +63,52 @@ func TestHeldReportRefTaskWithholdsAttachments(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Releasing a held report remembers its result in task_forum.json in the background so it does not
+// wait for a busy board pass. Engine shutdown (waitTeamBoard) must wait for that write so neither
+// Stop nor test TempDir cleanup races with task_forum.json persistence.
+func TestHeldReportPassWaitsForForumResultWrite(t *testing.T) {
+	e, p, key := heldMediaFixture(t, "")
+	e.teamExit.mu.Lock()
+	boardID := strconv.Itoa(e.loadReportsLocked()[key].Board)
+	e.teamExit.mu.Unlock()
+	e.syncTaskForum()
+	if ps := e.taskForumReadSaved().Posts[boardID]; ps == nil || ps.Thread == "" {
+		t.Fatalf("expected forum post for board item %s before release, got %+v", boardID, ps)
+	}
+	rt := e.taskForumRT()
+	rt.mu.Lock()
+	locked := true
+	defer func() {
+		if locked {
+			rt.mu.Unlock()
+		}
+	}()
+
+	if err := e.deliverHeldReport(key, "verified", false); err != nil {
+		t.Fatalf("deliverHeldReport blocked or failed while task forum lock was held: %v", err)
+	}
+	e.cancel()
+	waited := make(chan struct{})
+	go func() {
+		waitTeamBoard(e)
+		close(waited)
+	}()
+	select {
+	case <-waited:
+		t.Fatal("waitTeamBoard returned while taskForumRememberResult was still waiting to write task_forum.json")
+	case <-time.After(50 * time.Millisecond):
+	}
+	locked = false
+	rt.mu.Unlock()
+	select {
+	case <-waited:
+	case <-time.After(2 * time.Second):
+		t.Fatal("waitTeamBoard did not finish after task forum lock was released")
+	}
+	if got := e.taskForumReadSaved().Posts[boardID].Result; got == "" {
+		t.Fatalf("expected remembered result in task_forum.json after waitTeamBoard, got empty (sent=%q)", p.getSent())
 	}
 }
