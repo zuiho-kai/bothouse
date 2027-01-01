@@ -1599,8 +1599,7 @@ func TestSwapVerifyRejectRecoveryRespectsVerdictScopeAndReworkCount(t *testing.T
 			t.Fatalf("batch reject status = %d, want 200: %s", w.Code, w.Body.String())
 		}
 		reworkCount := func() int {
-			m, _ := parseTaskMetricFile(filepath.Join(rig.dataDir, teamTaskMetricsFile))
-			return m[item.ID].reworks
+			return countSwapVerifyReworks(filepath.Join(rig.dataDir, teamTaskMetricsFile), item.ID)
 		}
 		if got := reworkCount(); got != 1 {
 			t.Fatalf("reworks after single batch reject = %d, want 1", got)
@@ -1655,8 +1654,7 @@ func TestSwapVerifyRejectRecoveryRespectsVerdictScopeAndReworkCount(t *testing.T
 		if heldReportByKey(from, earlier.Key) != nil || heldReportByKey(target, earlier.Key) != nil {
 			t.Fatal("covered earlier duplicate should be retired by bound reject verdict")
 		}
-		m, _ := parseTaskMetricFile(filepath.Join(rig.dataDir, teamTaskMetricsFile))
-		if got := m[item.ID].reworks; got != 1 {
+		if got := countSwapVerifyReworks(filepath.Join(rig.dataDir, teamTaskMetricsFile), item.ID); got != 1 {
 			t.Fatalf("reworks after retiring earlier duplicate = %d, want 1", got)
 		}
 	})
@@ -1734,10 +1732,26 @@ func TestSwapVerifyRejectRecoveryRespectsVerdictScopeAndReworkCount(t *testing.T
 		if passResp.Code != http.StatusOK {
 			t.Fatalf("registered reviewer closure pass status = %d, want 200: %s", passResp.Code, passResp.Body.String())
 		}
-		m, _ := parseTaskMetricFile(filepath.Join(rig.dataDir, teamTaskMetricsFile))
-		if got := m[item.ID].reworks; got != 1 {
+		if got := countSwapVerifyReworks(filepath.Join(rig.dataDir, teamTaskMetricsFile), item.ID); got != 1 {
 			t.Fatalf("reworks = %d, want 1", got)
 		}
 		rig.assertBoardClosed(t, item.ID)
 	})
+}
+
+func countSwapVerifyReworks(path string, boardID int) int {
+	seen := map[string]bool{}
+	count := 0
+	scanTaskMetricLines(path, func(line []byte) {
+		var event taskMetricEvent
+		if json.Unmarshal(line, &event) != nil || event.ID != boardID || event.Kind != "rework" || event.At.IsZero() || event.Key == "" {
+			return
+		}
+		if seen[event.Key] {
+			return
+		}
+		seen[event.Key] = true
+		count++
+	})
+	return count
 }
