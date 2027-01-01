@@ -975,30 +975,47 @@ func (sm *SessionManager) recordPastAgentIDLocked(id string) {
 	sm.pastAgentIDs = append(sm.pastAgentIDs, id)
 }
 
+// keepPastAgentIDsLocked takes over the agent session IDs of records removed from userKey. They go
+// to userKey's active session: readers of the store file (channel isolation, scoring) tell which
+// chat a transcript belongs to by the record that lists it. Without one they stay with the manager.
+func (sm *SessionManager) keepPastAgentIDsLocked(userKey string, ids []string) {
+	active := sm.sessions[sm.activeSession[userKey]]
+	if active == nil {
+		for _, id := range ids {
+			sm.recordPastAgentIDLocked(id)
+		}
+		return
+	}
+	active.mu.Lock()
+	defer active.mu.Unlock()
+	for _, id := range ids {
+		if id != "" && id != ContinueSession && !slices.Contains(active.PastAgentSessionIDs, id) {
+			active.PastAgentSessionIDs = append(active.PastAgentSessionIDs, id)
+		}
+	}
+}
+
 // dropEmptySessionLocked removes s when it holds no conversation and no turn is
-// running in it (a starting side run has no agent ID yet). Its past agent IDs
-// stay with the manager: usage import and /list go by them.
-func (sm *SessionManager) dropEmptySessionLocked(s *Session) bool {
+// running in it (a starting side run has no agent ID yet). The caller passes the
+// returned past agent IDs to keepPastAgentIDsLocked: usage import and /list go by them.
+func (sm *SessionManager) dropEmptySessionLocked(s *Session) (pastIDs []string, dropped bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.busy || s.AgentSessionID != "" || len(s.History) != 0 || s.HandoffFrom != "" || len(s.PendingOutbound) != 0 {
-		return false
+		return nil, false
 	}
 	if !s.histRewrite && sm.storePath != "" {
 		hasDisk, err := hasSessionHistoryFile(sm.storePath, s.ID)
 		if err != nil {
 			slog.Warn("session: failed to check history file before pruning; keeping record", "session", s.ID, "error", err)
-			return false
+			return nil, false
 		}
 		if hasDisk {
-			return false
+			return nil, false
 		}
 	}
-	for _, id := range s.PastAgentSessionIDs {
-		sm.recordPastAgentIDLocked(id)
-	}
 	sm.removeSessionRecordLocked(s.ID)
-	return true
+	return s.PastAgentSessionIDs, true
 }
 
 // pruneEmptyUserSessionsLocked removes inactive sessions for userKey that hold no
@@ -1007,17 +1024,23 @@ func (sm *SessionManager) pruneEmptyUserSessionsLocked(userKey string) {
 	active := sm.activeSession[userKey]
 	ids := sm.userSessions[userKey]
 	kept := ids[:0]
+	var pastIDs []string
 	for _, sid := range ids {
 		if sid == active {
 			kept = append(kept, sid)
 			continue
 		}
 		s := sm.sessions[sid]
-		if s == nil || sm.dropEmptySessionLocked(s) {
+		if s == nil {
+			continue
+		}
+		if past, dropped := sm.dropEmptySessionLocked(s); dropped {
+			pastIDs = append(pastIDs, past...)
 			continue
 		}
 		kept = append(kept, sid)
 	}
+	sm.keepPastAgentIDsLocked(userKey, pastIDs)
 	if len(kept) == 0 {
 		delete(sm.userSessions, userKey)
 	} else {
@@ -1339,7 +1362,7 @@ func (sm *SessionManager) mergeUserFrom(path, userKey string) int {
 		}
 		dst := sm.sessions[id]
 		if dst == nil {
-			dst = &Session{ID: id, Name: src.Name, CreatedAt: src.CreatedAt}
+			dst = &Session{ID: id, Name: src.Name, CreatedAt: src.CreatedAt, Side: src.Side}
 			sm.sessions[id] = dst
 		}
 		dst.mu.Lock()

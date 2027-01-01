@@ -69,8 +69,9 @@ func TestConfirmedSessionReset(t *testing.T) {
 			}
 			count := len(sm.ListSessions(key))
 			if scenario == "normal" {
-				if count != 3 || len(first.GetHistory(0)) != 0 {
-					t.Fatal("expected exactly one fresh session and cleared original")
+				active := sm.ActiveSessionID(key)
+				if count != 2 || active == first.ID || active == other.ID || sm.FindByID(first.ID) != nil || len(first.GetHistory(0)) != 0 {
+					t.Fatal("expected exactly one fresh session in place of the cleared original")
 				}
 			} else {
 				if count != 2 || len(first.GetHistory(0)) != 1 {
@@ -94,8 +95,8 @@ func TestConfirmedSessionResetEmptyAndRestart(t *testing.T) {
 		t.Fatal("confirmation survived manager replacement")
 	}
 	req := &confirmedSessionReset{target: before, manager: sm, result: func(string, bool) {}}
-	if !req.apply(e, sm, key, key, "", "test") || len(sm.ListSessions(key)) != 2 {
-		t.Fatal("first reset must preserve default-session semantics")
+	if !req.apply(e, sm, key, key, "", "test") || len(sm.ListSessions(key)) != 1 {
+		t.Fatal("first reset must open exactly one session")
 	}
 	if req.apply(e, sm, key, key, "", "test") {
 		t.Fatal("unbound confirmation reused")

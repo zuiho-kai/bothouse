@@ -286,8 +286,8 @@ func TestPruneStaleSessions_KeepsDiskOnlyHistoryAndPendingOutbound(t *testing.T)
 
 	// Shared dropEmptySessionLocked path must also protect disk-only history & pending outbound.
 	sm.mu.Lock()
-	droppedDisk := sm.dropEmptySessionLocked(diskOnly)
-	droppedPending := sm.dropEmptySessionLocked(inactPending)
+	_, droppedDisk := sm.dropEmptySessionLocked(diskOnly)
+	_, droppedPending := sm.dropEmptySessionLocked(inactPending)
 	sm.mu.Unlock()
 	if droppedDisk || droppedPending {
 		t.Fatalf("dropEmptySessionLocked dropped protected session: disk=%v pending=%v", droppedDisk, droppedPending)
@@ -311,7 +311,7 @@ func TestPruneStaleSessions_KeepsRecordWhenHistoryStatFails(t *testing.T) {
 		t.Fatalf("expected record preserved on history stat error, report=%+v", rep)
 	}
 	sm.mu.Lock()
-	dropped := sm.dropEmptySessionLocked(s)
+	_, dropped := sm.dropEmptySessionLocked(s)
 	sm.mu.Unlock()
 	if dropped {
 		t.Fatal("dropEmptySessionLocked must keep record when history stat fails")

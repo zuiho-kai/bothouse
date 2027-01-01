@@ -33,17 +33,17 @@ type StalePruneOptions struct {
 
 // StalePruneReport summarizes a PruneStaleSessions run.
 type StalePruneReport struct {
-	TotalBefore          int
-	TotalAfter           int
-	RemovedEmpty         int // inactive, no agent ID, no past IDs, no history, no handoff
-	RemovedPastOnly      int // inactive, only past agent IDs (folded into pastAgentIDs)
-	RemovedSide          int // inactive cron/timer side sessions older than MaxSideAge
-	RemovedIdleActive    int // empty active sessions older than MaxIdleActiveAge
-	FoldedPastAgentIDs   int // agent IDs moved into manager-level pastAgentIDs
-	KeptActive           int
+	TotalBefore           int
+	TotalAfter            int
+	RemovedEmpty          int // inactive, no agent ID, no past IDs, no history, no handoff
+	RemovedPastOnly       int // inactive, only past agent IDs (moved by keepPastAgentIDsLocked)
+	RemovedSide           int // inactive cron/timer side sessions older than MaxSideAge
+	RemovedIdleActive     int // empty active sessions older than MaxIdleActiveAge
+	FoldedPastAgentIDs    int // agent IDs of removed records not already in pastAgentIDs
+	KeptActive            int
 	KeptInactiveResumable int // inactive normal sessions with agent ID, history, or handoff
-	KeptInactiveSide     int // inactive side sessions kept (no MaxSideAge or newer than cutoff)
-	KeptBusy             int
+	KeptInactiveSide      int // inactive side sessions kept (no MaxSideAge or newer than cutoff)
+	KeptBusy              int
 }
 
 // RemovedTotal returns the total number of sessions removed (or matched in dry-run).
@@ -86,7 +86,7 @@ func sessionLastActivityLocked(s *Session) time.Time {
 // PruneStaleSessions identifies and (unless opts.DryRun is true) removes stale
 // session records while preserving every active, busy, and resumable normal
 // conversation. All agent session IDs (current and past) from removed records
-// are folded into sm.pastAgentIDs so KnownAgentSessionIDs keeps tracking them.
+// stay with their chat (keepPastAgentIDsLocked), so KnownAgentSessionIDs keeps tracking them.
 func (sm *SessionManager) PruneStaleSessions(opts StalePruneOptions) StalePruneReport {
 	now := opts.Now
 	if now.IsZero() {
@@ -105,7 +105,7 @@ func (sm *SessionManager) PruneStaleSessions(opts StalePruneOptions) StalePruneR
 
 	report := StalePruneReport{TotalBefore: len(sm.sessions)}
 	var remove []string
-	var foldIDs []string
+	foldIDs := make(map[string][]string) // removed record → its agent IDs
 	removedSet := make(map[string]struct{})
 
 	for id, s := range sm.sessions {
@@ -172,9 +172,9 @@ func (sm *SessionManager) PruneStaleSessions(opts StalePruneOptions) StalePruneR
 				removedSet[id] = struct{}{}
 				report.RemovedSide++
 				if hasAgentID {
-					foldIDs = append(foldIDs, agentID)
+					pastCopy = append(pastCopy, agentID)
 				}
-				foldIDs = append(foldIDs, pastCopy...)
+				foldIDs[id] = pastCopy
 				continue
 			}
 			report.KeptInactiveSide++
@@ -190,7 +190,7 @@ func (sm *SessionManager) PruneStaleSessions(opts StalePruneOptions) StalePruneR
 		removedSet[id] = struct{}{}
 		if hasPast {
 			report.RemovedPastOnly++
-			foldIDs = append(foldIDs, pastCopy...)
+			foldIDs[id] = pastCopy
 		} else {
 			report.RemovedEmpty++
 		}
@@ -202,33 +202,33 @@ func (sm *SessionManager) PruneStaleSessions(opts StalePruneOptions) StalePruneR
 	for _, id := range sm.pastAgentIDs {
 		existing[id] = struct{}{}
 	}
-	var newFold []string
-	for _, id := range foldIDs {
-		if id == "" || id == ContinueSession {
-			continue
+	for _, ids := range foldIDs {
+		for _, id := range ids {
+			if _, dup := existing[id]; id == "" || id == ContinueSession || dup {
+				continue
+			}
+			existing[id] = struct{}{}
+			report.FoldedPastAgentIDs++
 		}
-		if _, dup := existing[id]; dup {
-			continue
-		}
-		existing[id] = struct{}{}
-		newFold = append(newFold, id)
 	}
-	report.FoldedPastAgentIDs = len(newFold)
 
 	if opts.DryRun || len(remove) == 0 {
 		return report
 	}
 
-	sm.pastAgentIDs = append(sm.pastAgentIDs, newFold...)
 	for _, id := range remove {
 		sm.removeSessionRecordLocked(id)
 	}
 	for userKey, ids := range sm.userSessions {
 		kept := ids[:0]
+		var pastIDs []string
 		for _, sid := range ids {
 			if _, gone := removedSet[sid]; !gone {
 				kept = append(kept, sid)
+				continue
 			}
+			pastIDs = append(pastIDs, foldIDs[sid]...)
+			delete(foldIDs, sid)
 		}
 		if len(kept) == 0 {
 			delete(sm.userSessions, userKey)
@@ -239,6 +239,12 @@ func (sm *SessionManager) PruneStaleSessions(opts StalePruneOptions) StalePruneR
 			if _, gone := removedSet[aid]; gone {
 				sm.setActiveLocked(userKey, "")
 			}
+		}
+		sm.keepPastAgentIDsLocked(userKey, pastIDs)
+	}
+	for _, ids := range foldIDs { // records no chat listed
+		for _, id := range ids {
+			sm.recordPastAgentIDLocked(id)
 		}
 	}
 
