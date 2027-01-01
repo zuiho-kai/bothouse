@@ -612,11 +612,15 @@ func runMain() {
 	for _, proj := range cfg.Projects {
 		b, err := buildProject(cfg, configPath, rootOpts, proj)
 		if errors.Is(err, errSkipProject) {
+			if len(proj.ActivePlatforms()) > 0 {
+				core.RecordProjectStartFailure(proj.Name, skipProjectReason(err))
+			}
 			continue
 		}
 		if err != nil {
 			if len(roomInputs) > 0 {
 				slog.Warn("skipping unavailable project while livestreams run", "project", proj.Name)
+				core.RecordProjectStartFailure(proj.Name, err.Error())
 				continue
 			}
 			os.Exit(1)
@@ -1115,7 +1119,13 @@ func runMain() {
 	defer watchCancel()
 	go watchConfigAccess(watchCtx, configPath, rt.runningEnginesByName, cfg, withStartedEntriesLookup(rt.startedEntriesForEngine))
 	// #2349: tell the owner when startup had to put the last good config back (platforms need a moment to connect).
-	go func() { time.Sleep(20 * time.Second); core.FlushLineHealthStartNote(rt.runningEngines()) }()
+	// #3209: also send one-shot notices for projects that failed to start, listing affected cron jobs.
+	go func() {
+		time.Sleep(20 * time.Second)
+		running := rt.runningEngines()
+		core.FlushLineHealthStartNote(running)
+		core.FlushProjectStartFailures(running, cronStore)
+	}()
 
 	// After startup, check if we were restarted and queue the success
 	// notification. The engine dispatches it on the first OnPlatformReady
@@ -1295,6 +1305,17 @@ func runMain() {
 // created). Startup goes on without it, as it always did.
 var errSkipProject = errors.New("project skipped")
 
+func skipProjectReason(err error) string {
+	if err == nil {
+		return "project skipped"
+	}
+	msg := strings.TrimPrefix(err.Error(), errSkipProject.Error()+": ")
+	if msg == errSkipProject.Error() || msg == "" {
+		return "multi-workspace base_dir could not be created"
+	}
+	return msg
+}
+
 // builtProject is what buildProject made, as far as it got (on an error the caller cleans up).
 type builtProject struct {
 	agent   core.Agent
@@ -1328,7 +1349,7 @@ func buildProject(cfg *config.Config, configPath string, rootOpts rootCLIOptions
 	agent, err := core.CreateAgent(proj.Agent.Type, buildAgentOptions(cfg.DataDir, proj))
 	if errors.Is(err, core.ErrCLINotFound) { // #1662: the other roles still run; this one waits for its CLI
 		slog.Error("project not started: its agent CLI is not installed", "project", proj.Name, "error", err)
-		return b, errSkipProject
+		return b, fmt.Errorf("%w: %v", errSkipProject, err)
 	}
 	if err != nil {
 		slog.Error("failed to create agent", "project", proj.Name, "error", err)
@@ -1430,7 +1451,7 @@ func buildProject(cfg *config.Config, configPath string, rootOpts rootCLIOptions
 		if err := os.MkdirAll(baseDir, 0o755); err != nil {
 			slog.Error("failed to create base_dir", "path", baseDir, "err", err)
 			b.engine = bareEngine()
-			return b, errSkipProject
+			return b, fmt.Errorf("%w: multi-workspace base_dir could not be created: %v", errSkipProject, err)
 		}
 		mw := &core.MultiWorkspaceOptions{
 			BaseDir:             baseDir,

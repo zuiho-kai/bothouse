@@ -232,9 +232,18 @@ func (rt *projectRuntime) HotLoad() core.HotLoadResult {
 				res.Failed = map[string]string{}
 			}
 			res.Failed[proj.Name] = err.Error()
+			var store *core.CronStore
+			if rt.cronSched != nil {
+				store = rt.cronSched.Store()
+			}
+			core.NotifyProjectStartFailure(rt.all, store, core.ProjectStartFailure{
+				Project: proj.Name,
+				Reason:  err.Error(),
+			})
 			continue
 		}
 		slog.Info("hot load: project started", "project", proj.Name)
+		core.ClearProjectStartFailure(proj.Name)
 		res.Added = append(res.Added, proj.Name)
 	}
 	return res
@@ -258,7 +267,7 @@ func (rt *projectRuntime) startProject(cfg *config.Config, proj config.ProjectCo
 			_ = b.agent.Stop()
 		}
 		if errors.Is(err, errSkipProject) {
-			return errors.New("multi-workspace base_dir could not be created")
+			return errors.New(skipProjectReason(err))
 		}
 		return err
 	}
