@@ -2747,6 +2747,164 @@ if a[:2] == ['timer', 'add']:
                         checked += 1
         self.assertEqual(checked, 54)
 
+    def test_th_back_fix_commit_runs_returned_cleanup_and_preserves_verifier(self):
+        board_cli = HERE.parent / "gate" / "board.py"
+        # Wire fake bridge workspace exit to invoke board returned <id> <reviewer>, matching core/team_workspace_one.go.
+        fake = Path(self.env["CC_BIN"])
+        content = fake.read_text(encoding="utf-8")
+        handler = (
+            "elif a[:2]==['workspace','exit']:\n"
+            " import subprocess\n"
+            " body=open(" + repr(str(self.calls)) + ").read().splitlines()[-1]\n"
+            " txt=json.loads(body)['stdin']\n"
+            " tid=txt.split()[0].lstrip('#')\n"
+            f" sys.exit(subprocess.run([sys.executable,'-I',{str(board_cli)!r},'returned',tid,'lead-proj'],env=os.environ).returncode)\n"
+        )
+        fake.write_text(content.replace("else: print('ok')\n", handler + "else: print('ok')\n"), encoding="utf-8")
+
+        p = self.root / "fix_cleanup.md"
+        p.write_text(TASK, encoding="utf-8")
+        nid = self.board_row(
+            p,
+            status="在做",
+            who="工作区1author-a",
+            executor="author-a",
+            dispatcher="lead-proj",
+            ws="test:900",
+            sk="test:900",
+            bound="2026-12-20T09:00:00+00:00",
+            guard="guard-timer-1",
+            paused=None,
+            pause_why=None,
+        )
+        self.env["CC_PROJECT"] = "reviewer-b"
+        r = self.th("back", "--id", str(nid), "--file", "-", "--fix-commit", "abc1234", stdin="fixed bug\n")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+        row = self.goal_row(nid)
+        self.assertNotIn("ws", row)
+        self.assertEqual(row.get("ws_was"), "test:900")
+        self.assertNotIn("guard", row)
+        self.assertTrue(row.get("returned_at"))
+        self.assertEqual(row.get("reviewer"), "author-a")
+        self.assertEqual(row.get("fix_author"), "reviewer-b")
+        self.assertEqual(row.get("fix_commit"), "abc1234")
+        self.assertEqual(row.get("swap_state"), "awaiting_author_verify")
+        events_path = self.root / "board" / "board-events.jsonl"
+        events = [json.loads(line) for line in events_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertTrue(any(e.get("id") == str(nid) and e.get("kind") == "returned" for e in events))
+
+    def test_th_back_exit_failure_rolls_back_reverse_mirror_atomically(self):
+        p = self.root / "reverse_mirror.md"
+        p.write_text(TASK, encoding="utf-8")
+        target = self.board_row(
+            p,
+            status="待核增量(111aaaa)",
+            who="工作区1author-a",
+            executor="author-a",
+            dispatcher="lead-proj",
+            original_author="author-a",
+            fix_author="reviewer-b",
+            fix_commit="111aaaa",
+            fix_commits=["111aaaa"],
+            swap_count=1,
+            swap_limit=2,
+            swap_state="awaiting_author_verify",
+            reviewer="author-a",
+            paused=None,
+            pause_why=None,
+        )
+        mirror = self.board_row(
+            p,
+            status="待核增量(111aaaa)",
+            who="工作区2reviewer-b",
+            executor="reviewer-b",
+            dispatcher="lead-proj",
+            task_kind="review",
+            review_target=target,
+            swap_target=target,
+            original_author="author-a",
+            fix_author="reviewer-b",
+            fix_commit="111aaaa",
+            fix_commits=["111aaaa"],
+            swap_count=1,
+            swap_limit=2,
+            swap_state="awaiting_author_verify",
+            reviewer="author-a",
+            paused=None,
+            pause_why=None,
+        )
+        before_target = self.goal_row(target)
+        before_mirror = self.goal_row(mirror)
+
+        self.break_cmd("workspace-exit", "exit failed")
+        self.env["CC_PROJECT"] = "author-a"
+        r = self.th("back", "--id", str(target), "--file", "-", "--fix-commit", "222bbbb", stdin="round 2 fix\n")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual({k: v for k, v in self.goal_row(target).items() if k != "wait_kind"}, before_target)
+        self.assertEqual({k: v for k, v in self.goal_row(mirror).items() if k != "wait_kind"}, before_mirror)
+
+    def test_th_back_rejects_isolated_linked_target_before_write_or_exit(self):
+        (self.root / "setup" / "config.toml").write_text("[channel_isolation]\nenabled = true\n", encoding="utf-8")
+        (self.root / "data" / "channel_isolation.json").write_text(
+            json.dumps({"enabled": True, "channels": {"test:secret": {"deny_bots": ["reviewer-b"]}}}),
+            encoding="utf-8",
+        )
+        p = self.root / "iso_back.md"
+        p.write_text(TASK, encoding="utf-8")
+        target = self.board_row(
+            p,
+            status="已交回",
+            who="工作区1author-a",
+            executor="author-a",
+            dispatcher="lead-proj",
+            chat="test:secret",
+            paused=None,
+            pause_why=None,
+        )
+        review = self.board_row(
+            p,
+            status="在做",
+            who="工作区2reviewer-b",
+            executor="reviewer-b",
+            dispatcher="lead-proj",
+            task_kind="review",
+            review_target=target,
+            chat="test:100",
+            paused=None,
+            pause_why=None,
+        )
+        before_rows = self.board()
+        before_calls = len(self.bridge_calls())
+        self.env["CC_PROJECT"] = "reviewer-b"
+        r = self.th("back", "--id", str(review), "--file", "-", "--fix-commit", "111aaaa", stdin="fix\n")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("无权", r.stderr)
+        self.assertEqual(self.board(), before_rows)
+        self.assertFalse(any(c["argv"][:2] == ["workspace", "exit"] for c in self.bridge_calls()[before_calls:]))
+
+    def test_th_ok_blocks_escalated_for_non_fixer_including_initial_drift(self):
+        p = self.root / "esc_ok.md"
+        p.write_text(TASK, encoding="utf-8")
+        nid = self.board_row(
+            p,
+            status="已交回",
+            who="工作区1author-a",
+            executor="author-a",
+            dispatcher="lead-proj",
+            paused=None,
+            pause_why=None,
+        )
+        self.env["CC_PROJECT"] = "reviewer-b"
+        self.assertEqual(self.th("back", "--id", str(nid), "--file", "-", "--drift", stdin="scope conflict\n").returncode, 0)
+        before_calls = len(self.bridge_calls())
+        for actor in ("author-a", "lead-proj"):
+            self.env["CC_PROJECT"] = actor
+            r = self.th("ok", str(nid), "looks good")
+            self.assertNotEqual(r.returncode, 0, actor)
+            self.assertIn("escalated", r.stderr)
+        self.assertEqual([c for c in self.bridge_calls()[before_calls:] if c["argv"][:2] == ["report", "pass"]], [])
+
 
 class DispatchUrgencyTest(unittest.TestCase):
     """_dispatch：批准后的纯催办仍认批准；没批准、纯提问都不放宽（#3147）。"""
