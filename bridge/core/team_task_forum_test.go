@@ -306,7 +306,7 @@ func TestTaskForumMissingPermissionDoesNotBlock(t *testing.T) {
 	writeTaskBoard(t, dir, team.TaskBoardFile, `{"id":5,"what":"修登录","status":"在做","who":"G哥","at":"11-14 10:00","sk":"discord:111","chat":"discord:111"}`+"\n")
 	e.syncTaskForum()
 	e.syncTaskForum()
-	if p.opens != 0 || len(readForumState(t, e).Posts) != 0 {
+	if p.opens != 0 || len(e.taskForumReadSaved().Posts) != 0 {
 		t.Fatalf("posted without permission: opens=%d", p.opens)
 	}
 	// once permission is there, the next pass after the failed chat's wait opens the post
@@ -341,14 +341,6 @@ func TestTaskForumTagOf(t *testing.T) {
 			t.Errorf("%+v: tag %q, want %q", c.it, got, c.want)
 		}
 	}
-}
-
-func readForumState(t *testing.T, e *Engine) taskForumState {
-	t.Helper()
-	rt := e.taskForumRT()
-	rt.mu.Lock()
-	defer rt.mu.Unlock()
-	return *e.taskForumLoadLocked()
 }
 
 // A long 用户原话/目标 still fits one Discord message, and the cut is in them: the state line,
@@ -413,7 +405,7 @@ func TestTaskForumOnePostAcrossEngines(t *testing.T) {
 	if pb.opens != 0 || pa.opens != 1 || pa.post("ath1").tag != TaskForumTagWaiting {
 		t.Fatalf("lead b: b opens=%d a opens=%d a post=%+v", pb.opens, pa.opens, pa.post("ath1"))
 	}
-	if st := readForumState(t, b); st.Posts["5"].Owner != "gge" {
+	if st := b.taskForumReadSaved(); st.Posts["5"].Owner != "gge" {
 		t.Fatalf("owner = %q", st.Posts["5"].Owner)
 	}
 	// the state file is lost: the link on the board item finds the post and its owner again
@@ -870,7 +862,7 @@ func TestTaskForumReleaseNotBlockedBySlowPass(t *testing.T) {
 	close(gate)
 	<-passDone
 	deadline := time.Now().Add(2 * time.Second)
-	for readForumState(t, e).Posts["6"].Result != "📬 活6：做完了" {
+	for e.taskForumReadSaved().Posts["6"].Result != "📬 活6：做完了" {
 		if time.Now().After(deadline) {
 			t.Fatal("the result never reached item 6's post state")
 		}

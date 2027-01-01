@@ -39,37 +39,55 @@ func (e *Engine) workspaceReportBoard(key string) map[int]string {
 	if e.team == nil {
 		return out
 	}
-	parent, _ := e.workspaceParent(teamChatKey(key))
+	targetKey := teamChatKey(key)
+	parent, _ := e.workspaceParent(targetKey)
+	parentKey := teamChatKey(parent)
 	wsName := e.TeamWorkspaceName(key)
-	items := append(readTeamTaskBoard(e.team.dir), readTeamTaskBoardFile(e.team.dir, team.TaskBoardDoneFile)...)
-	for _, it := range placeTeamTaskBoard(e.teamTaskBoardPlacer(), items) {
-		owner := it.WS
-		if owner == "" {
-			owner = it.SK
+	placer := e.teamTaskBoardPlacer()
+	scan := func(name string) {
+		snap, _ := loadTeamTaskBoardSnapshot(e.team.dir, name)
+		if snap == nil {
+			return
 		}
-		if owner == "" && it.Ch != "" {
-			owner = "discord:" + it.Ch
-			// Older rows identify the workspace by its name in
-			// who, while ch still points to the parent chat.
-			if parent != "" && teamChatKey(owner) == teamChatKey(parent) &&
-				wsName != "" && strings.HasPrefix(it.Who, wsName) {
-				owner, it.wsName = key, wsName
+		for _, it := range snap.items {
+			if it.notCompleted() || it.Backlog != "" {
+				continue
+			}
+			owner := it.WS
+			if owner == "" {
+				owner = it.SK
+			}
+			legacyWS := false
+			if owner == "" && it.Ch != "" {
+				owner = "discord:" + it.Ch
+				// Older rows identify the workspace by its name in
+				// who, while ch still points to the parent chat.
+				if parent != "" && teamChatKey(owner) == parentKey &&
+					wsName != "" && strings.HasPrefix(it.Who, wsName) {
+					owner, legacyWS = key, true
+				}
+			}
+			if teamChatKey(owner) != targetKey {
+				continue
+			}
+			placer.place(&it)
+			if legacyWS {
+				it.wsName = wsName
+			}
+			who := whoInWorkspace(it)
+			if who != e.name && who != e.DisplayName() {
+				continue
+			}
+			if it.DoneAt != "" || it.waitsOn(teamWaitUser) {
+				out[it.ID] = it.Status + "\n" + it.DoneAt
+			} else if it.PauseReq != "" && it.DoneAt == "" && it.Paused == "" {
+				// stopped itself this turn (board.py self_pause): a report is owed like for a done item
+				out[it.ID] = selfPauseMark + it.PauseReq
 			}
 		}
-		if teamChatKey(owner) != teamChatKey(key) || it.notCompleted() || it.Backlog != "" {
-			continue
-		}
-		who := whoInWorkspace(it)
-		if who != e.name && who != e.DisplayName() {
-			continue
-		}
-		if it.DoneAt != "" || it.waitsOn(teamWaitUser) {
-			out[it.ID] = it.Status + "\n" + it.DoneAt
-		} else if it.PauseReq != "" && it.DoneAt == "" && it.Paused == "" {
-			// stopped itself this turn (board.py self_pause): a report is owed like for a done item
-			out[it.ID] = selfPauseMark + it.PauseReq
-		}
 	}
+	scan(team.TaskBoardFile)
+	scan(team.TaskBoardDoneFile)
 	return out
 }
 

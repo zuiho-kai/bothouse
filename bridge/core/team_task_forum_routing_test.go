@@ -193,7 +193,7 @@ func TestTaskForumExitRequiresDeliveredPost(t *testing.T) {
 		t.Fatalf("ask in the chat channel is no longer the link alone: %q", ask)
 	}
 	// The result is remembered in the background (#2474): let that write land before the temp dir goes.
-	for deadline := time.Now().Add(5 * time.Second); readForumState(t, e).Posts["783"].Result != headline; time.Sleep(5 * time.Millisecond) {
+	for deadline := time.Now().Add(5 * time.Second); e.taskForumReadSaved().Posts["783"].Result != headline; time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("the result never reached the post state")
 		}
