@@ -710,7 +710,7 @@ func applyGoalReport(owner *Engine, report *pendingReport) error {
 		}
 		if receipt.Result == "final" {
 			var rootExtra []string
-			if swapVerifyGuarded(swapVerifyAuthority(owner, root)) {
+			if auth := swapVerifyAuthority(owner, root); swapVerifyGuarded(auth) && strings.TrimSpace(auth.FixCommit) != "" {
 				rootExtra = fixCommitExtra
 			}
 			return closeBoard("done", receipt.Board, append([]string{"0"}, rootExtra...)...)

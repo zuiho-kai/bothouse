@@ -2987,3 +2987,108 @@ func TestCUJ_TeamArchiveBoardOnlyGoalDelayedReportAndResume(t *testing.T) {
 		t.Fatalf("post after resume = %+v, want unarchived paused post", fp)
 	}
 }
+
+func TestCUJ_ReviewFixSwapAcceptanceRoutesToRegisteredReviewerAndCloses(t *testing.T) {
+	rig := newSwapVerifyRig(t, defaultSwapRoles()...)
+	rig.installRealBoardScript(t)
+	dispatcher := rig.engines["dispatcherA"]
+	reviewer := rig.engines["authorB"]
+	bound := time.Now().Add(-3 * time.Minute).UTC().Format(time.RFC3339Nano)
+
+	// Step 1: Seed an open task authored by authorB and dispatched by dispatcherA, then register
+	// a review-and-fix commit by dispatcherA via real board.py so roles swap cleanly.
+	rig.writeBoard(t, teamTaskBoardItem{
+		ID: 965, What: "fix review swap deadlock", Short: "swap deadlock",
+		Status: "在做", Who: "工作区1authorB",
+		Chat: "discord:chat1", SK: "discord:chat1", WS: exitWSKey,
+		Bound: bound, Dispatcher: "dispatcherA", GoalVersion: 1,
+		ClosureOriginal: "## 验收标准\n补丁增量核验通过且看板正常收口",
+	})
+	if out, err := dispatcher.runLeadScript("discord:chat1", "board",
+		"review-fix", "965", "--by", "dispatcherA", "--commit", "7ce377ffa111", "--note", "fix edge case",
+	); err != nil {
+		t.Fatalf("real board.py review-fix failed: %v (%s)", err, strings.TrimSpace(string(out)))
+	}
+	swapped := dispatcher.boardItemByID(965)
+	if swapped == nil || swapped.SwapState != "awaiting_author_verify" || swapped.FixAuthor != "dispatcherA" || swapped.Reviewer != "authorB" {
+		t.Fatalf("unexpected board state after review-fix: %+v", swapped)
+	}
+
+	// Step 2: Workspace handback holds the report; routing must send acceptance to registered
+	// verifier authorB (never back to fix_author/dispatcherA) with an independent OwnerOnly turn.
+	if !dispatcher.holdReportForLead(dispatcher.ctx, rig.platform, "chat1", "ws1", "DispatcherA", acceptBody, exitWSKey, swapped.ID, "已修复边界问题，待核验增量 7ce377f", "", "", swapped) {
+		t.Fatal("holdReportForLead did not retain swapped report")
+	}
+	if rec := dispatcher.heldReportFor(swapped.ID); rec != nil {
+		t.Fatalf("fix_author/dispatcherA must not receive held report: %+v", rec)
+	}
+	if jobs := rig.stores["dispatcherA"].List(); len(jobs) != 0 {
+		t.Fatalf("fix_author/dispatcherA must not be woken for acceptance: %+v", jobs)
+	}
+	rec := reviewer.heldReportFor(swapped.ID)
+	if rec == nil || rec.Closure == nil || rec.JobID == "" {
+		t.Fatalf("registered reviewer authorB did not receive held report with closure: %+v", rec)
+	}
+	jobs := rig.stores["authorB"].List()
+	if len(jobs) != 1 || jobs[0].ID != rec.JobID || !jobs[0].OwnerOnly {
+		t.Fatalf("registered reviewer missing OwnerOnly acceptance job: %+v", jobs)
+	}
+
+	// Step 3: Self-approval by fix_author/dispatcher, third-party proxy pass, and commit mismatch
+	// must all be rejected with zero visible platform posts and an open board card.
+	reviewer.noteScheduledTurn(rec.JobID, "discord:chat1")
+	reviewer.setTurnModel("discord:chat1", jobs[0].Model)
+	decision := map[string]any{
+		"result":    "final",
+		"required":  []string{"R1"},
+		"stages":    map[string]string{"R1": "增量 7ce377ffa111 核验通过"},
+		"remaining": "",
+	}
+	for _, tc := range []struct {
+		name      string
+		by        string
+		fixCommit string
+	}{
+		{name: "fix_author_self_pass", by: "dispatcherA", fixCommit: "7ce377f"},
+		{name: "third_party_proxy", by: "peerC", fixCommit: "7ce377f"},
+		{name: "wrong_fix_commit", by: "authorB", fixCommit: "deadbeef0"},
+	} {
+		w := rig.postVerdict(t, map[string]any{
+			"board": swapped.ID, "action": "pass", "verdict": "尝试放行",
+			"by": tc.by, "session": "discord:chat1", "fix_commit": tc.fixCommit,
+			"closure": decision, "no_video": true,
+		})
+		if w.Code != http.StatusConflict {
+			t.Fatalf("%s: status = %d, want 409: %s", tc.name, w.Code, w.Body.String())
+		}
+	}
+	if sent := rig.platform.sentTo("discord:chat1"); len(sent) != 0 {
+		t.Fatalf("rejected verdicts leaked visible platform output: %+v", sent)
+	}
+	if open := dispatcher.boardItemByID(swapped.ID); open == nil || open.DoneAt != "" {
+		t.Fatalf("board card closed prematurely after rejected verdicts: %+v", open)
+	}
+
+	// Step 4: Registered reviewer passes with matching short SHA; platform sees exactly one
+	// accepted delivery and real board.py closes the card under authorB without deadlock.
+	okResp := rig.postVerdict(t, map[string]any{
+		"board": swapped.ID, "action": "pass", "verdict": "增量提交 7ce377f 逐条核实通过",
+		"by": "authorB", "session": "discord:chat1", "fix_commit": "7ce377f",
+		"closure": decision, "no_video": true,
+	})
+	if okResp.Code != http.StatusOK {
+		t.Fatalf("registered reviewer pass failed: %d %s", okResp.Code, okResp.Body.String())
+	}
+	sent := rig.platform.sentTo("discord:chat1")
+	if len(sent) != 1 || !strings.Contains(sent[0], "📬「swap deadlock」（验收通过）") || !strings.Contains(sent[0], "已修复边界问题，待核验增量 7ce377f") {
+		t.Fatalf("unexpected visible platform delivery: %+v", sent)
+	}
+	rig.assertBoardClosed(t, swapped.ID)
+	calls, err := os.ReadFile(rig.boardLog)
+	if err != nil {
+		t.Fatalf("read board call log: %v", err)
+	}
+	if !strings.Contains(string(calls), "authorB|accepted 965 --fix-commit 7ce377ffa111") {
+		t.Fatalf("expected real board.py close as registered verifier authorB, got:\n%s", string(calls))
+	}
+}

@@ -1755,3 +1755,133 @@ func countSwapVerifyReworks(path string, boardID int) int {
 	})
 	return count
 }
+
+func TestSwapVerifyBlocksInitialDriftEscalationAndPendingSync(t *testing.T) {
+	t.Run("initial drift escalated without fix_author blocks direct and linked pass before verdict", func(t *testing.T) {
+		rig := newSwapVerifyRig(t, defaultSwapRoles()...)
+		rig.installRealBoardScript(t)
+		lead := rig.engines["authorB"]
+		bound := time.Now().Add(-2 * time.Minute).UTC().Format(time.RFC3339Nano)
+		root := teamTaskBoardItem{
+			ID: 960, What: "initial drift target", Short: "drift target",
+			Status: "审改分歧待拍板", Who: "工作区1DispatcherA",
+			Chat: "discord:chat1", SK: "discord:chat1", WSWas: exitWSKey,
+			Bound: bound, Dispatcher: "authorB",
+			SwapState: "escalated", SwapNote: "scope split",
+			ReturnedAt: time.Now().UTC(),
+		}
+		reviewCard := teamTaskBoardItem{
+			ID: 961, What: "linked review card", Short: "linked review",
+			Status: "已交回", Who: "工作区2PeerC",
+			Chat: "discord:chat1", SK: "discord:chat1", WSWas: exitWSKey,
+			Bound: bound, Dispatcher: "authorB",
+			TaskKind: "review", ReviewTarget: 960,
+			ReturnedAt: time.Now().UTC(),
+		}
+		rig.writeBoard(t, root, reviewCard)
+		for _, it := range []teamTaskBoardItem{root, reviewCard} {
+			rec := pendingReport{
+				Board: it.ID, Key: "drift-key-" + it.Short, Held: true, HeldBound: bound,
+				Platform: "discord", Chat: "chat1", Workspace: "ws1", Bot: "PeerC",
+				Body: "initial drift handback", CreatedAt: time.Now(),
+			}
+			if ok, err := lead.rememberReportErr(&rec); !ok || err != nil {
+				t.Fatalf("seed held report #%d: ok=%v err=%v", it.ID, ok, err)
+			}
+		}
+
+		for _, boardID := range []int{960, 961} {
+			w := rig.postVerdict(t, map[string]any{
+				"board": boardID, "action": "pass", "verdict": "approved",
+				"by": "authorB", "session": "discord:chat1", "no_video": true,
+			})
+			if w.Code != http.StatusConflict {
+				t.Fatalf("initial drift pass on #%d status = %d, want 409: %s", boardID, w.Code, w.Body.String())
+			}
+			if _, ok := taskVerdictSince(rig.dataDir, boardID, time.Now().Add(-time.Minute)); ok {
+				t.Fatalf("initial drift rejection must not record task verdict for #%d", boardID)
+			}
+		}
+		if got := rig.platform.sentTo("discord:chat1"); len(got) != 0 {
+			t.Fatalf("blocked initial drift pass delivered messages: %+v", got)
+		}
+	})
+
+	t.Run("pending stage swap sync on card or linked hop blocks pass until board catches up", func(t *testing.T) {
+		rig := newSwapVerifyRig(t, defaultSwapRoles()...)
+		rig.installRealBoardScript(t)
+		lead := rig.engines["authorB"]
+		bound := time.Now().Add(-2 * time.Minute).UTC().Format(time.RFC3339Nano)
+		target := teamTaskBoardItem{
+			ID: 962, What: "target with pending sync", Short: "pending target",
+			Status: "已交回", Who: "工作区1DispatcherA",
+			Chat: "discord:chat1", SK: "discord:chat1", WSWas: exitWSKey,
+			Bound: bound, Dispatcher: "authorB",
+			ReturnedAt: time.Now().UTC(),
+		}
+		leaf := teamTaskBoardItem{
+			ID: 963, What: "leaf review card", Short: "leaf review",
+			Status: "已交回", Who: "工作区2PeerC",
+			Chat: "discord:chat1", SK: "discord:chat1", WSWas: exitWSKey,
+			Bound: bound, Dispatcher: "authorB",
+			TaskKind: "review", ReviewTarget: 962,
+			ReturnedAt: time.Now().UTC(),
+		}
+		rig.writeBoard(t, target, leaf)
+		if err := followTransaction(rig.boardDir, func(book followBook) bool {
+			book[962] = &followRecord{
+				PendingSwapSync: &stageSwapPendingSync{
+					SwapState: "awaiting_author_verify",
+					SwapCount: 1,
+					FixAuthor: "dispatcherA",
+					FixCommit: "abc1234",
+					QueuedAt:  time.Now().UTC(),
+				},
+			}
+			return true
+		}); err != nil {
+			t.Fatal(err)
+		}
+		rec := pendingReport{
+			Board: 963, Key: "pending-sync-leaf", Held: true, HeldBound: bound,
+			Platform: "discord", Chat: "chat1", Workspace: "ws1", Bot: "PeerC",
+			Body: "leaf handback", CreatedAt: time.Now(),
+		}
+		if ok, err := lead.rememberReportErr(&rec); !ok || err != nil {
+			t.Fatalf("seed leaf held report: ok=%v err=%v", ok, err)
+		}
+
+		blocked := rig.postVerdict(t, map[string]any{
+			"board": 963, "action": "pass", "verdict": "approved",
+			"by": "authorB", "session": "discord:chat1", "no_video": true,
+		})
+		if blocked.Code != http.StatusConflict || !strings.Contains(blocked.Body.String(), "待同步写板") {
+			t.Fatalf("pending sync pass status = %d body = %q, want 409 mentioning 待同步写板", blocked.Code, blocked.Body.String())
+		}
+		if _, ok := taskVerdictSince(rig.dataDir, 963, time.Now().Add(-time.Minute)); ok {
+			t.Fatal("pending sync rejection must not record task verdict")
+		}
+		if got := rig.platform.sentTo("discord:chat1"); len(got) != 0 {
+			t.Fatalf("blocked pending sync pass delivered messages: %+v", got)
+		}
+
+		// Once target catches up with the pending sync and registers authorB as verifier, pass succeeds.
+		target.OriginalAuthor = "authorB"
+		target.FixAuthor = "dispatcherA"
+		target.Reviewer = "authorB"
+		target.FixCommit = "abc1234"
+		target.FixCommits = []string{"abc1234"}
+		target.SwapCount = 1
+		target.SwapState = "awaiting_author_verify"
+		rig.writeBoard(t, target, leaf)
+
+		passed := rig.postVerdict(t, map[string]any{
+			"board": 963, "action": "pass", "verdict": "核验增量 abc1234 通过",
+			"by": "authorB", "session": "discord:chat1", "fix_commit": "abc1234", "no_video": true,
+		})
+		if passed.Code != http.StatusOK {
+			t.Fatalf("pass after board caught up status = %d, want 200: %s", passed.Code, passed.Body.String())
+		}
+		rig.assertBoardClosed(t, 963)
+	})
+}

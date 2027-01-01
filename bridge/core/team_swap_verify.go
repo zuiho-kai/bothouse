@@ -19,12 +19,14 @@ import (
 // unchanged.
 
 func swapVerifyGuarded(item *teamTaskBoardItem) bool {
-	if item == nil || strings.TrimSpace(item.FixAuthor) == "" {
+	if item == nil {
 		return false
 	}
 	switch item.SwapState {
-	case "awaiting_author_verify", "escalated", "resolved":
+	case "escalated", "resolved":
 		return true
+	case "awaiting_author_verify":
+		return strings.TrimSpace(item.FixAuthor) != ""
 	default:
 		return false
 	}
@@ -121,25 +123,17 @@ func swapArchivedTargetSupersedes(cur, target *teamTaskBoardItem) bool {
 	return curInTarget && targetLatest != "" && curCommit != targetLatest
 }
 
-// swapVerifyAuthority resolves the authoritative swap-guarded item across acyclic
-// swap_target / review_target links, mirroring board.py resolve_review_fix_item.
-func swapVerifyAuthority(e *Engine, item *teamTaskBoardItem) *teamTaskBoardItem {
-	if item == nil {
-		return nil
-	}
-	return swapVerifyAuthorityInDir(taskBoardDir(e), item)
+type swapChainEntry struct {
+	row    *teamTaskBoardItem
+	active bool
 }
 
-func swapVerifyAuthorityInDir(dir string, item *teamTaskBoardItem) *teamTaskBoardItem {
+func swapVerifyChainInDir(dir string, item *teamTaskBoardItem) []swapChainEntry {
 	if item == nil {
 		return nil
 	}
 	if swapLinkedRefID(item) == 0 {
-		return item
-	}
-	type chainEntry struct {
-		row    *teamTaskBoardItem
-		active bool
+		return []swapChainEntry{{row: item, active: item.DoneAt == "" && item.ReviewAccepted == ""}}
 	}
 	var openSnap, doneSnap *boardFileSnapshot
 	if dir != "" {
@@ -151,7 +145,7 @@ func swapVerifyAuthorityInDir(dir string, item *teamTaskBoardItem) *teamTaskBoar
 	} else if item.DoneAt != "" || item.ReviewAccepted != "" {
 		itemActive = false
 	}
-	chain := []chainEntry{{row: item, active: itemActive}}
+	chain := []swapChainEntry{{row: item, active: itemActive}}
 	seen := map[int]bool{}
 	if item.ID > 0 {
 		seen[item.ID] = true
@@ -165,7 +159,7 @@ func swapVerifyAuthorityInDir(dir string, item *teamTaskBoardItem) *teamTaskBoar
 		seen[refID] = true
 		if openSnap != nil {
 			if hit := openSnap.itemByID(refID); hit != nil {
-				chain = append(chain, chainEntry{row: hit, active: true})
+				chain = append(chain, swapChainEntry{row: hit, active: true})
 				cur = hit
 				continue
 			}
@@ -187,9 +181,57 @@ func swapVerifyAuthorityInDir(dir string, item *teamTaskBoardItem) *teamTaskBoar
 		if doneHit == nil {
 			break
 		}
-		chain = append(chain, chainEntry{row: doneHit, active: false})
+		chain = append(chain, swapChainEntry{row: doneHit, active: false})
 		cur = doneHit
 	}
+	return chain
+}
+
+func swapPendingSyncErr(dir string, item *teamTaskBoardItem) error {
+	if dir == "" || item == nil {
+		return nil
+	}
+	pendingMap := readPendingStageSwapSyncs(dir)
+	if len(pendingMap) == 0 {
+		return nil
+	}
+	for _, entry := range swapVerifyChainInDir(dir, item) {
+		row := entry.row
+		if row == nil || row.ID <= 0 {
+			continue
+		}
+		pending, ok := pendingMap[row.ID]
+		if !ok || pending.SwapState == "" {
+			continue
+		}
+		alreadyApplied := row.SwapState == pending.SwapState &&
+			row.SwapCount == pending.SwapCount &&
+			strings.TrimSpace(row.FixAuthor) == strings.TrimSpace(pending.FixAuthor) &&
+			(strings.TrimSpace(pending.FixCommit) == "" || strings.TrimSpace(row.FixCommit) == strings.TrimSpace(pending.FixCommit))
+		if !alreadyApplied {
+			return fmt.Errorf("不能放行：#%d 有待同步写板的审改状态（%s），请等待写板一致后再放行", row.ID, pending.SwapState)
+		}
+	}
+	return nil
+}
+
+// swapVerifyAuthority resolves the authoritative swap-guarded item across acyclic
+// swap_target / review_target links, mirroring board.py resolve_review_fix_item.
+func swapVerifyAuthority(e *Engine, item *teamTaskBoardItem) *teamTaskBoardItem {
+	if item == nil {
+		return nil
+	}
+	return swapVerifyAuthorityInDir(taskBoardDir(e), item)
+}
+
+func swapVerifyAuthorityInDir(dir string, item *teamTaskBoardItem) *teamTaskBoardItem {
+	if item == nil {
+		return nil
+	}
+	if swapLinkedRefID(item) == 0 {
+		return item
+	}
+	chain := swapVerifyChainInDir(dir, item)
 
 	type guardedEntry struct {
 		idx    int
@@ -329,6 +371,9 @@ func checkSwapVerifyOwner(owner *Engine, item *teamTaskBoardItem) error {
 	if owner == nil || item == nil {
 		return nil
 	}
+	if err := swapPendingSyncErr(taskBoardDir(owner), item); err != nil {
+		return err
+	}
 	auth := swapVerifyAuthority(owner, item)
 	if !swapVerifyGuarded(auth) {
 		return nil
@@ -352,12 +397,15 @@ func checkSwapVerifyOwner(owner *Engine, item *teamTaskBoardItem) error {
 }
 
 // checkSwapVerifyPass enforces anti-self-review, registered-verifier ownership,
-// escalated blocking, and fix_commit consistency on every pass path.
+// pending-sync blocking, escalated blocking, and fix_commit consistency on every pass path.
 func checkSwapVerifyPass(owner *Engine, rec *pendingReport, board int, by, fixCommit string) error {
 	if owner == nil {
 		return nil
 	}
 	item := owner.boardItemByID(board)
+	if err := swapPendingSyncErr(taskBoardDir(owner), item); err != nil {
+		return err
+	}
 	auth := swapVerifyAuthority(owner, item)
 	if !swapVerifyGuarded(auth) {
 		return nil
@@ -467,6 +515,9 @@ func swapReceiptMatchesDir(dir string, item *teamTaskBoardItem, receipt *goalRec
 		if swapItem == nil {
 			return false
 		}
+	}
+	if swapPendingSyncErr(dir, swapItem) != nil {
+		return false
 	}
 	auth := swapVerifyAuthorityInDir(dir, swapItem)
 	if receipt.SwapBoard > 0 || receipt.SwapFixCommit != "" || receipt.SwapCount > 0 {
