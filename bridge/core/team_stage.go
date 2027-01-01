@@ -50,15 +50,17 @@ type stageFact struct {
 
 var stageCount = regexp.MustCompile(`(?:^|[^0-9/])([1-9][0-9]{0,5})项(?:隔离)?(?:回归(?:测试|检查)?|测试|用例|检查)(?:已)?(?:全(?:部)?|均|都)?通过`)
 var stageNonFact = regexp.MustCompile(`(?:通过|生效|合入|合并)(?:之后|后|前|时|才|的话)|(?:待确认|将要|即将|等到|确认是否|并未|还未|尚不|未曾|未确认|要是|假设|打算|预期|争取|希望|仅当|不能算|不代表)`)
-var stageInternal = regexp.MustCompile(`^(?:Bash\b|Read\b|Exec\b|Tool\b|Shell\b|Command\b|⏰|在做：|推了分支|后台在跑|\[report\]|\[ask\]|示例|原话|引用|>|＞)`)
+
+const stageInternalPrefix = `Bash\b|Read\b|Exec\b|Tool\b|Shell\b|Command\b|⏰|在做[:：]|推了分支|后台在跑|\[report\]|\[ask\]|示例|原话|引用|>|＞`
+
+var stageInternal = regexp.MustCompile(`^(?:` + stageInternalPrefix + `)`)
 
 // stageInlineInternal locates the start of an internal/quote/attribution/example span anywhere
-// on a workspace progress line. Public result text refusal and fact extraction share this single
-// boundary: when matched, fact extraction stops before the span and raw public text copying is
-// refused whole (falling back to the canonical fixed stage template).
+// on a workspace progress line, reusing stageInternalPrefix so line-start, sentence-level, and
+// inline detection share one source of truth.
 var stageInlineInternal = regexp.MustCompile(
 	`(?:原话|引用|示例|例如|比如)\s*[:：]` +
-		`|(?:^|[\s。；！;!,，.:：()（）])(?:(?:用户|真人|对方|客户|老板|他|她|你)?原话|(?:用户|真人|对方|客户|老板|他|她|你)说|例如|比如|请你|(?:引用|示例)(?:$|[\s「『“‘"'])|(?:>|＞)|Bash\b|Read\b|Exec\b|Tool\b|Shell\b|Command\b|⏰|在做[:：]|推了分支|后台在跑|\[report\]|\[ask\])`,
+		`|(?:^|[\s。；！;!,，.:：()（）])(?:` + stageInternalPrefix + `|(?:用户|真人|对方|客户|老板|他|她|你)?原话|(?:用户|真人|对方|客户|老板|他|她|你)说|例如|比如|请你)`,
 )
 
 // blankPreservingNewlines blanks a quote/code span without changing the line structure, so a

@@ -492,6 +492,7 @@ func TestWorkspaceStageLineDoesNotLeakSkippedSentence(t *testing.T) {
 		{"multi-clause-internal-quote", "修复已合并。原话：先别通知客户; 价格还在谈。", []string{"先别通知客户", "价格还在谈", "原话"}},
 		{"user-original-quote-suffix", "修复已合并。用户原话：先别通知客户; 11项隔离回归通过。", []string{"先别通知客户", "11项隔离回归通过", "用户原话"}},
 		{"period-example-suffix", "修复已合并. 例如：11项隔离回归通过。", []string{"例如", "11项隔离回归通过"}},
+		{"example-noun-suffix", "修复已合并。示例文案：检查完成. 11项隔离回归通过。", []string{"示例文案", "检查完成", "11项隔离回归通过"}},
 		{"quoted-block-suffix", "修复已合并。「内部引用内容」", []string{"内部引用内容"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
