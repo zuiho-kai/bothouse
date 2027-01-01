@@ -615,6 +615,9 @@ func (e *Engine) watchBackgroundRun(key string) string {
 		if _, err := os.Stat(filepath.Join(d, "exit")); err == nil {
 			continue
 		}
+		if _, err := os.Stat(filepath.Join(d, "waiting")); err == nil {
+			continue
+		}
 		if backgroundRunAlive(d) {
 			return r.Name()
 		}

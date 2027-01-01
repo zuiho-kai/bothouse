@@ -446,6 +446,7 @@ def supervise(run, seconds, ready_fd, command):
             except OSError:
                 pass
         if not (run / "exit").exists():
+            (run / "waiting").unlink(missing_ok=True)
             (run / "exit").write_text("143\n")
             with (run / "log").open("a") as log:
                 log.write("[bgrun] 监督进程收到 SIGTERM，补写退出码 143\n")
@@ -471,11 +472,16 @@ def supervise(run, seconds, ready_fd, command):
             output.flush()
         wait_limit = started + WAIT_MAX
         if until and rc is None:
+            waiting = run / "waiting"
+            waiting.write_text(f"{until}\n")
             if not acked:
                 ready.write(json.dumps({"error": "", "rc": 0}) + "\n")
                 ready.flush()
                 acked = True
-            rc = _wait_until(until, wait_limit, output)
+            try:
+                rc = _wait_until(until, wait_limit, output)
+            finally:
+                waiting.unlink(missing_ok=True)
             output.flush()
             deadline = time.monotonic() + seconds if seconds else None  # the time limit is the command's own
         stop = threading.Event()

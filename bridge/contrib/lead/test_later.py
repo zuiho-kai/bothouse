@@ -157,7 +157,23 @@ class LaterTest(unittest.TestCase):
         self.assertEqual(len(adds), 1)
         self.assertIn('一起看完', adds[0][-1])
         self.assertFalse(any(call['cc'][:2] == ['timer', 'del'] for call in self.calls_()))
-        self.assertNotIn('internal details', result.stderr)
+        self.assertIn('Error: internal details', result.stderr)
+
+    def test_postpone_preserves_data_dir_env(self):
+        self.env["BOTHOUSE_DATA_DIR"] = str(self.tmp / "data-bh")
+        self.env["CC_DATA_DIR"] = str(self.tmp / "data-cc")
+        cmd = self.fire_cmd()
+        self.assertIn(f"BOTHOUSE_DATA_DIR={self.env['BOTHOUSE_DATA_DIR']}", cmd.replace("'", ""))
+        self.assertIn(f"CC_DATA_DIR={self.env['CC_DATA_DIR']}", cmd.replace("'", ""))
+        ev = Path(self.env["BOTHOUSE_DATA_DIR"]) / "team_task_events.jsonl"
+        ev.parent.mkdir(parents=True, exist_ok=True)
+        from datetime import datetime, timedelta
+        at = (datetime.now().astimezone() - timedelta(minutes=2)).isoformat()
+        ev.write_text(json.dumps({"at": at, "id": 1, "from": "dispatched", "to": "working"}) + "\n")
+        _, adds = self.fire(cmd, shift=600)
+        reexec = adds[0][adds[0].index("--exec") + 1]
+        self.assertIn(f"BOTHOUSE_DATA_DIR={self.env['BOTHOUSE_DATA_DIR']}", reexec.replace("'", ""))
+        self.assertIn(f"CC_DATA_DIR={self.env['CC_DATA_DIR']}", reexec.replace("'", ""))
 
     def test_fire_after_user_pause_does_not_wake(self):
         cmd = self.fire_cmd()

@@ -288,9 +288,11 @@ class BgrunTest(unittest.TestCase):
         run = self.run_dir()
         time.sleep(0.6)
         self.assertFalse((run / "exit").exists())
+        self.assertTrue((run / "waiting").exists())
         self.assertFalse(self.calls.exists())
         gate.write_text("")
         self.assertEqual(self.wait_file(run / "exit").strip(), "0")
+        self.assertFalse((run / "waiting").exists())
         self.wait_file(self.calls)
         self.assertIn("ran", (run / "log").read_text())
 
