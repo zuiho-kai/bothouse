@@ -1255,3 +1255,203 @@ func TestReviewFixSwapTaskReviewLinkedAuthorityAndRegisteredVerifierPriority(t *
 		t.Fatalf("expected registered swap verifier reviewerA before tier role lead, got %v", got)
 	}
 }
+
+func TestReviewFixSwapRebindReplayDoesNotFabricateHandback(t *testing.T) {
+	r := newFollowRig(t, t.TempDir(), t.TempDir(), followFlowBase(), "lead", "lead", "worker", "reviewerA")
+	step := teamTaskBoardItem{
+		ID: 764, What: "rebind replay preserves active ws", Short: "rebind replay", Status: "已交回",
+		Chat: "room:main", SK: "room:main", Who: "工作区1worker", Dispatcher: "lead",
+		Bound: "2027-01-01T10:00:00Z", ClosureOriginal: "rebind replay test", GoalVersion: 1,
+		ReturnedAt: r.base.Add(-2 * time.Minute),
+	}
+	r.board(step)
+	r.at(0)
+	seedStageFollowReport(t, r, step, "worker", "待非作者复审", "non_author_review")
+
+	r.pass(1)
+	jobs := r.reviews()
+	if len(jobs) != 1 || jobs[0].Project != "reviewerA" {
+		t.Fatalf("expected reviewerA job, got %+v", jobs)
+	}
+	tmpBlocker := filepath.Join(r.dir, "board.jsonl.tmp")
+	if err := os.Mkdir(tmpBlocker, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r.at(2)
+	r.answer(jobs[0], "成果：已修待互换复核（提交：abc1234，摘要：修复并发锁）")
+	if err := os.Remove(tmpBlocker); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate board.rebind assigning a new workspace and removing returned_at while paused.
+	rebound := step
+	rebound.Bound = "2027-01-01T11:00:00Z"
+	rebound.WS = "room:ws2"
+	rebound.Status = "在做"
+	rebound.Paused = "waiting"
+	rebound.ReturnedAt = time.Time{}
+	r.board(rebound)
+
+	r.pass(3)
+
+	rows := readTeamTaskBoard(r.dir)
+	if len(rows) != 1 {
+		t.Fatalf("expected 1 board row, got %d", len(rows))
+	}
+	got := rows[0]
+	if got.FixAuthor != "reviewerA" || got.FixCommit != "abc1234" || got.SwapCount != 1 {
+		t.Fatalf("expected fix metadata synced across rebind, got %+v", got)
+	}
+	if !got.ReturnedAt.IsZero() {
+		t.Fatalf("rebind replay must not fabricate returned_at for active workspace, got %v", got.ReturnedAt)
+	}
+	if got.Status != "在做" || got.Paused != "waiting" {
+		t.Fatalf("rebind replay must preserve new binding status/paused, got status=%q paused=%q", got.Status, got.Paused)
+	}
+}
+
+func TestReviewFixSwapLinkedChainFreshnessPendingSyncAndIsolation(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewTimerStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := NewTimerScheduler(store)
+	defer ts.Stop()
+
+	lead := reviewPickRole(t, "lead", "主角色", dir, ts, true)
+	worker := reviewPickRole(t, "worker", "作者甲", dir, ts, false)
+	reviewerA := reviewPickRole(t, "reviewerA", "复审甲", dir, ts, false)
+	reviewerB := reviewPickRole(t, "reviewerB", "复审乙", dir, ts, false)
+	now := time.Now().Add(24 * time.Hour).Truncate(time.Hour)
+
+	// 1. Fractional-second local timestamp vs Z-suffixed archived timestamp (instant comparison, not lexical).
+	doneRoot := teamTaskBoardItem{
+		ID: 770, What: "archived root", Chat: "room:chat", Who: "工作区1worker",
+		OriginalAuthor: "worker", FixAuthor: "reviewerA", FixCommit: "111aaaa",
+		SwapCount: 1, SwapState: "awaiting_author_verify", Reviewer: "worker",
+		SwapUpdatedAt: "2027-01-01T12:00:00Z",
+	}
+	doneBytes, err := json.Marshal(doneRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "board-done.jsonl"), append(doneBytes, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	localNewer := teamTaskBoardItem{
+		ID: 771, What: "local newer fractional", Chat: "room:chat", Who: "工作区2reviewerB",
+		TaskKind: "review", ReviewTarget: 770, ReturnedAt: now,
+		OriginalAuthor: "worker", FixAuthor: "reviewerB", FixCommit: "222bbbb",
+		SwapCount: 2, SwapState: "awaiting_author_verify", Reviewer: "reviewerA",
+		SwapUpdatedAt: "2027-01-01T12:00:00.500001+00:00",
+	}
+	writeReviewBoard(t, lead, localNewer)
+	resolved := resolveTaskReviewSwapItem(dir, localNewer)
+	if resolved.FixAuthor != "reviewerB" || resolved.FixCommit != "222bbbb" {
+		t.Fatalf("expected fractional-second local update to beat earlier Z archived timestamp, got %+v", resolved)
+	}
+
+	// 2. Three-hop leaf(unmirrored) -> active middle(newer post-archive fix) -> archived root(older fix).
+	activeMid := teamTaskBoardItem{
+		ID: 772, What: "active middle", Chat: "room:chat", Who: "工作区2reviewerB",
+		SwapTarget: 770, OriginalAuthor: "worker", FixAuthor: "reviewerB", FixCommit: "333cccc",
+		SwapCount: 2, SwapState: "awaiting_author_verify", Reviewer: "reviewerA",
+		SwapUpdatedAt: "2027-01-01T12:05:00+00:00",
+	}
+	unmirroredLeaf := teamTaskBoardItem{
+		ID: 773, What: "unmirrored leaf", Chat: "room:chat", Who: "工作区3lead",
+		TaskKind: "review", ReviewTarget: 772, ReturnedAt: now,
+	}
+	writeReviewBoard(t, lead, activeMid, unmirroredLeaf)
+	resolvedLeaf := resolveTaskReviewSwapItem(dir, unmirroredLeaf)
+	if resolvedLeaf.FixAuthor != "reviewerB" || resolvedLeaf.FixCommit != "333cccc" {
+		t.Fatalf("expected deepest active middle to supersede older archived root, got %+v", resolvedLeaf)
+	}
+
+	// 3. Pending stage swap sync on root in leaf -> middle -> root must block leaf pending/pick/prepare.
+	rootActive := teamTaskBoardItem{
+		ID: 774, What: "active root", Chat: "room:chat", Who: "工作区1worker",
+		OriginalAuthor: "worker", FixAuthor: "reviewerA", FixCommit: "444dddd",
+		SwapCount: 1, SwapState: "awaiting_author_verify", Reviewer: "worker",
+	}
+	midActive := teamTaskBoardItem{
+		ID: 775, What: "middle", Chat: "room:chat", Who: "工作区2reviewerA",
+		ReviewTarget: 774,
+	}
+	leafActive := teamTaskBoardItem{
+		ID: 776, What: "leaf", Chat: "room:chat", Who: "工作区3reviewerB",
+		TaskKind: "review", ReviewTarget: 775, ReturnedAt: now,
+	}
+	writeReviewBoard(t, lead, rootActive, midActive, leafActive)
+	book := followBook{
+		774: &followRecord{
+			Owner: "lead",
+			PendingSwapSync: &stageSwapPendingSync{
+				FixAuthor: "reviewerB", FixCommit: "555eeee", SwapCount: 2, SwapState: "awaiting_author_verify",
+			},
+		},
+	}
+	bookRaw, err := json.Marshal(book)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "goal-follow.json"), bookRaw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w := newHandoffWatch(lead)
+	w.engines = func() []*Engine { return []*Engine{lead, worker, reviewerA, reviewerB} }
+	if got, _ := w.pickTaskReviewer(leafActive, map[string]int{}, now); got != nil {
+		t.Fatalf("pending sync on root of 3-hop chain must block pickTaskReviewer on leaf, got %q", got.name)
+	}
+	ref := &taskReviewRef{Board: leafActive.ID, ReturnedAt: now, Stage: "returned", SwapState: "awaiting_author_verify", SwapCount: 1}
+	if lead.taskReviewPending(ref) {
+		t.Fatal("pending sync on root of 3-hop chain must block taskReviewPending on leaf")
+	}
+	silent := true
+	leafJob := &TimerJob{
+		ID: taskReviewJobID(dir, leafActive, worker.name, "returned"),
+		Project: worker.name, SessionKey: "room:chat", ScheduledAt: now, CreatedAt: now, Silent: &silent,
+		TaskReview: ref,
+	}
+	if prepared, err := worker.prepareTaskReview(leafJob, now); err != nil || prepared != nil {
+		t.Fatalf("pending sync on root of 3-hop chain must block prepareTaskReview on leaf, got %+v err=%v", prepared, err)
+	}
+
+	// 4. Channel isolation: linked target in isolated channel denies reviewerA from selection and prompt preparation.
+	isoDir := t.TempDir()
+	installTestIsolationLookup(t, func(string) (bool, bool) { return true, true })
+	if err := os.WriteFile(filepath.Join(isoDir, "channel_isolation.json"), []byte(`{
+		"channels": {
+			"room:secret": {"deny_bots": ["reviewerA"]}
+		}
+	}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, eng := range []*Engine{lead, worker, reviewerA, reviewerB} {
+		eng.dataDir = isoDir
+	}
+	secretTarget := teamTaskBoardItem{
+		ID: 777, What: "secret target", Chat: "room:secret", Who: "工作区1worker",
+		OriginalAuthor: "worker", FixAuthor: "reviewerB", FixCommit: "666ffff",
+		SwapCount: 1, SwapState: "awaiting_author_verify", Reviewer: "reviewerA",
+		SwapNote: "SECRET-INTERNAL-NOTE",
+	}
+	publicReview := teamTaskBoardItem{
+		ID: 778, What: "public review card", Chat: "room:chat", Who: "工作区2lead",
+		TaskKind: "review", ReviewTarget: 777, ReturnedAt: now,
+	}
+	writeReviewBoard(t, lead, secretTarget, publicReview)
+	if got, _ := w.pickTaskReviewer(publicReview, map[string]int{}, now); got == nil || got.name == "reviewerA" {
+		t.Fatalf("denied bot reviewerA must not be selected for linked target in isolated channel, got %v", got)
+	}
+	pubRef := &taskReviewRef{Board: publicReview.ID, ReturnedAt: now, Stage: "returned", SwapState: "awaiting_author_verify", SwapCount: 1}
+	deniedJob := &TimerJob{
+		ID: taskReviewJobID(dir, publicReview, reviewerA.name, "returned"),
+		Project: reviewerA.name, SessionKey: "room:chat", ScheduledAt: now, CreatedAt: now, Silent: &silent,
+		TaskReview: pubRef,
+	}
+	if prepared, err := reviewerA.prepareTaskReview(deniedJob, now); err != nil || prepared != nil {
+		t.Fatalf("prepareTaskReview must suppress linked review for denied bot instead of leaking target note, got %+v err=%v", prepared, err)
+	}
+}
