@@ -264,6 +264,26 @@ func (e *Engine) settleFromTaskVerdict(key string) bool {
 	return false
 }
 
+// taskVerdictCoversReport reports whether stored verdict v covers held report cp,
+// ignoring verdicts bound to another report whose scope does not include cp.
+func taskVerdictCoversReport(engines []*Engine, v taskVerdict, cp *pendingReport) bool {
+	if cp == nil {
+		return false
+	}
+	if v.Action == "reject" && cp.Whole {
+		return false
+	}
+	if v.ReportKey != "" && v.ReportKey != cp.Key {
+		wantRejected := v.Action == "reject"
+		boundCopy, boundHeld, boundSettled := lookupBoundTaskVerdictReport(engines, v.ReportKey, wantRejected)
+		return (boundSettled || boundHeld) && verdictCoversOtherReport(boundCopy, cp, v.At, wantRejected)
+	}
+	if v.HeldBound != "" && cp.HeldBound != "" && v.HeldBound != cp.HeldBound {
+		return false
+	}
+	return true
+}
+
 // lookupBoundTaskVerdictReport finds the report a stored taskVerdict was bound to across
 // engines, ignoring rehomed and superseded copies.
 func lookupBoundTaskVerdictReport(engines []*Engine, reportKey string, wantRejected bool) (bound *pendingReport, held, settled bool) {

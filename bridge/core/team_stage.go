@@ -228,19 +228,24 @@ func (event stageEvent) current(chat string) bool {
 		return teamTaskInWork(state.State) && state.WS == event.workspace && len(claims) == 1 && claims[0].Board == event.board && claims[0].Chat == chat && !claims[0].Idle.Returned && teamHandoffID(claims[0]) == event.claim
 	}
 	engine.teamExit.mu.Lock()
-	defer engine.teamExit.mu.Unlock()
 	record := engine.loadReportsLocked()[event.report]
 	if record == nil || !record.Held || record.CreatedAt.String() != event.claim {
+		engine.teamExit.mu.Unlock()
 		return false
 	}
 	if record.Rejected {
-		return event.stage == reworkStage(record.Verdict)
+		verdict := record.Verdict
+		engine.teamExit.mu.Unlock()
+		return event.stage == reworkStage(verdict)
 	}
 	if record.delivered() || record.sending || record.Exception != "" || state.State != TeamTaskReturned && !(record.Waiting && state.State == TeamTaskPaused) {
+		engine.teamExit.mu.Unlock()
 		return false
 	}
-	_, decided := taskVerdictSince(engine.dataDir, event.board, record.CreatedAt)
-	return !decided
+	cp := *record
+	engine.teamExit.mu.Unlock()
+	v, decided := taskVerdictSince(engine.dataDir, event.board, cp.CreatedAt)
+	return !decided || !taskVerdictCoversReport(append([]*Engine{engine}, engine.watchEngines()...), v, &cp)
 }
 
 func flushStages(group stageGroup) {

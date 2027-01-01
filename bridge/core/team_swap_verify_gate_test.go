@@ -1660,4 +1660,84 @@ func TestSwapVerifyRejectRecoveryRespectsVerdictScopeAndReworkCount(t *testing.T
 			t.Fatalf("reworks after retiring earlier duplicate = %d, want 1", got)
 		}
 	})
+
+	t.Run("batch reject still rehomes preserved closure final report for independent pass and board close", func(t *testing.T) {
+		rig := newSwapVerifyRig(t, defaultSwapRoles()...)
+		rig.installRealBoardScript(t)
+		from, target := rig.engines["dispatcherA"], rig.engines["authorB"]
+		item := newItem(958)
+		item.GoalVersion = 1
+		item.ClosureOriginal = "## 验收标准\n独立核验修复增量"
+		rig.writeBoard(t, item)
+		hold := func(batch bool, label string) {
+			ctx := context.WithValue(from.ctx, exitOutcomeKey{}, &exitOutcome{batch: batch})
+			from.holdReportForLead(ctx, rig.platform, "chat1", "ws1", "DispatcherA", acceptBody+"\n"+label, exitWSKey, item.ID, label, "", "", &item)
+		}
+
+		target.platformReady = map[Platform]bool{}
+		hold(false, "INDEPENDENT_CLOSURE_FINAL")
+		final := from.heldReportFor(item.ID)
+		if final == nil || final.Closure == nil || !final.Closure.current(from) || final.Exception != "acceptance_unavailable" {
+			t.Fatalf("expected offline closure final report on source, got: %+v", final)
+		}
+		target.platformReady = map[Platform]bool{rig.platform: true}
+		hold(true, "BATCH")
+		batch := target.heldReportFor(item.ID)
+		if batch == nil || !batch.Batch {
+			t.Fatalf("expected batch report on target, got: %+v", batch)
+		}
+
+		w := rig.postVerdict(t, map[string]any{
+			"board": item.ID, "action": "reject", "verdict": "本批检查不通过",
+			"by": target.name, "session": item.Chat, "fix_commit": item.FixCommit,
+		})
+		if w.Code != http.StatusOK {
+			t.Fatalf("batch reject status = %d, want 200: %s", w.Code, w.Body.String())
+		}
+
+		for _, periodic := range []bool{false, true} {
+			from.recoverPendingReports(periodic)
+			target.recoverPendingReports(periodic)
+		}
+
+		if heldReportByKey(from, final.Key) != nil {
+			t.Fatal("preserved closure final report remained stuck on fix_author engine after batch reject")
+		}
+		cur := heldReportByKey(target, final.Key)
+		if cur == nil {
+			t.Fatal("preserved closure final report was not re-homed to registered reviewer")
+		}
+		assigned := false
+		for _, job := range rig.stores[target.name].List() {
+			if job.OwnerOnly && job.ReportID == cur.Key && job.ID == cur.JobID {
+				assigned = true
+				target.noteScheduledTurn(cur.JobID, item.Chat)
+				target.setTurnModel(item.Chat, job.Model)
+				break
+			}
+		}
+		if !assigned {
+			t.Fatalf("expected OwnerOnly acceptance job for re-homed report %s on %s", cur.Key, target.name)
+		}
+
+		decision := map[string]any{
+			"result":    "final",
+			"required":  []string{"R1"},
+			"stages":    map[string]string{"R1": "增量已核实"},
+			"remaining": "",
+		}
+		passResp := rig.postVerdict(t, map[string]any{
+			"board": item.ID, "action": "pass", "verdict": "最终增量核验通过",
+			"by": target.name, "session": item.Chat, "fix_commit": item.FixCommit,
+			"closure": decision, "no_video": true,
+		})
+		if passResp.Code != http.StatusOK {
+			t.Fatalf("registered reviewer closure pass status = %d, want 200: %s", passResp.Code, passResp.Body.String())
+		}
+		m, _ := parseTaskMetricFile(filepath.Join(rig.dataDir, teamTaskMetricsFile))
+		if got := m[item.ID].reworks; got != 1 {
+			t.Fatalf("reworks = %d, want 1", got)
+		}
+		rig.assertBoardClosed(t, item.ID)
+	})
 }

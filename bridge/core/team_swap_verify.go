@@ -662,7 +662,8 @@ func rehomeSwapHeldReport(from *Engine, report pendingReport, onlyFailed bool) b
 	if from == nil || !report.Held || report.delivered() || report.Board <= 0 {
 		return false
 	}
-	if v, ok := taskVerdictSince(from.dataDir, report.Board, report.CreatedAt); ok && v.Action == "reject" {
+	if v, ok := taskVerdictSince(from.dataDir, report.Board, report.CreatedAt); ok && v.Action == "reject" &&
+		taskVerdictCoversReport(append([]*Engine{from}, from.watchEngines()...), v, &report) {
 		return false
 	}
 	item := from.boardItemByID(report.Board)
