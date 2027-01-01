@@ -78,6 +78,8 @@ func TestRedactDiagnosticSecrets_Variants(t *testing.T) {
 		{"suffixed-api-key-v2", `api_key_v2: "demoVal12345"`, "demoVal12345"},
 		{"private-key", "private_key=demoVal12345", "demoVal12345"},
 		{"passphrase", "passphrase=demoVal12345", "demoVal12345"},
+		{"token-expired-suffix-value", "token: expired.demoVal123", "demoVal123"},
+		{"chinese-period-after-secret", "发现 token=demoVal12345。", "demoVal12345"},
 	}
 	for _, tc := range redacted {
 		t.Run("redact/"+tc.name, func(t *testing.T) {
@@ -94,6 +96,9 @@ func TestRedactDiagnosticSecrets_Variants(t *testing.T) {
 		{"token-expired", "token: expired"},
 		{"token-invalid", "token: invalid"},
 		{"token-missing", "token: missing"},
+		{"token-expired-chinese-period", "已处理 token: expired。"},
+		{"token-expired-ascii-period", "Handled token: expired."},
+		{"token-invalid-chinese-comma", "排查 token: invalid，重试恢复"},
 		{"non-secret-tokenizer", "tokenizer=v2"},
 		{"non-secret-secretary", "secretary=alice"},
 	}

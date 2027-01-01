@@ -218,6 +218,30 @@ func TestAcceptedStageResultTextAllowsSafeEngineeringSummariesAndBlocksPrivateCo
 			headline: "已修复 token: invalid 处理逻辑，未上线。",
 		},
 		{
+			name:     "token-status-expired-chinese-period",
+			headline: "已处理 token: expired。",
+		},
+		{
+			name:     "token-status-expired-ascii-period",
+			headline: "Handled token: expired.",
+		},
+		{
+			name:     "english-is-read-only",
+			headline: "Token is read-only.",
+		},
+		{
+			name:     "english-is-case-sensitive",
+			headline: "The token is case-sensitive.",
+		},
+		{
+			name:     "english-is-expired-uppercase",
+			headline: "Token is EXPIRED.",
+		},
+		{
+			name:     "english-was-invalid-uppercase",
+			headline: "Token was INVALID.",
+		},
+		{
 			name:     "relative-source-path-after-credential-noun",
 			headline: "已修复凭据 bridge/core/redact.go 过滤逻辑，未上线。",
 		},
@@ -343,6 +367,11 @@ func TestAcceptedStageResultTextAllowsSafeEngineeringSummariesAndBlocksPrivateCo
 		{"credential-backtick-value", "排查发现 credential `demoVal12345` 未轮换。", "demoVal12345"},
 		{"passphrase-assignment", "排查发现 passphrase=demoVal12345 未轮换。", "demoVal12345"},
 		{"english-is-bare-credential", "Found token is superVal12345 in logs.", "superVal12345"},
+		{"spaced-backtick-label-chinese-connector", "Found `api key` 为 demoVal12345 in logs.", "demoVal12345"},
+		{"spaced-backtick-label-quoted-value", "Found `api key` \"demoVal12345\" in logs.", "demoVal12345"},
+		{"version-prefixed-credential", "Found token v2.1:demoVal12345 in logs.", "demoVal12345"},
+		{"english-is-status-prefix-credential", "Token is EXPIRED_demoVal123 in logs.", "EXPIRED_demoVal123"},
+		{"english-is-hyphen-colon-credential", "Token is read-only:demoVal123 in logs.", "demoVal123"},
 		{"chinese-equals-value", "发现密钥等于 demoVal12345。", "demoVal12345"},
 		{"chinese-whether-equals-value", "已检查令牌是否等于 demoVal12345。", "demoVal12345"},
 		{"aws-access-key", "配置误写了 AKIAIOSFODNN7EXAMPLE。", "AKIAIOSFODNN7EXAMPLE"},

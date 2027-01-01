@@ -187,29 +187,81 @@ func (event stageEvent) settle(handoff TeamHandoff, received bool) {
 	}
 }
 
+type stageChunk struct {
+	lines  []string
+	keys   []string
+	events []stageEvent
+}
+
+// packStageChunks groups stage lines into chunks that each fit one channel message when the
+// platform implements TaskTextSender. An event whose own line exceeds one message stays in its
+// own single-event chunk so its delivery key remains stable across partial retries.
+func packStageChunks(platform Platform, lines, keys []string, events []stageEvent) []stageChunk {
+	sender, supported := platform.(TaskTextSender)
+	if !supported || len(events) <= 1 {
+		return []stageChunk{{lines: lines, keys: keys, events: events}}
+	}
+	var chunks []stageChunk
+	var cur stageChunk
+	for i := range events {
+		if len(cur.lines) > 0 {
+			candidate := strings.Join(append(slices.Clone(cur.lines), lines[i]), "\n")
+			if len(sender.PrepareTaskText(candidate)) <= 1 {
+				cur.lines = append(cur.lines, lines[i])
+				cur.keys = append(cur.keys, keys[i])
+				cur.events = append(cur.events, events[i])
+				continue
+			}
+			chunks = append(chunks, cur)
+			cur = stageChunk{}
+		}
+		cur.lines = append(cur.lines, lines[i])
+		cur.keys = append(cur.keys, keys[i])
+		cur.events = append(cur.events, events[i])
+		if len(sender.PrepareTaskText(lines[i])) > 1 {
+			chunks = append(chunks, cur)
+			cur = stageChunk{}
+		}
+	}
+	if len(cur.lines) > 0 {
+		chunks = append(chunks, cur)
+	}
+	return chunks
+}
+
 func (event stageEvent) deliver(chat, key, text string) error {
+	_, err := event.deliverParts(chat, key, text, 0)
+	return err
+}
+
+func (event stageEvent) deliverParts(chat, key, text string, startPart int) (int, error) {
 	sender, supported := event.platform.(TaskTextSender)
 	if !supported {
-		return newHandoffWatch(event.engine).send(event.platform, chat, text)
+		return 0, newHandoffWatch(event.engine).send(event.platform, chat, text)
 	}
 	parts := sender.PrepareTaskText(text)
 	if len(parts) == 0 {
-		return errors.New("empty stage batch")
+		return 0, errors.New("empty stage batch")
+	}
+	if startPart < 0 {
+		startPart = 0
 	}
 	ctx, cancel := context.WithTimeout(event.engine.ctx, 30*time.Second)
 	defer cancel()
-	for i, part := range parts {
+	sent := startPart
+	for i := startPart; i < len(parts); i++ {
 		partKey := key
 		if len(parts) > 1 {
 			partKey = fmt.Sprintf("%s:p%d", key, i)
 		}
-		receipt, err := sender.SendTaskTextPart(ctx, chat, partKey, part)
+		receipt, err := sender.SendTaskTextPart(ctx, chat, partKey, parts[i])
 		if err != nil {
-			return err
+			return sent, err
 		}
 		if strings.TrimSpace(receipt) == "" {
-			return errors.New("missing stage receipt from original channel")
+			return sent, errors.New("missing stage receipt from original channel")
 		}
+		sent = i + 1
 	}
-	return nil
+	return sent, nil
 }

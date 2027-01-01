@@ -284,6 +284,8 @@ type stageEvent struct {
 	reportResult string
 	facts        []stageFact
 	retried      bool
+	sentKey      string
+	sentParts    int
 }
 
 type stageGroup struct{ dir, chat string }
@@ -345,8 +347,14 @@ func (event stageEvent) queue(chat string) {
 		stageQueue.groups[group] = batch
 		time.AfterFunc(5*time.Second, func() { flushStages(group) })
 	}
-	if prev, exists := batch[event.board]; exists && prev.report != "" && event.report == "" {
-		return
+	if prev, exists := batch[event.board]; exists {
+		if prev.report != "" && event.report == "" {
+			return
+		}
+		if event.sentParts == 0 && prev.sentParts > 0 {
+			event.sentKey = prev.sentKey
+			event.sentParts = prev.sentParts
+		}
 	}
 	batch[event.board] = event
 }
@@ -498,27 +506,42 @@ func flushStages(group stageGroup) {
 		slog.Info("stage: held", "chat", group.chat, "why", why)
 		return
 	}
-	if err := sender.deliver(group.chat, "stage:"+followKey(group.chat, keys), strings.Join(lines, "\n")); err != nil {
-		slog.Warn("stage: delivery failed", "chat", group.chat, "error", err)
-		for _, event := range sent {
-			if !event.retried {
-				event.retried = true
-				event.queue(group.chat)
-			}
+	chunks := packStageChunks(sender.platform, lines, keys, sent)
+	for chunkIdx, chunk := range chunks {
+		batchKey := "stage:" + followKey(group.chat, chunk.keys)
+		startPart := 0
+		if len(chunk.events) == 1 && chunk.events[0].sentKey == batchKey && chunk.events[0].sentParts > 0 {
+			startPart = chunk.events[0].sentParts
 		}
-		return
-	}
-	for _, event := range sent {
-		if event.report == "" {
-			if handoff, found := event.engine.workspaceHandoffByID(event.workspace, event.claim); found && handoff.Chat == group.chat {
-				event.settle(handoff, true)
+		deliveredParts, err := chunk.events[0].deliverParts(group.chat, batchKey, strings.Join(chunk.lines, "\n"), startPart)
+		if err != nil {
+			slog.Warn("stage: delivery failed", "chat", group.chat, "error", err)
+			for i := chunkIdx; i < len(chunks); i++ {
+				for _, event := range chunks[i].events {
+					if i == chunkIdx && len(chunks[i].events) == 1 && deliveredParts > 0 {
+						event.sentKey = batchKey
+						event.sentParts = deliveredParts
+					}
+					if !event.retried {
+						event.retried = true
+						event.queue(group.chat)
+					}
+				}
+			}
+			return
+		}
+		for _, event := range chunk.events {
+			if event.report == "" {
+				if handoff, found := event.engine.workspaceHandoffByID(event.workspace, event.claim); found && handoff.Chat == group.chat {
+					event.settle(handoff, true)
+				} else {
+					slog.Warn("stage: handoff unavailable for receipt", "board", event.board)
+				}
 			} else {
-				slog.Warn("stage: handoff unavailable for receipt", "board", event.board)
+				event.engine.exitMarkPosted("stage:"+group.chat, event.board, event.claim+string(event.stage))
 			}
-		} else {
-			event.engine.exitMarkPosted("stage:"+group.chat, event.board, event.claim+string(event.stage))
+			slog.Info("stage: delivered", "chat", group.chat, "board", event.board, "stage", event.stage, "facts", event.facts, "batch", len(chunk.events))
 		}
-		slog.Info("stage: delivered", "chat", group.chat, "board", event.board, "stage", event.stage, "facts", event.facts, "batch", len(sent))
 	}
 }
 

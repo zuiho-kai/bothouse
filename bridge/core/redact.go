@@ -6,8 +6,8 @@ import (
 )
 
 var (
-	diagnosticAuthorization = regexp.MustCompile("(?i)(\\b(?:proxy-)?authorization[\"'`]?[ \\t]*[:=][ \\t]*[\"'`]?(?:(?:bearer|basic|token)[ \\t]+)?|\\bbearer[ \\t]+)(?:`[^`\\r\\n]+`|[^\\s\"'`,;&<>}\\]]+)")
-	diagnosticCredential    = regexp.MustCompile("(?i)(\\b(?:[a-z0-9_-]*[_-])?(?:(?:api(?:[_-]|[ \\t]+)?|access[_-]?|private[_-]?|signing[_-]?|auth[_-]?)key|token|pass(?:word|phrase|wd)|secret|credential|cookie)(?:(?:[_-][a-z0-9_-]+)+|(?:key|id|val(?:ue)?|hash|str(?:ing)?|secret|token|pass(?:word)?))?[\"'`]?[ \\t]*[:=][ \\t]*)(\"(?:[^\"\\\\\\r\\n]|\\\\[^\\r\\n])*\"|'[^'\\r\\n]*'|`[^`\\r\\n]+`|[^\\s\"'`,;&<>}\\]]+)")
+	diagnosticAuthorization = regexp.MustCompile("(?i)(\\b(?:proxy-)?authorization[\"'`]?[ \\t]*[:=][ \\t]*[\"'`]?(?:(?:bearer|basic|token)[ \\t]+)?|\\bbearer[ \\t]+)(?:`[^`\\r\\n]+`|[^\\s\"'`,;&<>}\\]，。；、！？]+)")
+	diagnosticCredential    = regexp.MustCompile("(?i)(\\b(?:[a-z0-9_-]*[_-])?(?:(?:api(?:[_-]|[ \\t]+)?|access[_-]?|private[_-]?|signing[_-]?|auth[_-]?)key|token|pass(?:word|phrase|wd)|secret|credential|cookie)(?:(?:[_-][a-z0-9_-]+)+|(?:key|id|val(?:ue)?|hash|str(?:ing)?|secret|token|pass(?:word)?))?[\"'`]?[ \\t]*[:=][ \\t]*)(\"(?:[^\"\\\\\\r\\n]|\\\\[^\\r\\n])*\"|'[^'\\r\\n]*'|`[^`\\r\\n]+`|[^\\s\"'`,;&<>}\\]，。；、！？]+)")
 	diagnosticTokenStatus   = regexp.MustCompile(`(?i)^token[ \t]*:[ \t]*(?:expired|invalid|missing)$`)
 )
 
@@ -17,7 +17,7 @@ func RedactDiagnosticSecrets(text string) string {
 	text = redactURLSecrets(text)
 	text = diagnosticAuthorization.ReplaceAllString(text, "${1}***")
 	return diagnosticCredential.ReplaceAllStringFunc(text, func(field string) string {
-		if diagnosticTokenStatus.MatchString(field) {
+		if diagnosticTokenStatus.MatchString(strings.TrimRight(field, ".。，,;；!！?？)）")) {
 			return field
 		}
 		return diagnosticCredential.ReplaceAllString(field, "${1}***")

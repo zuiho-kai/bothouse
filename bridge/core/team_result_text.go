@@ -34,9 +34,11 @@ var (
 	stageAcceptanceSecretLabel = regexp.MustCompile(`(?i)(?:(?:(?:api[_ -]?|access[_ -]?|private[_ -]?|signing[_ -]?|auth[_ -]?)key|token|secret|pass(?:word|phrase|wd)|bearer|cookie|authorization|credential|jwt)(?:(?:[_-][a-z0-9_-]+)+|(?:key|id|val(?:ue)?|hash|str(?:ing)?|secret|token|pass(?:word)?))?|密钥|密码|口令|令牌|私钥|凭据|验证码)`)
 	stageAcceptanceSecretValue = regexp.MustCompile("(?i)^(?:\\s*(?:[:=：＝]|等于|为|是)\\s*(?:`[^`]+`|[\"'“‘][^\"'”’]+[\"'”’]|[^\\s，。；、,.;!！?？`\"'”’]+)|\\s+(?:is|was)\\s+(?:`[^`]+`|[\"'“‘][^\"'”’]+[\"'”’])|\\s*(?:`[^`]+`|[\"'“‘][^\"'”’]+[\"'”’]))")
 	stageAcceptanceEnglishVerb = regexp.MustCompile(`(?i)^\s+(?:is|was)(\s+)`)
-	stageTokenStatus           = regexp.MustCompile(`(?i)^\s*[:：]\s*(?:expired|invalid|missing)(?:$|[\s，。；、,.;!！?？)])`)
+	stageTokenStatus           = regexp.MustCompile(`(?i)^\s*[:：]\s*(?:expired|invalid|missing)(?:$|[\s，。；、,.;!！?？)）])`)
+	stageEnglishStatusWord     = regexp.MustCompile(`(?i)^\s+(?:expired|invalid|missing)(?:$|[\s，。；、,.;!！?？)）])`)
 	stageBareSafeSourcePath    = regexp.MustCompile(`^(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:go|ts|tsx|js|jsx|py|rs|md|json|ya?ml|toml|sql|sh|css|html|txt)$`)
 	stageBareVersion           = regexp.MustCompile(`^v\d+(?:\.\d+){1,2}$`)
+	stageBareHyphenAdjective   = regexp.MustCompile(`^[a-z]{2,}-[a-z]{2,}$`)
 )
 
 // isChineseWhether distinguishes status questions like "令牌是否过期" from assignments
@@ -81,7 +83,12 @@ func looksLikeBareCredentialValue(rest string) bool {
 	if len(tok) < 4 {
 		return false
 	}
-	if stageBareVersion.MatchString(tok) || (!strings.Contains(tok, "..") && stageBareSafeSourcePath.MatchString(tok)) {
+	boundary := end == len(trimmed)
+	if !boundary {
+		next, _ := utf8.DecodeRuneInString(trimmed[end:])
+		boundary = unicode.IsSpace(next) || strings.ContainsRune(".,;!?，。；、！？)）」』】”’》", next)
+	}
+	if boundary && (stageBareVersion.MatchString(tok) || stageBareHyphenAdjective.MatchString(tok) || (!strings.Contains(tok, "..") && stageBareSafeSourcePath.MatchString(tok))) {
 		return false
 	}
 	for i := 0; i < len(tok); i++ {
@@ -158,7 +165,7 @@ func hasStageCredentialValue(text string) bool {
 		label := text[m[0]:m[1]]
 		rest := text[m[1]:]
 		for _, sp := range spans {
-			if m[1] == sp.end-1 && m[0] >= sp.start+1 && isStageBacktickIdentifier(text[sp.start+1:sp.end-1]) {
+			if (m[0] == sp.start+1 && m[1] == sp.end-1) || (m[1] == sp.end-1 && m[0] > sp.start+1 && isStageBacktickIdentifier(text[sp.start+1:sp.end-1])) {
 				rest = text[sp.end:]
 				break
 			}
@@ -176,8 +183,11 @@ func hasStageCredentialValue(text string) bool {
 		if stageAcceptanceSecretValue.MatchString(rest) || looksLikeBareCredentialValue(rest) {
 			return true
 		}
-		if verb := stageAcceptanceEnglishVerb.FindStringSubmatchIndex(rest); verb != nil && looksLikeBareCredentialValue(rest[verb[2]:]) {
-			return true
+		if verb := stageAcceptanceEnglishVerb.FindStringSubmatchIndex(rest); verb != nil {
+			afterVerb := rest[verb[2]:]
+			if !stageEnglishStatusWord.MatchString(afterVerb) && looksLikeBareCredentialValue(afterVerb) {
+				return true
+			}
 		}
 	}
 	return false
