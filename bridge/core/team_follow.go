@@ -53,6 +53,7 @@ type followRecord struct {
 	StageRequestedAt                                                   time.Time
 	ManualReviewID                                                     int
 	ManualReviewBound                                                  string
+	IgnoredManualReviews                                               map[int]string `json:"IgnoredManualReviews,omitempty"`
 	StageReviewJobs                                                    []string
 	Promises                                                           []followPromiseRecord
 	Seen                                                               []string
@@ -157,6 +158,7 @@ func (record *followRecord) clearStage() {
 	record.StageRequestedAt = time.Time{}
 	record.ManualReviewID = 0
 	record.ManualReviewBound = ""
+	record.IgnoredManualReviews = nil
 	record.StageReviewJobs = nil
 	record.Pending = ""
 	record.Due = time.Time{}
@@ -507,6 +509,16 @@ const (
 	manualReviewConcluded
 )
 
+func manualReviewStartTime(item teamTaskBoardItem) time.Time {
+	if bt := boundTime(&item); !bt.IsZero() {
+		return bt
+	}
+	if item.AtTS > 0 {
+		return time.UnixMicro(int64(item.AtTS * 1e6))
+	}
+	return time.Time{}
+}
+
 func manualReviewStatus(e *Engine, items []teamTaskBoardItem, target teamTaskBoardItem, record *followRecord, now time.Time) (manualReviewState, int, string) {
 	if target.ID <= 0 {
 		return manualReviewNone, 0, ""
@@ -516,17 +528,46 @@ func manualReviewStatus(e *Engine, items []teamTaskBoardItem, target teamTaskBoa
 	plat, _, _ := strings.Cut(chatRaw, ":")
 	targetBound := boundTime(&target)
 	stageReqAt := time.Time{}
+	swapPending := false
 	if record != nil {
 		stageReqAt = record.StageRequestedAt
+		swapPending = record.StageSwapPending
+	}
+	swapCutoff := stageReqAt
+	if swapPending {
+		if swapAt, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(target.SwapUpdatedAt)); err == nil {
+			if swapCutoff.IsZero() || (boardHasNewerSwapFix(target, record) && swapAt.After(swapCutoff)) {
+				swapCutoff = swapAt
+			}
+		}
 	}
 	fromPriorRound := func(other teamTaskBoardItem) bool {
-		if other.ReturnedAt.IsZero() {
-			return false
-		}
 		if record != nil && record.ManualReviewID > 0 && other.ID == record.ManualReviewID && (record.ManualReviewBound == "" || other.Bound == record.ManualReviewBound) {
 			return false
 		}
+		if record != nil && len(record.IgnoredManualReviews) > 0 {
+			if ignoredBound, ok := record.IgnoredManualReviews[other.ID]; ok && other.Bound == ignoredBound {
+				return true
+			}
+		}
+		if otherStart := manualReviewStartTime(other); !otherStart.IsZero() {
+			if swapPending && !swapCutoff.IsZero() && !otherStart.After(swapCutoff) {
+				return true
+			}
+			if !target.ReturnedAt.IsZero() && otherStart.Before(target.ReturnedAt) {
+				return true
+			}
+			if !targetBound.IsZero() && otherStart.Before(targetBound) {
+				return true
+			}
+		}
+		if other.ReturnedAt.IsZero() {
+			return false
+		}
 		if !stageReqAt.IsZero() && !other.ReturnedAt.After(stageReqAt) {
+			return true
+		}
+		if swapPending && !swapCutoff.IsZero() && !other.ReturnedAt.After(swapCutoff) {
 			return true
 		}
 		if !target.ReturnedAt.IsZero() && other.ReturnedAt.Before(target.ReturnedAt) {
@@ -551,10 +592,10 @@ func manualReviewStatus(e *Engine, items []teamTaskBoardItem, target teamTaskBoa
 		if reviewTargetOf(other) != target.ID {
 			continue
 		}
+		if fromPriorRound(other) {
+			continue
+		}
 		if !other.ReturnedAt.IsZero() {
-			if fromPriorRound(other) {
-				continue
-			}
 			if other.ReviewAccepted != "" {
 				return manualReviewConcluded, other.ID, other.Bound
 			}
@@ -738,7 +779,29 @@ func boardHasNewerSwapFix(item teamTaskBoardItem, record *followRecord) bool {
 
 // openSwapRound starts incremental verification of the recorded fix. Jobs and manual reviews
 // from before now looked at older code, so neither can conclude this round.
-func (record *followRecord) openSwapRound(now time.Time) {
+func (record *followRecord) openSwapRound(items []teamTaskBoardItem, target teamTaskBoardItem, now time.Time) {
+	if record.ManualReviewID > 0 {
+		if record.IgnoredManualReviews == nil {
+			record.IgnoredManualReviews = map[int]string{}
+		}
+		record.IgnoredManualReviews[record.ManualReviewID] = record.ManualReviewBound
+	}
+	targetChat := teamChatKey(firstNonEmpty(target.Chat, target.SK))
+	for _, other := range items {
+		if other.ID <= 0 || other.ID == target.ID || other.Probe || other.Backlog != "" || other.ReviewRejected != "" || other.DoneAt != "" {
+			continue
+		}
+		if targetChat != "" && teamChatKey(firstNonEmpty(other.Chat, other.SK)) != targetChat {
+			continue
+		}
+		if reviewTargetOf(other) != target.ID {
+			continue
+		}
+		if record.IgnoredManualReviews == nil {
+			record.IgnoredManualReviews = map[int]string{}
+		}
+		record.IgnoredManualReviews[other.ID] = other.Bound
+	}
 	record.StageSwapPending = true
 	record.StageSwapEscalated = false
 	record.StageReview = true
@@ -1064,6 +1127,19 @@ func isValidStageFixCommit(commit string) bool {
 	return stageOutcomeValidCommitRe.MatchString(commit)
 }
 
+// sameStageFixCommit matches commit SHAs across the 4-40 hex range accepted by
+// parseStageReviewOutcome without altering the shared installer sameCommit threshold.
+func sameStageFixCommit(a, b string) bool {
+	a, b = strings.ToLower(strings.TrimSpace(a)), strings.ToLower(strings.TrimSpace(b))
+	if !isValidStageFixCommit(a) || !isValidStageFixCommit(b) {
+		return false
+	}
+	if len(a) > len(b) {
+		a, b = b, a
+	}
+	return strings.HasPrefix(b, a)
+}
+
 func extractStageCommitFromLines(rawLines []string) string {
 	// Read the field immediately after the verdict or on its own line. Narrative,
 	// quoted examples and summaries are never a substitute for a missing commit.
@@ -1318,14 +1394,14 @@ func followEvent(e *Engine, chat, source, text string, board int, input bool, jo
 			reconcileFollowSwapState(item, record)
 			swapLimit := effectiveSwapLimit(item)
 			verdict := outcomeKind
-			if newerFix && (verdict == "pass" || verdict == "fixed" && authorMatchesEngine(item.FixAuthor, e) && sameCommit(item.FixCommit, outcomeCommit)) {
+			if newerFix && (verdict == "pass" || verdict == "fixed" && authorMatchesEngine(item.FixAuthor, e) && sameStageFixCommit(item.FixCommit, outcomeCommit)) {
 				verdict = "registered_fix"
 			}
 			switch verdict {
 			case "registered_fix":
 				// The board already counted this fix and named its verifier.
 				record.StageSwapNote = strings.TrimSpace(item.SwapNote)
-				record.openSwapRound(now)
+				record.openSwapRound(items, item, now)
 			case "drift":
 				orig := firstNonEmpty(record.StageOriginalAuthor, record.StageAuthor, item.OriginalAuthor, stripWorkspaceAuthorPrefix(item.Who))
 				record.StageOriginalAuthor = orig
@@ -1450,7 +1526,7 @@ func followEvent(e *Engine, chat, source, text string, board int, input bool, jo
 						BaseBound:         item.Bound,
 					}
 					hasPendingSync = true
-					record.openSwapRound(now)
+					record.openSwapRound(items, item, now)
 				}
 			case "invalid_fix":
 				record.StageReview = true
@@ -1936,6 +2012,7 @@ func followPass(e *Engine, items []teamTaskBoardItem, now time.Time) {
 					continue
 				case manualReviewConcluded:
 					record.StageReview = false
+					record.StageSwapPending = false
 					record.StageReviewDone = true
 					record.StageFallbackNotified = false
 					record.ReviewAssignee = ""

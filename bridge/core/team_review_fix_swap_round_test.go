@@ -2,6 +2,7 @@ package core
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -38,24 +39,74 @@ func registerSwapFix(r *followRig, step teamTaskBoardItem, commit string) teamTa
 
 func TestReviewFixSwapRegisteredFixIsCountedOnce(t *testing.T) {
 	const full = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
-	for _, reported := range []string{full, full[:9]} {
+	cases := []struct {
+		name       string
+		registered string
+		reported   string
+	}{
+		{name: "full_to_full", registered: full, reported: full},
+		{name: "full_to_9char", registered: full, reported: full[:9]},
+		{name: "6char_exact", registered: "deadbe", reported: "deadbe"},
+		{name: "full_to_6char", registered: full, reported: "deadbe"},
+		{name: "full_to_4char", registered: full, reported: "dead"},
+		{name: "6char_case_insensitive", registered: "DEADBE", reported: "deadbe"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r, step, job := swapRoundRig(t, teamTaskBoardItem{ID: 781, SwapLimit: 1})
+			r.at(2)
+			registerSwapFix(r, step, tc.registered)
+			r.at(3)
+			r.answer(job, "成果：已修待互换复核（提交："+tc.reported+"，摘要：fix）")
+
+			rec, row := r.record(781), readTeamTaskBoard(r.dir)[0]
+			if rec.StageSwapEscalated || !rec.StageSwapPending || rec.StageSwapCount != 1 {
+				t.Fatalf("one fix reported twice (%s -> %s) must stay round 1: %+v", tc.registered, tc.reported, rec)
+			}
+			if row.SwapState != "awaiting_author_verify" || row.SwapCount != 1 || row.Reviewer != "worker" || len(row.FixCommits) != 1 {
+				t.Fatalf("registered board row changed: %+v", row)
+			}
+			r.pass(4)
+			jobs := r.reviews()
+			if len(jobs) != 2 || jobs[1].Project != "worker" || !strings.HasPrefix(jobs[1].Description, "阶段身份互换复核") {
+				t.Fatalf("want incremental verification by worker, got %+v", jobs)
+			}
+		})
+	}
+
+	t.Run("distinct_short_commit_still_counts_as_new_fix", func(t *testing.T) {
 		r, step, job := swapRoundRig(t, teamTaskBoardItem{ID: 781, SwapLimit: 1})
 		r.at(2)
-		registerSwapFix(r, step, full)
+		registerSwapFix(r, step, "deadbe")
 		r.at(3)
-		r.answer(job, "成果：已修待互换复核（提交："+reported+"，摘要：fix）")
+		r.answer(job, "成果：已修待互换复核（提交：cafebe，摘要：second fix）")
 
 		rec, row := r.record(781), readTeamTaskBoard(r.dir)[0]
-		if rec.StageSwapEscalated || !rec.StageSwapPending || rec.StageSwapCount != 1 {
-			t.Fatalf("one fix reported twice (%s) must stay round 1: %+v", reported, rec)
+		if !rec.StageSwapEscalated || rec.StageSwapPending || row.SwapState != "escalated" {
+			t.Fatalf("distinct second fix over swap_limit=1 must escalate: rec=%+v row=%+v", rec, row)
 		}
-		if row.SwapState != "awaiting_author_verify" || row.SwapCount != 1 || row.Reviewer != "worker" || len(row.FixCommits) != 1 {
-			t.Fatalf("registered board row changed: %+v", row)
-		}
-		r.pass(4)
-		jobs := r.reviews()
-		if len(jobs) != 2 || jobs[1].Project != "worker" || !strings.HasPrefix(jobs[1].Description, "阶段身份互换复核") {
-			t.Fatalf("want incremental verification by worker, got %+v", jobs)
+	})
+}
+
+func TestSameStageFixCommit(t *testing.T) {
+	const full = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+	for _, tc := range []struct {
+		a, b string
+		want bool
+	}{
+		{full, full, true},
+		{full, "deadbe", true},
+		{"deadbe", full, true},
+		{"deadbe", "deadbe", true},
+		{"DEADBE", "deadbe", true},
+		{"dead", "deadbeef", true},
+		{"dea", "deadbeef", false},
+		{"", "deadbeef", false},
+		{"deadbe", "cafebe", false},
+		{"not-hex", "not-hex", false},
+	} {
+		if got := sameStageFixCommit(tc.a, tc.b); got != tc.want {
+			t.Fatalf("sameStageFixCommit(%q, %q) = %v, want %v", tc.a, tc.b, got, tc.want)
 		}
 	}
 }
@@ -98,6 +149,152 @@ func TestReviewFixSwapNewRoundIgnoresEarlierManualReview(t *testing.T) {
 	if rec.StageReviewDone || !rec.StageReview || rec.ReviewAssignee != "worker" {
 		t.Fatalf("a review returned before the fix closed the new round: %+v", rec)
 	}
+}
+
+func TestReviewFixSwapIgnoresActivePreRoundManualReviewAndLateReturn(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		boundFn   func(base time.Time) string
+		archiveIt bool
+	}{
+		{
+			name:    "rfc3339_bound_returns_on_board",
+			boundFn: func(base time.Time) string { return base.Add(1 * time.Minute).Format(time.RFC3339Nano) },
+		},
+		{
+			name:      "rfc3339_bound_closes_to_done",
+			boundFn:   func(base time.Time) string { return base.Add(1 * time.Minute).Format(time.RFC3339Nano) },
+			archiveIt: true,
+		},
+		{
+			name:    "opaque_bound_active_before_open_returns_after",
+			boundFn: func(time.Time) string { return "b-pre-round" },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, step, job := swapRoundRig(t, teamTaskBoardItem{ID: 789})
+			// Cool worker & lead only in the sub-check after checking non-adoption, or check directly.
+			manual := teamTaskBoardItem{
+				ID: 790, What: "manual review", Status: "在做", Chat: "room:main", SK: "room:main",
+				Who: "工作区2lead", Dispatcher: "lead", TaskKind: "review", ReviewTarget: 789,
+				WS: "room:ws2", Bound: tc.boundFn(r.base),
+			}
+			r.board(step, manual)
+			r.at(3)
+			r.answer(job, "成果：已修待互换复核（提交：deadbeef，摘要：fix）")
+
+			// While the pre-round manual review is still active, it must not be adopted or block incremental verification.
+			r.pass(4)
+			rec := r.record(789)
+			if rec.ManualReviewID != 0 || rec.StageReviewDone || !rec.StageReview || rec.ReviewAssignee != "worker" {
+				t.Fatalf("pre-round active manual review was adopted or blocked swap verification: %+v", rec)
+			}
+			jobs := r.reviews()
+			if len(jobs) != 2 || jobs[1].Project != "worker" || !strings.HasPrefix(jobs[1].Description, "阶段身份互换复核") {
+				t.Fatalf("want incremental verification dispatched to worker, got %+v", jobs)
+			}
+
+			// Even when the pre-round manual review later returns after StageRequestedAt, it must not conclude the swap round.
+			manual.WS = ""
+			manual.Status = "已交回"
+			manual.ReturnedAt = r.base.Add(5 * time.Minute)
+			items := readTeamTaskBoard(r.dir)
+			var curStep teamTaskBoardItem
+			for _, it := range items {
+				if it.ID == 789 {
+					curStep = it
+					break
+				}
+			}
+			if tc.archiveIt {
+				doneLine := `{"id":790,"what":"manual review","chat":"room:main","sk":"room:main","task_kind":"review","review_target":789,"bound":"` + manual.Bound + `","returned_at":"` + manual.ReturnedAt.Format(time.RFC3339Nano) + `","review_accepted_at":"` + manual.ReturnedAt.Format(time.RFC3339Nano) + `","done_at":"01-02 12:05","status":"已完成"}` + "\n"
+				if err := os.WriteFile(filepath.Join(r.dir, "board-done.jsonl"), []byte(doneLine), 0600); err != nil {
+					t.Fatal(err)
+				}
+				r.board(curStep)
+				items = readTeamTaskBoard(r.dir)
+			} else {
+				r.board(curStep, manual)
+				items = readTeamTaskBoard(r.dir)
+			}
+			if st, id, _ := manualReviewStatus(r.roles["lead"], items, curStep, &rec, r.base.Add(6*time.Minute)); st != manualReviewNone || id != 0 {
+				t.Fatalf("pre-round manual review returning after StageRequestedAt must be ignored, got state=%v id=%d", st, id)
+			}
+
+			// Direct probe without openSwapRound snapshot (e.g. restored record with StageSwapPending + StageRequestedAt).
+			if tc.boundFn(r.base) != "b-pre-round" {
+				bareRec := &followRecord{
+					StageReview:      true,
+					StageSwapPending: true,
+					StageRequestedAt: r.base.Add(3 * time.Minute),
+				}
+				if st, id, _ := manualReviewStatus(r.roles["lead"], items, curStep, bareRec, r.base.Add(6*time.Minute)); st != manualReviewNone || id != 0 {
+					t.Fatalf("bare swap record must ignore manual review bound before StageRequestedAt, got state=%v id=%d", st, id)
+				}
+			}
+		})
+	}
+
+	t.Run("post_round_manual_review_is_adopted_and_concludes_round", func(t *testing.T) {
+		r, _, job := swapRoundRig(t, teamTaskBoardItem{ID: 791})
+		r.at(3)
+		r.answer(job, "成果：已修待互换复核（提交：deadbeef，摘要：fix）")
+
+		items := readTeamTaskBoard(r.dir)
+		curStep := items[0]
+		postManual := teamTaskBoardItem{
+			ID: 792, What: "incremental manual review", Status: "在做", Chat: "room:main", SK: "room:main",
+			Who: "工作区2worker", Dispatcher: "lead", TaskKind: "review", ReviewTarget: 791,
+			WS: "room:ws2", Bound: r.base.Add(4 * time.Minute).Format(time.RFC3339Nano),
+		}
+		r.board(curStep, postManual)
+		r.pass(4)
+		rec := r.record(791)
+		if rec.ManualReviewID != 792 || rec.StageReviewDone || !rec.StageReview {
+			t.Fatalf("post-round active manual review should be adopted: %+v", rec)
+		}
+		if len(r.reviews()) != 1 {
+			t.Fatalf("adopted post-round manual review should suppress duplicate auto-dispatch, got %+v", r.reviews())
+		}
+
+		postManual.WS = ""
+		postManual.Status = "已交回"
+		postManual.ReturnedAt = r.base.Add(6 * time.Minute)
+		r.board(curStep, postManual)
+		r.pass(6)
+		rec = r.record(791)
+		if !rec.StageReviewDone || rec.StageReview || rec.StageSwapPending {
+			t.Fatalf("post-round manual review return should conclude swap round: %+v", rec)
+		}
+	})
+
+	t.Run("rebound_prior_manual_review_card_after_open_is_accepted", func(t *testing.T) {
+		r, step, job := swapRoundRig(t, teamTaskBoardItem{ID: 793})
+		manual := teamTaskBoardItem{
+			ID: 794, What: "manual review", Status: "在做", Chat: "room:main", SK: "room:main",
+			Who: "工作区2worker", Dispatcher: "lead", TaskKind: "review", ReviewTarget: 793,
+			WS: "room:ws2", Bound: r.base.Add(1 * time.Minute).Format(time.RFC3339Nano),
+		}
+		r.board(step, manual)
+		r.at(3)
+		r.answer(job, "成果：已修待互换复核（提交：deadbeef，摘要：fix）")
+
+		items := readTeamTaskBoard(r.dir)
+		var curStep teamTaskBoardItem
+		for _, it := range items {
+			if it.ID == 793 {
+				curStep = it
+				break
+			}
+		}
+		manual.Bound = r.base.Add(4 * time.Minute).Format(time.RFC3339Nano)
+		r.board(curStep, manual)
+		r.pass(4)
+		rec := r.record(793)
+		if rec.ManualReviewID != 794 || rec.ManualReviewBound != manual.Bound {
+			t.Fatalf("rebound manual review card after openSwapRound should be accepted: %+v", rec)
+		}
+	})
 }
 
 func TestReviewFixSwapStageReleaseKeepsPendingVerification(t *testing.T) {
