@@ -284,6 +284,10 @@ type stageEvent struct {
 	reportResult string
 	facts        []stageFact
 	retried      bool
+	sentKey      string
+	sentParts    int
+	frozenLine   string
+	frozenFacts  []stageFact
 }
 
 type stageGroup struct{ dir, chat string }
@@ -332,7 +336,22 @@ func queueReportStage(e *Engine, report *pendingReport, stage MsgKey) {
 	event.queue(report.Platform + ":" + report.Chat)
 }
 
+func (event stageEvent) sameIdentity(other stageEvent) bool {
+	return event.workspace == other.workspace &&
+		event.claim == other.claim &&
+		event.report == other.report &&
+		event.stage == other.stage
+}
+
 func (event stageEvent) queue(chat string) {
+	event.enqueue(chat, false)
+}
+
+func (event stageEvent) requeue(chat string) {
+	event.enqueue(chat, true)
+}
+
+func (event stageEvent) enqueue(chat string, retry bool) {
 	if !event.engine.progressOn.Load() || chat == "" || event.engine.dataDir == "" || !strings.HasPrefix(chat, event.platform.Name()+":") {
 		return
 	}
@@ -345,8 +364,27 @@ func (event stageEvent) queue(chat string) {
 		stageQueue.groups[group] = batch
 		time.AfterFunc(5*time.Second, func() { flushStages(group) })
 	}
-	if prev, exists := batch[event.board]; exists && prev.report != "" && event.report == "" {
-		return
+	if prev, exists := batch[event.board]; exists {
+		if prev.report != "" && event.report == "" {
+			return
+		}
+		if retry && !event.sameIdentity(prev) {
+			return
+		}
+		if event.sameIdentity(prev) {
+			if retry && event.sentParts == 0 && prev.sentParts == 0 {
+				prev.retried = prev.retried || event.retried
+				batch[event.board] = prev
+				return
+			}
+			if event.sentParts == 0 && prev.sentParts > 0 {
+				event.sentKey = prev.sentKey
+				event.sentParts = prev.sentParts
+				event.frozenLine = prev.frozenLine
+				event.frozenFacts = slices.Clone(prev.frozenFacts)
+				event.retried = event.retried || prev.retried
+			}
+		}
 	}
 	batch[event.board] = event
 }
@@ -448,6 +486,13 @@ func flushStages(group stageGroup) {
 			}
 			continue
 		}
+		if event.sentParts > 0 && event.frozenLine != "" {
+			event.facts = slices.Clone(event.frozenFacts)
+			lines = append(lines, event.frozenLine)
+			keys = append(keys, event.sentKey)
+			sent = append(sent, event)
+			continue
+		}
 		var text string
 		if event.report == "" {
 			handoff, found := engine.workspaceHandoffByID(event.workspace, event.claim)
@@ -480,8 +525,11 @@ func flushStages(group stageGroup) {
 		}
 		text = team.SanitizeUserVisibleText(text)
 		name := fmt.Sprintf("#%d", board)
-		if short := firstPlainLine(item.Short); short != "" && !followPrivate.MatchString(short) && !stageInternal.MatchString(short) && !strings.ContainsAny(short, "`/$@\\") {
-			name = quietText(truncateRunes(short, 28))
+		if short := firstPlainLine(item.Short); short != "" {
+			seenShort := foldStageText(short)
+			if !followPrivate.MatchString(seenShort) && !hasStageCredential(seenShort) && !stageInternal.MatchString(seenShort) && !strings.ContainsAny(seenShort, "`/$@\\") {
+				name = quietText(truncateRunes(short, 28))
+			}
 		}
 		lines = append(lines, fmt.Sprintf("【%s】%s", name, text))
 		keys = append(keys, followKey(board, event.claim, event.stage, event.facts))
@@ -495,27 +543,57 @@ func flushStages(group stageGroup) {
 		slog.Info("stage: held", "chat", group.chat, "why", why)
 		return
 	}
-	if err := sender.deliver(group.chat, "stage:"+followKey(group.chat, keys), strings.Join(lines, "\n")); err != nil {
-		slog.Warn("stage: delivery failed", "chat", group.chat, "error", err)
-		for _, event := range sent {
-			if !event.retried {
-				event.retried = true
-				event.queue(group.chat)
-			}
+	chunks := packStageChunks(sender.platform, lines, keys, sent)
+	for chunkIdx, chunk := range chunks {
+		batchKey := "stage:" + followKey(group.chat, chunk.keys)
+		startPart := 0
+		if len(chunk.events) == 1 && chunk.events[0].sentParts > 0 && chunk.events[0].sentKey != "" {
+			batchKey = chunk.events[0].sentKey
+			startPart = chunk.events[0].sentParts
 		}
-		return
-	}
-	for _, event := range sent {
-		if event.report == "" {
-			if handoff, found := event.engine.workspaceHandoffByID(event.workspace, event.claim); found && handoff.Chat == group.chat {
-				event.settle(handoff, true)
+		deliveredParts, err := chunk.events[0].deliverParts(group.chat, batchKey, strings.Join(chunk.lines, "\n"), startPart)
+		if err != nil {
+			slog.Warn("stage: delivery failed", "chat", group.chat, "error", err)
+			for i := chunkIdx; i < len(chunks); i++ {
+				for _, event := range chunks[i].events {
+					if i == chunkIdx {
+						if len(chunks[i].events) == 1 && deliveredParts > 0 {
+							event.sentKey = batchKey
+							event.sentParts = deliveredParts
+							event.frozenLine = chunks[i].lines[0]
+							event.frozenFacts = slices.Clone(event.facts)
+						}
+						if !event.retried {
+							event.retried = true
+							event.requeue(group.chat)
+						}
+					} else {
+						event.requeue(group.chat)
+					}
+				}
+			}
+			return
+		}
+		for _, event := range chunk.events {
+			if event.report == "" {
+				if handoff, found := event.engine.workspaceHandoffByID(event.workspace, event.claim); found && handoff.Chat == group.chat {
+					if event.settle(handoff, true) {
+						stageEvent{
+							engine:    event.engine,
+							platform:  event.platform,
+							board:     event.board,
+							workspace: event.workspace,
+							claim:     event.claim,
+						}.queue(group.chat)
+					}
+				} else {
+					slog.Warn("stage: handoff unavailable for receipt", "board", event.board)
+				}
 			} else {
-				slog.Warn("stage: handoff unavailable for receipt", "board", event.board)
+				event.engine.exitMarkPosted("stage:"+group.chat, event.board, event.claim+string(event.stage))
 			}
-		} else {
-			event.engine.exitMarkPosted("stage:"+group.chat, event.board, event.claim+string(event.stage))
+			slog.Info("stage: delivered", "chat", group.chat, "board", event.board, "stage", event.stage, "facts", event.facts, "batch", len(chunk.events))
 		}
-		slog.Info("stage: delivered", "chat", group.chat, "board", event.board, "stage", event.stage, "facts", event.facts, "batch", len(sent))
 	}
 }
 
@@ -559,7 +637,8 @@ func safeStageDetail(text string) string {
 	text = stageSensitiveToken.ReplaceAllString(text, "***")
 	text = stageSensitiveRandom.ReplaceAllString(text, "***")
 	text = strings.Join(strings.Fields(text), " ")
-	if text == "" || strings.Trim(text, "*链接邮箱，,。；;:： ") == "" || stageInternal.MatchString(firstPlainLine(text)) {
+	seen := foldStageText(text)
+	if text == "" || strings.Trim(text, "*链接邮箱，,。；;:： ") == "" || stageInternal.MatchString(firstPlainLine(seen)) || hasStageCredential(seen) {
 		return ""
 	}
 	return strings.Trim(text, "，,。；;:： ")

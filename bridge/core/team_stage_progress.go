@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -167,7 +168,8 @@ func (event stageEvent) blocked(handoff TeamHandoff) bool {
 	return false
 }
 
-func (event stageEvent) settle(handoff TeamHandoff, received bool) {
+func (event stageEvent) settle(handoff TeamHandoff, received bool) bool {
+	hasRemaining := false
 	_, err := newHandoffWatch(event.engine).updateHandoff(event.workspace, handoff, func(current *TeamHandoff) {
 		stages := *current.Stages
 		stages.Pending = slices.DeleteFunc(slices.Clone(stages.Pending), func(fact stageFact) bool {
@@ -178,31 +180,95 @@ func (event stageEvent) settle(handoff TeamHandoff, received bool) {
 		if received {
 			stages.Sent = append(slices.Clone(stages.Sent), event.facts...)
 			current.QuietSent = slices.ContainsFunc(event.facts, stageFact.quiet)
+			hasRemaining = len(stages.Pending) > 0
 		}
 		current.Stages = &stages
 	})
 	if err != nil {
 		slog.Error("stage: cannot save channel receipt", "board", event.board, "error", err)
+		return false
 	}
+	return hasRemaining
+}
+
+type stageChunk struct {
+	lines  []string
+	keys   []string
+	events []stageEvent
+}
+
+// packStageChunks groups stage lines into chunks that each fit one channel message when the
+// platform implements TaskTextSender. An event whose own line exceeds one message stays in its
+// own single-event chunk so its delivery key remains stable across partial retries.
+func packStageChunks(platform Platform, lines, keys []string, events []stageEvent) []stageChunk {
+	sender, supported := platform.(TaskTextSender)
+	if !supported || len(events) <= 1 {
+		return []stageChunk{{lines: lines, keys: keys, events: events}}
+	}
+	var chunks []stageChunk
+	var cur stageChunk
+	for i := range events {
+		isolated := events[i].sentParts > 0 || len(sender.PrepareTaskText(lines[i])) > 1
+		if len(cur.lines) > 0 {
+			if !isolated {
+				candidate := strings.Join(append(slices.Clone(cur.lines), lines[i]), "\n")
+				if len(sender.PrepareTaskText(candidate)) <= 1 {
+					cur.lines = append(cur.lines, lines[i])
+					cur.keys = append(cur.keys, keys[i])
+					cur.events = append(cur.events, events[i])
+					continue
+				}
+			}
+			chunks = append(chunks, cur)
+			cur = stageChunk{}
+		}
+		cur.lines = append(cur.lines, lines[i])
+		cur.keys = append(cur.keys, keys[i])
+		cur.events = append(cur.events, events[i])
+		if isolated {
+			chunks = append(chunks, cur)
+			cur = stageChunk{}
+		}
+	}
+	if len(cur.lines) > 0 {
+		chunks = append(chunks, cur)
+	}
+	return chunks
 }
 
 func (event stageEvent) deliver(chat, key, text string) error {
+	_, err := event.deliverParts(chat, key, text, 0)
+	return err
+}
+
+func (event stageEvent) deliverParts(chat, key, text string, startPart int) (int, error) {
 	sender, supported := event.platform.(TaskTextSender)
 	if !supported {
-		return newHandoffWatch(event.engine).send(event.platform, chat, text)
+		return 0, newHandoffWatch(event.engine).send(event.platform, chat, text)
 	}
 	parts := sender.PrepareTaskText(text)
-	if len(parts) != 1 {
-		return errors.New("stage batch does not fit one channel message")
+	if len(parts) == 0 {
+		return 0, errors.New("empty stage batch")
+	}
+	if startPart < 0 {
+		startPart = 0
 	}
 	ctx, cancel := context.WithTimeout(event.engine.ctx, 30*time.Second)
 	defer cancel()
-	receipt, err := sender.SendTaskTextPart(ctx, chat, key, parts[0])
-	if err != nil {
-		return err
+	sent := startPart
+	for i := startPart; i < len(parts); i++ {
+		partKey := key
+		if len(parts) > 1 {
+			partKey = fmt.Sprintf("%s:p%d", key, i)
+		}
+		receipt, err := sender.SendTaskTextPart(ctx, chat, partKey, parts[i])
+		if err != nil {
+			return sent, err
+		}
+		if strings.TrimSpace(receipt) == "" {
+			return sent, errors.New("missing stage receipt from original channel")
+		}
+		sent = i + 1
 	}
-	if strings.TrimSpace(receipt) == "" {
-		return errors.New("missing stage receipt from original channel")
-	}
-	return nil
+	return sent, nil
 }

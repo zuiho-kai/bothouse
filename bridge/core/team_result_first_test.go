@@ -1,7 +1,9 @@
 package core
 
 import (
+	"context"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -578,4 +580,468 @@ func TestStageProgressSettleKeepsConcurrentlyAddedText(t *testing.T) {
 	if after.Stages != nil && len(after.Stages.Pending) != 0 {
 		t.Fatalf("pending stages not cleared after delivering enriched text: %+v", after.Stages.Pending)
 	}
+}
+
+func TestWorkspaceStageAndWaitingBlockerNeverLeakObfuscatedCredentials(t *testing.T) {
+	t.Run("workspace-updates", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, input, leak string
+		}{
+			{"zero-width-token", "11项隔离回归通过，to\u200bken=demoVal12345。", "demoVal12345"},
+			{"fullwidth-token", "11项隔离回归通过，ｔｏｋｅｎ＝demoVal12345。", "demoVal12345"},
+			{"zero-width-chinese-secret", "11项隔离回归通过，密\u200b钥：demoVal12345。", "demoVal12345"},
+			{"aws-key", "11项隔离回归通过，配置含 AKIAIOSFODNN7EXAMPLE。", "AKIAIOSFODNN7EXAMPLE"},
+			{"jwt", "11项隔离回归通过，配置含 eyJhbGci.eyJzdWIi.SflKxwRJ。", "eyJhbGci.eyJzdWIi.SflKxwRJ"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				post, engine := workspaceFactPost(t, tc.input)
+				if strings.Contains(post, tc.leak) {
+					t.Fatalf("credential leaked into workspace stage post: %q", post)
+				}
+				if !strings.Contains(post, engine.i18n.Tf(MsgStageIsolated, 11)) {
+					t.Fatalf("expected canonical stage fallback: %q", post)
+				}
+			})
+		}
+	})
+
+	t.Run("waiting-blocker", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, blocker, leak string
+		}{
+			{"chinese-labeled-secret", "等待 密钥：demoVal12345 刷新", "demoVal12345"},
+			{"github-oauth-token", "等待 gho_1234567890abcdef 授权", "gho_1234567890abcdef"},
+			{"zero-width-token", "等待 to\u200bken=demoVal12345 授权", "demoVal12345"},
+			{"suffixed-secret-key", "等待 secret_key=demoVal12345 授权", "demoVal12345"},
+			{"aws-key", "等待 AKIAIOSFODNN7EXAMPLE 授权", "AKIAIOSFODNN7EXAMPLE"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				got := safeStageDetail(tc.blocker)
+				if strings.Contains(got, tc.leak) {
+					t.Fatalf("credential leaked into waiting blocker detail: %q", got)
+				}
+			})
+		}
+	})
+
+	t.Run("task-short-name", func(t *testing.T) {
+		engine, platform, _, item := heldFixture(t)
+		engine.i18n.SetLang(LangChinese)
+		engine.SetProactiveProgress(true)
+		item.Short = "修复 to\u200bken=demoVal12345"
+		writeReviewBoard(t, engine, *item)
+		chat := "discord:chat1"
+		group := stageGroup{engine.dataDir, chat}
+		if err := engine.ClaimTeamWorkspaceTask(chat, "ws1", "工作区1", "", "verify result", 46); err != nil {
+			t.Fatal(err)
+		}
+		engine.taskPoster().post(engine.ctx, platform, exitWSKey, taskPostStage, "11项隔离回归通过。")
+		flushStages(group)
+		posts := platform.sentTo(chat)
+		if len(posts) != 1 {
+			t.Fatalf("want one stage post: %q", posts)
+		}
+		if strings.Contains(posts[0], "demoVal12345") || !strings.HasPrefix(posts[0], "【#46】") {
+			t.Fatalf("obfuscated credential leaked via task short name: %q", posts[0])
+		}
+	})
+}
+
+type stagePartDelivery struct {
+	key  string
+	text string
+}
+
+type stagePartTestPlatform struct {
+	*progressTestPlatform
+	mu   sync.Mutex
+	sent []stagePartDelivery
+}
+
+func (p *stagePartTestPlatform) PrepareTaskText(s string) []string {
+	if s == "" {
+		return nil
+	}
+	return strings.Split(s, "|")
+}
+
+func (p *stagePartTestPlatform) SendTaskTextPart(_ context.Context, _ string, key, body string) (string, error) {
+	p.mu.Lock()
+	p.sent = append(p.sent, stagePartDelivery{key: key, text: body})
+	p.mu.Unlock()
+	return "msg-" + key, nil
+}
+
+func TestStageEventDeliverMultiPartBatch(t *testing.T) {
+	platform := &stagePartTestPlatform{progressTestPlatform: newProgressPlatform()}
+	engine := NewEngine("test", &acceptRestoreAgent{defaultModel: "worker"}, []Platform{platform}, "", LangChinese)
+	t.Cleanup(engine.cancel)
+	event := stageEvent{engine: engine, platform: platform, board: 46}
+	if err := event.deliver("discord:chat1", "stage:singlekey", "only-one"); err != nil {
+		t.Fatalf("single-part stage batch failed to deliver: %v", err)
+	}
+	if err := event.deliver("discord:chat1", "stage:batchkey", "part-one|part-two"); err != nil {
+		t.Fatalf("multi-part stage batch failed to deliver: %v", err)
+	}
+	if len(platform.sent) != 3 {
+		t.Fatalf("expected three delivered parts, got %d (%+v)", len(platform.sent), platform.sent)
+	}
+	if platform.sent[0].key != "stage:singlekey" || platform.sent[0].text != "only-one" {
+		t.Fatalf("unexpected single part: %+v", platform.sent[0])
+	}
+	if platform.sent[1].key != "stage:batchkey:p0" || platform.sent[1].text != "part-one" {
+		t.Fatalf("unexpected first part: %+v", platform.sent[1])
+	}
+	if platform.sent[2].key != "stage:batchkey:p1" || platform.sent[2].text != "part-two" {
+		t.Fatalf("unexpected second part: %+v", platform.sent[2])
+	}
+}
+
+type failingStagePartPlatform struct {
+	*progressTestPlatform
+	mu       sync.Mutex
+	maxLines int
+	splitOn  string
+	failOnce map[int]bool
+	calls    int
+	sent     []stagePartDelivery
+}
+
+func (p *failingStagePartPlatform) PrepareTaskText(s string) []string {
+	if s == "" {
+		return nil
+	}
+	if p.splitOn != "" && strings.Contains(s, p.splitOn) {
+		return strings.Split(s, p.splitOn)
+	}
+	lines := strings.Split(s, "\n")
+	if p.maxLines > 0 && len(lines) > p.maxLines {
+		var out []string
+		for i := 0; i < len(lines); i += p.maxLines {
+			end := i + p.maxLines
+			if end > len(lines) {
+				end = len(lines)
+			}
+			out = append(out, strings.Join(lines[i:end], "\n"))
+		}
+		return out
+	}
+	return []string{s}
+}
+
+func (p *failingStagePartPlatform) SendTaskTextPart(_ context.Context, _ string, key, body string) (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.calls++
+	if p.failOnce[p.calls] {
+		return "", context.DeadlineExceeded
+	}
+	p.sent = append(p.sent, stagePartDelivery{key: key, text: body})
+	return "msg-" + key, nil
+}
+
+func TestFlushStagesPartialMultiPartRetryDoesNotDuplicateAcceptedParts(t *testing.T) {
+	t.Run("multi-board-chunk-retry-with-join", func(t *testing.T) {
+		engine, _, _, baseItem := heldFixture(t)
+		platform := &failingStagePartPlatform{
+			progressTestPlatform: newProgressPlatform(),
+			maxLines:             1,
+			failOnce:             map[int]bool{2: true},
+		}
+		engine.i18n.SetLang(LangChinese)
+		engine.SetProactiveProgress(true)
+		chat := "discord:chat1"
+		group := stageGroup{engine.dataDir, chat}
+		b46, b47, b48 := *baseItem, *baseItem, *baseItem
+		b46.ID, b46.Short = 46, "任务甲"
+		b47.ID, b47.Short = 47, "任务乙"
+		b48.ID, b48.Short = 48, "任务丙"
+		writeReviewBoard(t, engine, b46, b47, b48)
+		if err := engine.ClaimTeamWorkspaceTask(chat, "ws1", "工作区1", "", "task one", 46); err != nil {
+			t.Fatal(err)
+		}
+		if err := engine.ClaimTeamWorkspaceTask(chat, "ws2", "工作区2", "", "task two", 47); err != nil {
+			t.Fatal(err)
+		}
+		if err := engine.ClaimTeamWorkspaceTask(chat, "ws3", "工作区3", "", "task three", 48); err != nil {
+			t.Fatal(err)
+		}
+		engine.taskPoster().post(engine.ctx, platform, "discord:ws1", taskPostStage, "11项隔离回归通过。")
+		engine.taskPoster().post(engine.ctx, platform, "discord:ws2", taskPostStage, "12项隔离回归通过。")
+		flushStages(group)
+		// Board 48 joins before retry fires.
+		engine.taskPoster().post(engine.ctx, platform, "discord:ws3", taskPostStage, "13项隔离回归通过。")
+		flushStages(group)
+
+		count := map[string]int{}
+		for _, d := range platform.sent {
+			for _, tag := range []string{"【任务甲】", "【任务乙】", "【任务丙】"} {
+				if strings.Contains(d.text, tag) {
+					count[tag]++
+				}
+			}
+		}
+		for _, tag := range []string{"【任务甲】", "【任务乙】", "【任务丙】"} {
+			if count[tag] != 1 {
+				t.Fatalf("expected %s delivered exactly once, got %d (sent=%+v)", tag, count[tag], platform.sent)
+			}
+		}
+	})
+
+	t.Run("single-event-multipart-retry-with-join", func(t *testing.T) {
+		engine, _, _, baseItem := heldFixture(t)
+		platform := &failingStagePartPlatform{
+			progressTestPlatform: newProgressPlatform(),
+			splitOn:              "；",
+			failOnce:             map[int]bool{2: true},
+		}
+		engine.i18n.SetLang(LangChinese)
+		engine.SetProactiveProgress(true)
+		chat := "discord:chat1"
+		group := stageGroup{engine.dataDir, chat}
+		b46, b47 := *baseItem, *baseItem
+		b46.ID, b46.Short = 46, "任务甲"
+		b47.ID, b47.Short = 47, "任务乙"
+		writeReviewBoard(t, engine, b46, b47)
+		if err := engine.ClaimTeamWorkspaceTask(chat, "ws1", "工作区1", "", "task one", 46); err != nil {
+			t.Fatal(err)
+		}
+		if err := engine.ClaimTeamWorkspaceTask(chat, "ws2", "工作区2", "", "task two", 47); err != nil {
+			t.Fatal(err)
+		}
+		engine.taskPoster().post(engine.ctx, platform, "discord:ws1", taskPostStage, "11项隔离回归通过；性能提升明显。")
+		flushStages(group)
+		// Board 47 joins before retry fires.
+		engine.taskPoster().post(engine.ctx, platform, "discord:ws2", taskPostStage, "12项隔离回归通过。")
+		flushStages(group)
+
+		part0Count := 0
+		part1Count := 0
+		board47Count := 0
+		for _, d := range platform.sent {
+			if strings.Contains(d.text, "11项隔离回归通过") {
+				part0Count++
+			}
+			if strings.Contains(d.text, "性能提升明显") {
+				part1Count++
+			}
+			if strings.Contains(d.text, "【任务乙】") {
+				board47Count++
+			}
+		}
+		if part0Count != 1 || part1Count != 1 || board47Count != 1 {
+			t.Fatalf("expected each part delivered once (part0=%d part1=%d board47=%d), sent=%+v", part0Count, part1Count, board47Count, platform.sent)
+		}
+	})
+
+	t.Run("same-board-new-fact-during-partial-retry", func(t *testing.T) {
+		engine, _, _, baseItem := heldFixture(t)
+		platform := &failingStagePartPlatform{
+			progressTestPlatform: newProgressPlatform(),
+			splitOn:              "；",
+			failOnce:             map[int]bool{2: true},
+		}
+		engine.i18n.SetLang(LangChinese)
+		engine.SetProactiveProgress(true)
+		chat := "discord:chat1"
+		group := stageGroup{engine.dataDir, chat}
+		b46 := *baseItem
+		b46.ID, b46.Short = 46, "任务甲"
+		writeReviewBoard(t, engine, b46)
+		if err := engine.ClaimTeamWorkspaceTask(chat, "ws1", "工作区1", "", "task one", 46); err != nil {
+			t.Fatal(err)
+		}
+		engine.taskPoster().post(engine.ctx, platform, "discord:ws1", taskPostStage, "11项隔离回归通过；性能提升明显。")
+		flushStages(group)
+		// Same board receives a brand-new stage fact before the partial retry fires.
+		engine.taskPoster().post(engine.ctx, platform, "discord:ws1", taskPostStage, "改动已合入。")
+		flushStages(group)
+		flushStages(group)
+
+		part0Count := 0
+		part1Count := 0
+		mergedCount := 0
+		for _, d := range platform.sent {
+			if strings.Contains(d.text, "11项隔离回归通过") {
+				part0Count++
+			}
+			if strings.Contains(d.text, "性能提升明显") {
+				part1Count++
+			}
+			if strings.Contains(d.text, "改动已合入") {
+				mergedCount++
+			}
+		}
+		if part0Count != 1 || part1Count != 1 || mergedCount != 1 {
+			t.Fatalf("expected part0=1 part1=1 merged=1, got part0=%d part1=%d merged=%d (sent=%+v)", part0Count, part1Count, mergedCount, platform.sent)
+		}
+	})
+
+	t.Run("unsent-chunk-keeps-retry-budget", func(t *testing.T) {
+		engine, _, _, baseItem := heldFixture(t)
+		platform := &failingStagePartPlatform{
+			progressTestPlatform: newProgressPlatform(),
+			maxLines:             1,
+			failOnce:             map[int]bool{2: true, 4: true},
+		}
+		engine.i18n.SetLang(LangChinese)
+		engine.SetProactiveProgress(true)
+		chat := "discord:chat1"
+		group := stageGroup{engine.dataDir, chat}
+		b46, b47, b48 := *baseItem, *baseItem, *baseItem
+		b46.ID, b46.Short = 46, "任务甲"
+		b47.ID, b47.Short = 47, "任务乙"
+		b48.ID, b48.Short = 48, "任务丙"
+		writeReviewBoard(t, engine, b46, b47, b48)
+		if err := engine.ClaimTeamWorkspaceTask(chat, "ws1", "工作区1", "", "task one", 46); err != nil {
+			t.Fatal(err)
+		}
+		if err := engine.ClaimTeamWorkspaceTask(chat, "ws2", "工作区2", "", "task two", 47); err != nil {
+			t.Fatal(err)
+		}
+		if err := engine.ClaimTeamWorkspaceTask(chat, "ws3", "工作区3", "", "task three", 48); err != nil {
+			t.Fatal(err)
+		}
+		engine.taskPoster().post(engine.ctx, platform, "discord:ws1", taskPostStage, "11项隔离回归通过。")
+		engine.taskPoster().post(engine.ctx, platform, "discord:ws2", taskPostStage, "12项隔离回归通过。")
+		engine.taskPoster().post(engine.ctx, platform, "discord:ws3", taskPostStage, "13项隔离回归通过。")
+		// Flush 1: board 46 succeeds (call 1), board 47 fails (call 2), board 48 not yet attempted.
+		flushStages(group)
+		// Flush 2: board 47 retry succeeds (call 3), board 48 first attempt fails (call 4).
+		flushStages(group)
+		// Flush 3: board 48 retry succeeds (call 5).
+		flushStages(group)
+
+		count := map[string]int{}
+		for _, d := range platform.sent {
+			for _, tag := range []string{"【任务甲】", "【任务乙】", "【任务丙】"} {
+				if strings.Contains(d.text, tag) {
+					count[tag]++
+				}
+			}
+		}
+		for _, tag := range []string{"【任务甲】", "【任务乙】", "【任务丙】"} {
+			if count[tag] != 1 {
+				t.Fatalf("expected %s delivered exactly once, got %d (sent=%+v)", tag, count[tag], platform.sent)
+			}
+		}
+	})
+
+	t.Run("waiting-report-replaces-partial-workspace-retry", func(t *testing.T) {
+		engine, base := reportFixture(t)
+		platform := &reportStagePartPlatform{
+			reportTestPlatform: base,
+			parts: &failingStagePartPlatform{
+				progressTestPlatform: newProgressPlatform(),
+				splitOn:              "；",
+				failOnce:             map[int]bool{2: true},
+			},
+		}
+		initHeldFixture(t, engine, platform)
+		engine.i18n.SetLang(LangChinese)
+		engine.SetProactiveProgress(true)
+		chat := "discord:chat1"
+		group := stageGroup{engine.dataDir, chat}
+		if err := engine.ClaimTeamWorkspaceTask(chat, "ws1", "工作区1", "", "collect samples", 46); err != nil {
+			t.Fatal(err)
+		}
+		engine.taskPoster().post(engine.ctx, platform, exitWSKey, taskPostStage, "11项隔离回归通过；性能提升明显。")
+		flushStages(group)
+		if platform.parts.calls != 2 || len(platform.parts.sent) != 1 {
+			t.Fatalf("expected partial first flush (calls=%d sent=%+v)", platform.parts.calls, platform.parts.sent)
+		}
+
+		exitByCommand(t, engine, exitWSKey, "#46 28 份样本已收齐，还没结论；卡在管理员授权。\n\n细节：\n等外部：卡在管理员授权\n再看：2h")
+		stageQueue.Lock()
+		next := stageQueue.groups[group][46]
+		stageQueue.Unlock()
+		if next.report == "" || !next.current(chat) {
+			t.Fatalf("expected current waiting report event queued, got %+v", next)
+		}
+		flushStages(group)
+		flushStages(group)
+
+		var buf strings.Builder
+		for _, d := range platform.parts.sent {
+			buf.WriteString(d.text)
+		}
+		if !strings.Contains(buf.String(), "管理员授权") {
+			t.Fatalf("waiting report blocker was not delivered; sent=%+v", platform.parts.sent)
+		}
+		if strings.Contains(buf.String(), "性能提升明显") {
+			t.Fatalf("stale workspace tail should not replace waiting report; sent=%+v", platform.parts.sent)
+		}
+		if !postedWithin(engine, "stage:"+chat, 46, next.claim+string(next.stage), exitHeadlineDedup) {
+			t.Fatalf("expected waiting report to be marked posted after delivery")
+		}
+	})
+
+	t.Run("requeue-does-not-overwrite-newer-different-identity-event", func(t *testing.T) {
+		engine, _, _, _ := heldFixture(t)
+		platform := newProgressPlatform()
+		engine.SetProactiveProgress(true)
+		chat := "discord:chat1"
+		group := stageGroup{engine.dataDir, chat}
+
+		newer := stageEvent{
+			engine:   engine,
+			platform: platform,
+			board:    46,
+			report:   "rep-new",
+			claim:    "t2",
+			stage:    MsgStageAuthorization,
+		}
+		newer.queue(chat)
+
+		olderRetry := stageEvent{
+			engine:     engine,
+			platform:   platform,
+			board:      46,
+			workspace:  "discord:ws1",
+			claim:      "c1",
+			sentKey:    "stage:old",
+			sentParts:  1,
+			frozenLine: "【任务甲】旧进展",
+			retried:    true,
+		}
+		olderRetry.requeue(chat)
+
+		stageQueue.Lock()
+		got := stageQueue.groups[group][46]
+		delete(stageQueue.groups, group)
+		stageQueue.Unlock()
+		if !got.sameIdentity(newer) || got.sentParts != 0 || got.frozenLine != "" {
+			t.Fatalf("requeue corrupted newer report event: got=%+v", got)
+		}
+
+		newerClaim := stageEvent{
+			engine:    engine,
+			platform:  platform,
+			board:     46,
+			workspace: "discord:ws2",
+			claim:     "c2",
+		}
+		newerClaim.queue(chat)
+		olderRetry.requeue(chat)
+		stageQueue.Lock()
+		gotClaim := stageQueue.groups[group][46]
+		delete(stageQueue.groups, group)
+		stageQueue.Unlock()
+		if !gotClaim.sameIdentity(newerClaim) || gotClaim.sentParts != 0 || gotClaim.frozenLine != "" {
+			t.Fatalf("requeue corrupted newer workspace claim: got=%+v", gotClaim)
+		}
+	})
+}
+
+type reportStagePartPlatform struct {
+	*reportTestPlatform
+	parts *failingStagePartPlatform
+}
+
+func (p *reportStagePartPlatform) PrepareTaskText(s string) []string {
+	return p.parts.PrepareTaskText(s)
+}
+
+func (p *reportStagePartPlatform) SendTaskTextPart(ctx context.Context, chat, key, body string) (string, error) {
+	return p.parts.SendTaskTextPart(ctx, chat, key, body)
 }

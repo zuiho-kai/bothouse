@@ -63,3 +63,50 @@ func TestRedactArgs_Empty(t *testing.T) {
 		t.Errorf("expected empty, got %v", out)
 	}
 }
+
+func TestRedactDiagnosticSecrets_Variants(t *testing.T) {
+	redacted := []struct {
+		name, in, leak string
+	}{
+		{"backtick-token-value", "token=`demoVal12345`", "demoVal12345"},
+		{"backtick-key-assignment", "`OPENAI_API_KEY` = demoVal12345", "demoVal12345"},
+		{"backtick-bearer", "Bearer `demoBearer123`", "demoBearer123"},
+		{"backtick-authorization", "Authorization: `Bearer demoBearer123`", "demoBearer123"},
+		{"suffixed-secret-key", "secret_key=demoVal12345", "demoVal12345"},
+		{"camelcase-secret-key", "secretKey: demoVal12345", "demoVal12345"},
+		{"suffixed-token-prod", "token_prod=demoVal12345", "demoVal12345"},
+		{"suffixed-api-key-v2", `api_key_v2: "demoVal12345"`, "demoVal12345"},
+		{"private-key", "private_key=demoVal12345", "demoVal12345"},
+		{"passphrase", "passphrase=demoVal12345", "demoVal12345"},
+		{"token-expired-suffix-value", "token: expired.demoVal123", "demoVal123"},
+		{"chinese-period-after-secret", "发现 token=demoVal12345。", "demoVal12345"},
+	}
+	for _, tc := range redacted {
+		t.Run("redact/"+tc.name, func(t *testing.T) {
+			got := RedactDiagnosticSecrets(tc.in)
+			if strings.Contains(got, tc.leak) || got == tc.in {
+				t.Fatalf("credential not masked: in=%q got=%q", tc.in, got)
+			}
+		})
+	}
+
+	unchanged := []struct {
+		name, in string
+	}{
+		{"token-expired", "token: expired"},
+		{"token-invalid", "token: invalid"},
+		{"token-missing", "token: missing"},
+		{"token-expired-chinese-period", "已处理 token: expired。"},
+		{"token-expired-ascii-period", "Handled token: expired."},
+		{"token-invalid-chinese-comma", "排查 token: invalid，重试恢复"},
+		{"non-secret-tokenizer", "tokenizer=v2"},
+		{"non-secret-secretary", "secretary=alice"},
+	}
+	for _, tc := range unchanged {
+		t.Run("keep/"+tc.name, func(t *testing.T) {
+			if got := RedactDiagnosticSecrets(tc.in); got != tc.in {
+				t.Fatalf("benign diagnostic altered: in=%q got=%q", tc.in, got)
+			}
+		})
+	}
+}

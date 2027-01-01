@@ -88,6 +88,7 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	storedVerdict := req.Verdict
+	signed := false
 	if req.Action == "pass" {
 		if rec != nil {
 			if why := reportExecutionBlock(owner, req.Board, owner.boardItemByID(req.Board), rec.HeldBound); why != "" {
@@ -115,7 +116,7 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 		// recorded, so the lead's turn must finish the check, ask the question or send the work back.
 		signedVerdict := ""
 		if rec != nil && rec.Closure != nil {
-			signed := awaitsStageConclusion(rec)
+			signed = awaitsStageConclusion(rec)
 			if err := checkGoalDecision(owner, rec, req.By, req.Session, req.Verdict, req.Unverified, req.Closure); err != nil {
 				http.Error(w, err.Error(), http.StatusConflict)
 				return
@@ -165,7 +166,7 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 	// The verdict is the task's, not one record's (#1405): kept first, so a report of this task held
 	// now or found again later (a withdrawn record put back, a second copy) settles from it too.
 	if rec != nil && req.Action == "pass" && rec.Closure != nil {
-		if !req.Carried {
+		if !req.Carried && !signed {
 			if why := heldReportReviewProblemWithNoVideo(owner, rec, req.NoVideo); why != "" {
 				http.Error(w, why, http.StatusConflict)
 				return
