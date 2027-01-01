@@ -632,10 +632,10 @@ func TestReviewFixSwapStagePersistsToBoardAndEnforcesPythonGuard(t *testing.T) {
 			t.Fatalf("python board guard failed to reject stage fix author reviewerA: out=%q", out)
 		}
 		if out, err := checkBoardGuard(t, r.dir, got, "worker"); err != nil {
-			t.Fatalf("python board guard unexpectedly rejected original author worker: %v (%s)", err, out)
+			t.Fatalf("python board guard unexpectedly rejected registered verifier worker: %v (%s)", err, out)
 		}
-		if out, err := checkBoardGuard(t, r.dir, got, "lead"); err != nil {
-			t.Fatalf("python board guard unexpectedly rejected non-fix-author lead: %v (%s)", err, out)
+		if out, err := checkBoardGuard(t, r.dir, got, "lead"); err == nil {
+			t.Fatalf("python board guard failed to reject third-party lead during awaiting_author_verify: out=%q", out)
 		}
 	})
 

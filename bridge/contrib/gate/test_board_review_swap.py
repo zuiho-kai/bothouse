@@ -1423,6 +1423,49 @@ class ReviewSwapUnitTest(unittest.TestCase):
             self.assertEqual(rows[cid]["fix_commit"], "abc1234", cid)
             self.assertEqual(rows[cid]["swap_state"], "awaiting_author_verify", cid)
 
+    def test_awaiting_author_verify_blocks_third_party_commit_mismatch_and_escalated(self):
+        self._seed(
+            {
+                "id": 140,
+                "what": "awaiting verify strict guard",
+                "who": "工作区1author-a",
+                "executor": "author-a",
+                "dispatcher": "reviewer-b",
+                "chat": "room:chat",
+            },
+            {
+                "id": 141,
+                "what": "escalated strict guard",
+                "who": "工作区1author-a",
+                "executor": "author-a",
+                "dispatcher": "lead-c",
+                "chat": "room:chat",
+            },
+        )
+        self.board.review_fix(140, by="reviewer-b", commit="7ce377ffa111")
+
+        # Third-party proxy must be rejected in awaiting_author_verify.
+        for cmd_args in (["accepted", "140"], ["done", "140", "0"]):
+            r_third = self._cli(*cmd_args, project="peer-c")
+            self.assertNotEqual(r_third.returncode, 0, cmd_args)
+            self.assertIn("author-a", r_third.stderr)
+
+        # Mismatched fix-commit must be rejected even for registered reviewer.
+        r_bad_sha = self._cli("accepted", "140", "--fix-commit", "deadbeef0", project="author-a")
+        self.assertNotEqual(r_bad_sha.returncode, 0)
+        self.assertIn("提交号", r_bad_sha.stderr)
+
+        # Registered reviewer with matching short prefix passes cleanly.
+        r_ok = self._cli("accepted", "140", "--fix-commit", "7ce377f", project="author-a")
+        self.assertEqual(r_ok.returncode, 0, r_ok.stderr)
+
+        # Escalated state must reject non-fix-author pass until resolved.
+        self.board.review_fix(141, by="reviewer-b", commit="111aaaa")
+        self.board.review_fix(141, by="author-a", drift=True, note="scope split")
+        r_esc = self._cli("accepted", "141", project="author-a")
+        self.assertNotEqual(r_esc.returncode, 0)
+        self.assertIn("escalated", r_esc.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

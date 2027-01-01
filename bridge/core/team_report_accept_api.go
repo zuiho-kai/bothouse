@@ -36,6 +36,7 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 		NoVideo      bool          `json:"no_video"`      // pass: the lead explicitly declares no video deliverable is due (th ok --no-video)
 		ScopeChecked bool          `json:"scope_checked"` // pass: the lead explicitly declares all assigned expectations were verified (th ok --scope-checked)
 		Unverified   string        `json:"unverified"`    // pass: out-of-scope items disclosed as unverified (th ok --unverified)
+		FixCommit    string        `json:"fix_commit"`    // pass: optional expected review-fix commit SHA
 		By           string        `json:"by"`            // pass: the project that passes it ($CC_PROJECT)
 		// CarriedSums: content hashes of those files; the report leaves its copies of them out
 		CarriedSums   []string `json:"carried_sums"`
@@ -65,7 +66,7 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 	var owner *Engine
 	var rec *pendingReport
 	for _, e := range engines {
-		if got := e.heldReportFor(req.Board); got != nil && (rec == nil || got.CreatedAt.After(rec.CreatedAt)) {
+		if got := e.heldReportFor(req.Board); got != nil && (rec == nil || got.CreatedAt.After(rec.CreatedAt) || (got.CreatedAt.Equal(rec.CreatedAt) && e.name == req.By)) {
 			owner, rec = e, got
 		}
 	}
@@ -88,10 +89,18 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 				http.Error(w, why, http.StatusConflict)
 				return
 			}
+			if err := checkSwapVerifyPass(owner, rec, req.Board, req.By, req.FixCommit); err != nil {
+				http.Error(w, err.Error(), http.StatusConflict)
+				return
+			}
 		} else {
 			for _, engine := range engines {
 				if why := reportExecutionBlock(engine, req.Board, engine.boardItemByID(req.Board), ""); why != "" {
 					http.Error(w, why, http.StatusConflict)
+					return
+				}
+				if err := checkSwapVerifyPass(engine, nil, req.Board, req.By, req.FixCommit); err != nil {
+					http.Error(w, err.Error(), http.StatusConflict)
 					return
 				}
 			}
@@ -181,8 +190,11 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 					err = finishGoalReport(owner, rk)
 				} else if rc.Waiting || rc.Batch {
 					slog.Info("report accept: progress posted; task remains open", "board_item", rc.Board, "batch", rc.Batch)
-				} else if out, cerr := owner.runLeadScript(rc.Platform+":"+rc.Chat, "board", "accepted", strconv.Itoa(rc.Board)); cerr != nil {
-					slog.Warn("report accept: closing the board item failed", "board_item", rc.Board, "error", cerr, "output", strings.TrimSpace(string(out)))
+				} else {
+					args := append([]string{"accepted", strconv.Itoa(rc.Board)}, swapFixCommitArgs(rc)...)
+					if out, cerr := owner.runLeadScript(rc.Platform+":"+rc.Chat, "board", args...); cerr != nil {
+						slog.Warn("report accept: closing the board item failed", "board_item", rc.Board, "error", cerr, "output", strings.TrimSpace(string(out)))
+					}
 				}
 			} else {
 				slog.Error("report accept: posting the lead's pass failed; record kept for the recovery sweep", "board_item", rc.Board, "error", err)

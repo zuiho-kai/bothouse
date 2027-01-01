@@ -89,6 +89,7 @@ type pendingReport struct {
 	// HeldBound / HeldDone: the board item's bind time and whether it was already closed when the report
 	// was held. A later rebind, a newer handoff of the same notes or a close ends the hold (#1378).
 	HeldBound       string    `json:"held_bound,omitempty"`
+	SwapFixCommit   string    `json:"swap_fix_commit,omitempty"`
 	DocumentRoot    string    `json:"document_root,omitempty"`
 	PrivateRoot     string    `json:"private_root,omitempty"`
 	ApprovedPaths   []string  `json:"approved_paths,omitempty"`
@@ -565,6 +566,11 @@ func (e *Engine) recoverPendingReports(onlyFailed bool) {
 			}
 			// The lead passed or rejected this task after the hold, whichever way the call came (#1405).
 			if e.settleFromTaskVerdict(k) {
+				continue
+			}
+			// Re-home awaiting_author_verify reports held on a non-reviewer engine (e.g. fix_author)
+			// to the registered verifier before any review recovery or timeout fallback runs.
+			if rehomeSwapHeldReport(e, report, onlyFailed) {
 				continue
 			}
 			if report.Closure != nil {

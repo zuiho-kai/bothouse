@@ -3414,8 +3414,19 @@ def _pending_stage_swap_sync_for(chain):
     return None
 
 
-def _check_review_fix_pass_allowed(item, viewer=None, active_rows=None, done_rows=None):
-    """Reject approval while sync is pending or escalated, and reject self-approval when fix_author attempts to pass their own review-fix commit."""
+def _commit_matches(a, b):
+    ca = str(a or "").strip().lower()
+    cb = str(b or "").strip().lower()
+    if not ca or not cb:
+        return False
+    if ca == cb:
+        return True
+    short, full = (ca, cb) if len(ca) <= len(cb) else (cb, ca)
+    return len(short) >= 7 and all(ch in "0123456789abcdef" for ch in short) and full.startswith(short)
+
+
+def _check_review_fix_pass_allowed(item, viewer=None, active_rows=None, done_rows=None, fix_commit=None):
+    """Reject approval while sync is pending or escalated, or on self-approval, unauthorized actors, or mismatched fix_commit."""
     who = (viewer if viewer is not None else os.environ.get("CC_PROJECT", "")).strip()
     chain = _collect_review_fix_chain(item, active_rows, done_rows)
     if len(chain) > 1:
@@ -3441,8 +3452,10 @@ def _check_review_fix_pass_allowed(item, viewer=None, active_rows=None, done_row
             f"不能在升级待拍板态（escalated）放行：#{target_id} 尚未拍板解除{note_part}，"
             f"请先由非修复提交作者执行 board review-resolve {target_id} --note \"<拍板结论>\" 后再核验放行"
         )
-    if _has_swap_guard(auth) and actor_matches(auth.get("fix_author"), who):
-        fix_author = auth.get("fix_author") or who
+    if not _has_swap_guard(auth):
+        return
+    fix_author = str(auth.get("fix_author") or "").strip()
+    if actor_matches(fix_author, who):
         verifier = next((v for v in (auth.get("reviewer"), auth.get("original_author"))
                          if v and not actor_matches(v, fix_author)), "主角色")
         commit = auth.get("fix_commit") or ""
@@ -3451,6 +3464,30 @@ def _check_review_fix_pass_allowed(item, viewer=None, active_rows=None, done_row
             f"不能自审放行：{fix_author} 是本次复审修复提交{commit_part}的作者，"
             f"不得自审通过自己的修复提交，请由 {verifier}（或非修复提交作者）核对增量 diff 后放行"
         )
+    swap_state = str(auth.get("swap_state") or "").strip()
+    if swap_state == "awaiting_author_verify":
+        registered = str(auth.get("reviewer") or "").strip()
+        if registered:
+            if actor_matches(registered, fix_author):
+                raise ValueError(
+                    f"不能放行：登记核验人 {registered} 与修复作者 {fix_author} 冲突，禁止放行"
+                )
+            if not who or not actor_matches(registered, who):
+                who_part = f"（当前操作者：{who}）" if who else "（缺少操作者身份）"
+                raise ValueError(
+                    f"不能代放：当前处于 awaiting_author_verify，仅登记核验人 {registered} 可核验并放行增量{who_part}"
+                )
+        elif auth.get("returned_at"):
+            raise ValueError(
+                f"不能放行：#{auth.get('id', '?')} 处于 awaiting_author_verify 但缺少登记核验人（reviewer），禁止代放"
+            )
+    req_commit = str(fix_commit or "").strip()
+    if req_commit:
+        expected = str(auth.get("fix_commit") or "").strip()
+        if not expected or not _commit_matches(req_commit, expected):
+            raise ValueError(
+                f"不能放行：核验提交号 {req_commit} 与登记修复提交 {expected or '（无）'} 不符"
+            )
 
 
 def _resolve_review_fix_chain_state(hit, active_rows, done_rows):
@@ -4397,7 +4434,7 @@ def archive(nid, why, superseded_by=None, cross_channel_why=None, transition=Fal
     return hit
 
 
-def done(nid, rework=None, why=None, cross_channel_why=None, transition=None):
+def done(nid, rework=None, why=None, cross_channel_why=None, transition=None, fix_commit=None):
     with _locked():
         cur = _read_locked()
         hit = next((i for i in cur if i["id"] == nid), None)
@@ -4406,7 +4443,7 @@ def done(nid, rework=None, why=None, cross_channel_why=None, transition=None):
         ref_id = _linked_ref_id(hit)
         done_rows = _read_locked("board-done.jsonl") if ref_id is not None else ()
         try:
-            _check_review_fix_pass_allowed(hit, active_rows=cur, done_rows=done_rows)
+            _check_review_fix_pass_allowed(hit, active_rows=cur, done_rows=done_rows, fix_commit=fix_commit)
         except ValueError as e:
             sys.exit(str(e))
         _check_closure_locked(hit, cur)
@@ -5429,8 +5466,11 @@ def main(argv):
     superseded_by = None
     review_target = None
     task_kind = None
+    pass_fix_commit = None
     if cmd in ("done", "archive"):
         argv, cross_why = _split_cross_channel(argv, cmd=cmd)
+    if cmd in ("accepted", "done"):
+        argv, pass_fix_commit = _split_opt(argv, "--fix-commit", cmd, "修复提交", f"board {cmd} 10 --fix-commit abc1234")
     if cmd in ("archive", "update"):
         argv, superseded_by = _split_opt(argv, "--superseded-by", cmd, "替代编号或依据", f'board {cmd} 3 "已由新方案替代" --superseded-by "#10"')
     if cmd in ("add", "kind"):
@@ -5641,7 +5681,7 @@ def main(argv):
                 sys.exit(NO_SILENT_DONE.format(nid=nid))
             else:
                 rounds = hit.get("reject_reasons") or []
-                ended = done(nid, len(rounds), ("；".join(rounds)[:200] or None), transition='accepted')
+                ended = done(nid, len(rounds), ("；".join(rounds)[:200] or None), transition='accepted', fix_commit=pass_fix_commit)
                 print("已验收收口" if ended else "不在板上（已收口），不用再收")
                 if ended:
                     _park_done(ended)
@@ -5662,7 +5702,7 @@ def main(argv):
             if unreturned_in_workspace(hit):
                 sys.exit(NO_SILENT_DONE.format(nid=nid))
             state_why = (f"{why}（跨频道：{cross_why}）" if why else f"跨频道：{cross_why}") if cross_why else why
-            ended = done(nid, rework, why or None, cross_channel_why=cross_why, transition=state_why)
+            ended = done(nid, rework, why or None, cross_channel_why=cross_why, transition=state_why, fix_commit=pass_fix_commit)
             if not ended:
                 sys.exit(f"没有 #{argv[1].lstrip('#')}，先跑 board 看编号")
             print("已结束")

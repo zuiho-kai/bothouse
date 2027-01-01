@@ -169,8 +169,11 @@ func (e *Engine) settleFromTaskVerdict(key string) bool {
 			}
 		} else if cp.Waiting || cp.Batch {
 			slog.Info("report accept: progress posted; task remains open", "board_item", cp.Board, "batch", cp.Batch)
-		} else if out, err := e.runLeadScript(cp.Platform+":"+cp.Chat, "board", "accepted", strconv.Itoa(cp.Board)); err != nil {
-			slog.Warn("report accept: closing the board item failed", "board_item", cp.Board, "error", err, "output", strings.TrimSpace(string(out)))
+		} else {
+			args := append([]string{"accepted", strconv.Itoa(cp.Board)}, swapFixCommitArgs(&cp)...)
+			if out, err := e.runLeadScript(cp.Platform+":"+cp.Chat, "board", args...); err != nil {
+				slog.Warn("report accept: closing the board item failed", "board_item", cp.Board, "error", err, "output", strings.TrimSpace(string(out)))
+			}
 		}
 		return true
 	}
