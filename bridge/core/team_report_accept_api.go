@@ -70,6 +70,11 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 			owner, rec = e, got
 		}
 	}
+	if req.Action == "pass" && req.Closure != nil && (rec == nil || rec.Closure == nil) {
+		if clOwner, clRec := heldClosureForBoard(engines, req.Board); clRec != nil {
+			owner, rec = clOwner, clRec
+		}
+	}
 	if rec != nil && rec.Whole && (req.Action != "pass" || req.Carried) {
 		http.Error(w, "整件核验仅接受阶段或最终结论，返工请沿原子项接续", http.StatusConflict)
 		return
@@ -117,6 +122,10 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 			http.Error(w, why, http.StatusConflict)
 			return
 		} else if rec != nil {
+			if err := swapClosureConflictErr(engines, req.Board, rec); err != nil {
+				http.Error(w, err.Error(), http.StatusConflict)
+				return
+			}
 			if err := checkSwapVerifyOwner(owner, owner.boardItemByID(req.Board)); err != nil {
 				movedOwner, movedRec, moveErr := rehomeSwapHeldReportForPass(owner, *rec)
 				if moveErr != nil {
@@ -163,7 +172,7 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 		if action == "pass" && rec != nil && rec.Closure != nil && rec.Closure.Result == "stage" {
 			action = "stage"
 		}
-		recordTaskVerdictBy(engines[0].dataDir, req.Board, action, storedVerdict, strings.TrimSpace(req.By), time.Now())
+		recordTaskVerdictFor(engines[0].dataDir, req.Board, action, storedVerdict, strings.TrimSpace(req.By), rec, strings.TrimSpace(req.FixCommit), time.Now())
 	}
 	if rec == nil {
 		http.Error(w, "no text report of this board item is waiting for the lead's acceptance", http.StatusNotFound)
@@ -244,7 +253,7 @@ func alreadyDeliveredDocuments(engine *Engine, board int, paths, sums []string) 
 	engine.teamExit.mu.Lock()
 	defer engine.teamExit.mu.Unlock()
 	for _, report := range engine.loadReportsLocked() {
-		if report != nil && report.Board == board && report.delivered() && !report.Rejected && !report.Rehomed && slices.Equal(report.ApprovedPaths, paths) && slices.Equal(report.ApprovedSums, sums) {
+		if report != nil && report.Board == board && report.delivered() && !report.Rejected && !report.Rehomed && !report.Superseded && slices.Equal(report.ApprovedPaths, paths) && slices.Equal(report.ApprovedSums, sums) {
 			return true
 		}
 	}

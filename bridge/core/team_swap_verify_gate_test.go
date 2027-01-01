@@ -1281,3 +1281,178 @@ func TestSwapVerifyRecoverySkipsDriftedStageReceipt(t *testing.T) {
 		t.Fatal("round-2 swapped card must remain active after stale stage recovery is skipped")
 	}
 }
+
+func TestSwapVerifyRecoveryBindingClosureAndInbox(t *testing.T) {
+	newItem := func(id int) teamTaskBoardItem {
+		return teamTaskBoardItem{
+			ID: id, What: "verify appended fix", Short: "verify appended fix",
+			Chat: "discord:chat1", SK: "discord:chat1", WSWas: exitWSKey,
+			Who: "工作区1DispatcherA", Dispatcher: "dispatcherA",
+			OriginalAuthor: "authorB", FixAuthor: "dispatcherA", Reviewer: "authorB",
+			FixCommit: "bbbbbbb123", FixCommits: []string{"bbbbbbb123"},
+			SwapCount: 1, SwapLimit: 2, SwapState: "awaiting_author_verify",
+			Bound:      time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano),
+			ReturnedAt: time.Now().UTC(),
+		}
+	}
+	seed := func(t *testing.T, e *Engine, item teamTaskBoardItem, body string, age time.Duration, withClosure bool) pendingReport {
+		t.Helper()
+		rec := pendingReport{
+			Board: item.ID, Held: true, HeldBound: item.Bound,
+			Platform: "discord", Chat: "chat1", Workspace: "ws1", Session: exitWSKey,
+			Bot: "DispatcherA", Kind: "report", Body: acceptBody + "\n" + body, Headline: body,
+			CreatedAt: time.Now().Add(-age), SwapFixCommit: item.FixCommit, WorkModel: "model-alpha",
+		}
+		rec.Key = reportKey(rec.Platform, rec.Chat, rec.Workspace, rec.Kind, rec.Board, rec.Body)
+		if withClosure {
+			rec.Closure = newGoalReceipt(e, &item, &rec)
+			if rec.Closure == nil || !rec.Closure.current(e) {
+				t.Fatal("invalid closure fixture")
+			}
+		}
+		if ok, err := e.rememberReportErr(&rec); !ok || err != nil {
+			t.Fatalf("seed report %s: ok=%v err=%v", body, ok, err)
+		}
+		return rec
+	}
+
+	t.Run("send failure recovery delivers only verified report and closes board once", func(t *testing.T) {
+		rig := newSwapVerifyRig(t, defaultSwapRoles()...)
+		rig.installRealBoardScript(t)
+		from, target := rig.engines["dispatcherA"], rig.engines["authorB"]
+		item := newItem(951)
+		rig.writeBoard(t, item)
+		seed(t, from, item, "CURRENT_BODY", time.Minute, false)
+		seed(t, target, item, "PREVIOUS_BODY", 2*time.Minute, false)
+
+		rig.platform.mu.Lock()
+		rig.platform.failSends = 1
+		rig.platform.mu.Unlock()
+
+		w := rig.postVerdict(t, map[string]any{
+			"board": item.ID, "action": "pass", "verdict": "增量核验通过",
+			"by": target.name, "session": item.Chat, "fix_commit": item.FixCommit,
+			"scope_checked": true, "no_video": true,
+		})
+		if w.Code != http.StatusBadGateway {
+			t.Fatalf("first send status = %d, want 502: %s", w.Code, w.Body.String())
+		}
+
+		target.recoverPendingReports(false)
+
+		sent := strings.Join(rig.platform.sentTo(item.Chat), " | ")
+		if strings.Contains(sent, "PREVIOUS_BODY") || !strings.Contains(sent, "CURRENT_BODY") {
+			t.Fatalf("recovered channel posts must contain only CURRENT_BODY, got: %q", sent)
+		}
+		calls, _ := os.ReadFile(rig.boardLog)
+		if got := strings.Count(string(calls), "|accepted "); got != 1 {
+			t.Fatalf("board accepted invoked %d times, want 1: %q", got, calls)
+		}
+		rig.assertBoardClosed(t, item.ID)
+		for _, entry := range inboxReports([]*Engine{from, target}) {
+			if entry.Kind == "result" && strings.Contains(entry.Text, "PREVIOUS_BODY") {
+				t.Fatalf("superseded earlier report leaked into inbox after recovery: %+v", entry)
+			}
+		}
+	})
+
+	t.Run("closure conflict guard holds across recovery rehome and retry", func(t *testing.T) {
+		rig := newSwapVerifyRig(t, defaultSwapRoles()...)
+		rig.installRealBoardScript(t)
+		from, target := rig.engines["dispatcherA"], rig.engines["authorB"]
+		item := newItem(952)
+		item.GoalVersion = 1
+		item.ClosureOriginal = "verify increment"
+		rig.writeBoard(t, item)
+		seed(t, from, item, "CURRENT_BODY", time.Minute, false)
+		seed(t, target, item, "PREVIOUS_BODY", 2*time.Minute, true)
+
+		pass := func() *httptest.ResponseRecorder {
+			return rig.postVerdict(t, map[string]any{
+				"board": item.ID, "action": "pass", "verdict": "增量核验通过",
+				"by": target.name, "session": item.Chat, "fix_commit": item.FixCommit,
+				"scope_checked": true, "no_video": true,
+			})
+		}
+		if w := pass(); w.Code != http.StatusConflict {
+			t.Fatalf("initial non-closure pass status = %d, want 409: %s", w.Code, w.Body.String())
+		}
+		from.recoverPendingReports(false)
+		if w := pass(); w.Code != http.StatusConflict {
+			t.Fatalf("post-recovery non-closure pass status = %d, want 409: %s", w.Code, w.Body.String())
+		}
+		if calls, err := os.ReadFile(rig.boardLog); err == nil && len(calls) > 0 {
+			t.Fatalf("closure conflict must not invoke board close: %q", calls)
+		}
+		if sent := rig.platform.sentTo(item.Chat); len(sent) != 0 {
+			t.Fatalf("closure conflict must not post to channel: %q", sent)
+		}
+		if held := target.heldReportFor(item.ID); held == nil || held.Closure == nil {
+			t.Fatalf("target closure report must remain intact, got: %+v", held)
+		}
+	})
+
+	t.Run("superseded earlier copy excluded from inbox results after normal pass", func(t *testing.T) {
+		rig := newSwapVerifyRig(t, defaultSwapRoles()...)
+		rig.installRealBoardScript(t)
+		from, target := rig.engines["dispatcherA"], rig.engines["authorB"]
+		item := newItem(953)
+		rig.writeBoard(t, item)
+		seed(t, from, item, "CURRENT_BODY", time.Minute, false)
+		seed(t, target, item, "PREVIOUS_BODY", 2*time.Minute, false)
+
+		w := rig.postVerdict(t, map[string]any{
+			"board": item.ID, "action": "pass", "verdict": "增量核验通过",
+			"by": target.name, "session": item.Chat, "fix_commit": item.FixCommit,
+			"scope_checked": true, "no_video": true,
+		})
+		if w.Code != http.StatusOK {
+			t.Fatalf("pass status = %d, want 200: %s", w.Code, w.Body.String())
+		}
+		var results []inboxItem
+		for _, entry := range inboxReports([]*Engine{from, target}) {
+			if entry.Kind == "result" {
+				results = append(results, entry)
+			}
+			if entry.Kind == "result" && strings.Contains(entry.Text, "PREVIOUS_BODY") {
+				t.Fatalf("superseded report must not appear in inbox results: %+v", entry)
+			}
+		}
+		if len(results) != 1 || !strings.Contains(results[0].Text, "CURRENT_BODY") {
+			t.Fatalf("inbox results = %+v, want single CURRENT_BODY result", results)
+		}
+	})
+
+	t.Run("verdict bound to commit does not settle after swap commit drift", func(t *testing.T) {
+		rig := newSwapVerifyRig(t, defaultSwapRoles()...)
+		rig.installRealBoardScript(t)
+		from, target := rig.engines["dispatcherA"], rig.engines["authorB"]
+		item := newItem(954)
+		rig.writeBoard(t, item)
+		seed(t, from, item, "CURRENT_BODY", time.Minute, false)
+
+		rig.platform.mu.Lock()
+		rig.platform.failSends = 1
+		rig.platform.mu.Unlock()
+		if w := rig.postVerdict(t, map[string]any{
+			"board": item.ID, "action": "pass", "verdict": "增量核验通过",
+			"by": target.name, "session": item.Chat, "fix_commit": item.FixCommit,
+			"scope_checked": true, "no_video": true,
+		}); w.Code != http.StatusBadGateway {
+			t.Fatalf("first send status = %d, want 502", w.Code)
+		}
+
+		// Commit drifts before recovery runs.
+		item.FixCommit = "ddddddd123"
+		item.FixCommits = append(item.FixCommits, item.FixCommit)
+		rig.writeBoard(t, item)
+
+		target.recoverPendingReports(false)
+		if calls, err := os.ReadFile(rig.boardLog); err == nil && len(calls) > 0 {
+			t.Fatalf("drifted commit verdict must not close board: %q", calls)
+		}
+		if sent := rig.platform.sentTo(item.Chat); len(sent) != 0 {
+			t.Fatalf("drifted commit verdict must not post: %q", sent)
+		}
+	})
+}

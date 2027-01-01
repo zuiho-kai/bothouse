@@ -557,6 +557,39 @@ func sameSwapHeldReport(existing *pendingReport, report pendingReport, auth *tea
 	return true
 }
 
+func heldClosureForBoard(engines []*Engine, board int) (*Engine, *pendingReport) {
+	if board <= 0 {
+		return nil, nil
+	}
+	var bestOwner *Engine
+	var best *pendingReport
+	for _, e := range engines {
+		if e == nil {
+			continue
+		}
+		for _, cand := range e.heldReportsFor(board) {
+			if cand.Closure != nil && (best == nil || cand.CreatedAt.After(best.CreatedAt)) {
+				cp := cand
+				bestOwner, best = e, &cp
+			}
+		}
+	}
+	return bestOwner, best
+}
+
+// swapClosureConflictErr blocks non-closure pass or non-closure transfer when
+// any engine already holds a closure-gated pending report for the same board item.
+func swapClosureConflictErr(engines []*Engine, board int, rec *pendingReport) error {
+	if rec != nil && rec.Closure != nil {
+		return nil
+	}
+	holder, cl := heldClosureForBoard(engines, board)
+	if cl == nil {
+		return nil
+	}
+	return fmt.Errorf("#%d 在 %s 上已有闭环待验记录，请带 --closure 走独立验收放行", board, holder.name)
+}
+
 // rehomeSwapHeldReportForPass synchronously transfers an un-rehomed non-closure
 // swap report from a non-reviewer engine to the registered verifier engine
 // immediately before pass delivery and board closure, without queueing a
@@ -582,12 +615,8 @@ func rehomeSwapHeldReportForPass(from *Engine, report pendingReport) (*Engine, *
 	if err := checkSwapVerifyOwner(target, item); err != nil {
 		return nil, nil, err
 	}
-	if report.Closure == nil {
-		for _, cand := range target.heldReportsFor(report.Board) {
-			if cand.Closure != nil {
-				return nil, nil, fmt.Errorf("#%d 在登记核验人 %s 上已有闭环待验记录，请带 --closure 走独立验收放行", report.Board, target.name)
-			}
-		}
+	if err := swapClosureConflictErr(append([]*Engine{target, from}, from.watchEngines()...), report.Board, &report); err != nil {
+		return nil, nil, err
 	}
 	if existing := heldReportByKey(target, report.Key); existing != nil {
 		if !sameSwapHeldReport(existing, report, auth) {
@@ -661,6 +690,11 @@ func rehomeSwapHeldReport(from *Engine, report pendingReport, onlyFailed bool) b
 	}
 	if target == from {
 		return false
+	}
+	if err := swapClosureConflictErr(append([]*Engine{target, from}, from.watchEngines()...), report.Board, &report); err != nil {
+		slog.Warn("swap verify: skip re-homing non-closure report onto reviewer holding closure record",
+			"board", report.Board, "from", from.name, "to", target.name, "error", err)
+		return true
 	}
 	if existing := heldReportByKey(target, report.Key); existing != nil {
 		if sameSwapHeldReport(existing, report, auth) {

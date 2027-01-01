@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -82,8 +83,9 @@ type pendingReport struct {
 	// Batch publishes one delivery without ending the task or releasing its workspace.
 	Batch    bool `json:"batch,omitempty"`
 	Failed   bool `json:"failed,omitempty"`
-	Rejected bool `json:"rejected,omitempty"` // Lead rejected this delivery; identical rework can be submitted again.
-	Rehomed  bool `json:"rehomed,omitempty"`  // Retired solely because acceptance ownership transferred to another engine.
+	Rejected   bool `json:"rejected,omitempty"`   // Lead rejected this delivery; identical rework can be submitted again.
+	Rehomed    bool `json:"rehomed,omitempty"`    // Retired solely because acceptance ownership transferred to another engine.
+	Superseded bool `json:"superseded,omitempty"` // Ended without posting because it was withdrawn or superseded by another copy.
 	// ShownAt: this handback's product was posted to the chat marked 「验收中」 while the lead judges it
 	// (team_report_show.go); set once, so a restart or a duplicate does not post it again.
 	ShownAt time.Time `json:"shown_at,omitzero"`
@@ -528,10 +530,21 @@ func (e *Engine) recoverPendingReports(onlyFailed bool) {
 		return
 	}
 	e.teamExit.mu.Lock()
-	keys := make([]string, 0, len(e.loadReportsLocked()))
-	for k := range e.teamExit.reports {
+	loaded := e.loadReportsLocked()
+	keys := make([]string, 0, len(loaded))
+	for k := range loaded {
 		keys = append(keys, k)
 	}
+	sort.Slice(keys, func(i, j int) bool {
+		ri, rj := loaded[keys[i]], loaded[keys[j]]
+		if ri == nil || rj == nil {
+			return keys[i] < keys[j]
+		}
+		if !ri.CreatedAt.Equal(rj.CreatedAt) {
+			return ri.CreatedAt.After(rj.CreatedAt)
+		}
+		return keys[i] < keys[j]
+	})
 	e.teamExit.mu.Unlock()
 	for _, k := range keys {
 		e.teamExit.mu.Lock()

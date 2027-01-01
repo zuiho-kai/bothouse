@@ -433,6 +433,7 @@ func (e *Engine) endHeldReportAs(key, verdict string, rejected bool) bool {
 	}
 	rec.Verdict = verdict
 	rec.Rejected = rejected
+	rec.Superseded = !rejected
 	rec.DeliveredAt = time.Now()
 	e.saveReportsLocked()
 	e.teamExit.mu.Unlock()

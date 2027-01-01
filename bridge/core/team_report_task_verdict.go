@@ -33,10 +33,13 @@ const teamTaskVerdictKeep = 7 * 24 * time.Hour
 
 // taskVerdict is the lead's last pass or reject of one board item.
 type taskVerdict struct {
-	Action  string    `json:"action"` // "pass" | "reject"
-	Verdict string    `json:"verdict,omitempty"`
-	By      string    `json:"by,omitempty"`
-	At      time.Time `json:"at"`
+	Action    string    `json:"action"` // "pass" | "reject" | "stage"
+	Verdict   string    `json:"verdict,omitempty"`
+	By        string    `json:"by,omitempty"`
+	ReportKey string    `json:"report_key,omitempty"`
+	HeldBound string    `json:"held_bound,omitempty"`
+	FixCommit string    `json:"fix_commit,omitempty"`
+	At        time.Time `json:"at"`
 }
 
 var taskVerdictMu sync.Mutex
@@ -63,6 +66,11 @@ func recordTaskVerdict(dataDir string, hid int, action, verdict string, at time.
 
 // recordTaskVerdictBy records the verdict together with the verified caller identity.
 func recordTaskVerdictBy(dataDir string, hid int, action, verdict, by string, at time.Time) {
+	recordTaskVerdictFor(dataDir, hid, action, verdict, by, nil, "", at)
+}
+
+// recordTaskVerdictFor records the verdict bound to the verified report key, handoff bind, and commit.
+func recordTaskVerdictFor(dataDir string, hid int, action, verdict, by string, rec *pendingReport, fixCommit string, at time.Time) {
 	path := taskVerdictPath(dataDir)
 	if path == "" || hid <= 0 {
 		return
@@ -75,7 +83,21 @@ func recordTaskVerdictBy(dataDir string, hid int, action, verdict, by string, at
 			delete(all, id)
 		}
 	}
-	all[hid] = taskVerdict{Action: action, Verdict: verdict, By: strings.TrimSpace(by), At: at}
+	tv := taskVerdict{
+		Action:    action,
+		Verdict:   verdict,
+		By:        strings.TrimSpace(by),
+		FixCommit: strings.TrimSpace(fixCommit),
+		At:        at,
+	}
+	if rec != nil {
+		tv.ReportKey = rec.Key
+		tv.HeldBound = rec.HeldBound
+		if tv.FixCommit == "" {
+			tv.FixCommit = strings.TrimSpace(rec.SwapFixCommit)
+		}
+	}
+	all[hid] = tv
 	b, err := json.Marshal(all)
 	if err != nil {
 		return
@@ -143,7 +165,8 @@ func (e *Engine) settleFromTaskVerdict(key string) bool {
 		if cp.Closure.Reviewer == "" || cp.Closure.Coverage == "" {
 			return false
 		}
-		v.Action, v.Verdict, ok = "pass", cp.Closure.Coverage, true
+		v = taskVerdict{Action: "pass", Verdict: cp.Closure.Coverage, By: v.By, At: v.At}
+		ok = true
 	}
 	if !ok {
 		return false
@@ -155,13 +178,47 @@ func (e *Engine) settleFromTaskVerdict(key string) bool {
 		if strings.TrimSpace(v.Verdict) == "" {
 			return false
 		}
+		if v.ReportKey != "" && v.ReportKey != cp.Key {
+			var boundHeld, boundPosted bool
+			for _, sibling := range append([]*Engine{e}, e.watchEngines()...) {
+				if sibling == nil {
+					continue
+				}
+				sibling.teamExit.mu.Lock()
+				bound := sibling.loadReportsLocked()[v.ReportKey]
+				if bound != nil {
+					if bound.Held && !bound.delivered() {
+						boundHeld = true
+					} else if bound.delivered() && !bound.Rejected && !bound.Rehomed && !bound.Superseded {
+						boundPosted = true
+					}
+				}
+				sibling.teamExit.mu.Unlock()
+			}
+			if boundPosted {
+				e.endHeldReportAs(key, sameTaskVerdict("pass", v.Verdict), false)
+				return true
+			}
+			if boundHeld {
+				// Leave settlement to the verified report bound to this verdict.
+				return true
+			}
+			return false
+		}
+		if v.HeldBound != "" && cp.HeldBound != "" && v.HeldBound != cp.HeldBound {
+			return false
+		}
 		item := e.boardItemByID(cp.Board)
+		if err := swapClosureConflictErr(append([]*Engine{e}, e.watchEngines()...), cp.Board, &cp); err != nil {
+			slog.Warn("report accept: skip non-closure task verdict settlement while closure record is held", "board_item", cp.Board, "engine", e.name, "error", err)
+			return false
+		}
 		if err := checkSwapVerifyOwner(e, item); err != nil {
 			slog.Warn("report accept: skip task verdict settlement on non-reviewer engine", "board_item", cp.Board, "engine", e.name, "error", err)
 			return false
 		}
 		passer := firstNonEmpty(strings.TrimSpace(cp.PassedBy), strings.TrimSpace(v.By))
-		if err := checkSwapVerifyPass(e, &cp, cp.Board, swapVerifyPassActor(e, item, passer), ""); err != nil {
+		if err := checkSwapVerifyPass(e, &cp, cp.Board, swapVerifyPassActor(e, item, passer), v.FixCommit); err != nil {
 			slog.Warn("report accept: skip task verdict settlement without verified swap passer", "board_item", cp.Board, "engine", e.name, "by", passer, "error", err)
 			return false
 		}
@@ -179,6 +236,17 @@ func (e *Engine) settleFromTaskVerdict(key string) bool {
 			return false
 		}
 		slog.Info("report accept: held report settled by the task's pass", "board_item", cp.Board, "at", v.At)
+		for _, sibling := range append([]*Engine{e}, e.watchEngines()...) {
+			if sibling == nil {
+				continue
+			}
+			for _, other := range sibling.heldReportsFor(cp.Board) {
+				if other.Key == key && sibling == e {
+					continue
+				}
+				sibling.endHeldReportAs(other.Key, sameTaskVerdict("pass", v.Verdict), false)
+			}
+		}
 		// Same as the pass call (team_report_accept_api.go): the pass is the acceptance and the
 		// board item closes, except a progress report on a task waiting outside (#1378), which
 		// stays parked and comes back by itself.
