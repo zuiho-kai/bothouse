@@ -26,6 +26,7 @@ func reportVerdictCommand(action string, args []string, stdout, stderr io.Writer
 	noVideo := fs.Bool("no-video", false, "pass: explicitly declare this task delivers no video")
 	scopeChecked := fs.Bool("scope-checked", false, "pass: explicitly declare all assigned expectations were verified")
 	unverified := fs.String("unverified", "", "pass: out-of-scope items disclosed as unverified")
+	fixCommit := fs.String("fix-commit", "", "pass: expected review-fix commit SHA for swap verification")
 	closure := fs.String("closure", "", "independent goal decision as JSON (result, next_action, required, stages, remaining)")
 	var sums []string
 	var paths []string
@@ -46,11 +47,12 @@ func reportVerdictCommand(action string, args []string, stdout, stderr io.Writer
 		return 2
 	}
 	text := *verdict
-	outOfScope := ""
+	outOfScope, passFixCommit := "", ""
 	if action == "reject" {
 		text = *reason
 	} else {
 		outOfScope = strings.TrimSpace(*unverified)
+		passFixCommit = strings.TrimSpace(*fixCommit)
 	}
 	if !*privateDocuments {
 		paths = nil
@@ -74,6 +76,7 @@ func reportVerdictCommand(action string, args []string, stdout, stderr io.Writer
 		"no_video":       action == "pass" && *noVideo,
 		"scope_checked":  action == "pass" && *scopeChecked,
 		"unverified":     outOfScope,
+		"fix_commit":     passFixCommit,
 		"by":             os.Getenv("CC_PROJECT"),
 	})
 	resp, err := apiPost(resolveSocketPath(*dataDir), "/team/report/verdict", body)

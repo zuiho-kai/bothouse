@@ -188,7 +188,7 @@ func recoverWholeReport(owner *Engine, report pendingReport, periodic bool) {
 	if root == nil || report.Closure == nil || report.sending {
 		return
 	}
-	if !report.Closure.matches(root) || root.DoneAt != "" {
+	if !report.Closure.matches(root) || !swapReceiptMatchesDir(taskBoardDir(owner), root, report.Closure) || root.DoneAt != "" {
 		owner.endHeldReportAs(report.Key, "整件任务已变更", true)
 		return
 	}
@@ -264,7 +264,7 @@ func postWholeSummary(owner *Engine, saved *pendingReport, report pendingReport)
 	}
 	defer unlock()
 	root := owner.boardItemByID(report.Board)
-	if _, ready := wholeSteps(dir, root); !ready || !report.Closure.matches(root) || root.Chat != report.Session || root.GoalOwner != owner.name {
+	if _, ready := wholeSteps(dir, root); !ready || !report.Closure.matches(root) || !swapReceiptMatchesDir(dir, root, report.Closure) || root.Chat != report.Session || root.GoalOwner != owner.name {
 		return "", errors.New("whole report superseded")
 	}
 	owner.teamExit.mu.Lock()

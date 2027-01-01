@@ -145,3 +145,40 @@ func TestReportVerdictScopeFlags(t *testing.T) {
 		t.Fatalf("reject should not set scope fields: %+v", got)
 	}
 }
+
+func TestReportVerdictFixCommitFlag(t *testing.T) {
+	dir, err := os.MkdirTemp("", "rv-commit-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	if err := os.MkdirAll(filepath.Join(dir, "run"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("unix", resolveSocketPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests := make(chan map[string]any, 4)
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		requests <- body
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("{}"))
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	var out, errOut bytes.Buffer
+	code := reportVerdictCommand("pass", []string{"--data-dir", dir, "--id", "42", "--fix-commit", "7ce377ffa", "--verdict", "增量已核"}, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("pass with --fix-commit = %d (%s)", code, errOut.String())
+	}
+	got := <-requests
+	if got["fix_commit"] != "7ce377ffa" {
+		t.Fatalf("expected fix_commit in payload, got: %+v", got)
+	}
+}

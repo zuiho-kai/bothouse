@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -80,15 +81,18 @@ type pendingReport struct {
 	// closing the item, and no verdict in time drops it instead of posting it unchecked (#1378).
 	Waiting bool `json:"waiting,omitempty"`
 	// Batch publishes one delivery without ending the task or releasing its workspace.
-	Batch    bool `json:"batch,omitempty"`
-	Failed   bool `json:"failed,omitempty"`
-	Rejected bool `json:"rejected,omitempty"` // Lead rejected this delivery; identical rework can be submitted again.
+	Batch      bool `json:"batch,omitempty"`
+	Failed     bool `json:"failed,omitempty"`
+	Rejected   bool `json:"rejected,omitempty"`   // Lead rejected this delivery; identical rework can be submitted again.
+	Rehomed    bool `json:"rehomed,omitempty"`    // Retired solely because acceptance ownership transferred to another engine.
+	Superseded bool `json:"superseded,omitempty"` // Ended without posting because it was withdrawn or superseded by another copy.
 	// ShownAt: this handback's product was posted to the chat marked 「验收中」 while the lead judges it
 	// (team_report_show.go); set once, so a restart or a duplicate does not post it again.
 	ShownAt time.Time `json:"shown_at,omitzero"`
 	// HeldBound / HeldDone: the board item's bind time and whether it was already closed when the report
 	// was held. A later rebind, a newer handoff of the same notes or a close ends the hold (#1378).
 	HeldBound       string    `json:"held_bound,omitempty"`
+	SwapFixCommit   string    `json:"swap_fix_commit,omitempty"`
 	DocumentRoot    string    `json:"document_root,omitempty"`
 	PrivateRoot     string    `json:"private_root,omitempty"`
 	ApprovedPaths   []string  `json:"approved_paths,omitempty"`
@@ -179,7 +183,7 @@ func (e *Engine) rememberReportErr(rec *pendingReport) (bool, error) {
 	e.teamExit.mu.Lock()
 	defer e.teamExit.mu.Unlock()
 	if old := e.loadReportsLocked()[rec.Key]; old != nil {
-		if !old.delivered() || (time.Since(old.DeliveredAt) <= teamReportDedupe && !old.Rejected) {
+		if !old.delivered() || (time.Since(old.DeliveredAt) <= teamReportDedupe && !old.Rejected && !old.Rehomed) {
 			return false, nil
 		}
 		delete(e.teamExit.reports, rec.Key)
@@ -528,10 +532,21 @@ func (e *Engine) recoverPendingReports(onlyFailed bool) {
 		return
 	}
 	e.teamExit.mu.Lock()
-	keys := make([]string, 0, len(e.loadReportsLocked()))
-	for k := range e.teamExit.reports {
+	loaded := e.loadReportsLocked()
+	keys := make([]string, 0, len(loaded))
+	for k := range loaded {
 		keys = append(keys, k)
 	}
+	sort.Slice(keys, func(i, j int) bool {
+		ri, rj := loaded[keys[i]], loaded[keys[j]]
+		if ri == nil || rj == nil {
+			return keys[i] < keys[j]
+		}
+		if !ri.CreatedAt.Equal(rj.CreatedAt) {
+			return ri.CreatedAt.After(rj.CreatedAt)
+		}
+		return keys[i] < keys[j]
+	})
 	e.teamExit.mu.Unlock()
 	for _, k := range keys {
 		e.teamExit.mu.Lock()
@@ -563,6 +578,11 @@ func (e *Engine) recoverPendingReports(onlyFailed bool) {
 			// The lead closed the item, or the work went on in a new handoff: nothing is left to accept (#1378).
 			if why := e.heldReportSuperseded(k); why != "" {
 				e.dropHeldReport(k, why)
+				continue
+			}
+			// Re-home awaiting_author_verify reports held on a non-reviewer engine (e.g. fix_author)
+			// to the registered verifier before verdict settlement, review recovery, or timeout fallback.
+			if rehomeSwapHeldReport(e, report) {
 				continue
 			}
 			// The lead passed or rejected this task after the hold, whichever way the call came (#1405).

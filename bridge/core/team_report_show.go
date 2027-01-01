@@ -80,7 +80,7 @@ func clearReportShown(e *Engine, key string) {
 func showHeldReport(e *Engine, ctx context.Context, p Platform, key, markDir string, imgs []ImageAttachment, files []FileAttachment) {
 	e.teamExit.mu.Lock()
 	rec := e.loadReportsLocked()[key]
-	if rec == nil || !rec.Held || !rec.delivered() || rec.Verdict == "" || rec.Verdict == leadUncheckedMark || !rec.ShownAt.IsZero() {
+	if rec == nil || !rec.Held || !rec.delivered() || rec.Rehomed || rec.Superseded || rec.Verdict == "" || rec.Verdict == leadUncheckedMark || !rec.ShownAt.IsZero() {
 		e.teamExit.mu.Unlock()
 		return
 	}

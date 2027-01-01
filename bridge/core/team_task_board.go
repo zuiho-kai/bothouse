@@ -155,6 +155,7 @@ type teamTaskBoardItem struct {
 	SwapNote       string   `json:"swap_note,omitempty"`
 	SwapTarget     int      `json:"swap_target,omitempty"`
 	SwapUpdatedAt  string   `json:"swap_updated_at,omitempty"`
+	SwapResolvedAt string   `json:"swap_resolved_at,omitempty"`
 	RelayReturns   []string `json:"relay_returns,omitempty"`
 	PRBinding    *struct {
 		URL      string `json:"url"`

@@ -12,6 +12,28 @@ import (
 func seedStageFollowReport(t *testing.T, r *followRig, step teamTaskBoardItem, workerBot, remaining, nextAction string) {
 	t.Helper()
 	lead := r.roles[r.lead]
+	receipt := &goalReceipt{
+		Board:    step.ID,
+		Version:  step.GoalVersion,
+		Bound:    step.Bound,
+		Original: step.ClosureOriginal,
+		Worker:   "model-author",
+		Reviewer: "model-judge",
+		Report:   "stage-delivered-" + step.Bound,
+		Coverage: "阶段验收通过",
+		goalDecision: goalDecision{
+			Result:     "stage",
+			NextAction: nextAction,
+			Required:   []string{"代码修复"},
+			Stages:     map[string]string{"代码修复": "隔离测试通过"},
+			Remaining:  remaining,
+		},
+	}
+	if swapVerifyActive(&step) {
+		receipt.SwapBoard = step.ID
+		receipt.SwapFixCommit = strings.TrimSpace(step.FixCommit)
+		receipt.SwapCount = step.SwapCount
+	}
 	rec := &pendingReport{
 		Key:       "stage-report-" + step.Bound,
 		Platform:  "room",
@@ -20,23 +42,7 @@ func seedStageFollowReport(t *testing.T, r *followRig, step teamTaskBoardItem, w
 		Bot:       workerBot,
 		Board:     step.ID,
 		HeldBound: step.Bound,
-		Closure: &goalReceipt{
-			Board:    step.ID,
-			Version:  step.GoalVersion,
-			Bound:    step.Bound,
-			Original: step.ClosureOriginal,
-			Worker:   "model-author",
-			Reviewer: "model-judge",
-			Report:   "stage-delivered-" + step.Bound,
-			Coverage: "阶段验收通过",
-			goalDecision: goalDecision{
-				Result:     "stage",
-				NextAction: nextAction,
-				Required:   []string{"代码修复"},
-				Stages:     map[string]string{"代码修复": "隔离测试通过"},
-				Remaining:  remaining,
-			},
-		},
+		Closure:   receipt,
 	}
 	if err := applyGoalReport(lead, rec); err != nil {
 		t.Fatalf("applyGoalReport: %v", err)

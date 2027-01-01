@@ -11,7 +11,13 @@ import (
 )
 
 func reportInboxResult(rec *pendingReport) bool {
-	return rec != nil && rec.Held && rec.delivered() && !rec.Rejected && !rec.Waiting && strings.TrimSpace(rec.Verdict) != "" && rec.Verdict != leadUncheckedMark
+	if rec == nil || !rec.Held || !rec.delivered() || rec.Rejected || rec.Rehomed || rec.Superseded || rec.Waiting {
+		return false
+	}
+	verdict := strings.TrimSpace(rec.Verdict)
+	return verdict != "" && verdict != leadUncheckedMark &&
+		!strings.HasPrefix(verdict, "撤销：") &&
+		!strings.HasPrefix(verdict, sameTaskVerdict("pass", ""))
 }
 
 func reportAcceptanceException(engine *Engine, key, reason string) bool {

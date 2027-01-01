@@ -818,8 +818,20 @@ def ok(argv):
         board.refuse_foreign([nid], "th")
     cur_it = on_board(nid) or board.item_by_id(nid) or {}
     viewer = _team.project()
+    fix_commit = None
+    for idx, flag in enumerate(flags):
+        if flag == "--fix-commit":
+            if idx + 1 >= len(flags) or not flags[idx + 1].strip():
+                die("--fix-commit 必须写明提交号")
+            fix_commit = flags[idx + 1].strip()
+            break
+        if flag.startswith("--fix-commit="):
+            fix_commit = flag.split("=", 1)[1].strip()
+            if not fix_commit:
+                die("--fix-commit 必须写明提交号")
+            break
     try:
-        board._check_review_fix_pass_allowed(cur_it, viewer=viewer)
+        board._check_review_fix_pass_allowed(cur_it, viewer=viewer, fix_commit=fix_commit)
     except ValueError as e:
         die(f"#{nid} {e}")
     if files:

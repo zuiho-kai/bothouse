@@ -1823,7 +1823,7 @@ def _pause(nid, why, ordered=False, fill=None, expected=None, defer_guard=False)
         hit.pop("unpruned", None)  # 重新暂停：自动收起按新的暂停重新判（见 prune_why）
         hit.pop("wait_until", None)  # 新的暂停盖掉旧的到点重试（#1976：改成等用户后还挂着 09:59 重跑）；wait_external 随后重设
         hit.pop("returned_at", None)
-        hit.pop("reviewer", None)
+        _clear_reviewer(hit)
         ws = hit.pop("ws", None)  # 交接已放回桥（main 里 park）；ws_was 留着，resume 时向桥收回（reoccupy）
         if ws:
             hit["ws_was"] = ws
@@ -2592,13 +2592,14 @@ def reconcile_merged_prs():
             hit["pr_merge"] = {"url": binding["url"], "merged_at": pr["mergedAt"], "commit": (pr.get("mergeCommit") or {}).get("oid", "")}
             if binding.get("no_deploy"):
                 hit.setdefault("returned_at", _bound_now())
-                hit["reviewer"] = hit.get("dispatcher", "")
+                hit["reviewer"] = _handback_reviewer(hit)
                 hit["status"] = "待收口：PR 已合并（不部署），等待验收"
             else:
                 # 要部署的：合并前已审过（审过才合），现在等集中发布，不是卡住也不是待验收（#134 ③）。
                 # 部署后 board deployed 转「待上线验收」，桥再自动派非作者去验。
-                for key in ("returned_at", "reviewer", "review_rejected"):
+                for key in ("returned_at", "review_rejected"):
                     hit.pop(key, None)
+                _clear_reviewer(hit)
                 hit["await_deploy"] = dict(hit["pr_merge"])
                 hit["status"] = "等发布：PR 已合并，等集中发布上线"
             hit["at"] = _now()
@@ -2699,7 +2700,7 @@ def mark_deployed(commit, nids=None):
             hit.pop("await_deploy")
             hit["deployed"] = {"commit": commit, "at": _bound_now()}
             hit["returned_at"] = _bound_now()
-            hit["reviewer"] = hit.get("dispatcher", "")
+            hit["reviewer"] = _handback_reviewer(hit)
             hit["status"] = f"待上线验收：已随 {commit[:8]} 部署"
             hit["at"] = _now()
             _write(cur)
@@ -2942,8 +2943,7 @@ def returned(nid, reviewer, at=None, bound=None, receipt=None):
         if not hit.get("returned_at") or (hit.get("ws") and _ts_before(hit["returned_at"], hit.get("bound"))):
             hit["returned_at"] = datetime.fromisoformat(re.sub(r"\.\d+", lambda m: m[0][:7].ljust(7, "0"), at).replace("Z", "+00:00")).isoformat() if at else _bound_now()
         has_active_swap = hit.get("swap_state") in _SWAP_GUARD_STATES
-        if not (has_active_swap and str(hit.get("reviewer") or "").strip()):
-            hit["reviewer"] = hit.get("dispatcher") or reviewer
+        hit["reviewer"] = _handback_reviewer(hit, reviewer)
         hit.pop("review_rejected", None)  # A new handback supersedes the earlier rejection.
         hit.pop("pause_req", None)  # 停手的那一轮交回了
         hit.pop("pause_req_at", None)
@@ -2983,7 +2983,7 @@ def reject(nid, reason, user_change=False):
             return False
         _invalidate_whole(cur, nid)
         hit.pop("returned_at", None)
-        hit.pop("reviewer", None)
+        _clear_reviewer(hit)
         for k in ("backlog", "backlog_why", "backlog_at", "backlog_by"):
             hit.pop(k, None)  # 打回要返工：从待办回到暂停（团队板「暂停」块，等你处理）
         # Rework is not the build already deployed for review (#985 review 2.2): the next handback
@@ -3234,6 +3234,33 @@ def _has_swap_guard(item):
     return bool(state in _SWAP_GUARD_STATES and str(item.get("fix_author") or "").strip())
 
 
+def _registered_verifier(row):
+    """Verifier of a card with a swap record, or "" when there is none or it is the fix author."""
+    if row.get("swap_state") not in _SWAP_GUARD_STATES:
+        return ""
+    verifier = str(row.get("reviewer") or "").strip()
+    return "" if actor_matches(verifier, row.get("fix_author")) else verifier
+
+
+def _clear_reviewer(row):
+    """Forget who accepts the last handback; a registered swap verifier stays with the swap record."""
+    if not _registered_verifier(row):
+        row.pop("reviewer", None)
+
+
+def _handback_reviewer(row, fallback=""):
+    """Who accepts this handback: the registered swap verifier, else the dispatcher unless it wrote the fix."""
+    verifier = _registered_verifier(row)
+    if verifier:
+        return verifier
+    dispatcher = row.get("dispatcher") or fallback
+    author = row.get("original_author")
+    if (row.get("swap_state") in _SWAP_GUARD_STATES and actor_matches(dispatcher, row.get("fix_author"))
+            and author and not actor_matches(author, row.get("fix_author"))):
+        return author
+    return dispatcher
+
+
 def _linked_ref_id(row):
     """Return the referenced linked card ID (swap_target preferred over review_target), excluding self."""
     if not isinstance(row, dict):
@@ -3414,8 +3441,19 @@ def _pending_stage_swap_sync_for(chain):
     return None
 
 
-def _check_review_fix_pass_allowed(item, viewer=None, active_rows=None, done_rows=None):
-    """Reject approval while sync is pending or escalated, and reject self-approval when fix_author attempts to pass their own review-fix commit."""
+def _commit_matches(a, b):
+    ca = str(a or "").strip().lower()
+    cb = str(b or "").strip().lower()
+    if not ca or not cb:
+        return False
+    if ca == cb:
+        return True
+    short, full = (ca, cb) if len(ca) <= len(cb) else (cb, ca)
+    return len(short) >= 7 and all(ch in "0123456789abcdef" for ch in short) and full.startswith(short)
+
+
+def _check_review_fix_pass_allowed(item, viewer=None, active_rows=None, done_rows=None, fix_commit=None):
+    """Reject approval while sync is pending or escalated, or on self-approval, unauthorized actors, or mismatched fix_commit."""
     who = (viewer if viewer is not None else os.environ.get("CC_PROJECT", "")).strip()
     chain = _collect_review_fix_chain(item, active_rows, done_rows)
     if len(chain) > 1:
@@ -3441,8 +3479,10 @@ def _check_review_fix_pass_allowed(item, viewer=None, active_rows=None, done_row
             f"不能在升级待拍板态（escalated）放行：#{target_id} 尚未拍板解除{note_part}，"
             f"请先由非修复提交作者执行 board review-resolve {target_id} --note \"<拍板结论>\" 后再核验放行"
         )
-    if _has_swap_guard(auth) and actor_matches(auth.get("fix_author"), who):
-        fix_author = auth.get("fix_author") or who
+    if not _has_swap_guard(auth):
+        return
+    fix_author = str(auth.get("fix_author") or "").strip()
+    if actor_matches(fix_author, who):
         verifier = next((v for v in (auth.get("reviewer"), auth.get("original_author"))
                          if v and not actor_matches(v, fix_author)), "主角色")
         commit = auth.get("fix_commit") or ""
@@ -3451,6 +3491,29 @@ def _check_review_fix_pass_allowed(item, viewer=None, active_rows=None, done_row
             f"不能自审放行：{fix_author} 是本次复审修复提交{commit_part}的作者，"
             f"不得自审通过自己的修复提交，请由 {verifier}（或非修复提交作者）核对增量 diff 后放行"
         )
+    swap_state = str(auth.get("swap_state") or "").strip()
+    if swap_state == "awaiting_author_verify":
+        registered = str(auth.get("reviewer") or "").strip()
+        if not registered:
+            raise ValueError(
+                f"不能放行：#{auth.get('id', '?')} 处于 awaiting_author_verify 但缺少登记核验人（reviewer），禁止代放"
+            )
+        if actor_matches(registered, fix_author):
+            raise ValueError(
+                f"不能放行：登记核验人 {registered} 与修复作者 {fix_author} 冲突，禁止放行"
+            )
+        if not who or not actor_matches(registered, who):
+            who_part = f"（当前操作者：{who}）" if who else "（缺少操作者身份）"
+            raise ValueError(
+                f"不能代放：当前处于 awaiting_author_verify，仅登记核验人 {registered} 可核验并放行增量{who_part}"
+            )
+    req_commit = str(fix_commit or "").strip()
+    if req_commit:
+        expected = str(auth.get("fix_commit") or "").strip()
+        if not expected or not _commit_matches(req_commit, expected):
+            raise ValueError(
+                f"不能放行：核验提交号 {req_commit} 与登记修复提交 {expected or '（无）'} 不符"
+            )
 
 
 def _resolve_review_fix_chain_state(hit, active_rows, done_rows):
@@ -4031,7 +4094,7 @@ def rebind(nid, ws, chat=None, step=None):
                 print(f"board: #{nid} 归 {owner_chat(hit)}，这次交活从 {_norm_chat(chat)} 来，归属没改（要改用 board move）", file=sys.stderr)
             hit.pop("ch", None)  # 同 add：频道记工作区的，不记交活的聊天频道
             hit.pop("returned_at", None)
-            hit.pop("reviewer", None)
+            _clear_reviewer(hit)
             hit.pop("review_rejected", None)
             hit.pop("pr_merge", None)  # Previous generation's merge is not this handback.
             # A new generation is not waiting on the old merge's deployment (#985 review 2.1).
@@ -4117,7 +4180,7 @@ def unhold(nids, at=None, landed=None):
             if landed and not i.get("paused") and not i.get("returned_at"):
                 i["deployed"] = {"commit": landed, "at": _bound_now()}
                 i["returned_at"] = _bound_now()
-                i["reviewer"] = i.get("dispatcher", "")
+                i["reviewer"] = _handback_reviewer(i)
                 i["status"] = f"待上线验收：为发布暂停的活已随 {landed[:8]} 上线，没有交接可续"
                 event(i["id"], "returned", i)
             cleared.append(i["id"])
@@ -4171,7 +4234,7 @@ def resume(nid, checked=False, automatic=False, step_answer=None, expected_ask=N
         # Keep review_rejected until rebind() advances bound, so reconcileTaskReviews cannot
         # replay an older delivered-report receipt during the resume-to-rebind window.
         hit.pop("returned_at", None)
-        hit.pop("reviewer", None)
+        _clear_reviewer(hit)
         hit.pop("await_deploy", None)
         hit.pop("deployed", None)
         hit.pop("superseded_by", None)
@@ -4397,7 +4460,7 @@ def archive(nid, why, superseded_by=None, cross_channel_why=None, transition=Fal
     return hit
 
 
-def done(nid, rework=None, why=None, cross_channel_why=None, transition=None):
+def done(nid, rework=None, why=None, cross_channel_why=None, transition=None, fix_commit=None):
     with _locked():
         cur = _read_locked()
         hit = next((i for i in cur if i["id"] == nid), None)
@@ -4406,7 +4469,7 @@ def done(nid, rework=None, why=None, cross_channel_why=None, transition=None):
         ref_id = _linked_ref_id(hit)
         done_rows = _read_locked("board-done.jsonl") if ref_id is not None else ()
         try:
-            _check_review_fix_pass_allowed(hit, active_rows=cur, done_rows=done_rows)
+            _check_review_fix_pass_allowed(hit, active_rows=cur, done_rows=done_rows, fix_commit=fix_commit)
         except ValueError as e:
             sys.exit(str(e))
         _check_closure_locked(hit, cur)
@@ -5258,8 +5321,9 @@ def unprune(nid):
             if _protected(rec) or _closure_receipt(nid) is not None:
                 rec['goal_version'] = rec.get('goal_version', 0) + 1
             # #779：完成后的返工仍是原任务；上一轮的完成/交回状态不能带进本轮。
-            for key in ("review_accepted_at", "returned_at", "reviewer", "review_rejected"):
+            for key in ("review_accepted_at", "returned_at", "review_rejected"):
                 rec.pop(key, None)
+            _clear_reviewer(rec)
             rec["status"] = "待接续"
             rec["paused"] = rec["at"]
         _write(recs, "board-done.jsonl")  # 同样的唯一临时名 + 重试（#257；原来所有进程共抢 .tmp）
@@ -5429,8 +5493,11 @@ def main(argv):
     superseded_by = None
     review_target = None
     task_kind = None
+    pass_fix_commit = None
     if cmd in ("done", "archive"):
         argv, cross_why = _split_cross_channel(argv, cmd=cmd)
+    if cmd in ("accepted", "done"):
+        argv, pass_fix_commit = _split_opt(argv, "--fix-commit", cmd, "修复提交", f"board {cmd} 10 --fix-commit abc1234")
     if cmd in ("archive", "update"):
         argv, superseded_by = _split_opt(argv, "--superseded-by", cmd, "替代编号或依据", f'board {cmd} 3 "已由新方案替代" --superseded-by "#10"')
     if cmd in ("add", "kind"):
@@ -5641,7 +5708,7 @@ def main(argv):
                 sys.exit(NO_SILENT_DONE.format(nid=nid))
             else:
                 rounds = hit.get("reject_reasons") or []
-                ended = done(nid, len(rounds), ("；".join(rounds)[:200] or None), transition='accepted')
+                ended = done(nid, len(rounds), ("；".join(rounds)[:200] or None), transition='accepted', fix_commit=pass_fix_commit)
                 print("已验收收口" if ended else "不在板上（已收口），不用再收")
                 if ended:
                     _park_done(ended)
@@ -5662,7 +5729,7 @@ def main(argv):
             if unreturned_in_workspace(hit):
                 sys.exit(NO_SILENT_DONE.format(nid=nid))
             state_why = (f"{why}（跨频道：{cross_why}）" if why else f"跨频道：{cross_why}") if cross_why else why
-            ended = done(nid, rework, why or None, cross_channel_why=cross_why, transition=state_why)
+            ended = done(nid, rework, why or None, cross_channel_why=cross_why, transition=state_why, fix_commit=pass_fix_commit)
             if not ended:
                 sys.exit(f"没有 #{argv[1].lstrip('#')}，先跑 board 看编号")
             print("已结束")

@@ -1840,7 +1840,20 @@ func (e *Engine) bindBoardRow(id int, ws, who string) {
 		}
 		row["bound"] = team.RawJSON(time.Now().UTC().Format("2006-01-02T15:04:05.000000+00:00")) // board.py _bound_now
 		row["who"] = team.RawJSON(who)
-		drop := []string{"ws_was", "returned_at", "reviewer", "review_rejected", "pr_merge", "await_deploy", "deployed"}
+		drop := []string{"ws_was", "returned_at", "review_rejected", "pr_merge", "await_deploy", "deployed"}
+		// As board.py _clear_reviewer: a registered swap verifier stays with the swap record.
+		verifier := team.BoardRowString(row, "reviewer")
+		switch team.BoardRowString(row, "swap_state") {
+		case "awaiting_author_verify", "escalated", "resolved":
+			if swapVerifyMatchesActor(e, verifier, team.BoardRowString(row, "fix_author")) {
+				verifier = ""
+			}
+		default:
+			verifier = ""
+		}
+		if verifier == "" {
+			drop = append(drop, "reviewer")
+		}
 		var userPaused bool
 		_ = json.Unmarshal(row["user_paused"], &userPaused)
 		if !userPaused {

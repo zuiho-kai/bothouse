@@ -2212,6 +2212,49 @@ if a[:2] == ['timer', 'add']:
         self.assertEqual(r_pass.returncode, 0, r_pass.stderr)
         self.assertTrue(any(c["argv"][:2] == ["report", "pass"] for c in self.bridge_calls()[before:]))
 
+    def test_ok_awaiting_author_verify_blocks_third_party_and_fix_commit_mismatch(self):
+        p = self.root / "swap-strict.md"
+        p.write_text(TASK, encoding="utf-8")
+        nid = self.board_row(
+            p,
+            status="待核增量(7ce377f)",
+            who="工作区1author-a",
+            executor="author-a",
+            dispatcher="reviewer-b",
+            original_author="author-a",
+            fix_author="reviewer-b",
+            fix_commit="7ce377ffa",
+            fix_commits=["7ce377ffa"],
+            swap_count=1,
+            swap_limit=2,
+            swap_state="awaiting_author_verify",
+            reviewer="author-a",
+            returned_at="2026-12-20T10:00:00+00:00",
+            paused=None,
+            pause_why=None,
+        )
+        before = len(self.bridge_calls())
+
+        # Third-party proxy is rejected before calling the bridge.
+        self.env["CC_PROJECT"] = "peer-c"
+        r_third = self.th("ok", str(nid), "proxy pass")
+        self.assertNotEqual(r_third.returncode, 0)
+        self.assertIn("author-a", r_third.stderr)
+        self.assertEqual(self.bridge_calls()[before:], [])
+
+        # Registered reviewer with mismatched --fix-commit is rejected before calling the bridge.
+        self.env["CC_PROJECT"] = "author-a"
+        r_bad_commit = self.th("ok", str(nid), "wrong sha", "--fix-commit", "deadbeef")
+        self.assertNotEqual(r_bad_commit.returncode, 0)
+        self.assertIn("提交号", r_bad_commit.stderr)
+        self.assertEqual(self.bridge_calls()[before:], [])
+
+        # Registered reviewer with matching --fix-commit forwards the flag to report pass.
+        r_ok = self.th("ok", str(nid), "verified increment", "--fix-commit", "7ce377f")
+        self.assertEqual(r_ok.returncode, 0, r_ok.stderr)
+        pass_calls = [c["argv"] for c in self.bridge_calls()[before:] if c["argv"][:2] == ["report", "pass"]]
+        self.assertTrue(pass_calls and "--fix-commit" in pass_calls[-1] and "7ce377f" in pass_calls[-1], pass_calls)
+
     def test_back_with_fix_commit_records_review_fix_swap_and_blocks_self_review(self):
         p = self.root / "swap-back.md"
         p.write_text(TASK, encoding="utf-8")

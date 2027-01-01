@@ -96,6 +96,9 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 	}
 	if !rec.Waiting && !batch {
 		rec.WorkModel = goalModelID(firstNonEmpty(e.currentSessionModel(sessionKey, e.agent), item.Model))
+		if auth := swapVerifyAuthority(e, item); swapVerifyActive(auth) {
+			rec.SwapFixCommit = strings.TrimSpace(auth.FixCommit)
+		}
 		rec.Closure = newGoalReceipt(e, item, rec)
 		if rec.Closure != nil {
 			rec.JobID = GenerateTimerID()
@@ -129,7 +132,7 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 		job := &TimerJob{
 			ID: GenerateTimerID(), Project: lead.name, SessionKey: p.Name() + ":" + parent,
 			ScheduledAt: time.Now(), CreatedAt: time.Now(), Silent: &silent, ReplyBoard: hid, ReportID: rec.Key,
-			Prompt:      thinAcceptPrompt(e.dataDir, channelLabel(p.Name(), ws), bot, body, check, item, goalOfStep(e, hid), rec.Waiting, show) + passNextLine(lead, p.Name(), item, rec),
+			Prompt:      thinAcceptPrompt(e.dataDir, channelLabel(p.Name(), ws), bot, body, check, item, goalOfStep(e, hid), rec.Waiting, show) + swapVerifyPromptNote(swapVerifyAuthority(e, item)) + passNextLine(lead, p.Name(), item, rec),
 			Description: "工作区汇报待验收 #" + fmt.Sprint(hid),
 		}
 		// #2371: the acceptor's chat may be its light tier; the review turn runs on a strong model
@@ -211,6 +214,9 @@ func boundTime(item *teamTaskBoardItem) time.Time {
 // — #1996 was dispatched by 橘 and done in 橘's workspace; #2193 had sent it to 鲸鱼娘, who closed it
 // to the handoff, and 橘 never iterated on the reviews as the user wanted).
 func (e *Engine) reportAcceptor(platform string, item *teamTaskBoardItem) *Engine {
+	if target, active := swapVerifyAcceptor(e, platform, item); active {
+		return target
+	}
 	if item != nil && item.Dispatcher != "" {
 		for _, x := range e.watchEngines() {
 			if x.name == item.Dispatcher && x.lookupReadyPlatform(platform) != nil && x.timerScheduler != nil {
@@ -427,6 +433,7 @@ func (e *Engine) endHeldReportAs(key, verdict string, rejected bool) bool {
 	}
 	rec.Verdict = verdict
 	rec.Rejected = rejected
+	rec.Superseded = !rejected
 	rec.DeliveredAt = time.Now()
 	e.saveReportsLocked()
 	e.teamExit.mu.Unlock()
@@ -473,6 +480,13 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 	}()
 	if why := reportExecutionBlock(e, cp.Board, e.boardItemByID(cp.Board), cp.HeldBound); why != "" {
 		return errors.New(why)
+	}
+	boardItem := e.boardItemByID(cp.Board)
+	if err := checkSwapVerifyOwner(e, boardItem); err != nil {
+		return err
+	}
+	if err := checkSwapVerifyPass(e, &cp, cp.Board, swapVerifyPassActor(e, boardItem, cp.PassedBy), ""); err != nil {
+		return err
 	}
 	if cp.Closure != nil {
 		if cp.Closure.Reviewer == "" || !cp.Closure.current(e) {

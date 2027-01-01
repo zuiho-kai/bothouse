@@ -33,9 +33,13 @@ const teamTaskVerdictKeep = 7 * 24 * time.Hour
 
 // taskVerdict is the lead's last pass or reject of one board item.
 type taskVerdict struct {
-	Action  string    `json:"action"` // "pass" | "reject"
-	Verdict string    `json:"verdict,omitempty"`
-	At      time.Time `json:"at"`
+	Action    string    `json:"action"` // "pass" | "reject" | "stage"
+	Verdict   string    `json:"verdict,omitempty"`
+	By        string    `json:"by,omitempty"`
+	ReportKey string    `json:"report_key,omitempty"`
+	HeldBound string    `json:"held_bound,omitempty"`
+	FixCommit string    `json:"fix_commit,omitempty"`
+	At        time.Time `json:"at"`
 }
 
 var taskVerdictMu sync.Mutex
@@ -57,6 +61,16 @@ func readTaskVerdictsLocked(path string) map[int]taskVerdict {
 
 // recordTaskVerdict keeps the lead's pass or reject of board item hid (the newest wins).
 func recordTaskVerdict(dataDir string, hid int, action, verdict string, at time.Time) {
+	recordTaskVerdictBy(dataDir, hid, action, verdict, "", at)
+}
+
+// recordTaskVerdictBy records the verdict together with the verified caller identity.
+func recordTaskVerdictBy(dataDir string, hid int, action, verdict, by string, at time.Time) {
+	recordTaskVerdictFor(dataDir, hid, action, verdict, by, nil, "", at)
+}
+
+// recordTaskVerdictFor records the verdict bound to the verified report key, handoff bind, and commit.
+func recordTaskVerdictFor(dataDir string, hid int, action, verdict, by string, rec *pendingReport, fixCommit string, at time.Time) {
 	path := taskVerdictPath(dataDir)
 	if path == "" || hid <= 0 {
 		return
@@ -69,7 +83,21 @@ func recordTaskVerdict(dataDir string, hid int, action, verdict string, at time.
 			delete(all, id)
 		}
 	}
-	all[hid] = taskVerdict{Action: action, Verdict: verdict, At: at}
+	tv := taskVerdict{
+		Action:    action,
+		Verdict:   verdict,
+		By:        strings.TrimSpace(by),
+		FixCommit: strings.TrimSpace(fixCommit),
+		At:        at,
+	}
+	if rec != nil {
+		tv.ReportKey = rec.Key
+		tv.HeldBound = rec.HeldBound
+		if tv.FixCommit == "" {
+			tv.FixCommit = strings.TrimSpace(rec.SwapFixCommit)
+		}
+	}
+	all[hid] = tv
 	b, err := json.Marshal(all)
 	if err != nil {
 		return
@@ -137,17 +165,72 @@ func (e *Engine) settleFromTaskVerdict(key string) bool {
 		if goalReviewOpen(&cp) || cp.Closure.Coverage == "" {
 			return false
 		}
-		v.Action, v.Verdict, ok = "pass", signedStageVerdict(e.dataDir, &cp), true
+		v = taskVerdict{Action: "pass", Verdict: signedStageVerdict(e.dataDir, &cp), By: v.By, At: v.At}
+		ok = true
 	}
 	if !ok {
 		return false
 	}
 	switch v.Action {
 	case "reject":
-		return e.rejectHeldReport(key, v.Verdict)
+		if cp.Whole {
+			return false
+		}
+		if v.ReportKey != "" && v.ReportKey != cp.Key {
+			boundCopy, boundHeld, boundRejected := lookupBoundTaskVerdictReport(append([]*Engine{e}, e.watchEngines()...), v.ReportKey, true)
+			if boundRejected && verdictCoversOtherReport(boundCopy, &cp, v.At, true) {
+				e.endHeldReportAs(key, sameTaskVerdict("reject", v.Verdict), true)
+				return true
+			}
+			if boundHeld && verdictCoversOtherReport(boundCopy, &cp, v.At, true) {
+				// Leave settlement to the report bound to this verdict.
+				return true
+			}
+			return false
+		}
+		if v.HeldBound != "" && cp.HeldBound != "" && v.HeldBound != cp.HeldBound {
+			return false
+		}
+		if !e.rejectHeldReport(key, v.Verdict) {
+			return false
+		}
+		retireSupersededHeldReports(append([]*Engine{e}, e.watchEngines()...), e, &cp, v.At, "reject", v.Verdict)
+		return true
 	case "pass":
 		if strings.TrimSpace(v.Verdict) == "" {
 			return false
+		}
+		if v.ReportKey != "" && v.ReportKey != cp.Key {
+			boundCopy, boundHeld, boundPosted := lookupBoundTaskVerdictReport(append([]*Engine{e}, e.watchEngines()...), v.ReportKey, false)
+			if boundPosted && verdictCoversOtherReport(boundCopy, &cp, v.At, false) {
+				e.endHeldReportAs(key, sameTaskVerdict("pass", v.Verdict), false)
+				return true
+			}
+			if boundHeld && verdictCoversOtherReport(boundCopy, &cp, v.At, false) {
+				// Leave settlement to the verified report bound to this verdict.
+				return true
+			}
+			return false
+		}
+		if v.HeldBound != "" && cp.HeldBound != "" && v.HeldBound != cp.HeldBound {
+			return false
+		}
+		item := e.boardItemByID(cp.Board)
+		if err := swapClosureConflictErr(append([]*Engine{e}, e.watchEngines()...), cp.Board, &cp); err != nil {
+			slog.Warn("report accept: skip non-closure task verdict settlement while closure record is held", "board_item", cp.Board, "engine", e.name, "error", err)
+			return false
+		}
+		if err := checkSwapVerifyOwner(e, item); err != nil {
+			slog.Warn("report accept: skip task verdict settlement on non-reviewer engine", "board_item", cp.Board, "engine", e.name, "error", err)
+			return false
+		}
+		passer := firstNonEmpty(strings.TrimSpace(cp.PassedBy), strings.TrimSpace(v.By))
+		if err := checkSwapVerifyPass(e, &cp, cp.Board, swapVerifyPassActor(e, item, passer), v.FixCommit); err != nil {
+			slog.Warn("report accept: skip task verdict settlement without verified swap passer", "board_item", cp.Board, "engine", e.name, "by", passer, "error", err)
+			return false
+		}
+		if strings.TrimSpace(cp.PassedBy) == "" && strings.TrimSpace(v.By) != "" {
+			setReportPasser(e, key, strings.TrimSpace(v.By))
 		}
 		err := e.deliverHeldReport(key, v.Verdict, false)
 		if errors.Is(err, errHeldReportSending) {
@@ -160,6 +243,7 @@ func (e *Engine) settleFromTaskVerdict(key string) bool {
 			return false
 		}
 		slog.Info("report accept: held report settled by the task's pass", "board_item", cp.Board, "at", v.At)
+		retireSupersededHeldReports(append([]*Engine{e}, e.watchEngines()...), e, &cp, v.At, "pass", v.Verdict)
 		// Same as the pass call (team_report_accept_api.go): the pass is the acceptance and the
 		// board item closes, except a progress report on a task waiting outside (#1378), which
 		// stays parked and comes back by itself.
@@ -169,10 +253,113 @@ func (e *Engine) settleFromTaskVerdict(key string) bool {
 			}
 		} else if cp.Waiting || cp.Batch {
 			slog.Info("report accept: progress posted; task remains open", "board_item", cp.Board, "batch", cp.Batch)
-		} else if out, err := e.runLeadScript(cp.Platform+":"+cp.Chat, "board", "accepted", strconv.Itoa(cp.Board)); err != nil {
-			slog.Warn("report accept: closing the board item failed", "board_item", cp.Board, "error", err, "output", strings.TrimSpace(string(out)))
+		} else {
+			args := append([]string{"accepted", strconv.Itoa(cp.Board)}, swapFixCommitArgs(&cp)...)
+			if out, err := e.runLeadScript(cp.Platform+":"+cp.Chat, "board", args...); err != nil {
+				slog.Warn("report accept: closing the board item failed", "board_item", cp.Board, "error", err, "output", strings.TrimSpace(string(out)))
+			}
 		}
 		return true
 	}
 	return false
+}
+
+// taskVerdictCoversReport reports whether stored verdict v covers held report cp,
+// ignoring verdicts bound to another report whose scope does not include cp.
+func taskVerdictCoversReport(engines []*Engine, v taskVerdict, cp *pendingReport) bool {
+	if cp == nil {
+		return false
+	}
+	if v.Action == "reject" && cp.Whole {
+		return false
+	}
+	if v.ReportKey != "" && v.ReportKey != cp.Key {
+		wantRejected := v.Action == "reject"
+		boundCopy, boundHeld, boundSettled := lookupBoundTaskVerdictReport(engines, v.ReportKey, wantRejected)
+		return (boundSettled || boundHeld) && verdictCoversOtherReport(boundCopy, cp, v.At, wantRejected)
+	}
+	if v.HeldBound != "" && cp.HeldBound != "" && v.HeldBound != cp.HeldBound {
+		return false
+	}
+	return true
+}
+
+// lookupBoundTaskVerdictReport finds the report a stored taskVerdict was bound to across
+// engines, ignoring rehomed and superseded copies.
+func lookupBoundTaskVerdictReport(engines []*Engine, reportKey string, wantRejected bool) (bound *pendingReport, held, settled bool) {
+	for _, sibling := range engines {
+		if sibling == nil {
+			continue
+		}
+		sibling.teamExit.mu.Lock()
+		rec := sibling.loadReportsLocked()[reportKey]
+		if rec != nil {
+			if rec.Held && !rec.delivered() {
+				cp := *rec
+				bound, held = &cp, true
+			} else if rec.delivered() && rec.Rejected == wantRejected && !rec.Rehomed && !rec.Superseded {
+				cp := *rec
+				bound, settled = &cp, true
+			}
+		}
+		sibling.teamExit.mu.Unlock()
+		if held || settled {
+			break
+		}
+	}
+	return bound, held, settled
+}
+
+// verdictCoversOtherReport reports whether a verdict issued at verdictAt for settled
+// covers another held record of the same board item, keeping newer handbacks and
+// independent final/closure reports intact.
+func verdictCoversOtherReport(settled, other *pendingReport, verdictAt time.Time, rejected bool) bool {
+	if settled == nil || other == nil {
+		return false
+	}
+	if !verdictAt.IsZero() && other.CreatedAt.After(verdictAt) {
+		return false
+	}
+	if settled.Batch || settled.Waiting {
+		if !other.Batch && !other.Waiting {
+			return false
+		}
+		if other.CreatedAt.After(settled.CreatedAt) {
+			return false
+		}
+	}
+	if settled.Closure == nil && other.Closure != nil {
+		return false
+	}
+	if rejected && other.Whole {
+		return false
+	}
+	if settled.HeldBound != "" && other.HeldBound != "" && other.HeldBound != settled.HeldBound && other.CreatedAt.After(settled.CreatedAt) {
+		return false
+	}
+	return true
+}
+
+// retireSupersededHeldReports ends earlier held copies of settled.Board covered by the
+// verdict issued at verdictAt while leaving later or independent held reports pending.
+func retireSupersededHeldReports(engines []*Engine, owner *Engine, settled *pendingReport, verdictAt time.Time, action, storedVerdict string) {
+	if settled == nil || settled.Board <= 0 {
+		return
+	}
+	rejected := action == "reject"
+	verdict := sameTaskVerdict(action, storedVerdict)
+	for _, sibling := range engines {
+		if sibling == nil {
+			continue
+		}
+		for _, other := range sibling.heldReportsFor(settled.Board) {
+			if other.Key == settled.Key && sibling == owner {
+				continue
+			}
+			if !verdictCoversOtherReport(settled, &other, verdictAt, rejected) {
+				continue
+			}
+			sibling.endHeldReportAs(other.Key, verdict, rejected)
+		}
+	}
 }
