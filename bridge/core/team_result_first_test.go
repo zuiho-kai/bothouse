@@ -1,7 +1,9 @@
 package core
 
 import (
+	"context"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -577,5 +579,120 @@ func TestStageProgressSettleKeepsConcurrentlyAddedText(t *testing.T) {
 	after, _ := engine.workspaceHandoffByID(ws, teamHandoffID(handoff))
 	if after.Stages != nil && len(after.Stages.Pending) != 0 {
 		t.Fatalf("pending stages not cleared after delivering enriched text: %+v", after.Stages.Pending)
+	}
+}
+
+func TestWorkspaceStageAndWaitingBlockerNeverLeakObfuscatedCredentials(t *testing.T) {
+	t.Run("workspace-updates", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, input, leak string
+		}{
+			{"zero-width-token", "11项隔离回归通过，to\u200bken=demoVal12345。", "demoVal12345"},
+			{"fullwidth-token", "11项隔离回归通过，ｔｏｋｅｎ＝demoVal12345。", "demoVal12345"},
+			{"zero-width-chinese-secret", "11项隔离回归通过，密\u200b钥：demoVal12345。", "demoVal12345"},
+			{"aws-key", "11项隔离回归通过，配置含 AKIAIOSFODNN7EXAMPLE。", "AKIAIOSFODNN7EXAMPLE"},
+			{"jwt", "11项隔离回归通过，配置含 eyJhbGci.eyJzdWIi.SflKxwRJ。", "eyJhbGci.eyJzdWIi.SflKxwRJ"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				post, engine := workspaceFactPost(t, tc.input)
+				if strings.Contains(post, tc.leak) {
+					t.Fatalf("credential leaked into workspace stage post: %q", post)
+				}
+				if !strings.Contains(post, engine.i18n.Tf(MsgStageIsolated, 11)) {
+					t.Fatalf("expected canonical stage fallback: %q", post)
+				}
+			})
+		}
+	})
+
+	t.Run("waiting-blocker", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, blocker, leak string
+		}{
+			{"chinese-labeled-secret", "等待 密钥：demoVal12345 刷新", "demoVal12345"},
+			{"github-oauth-token", "等待 gho_1234567890abcdef 授权", "gho_1234567890abcdef"},
+			{"zero-width-token", "等待 to\u200bken=demoVal12345 授权", "demoVal12345"},
+			{"suffixed-secret-key", "等待 secret_key=demoVal12345 授权", "demoVal12345"},
+			{"aws-key", "等待 AKIAIOSFODNN7EXAMPLE 授权", "AKIAIOSFODNN7EXAMPLE"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				got := safeStageDetail(tc.blocker)
+				if strings.Contains(got, tc.leak) {
+					t.Fatalf("credential leaked into waiting blocker detail: %q", got)
+				}
+			})
+		}
+	})
+
+	t.Run("task-short-name", func(t *testing.T) {
+		engine, platform, _, item := heldFixture(t)
+		engine.i18n.SetLang(LangChinese)
+		engine.SetProactiveProgress(true)
+		item.Short = "修复 to\u200bken=demoVal12345"
+		writeReviewBoard(t, engine, *item)
+		chat := "discord:chat1"
+		group := stageGroup{engine.dataDir, chat}
+		if err := engine.ClaimTeamWorkspaceTask(chat, "ws1", "工作区1", "", "verify result", 46); err != nil {
+			t.Fatal(err)
+		}
+		engine.taskPoster().post(engine.ctx, platform, exitWSKey, taskPostStage, "11项隔离回归通过。")
+		flushStages(group)
+		posts := platform.sentTo(chat)
+		if len(posts) != 1 {
+			t.Fatalf("want one stage post: %q", posts)
+		}
+		if strings.Contains(posts[0], "demoVal12345") || !strings.HasPrefix(posts[0], "【#46】") {
+			t.Fatalf("obfuscated credential leaked via task short name: %q", posts[0])
+		}
+	})
+}
+
+type stagePartDelivery struct {
+	key  string
+	text string
+}
+
+type stagePartTestPlatform struct {
+	*progressTestPlatform
+	mu   sync.Mutex
+	sent []stagePartDelivery
+}
+
+func (p *stagePartTestPlatform) PrepareTaskText(s string) []string {
+	if s == "" {
+		return nil
+	}
+	return strings.Split(s, "|")
+}
+
+func (p *stagePartTestPlatform) SendTaskTextPart(_ context.Context, _ string, key, body string) (string, error) {
+	p.mu.Lock()
+	p.sent = append(p.sent, stagePartDelivery{key: key, text: body})
+	p.mu.Unlock()
+	return "msg-" + key, nil
+}
+
+func TestStageEventDeliverMultiPartBatch(t *testing.T) {
+	platform := &stagePartTestPlatform{progressTestPlatform: newProgressPlatform()}
+	engine := NewEngine("test", &acceptRestoreAgent{defaultModel: "worker"}, []Platform{platform}, "", LangChinese)
+	t.Cleanup(engine.cancel)
+	event := stageEvent{engine: engine, platform: platform, board: 46}
+	if err := event.deliver("discord:chat1", "stage:singlekey", "only-one"); err != nil {
+		t.Fatalf("single-part stage batch failed to deliver: %v", err)
+	}
+	if err := event.deliver("discord:chat1", "stage:batchkey", "part-one|part-two"); err != nil {
+		t.Fatalf("multi-part stage batch failed to deliver: %v", err)
+	}
+	if len(platform.sent) != 3 {
+		t.Fatalf("expected three delivered parts, got %d (%+v)", len(platform.sent), platform.sent)
+	}
+	if platform.sent[0].key != "stage:singlekey" || platform.sent[0].text != "only-one" {
+		t.Fatalf("unexpected single part: %+v", platform.sent[0])
+	}
+	if platform.sent[1].key != "stage:batchkey:p0" || platform.sent[1].text != "part-one" {
+		t.Fatalf("unexpected first part: %+v", platform.sent[1])
+	}
+	if platform.sent[2].key != "stage:batchkey:p1" || platform.sent[2].text != "part-two" {
+		t.Fatalf("unexpected second part: %+v", platform.sent[2])
 	}
 }

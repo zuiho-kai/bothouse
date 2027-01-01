@@ -480,8 +480,11 @@ func flushStages(group stageGroup) {
 		}
 		text = team.SanitizeUserVisibleText(text)
 		name := fmt.Sprintf("#%d", board)
-		if short := firstPlainLine(item.Short); short != "" && !followPrivate.MatchString(short) && !stageInternal.MatchString(short) && !strings.ContainsAny(short, "`/$@\\") {
-			name = quietText(truncateRunes(short, 28))
+		if short := firstPlainLine(item.Short); short != "" {
+			seenShort := foldStageText(short)
+			if !followPrivate.MatchString(seenShort) && !hasStageCredential(seenShort) && !stageInternal.MatchString(seenShort) && !strings.ContainsAny(seenShort, "`/$@\\") {
+				name = quietText(truncateRunes(short, 28))
+			}
 		}
 		lines = append(lines, fmt.Sprintf("【%s】%s", name, text))
 		keys = append(keys, followKey(board, event.claim, event.stage, event.facts))
@@ -559,7 +562,8 @@ func safeStageDetail(text string) string {
 	text = stageSensitiveToken.ReplaceAllString(text, "***")
 	text = stageSensitiveRandom.ReplaceAllString(text, "***")
 	text = strings.Join(strings.Fields(text), " ")
-	if text == "" || strings.Trim(text, "*链接邮箱，,。；;:： ") == "" || stageInternal.MatchString(firstPlainLine(text)) {
+	seen := foldStageText(text)
+	if text == "" || strings.Trim(text, "*链接邮箱，,。；;:： ") == "" || stageInternal.MatchString(firstPlainLine(seen)) || hasStageCredential(seen) {
 		return ""
 	}
 	return strings.Trim(text, "，,。；;:： ")

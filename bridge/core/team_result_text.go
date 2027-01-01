@@ -25,26 +25,30 @@ var (
 	// backtick-wrapped values and Chinese/English value connectors), URIs, emails, drive/home
 	// paths, double slashes, and parent traversals are refused whole.
 	stageAcceptanceURI     = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*:/|(?:^|[^a-z0-9._-])~[a-z0-9._-]*/|//`)
-	stageAcceptancePrivate = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:sk-|gh[pousr]_|github_pat_)\S+`)
+	stageAcceptancePrivate = regexp.MustCompile(`(?i:(?:^|[^a-z0-9])(?:sk-[a-z0-9][a-z0-9_-]{3,}|gh[pousr]_[a-z0-9]{4,}|github_pat_[a-z0-9_]{4,}|glpat-[a-z0-9_-]{4,}|xox[baprs]-[a-z0-9-]{4,}|(?:sk|pk|rk)_(?:live|test)_[a-z0-9]{4,}|whsec_[a-z0-9]{4,}|hf_[a-z0-9]{8,}|npm_[a-z0-9]{8,}|pypi-[a-z0-9_-]{8,}|-----begin [a-z0-9 ]*private key-----))|(?:^|[^A-Za-z0-9])(?:(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{16,}|eyJ[A-Za-z0-9_-]{4,}\.eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,})(?:$|[^A-Za-z0-9_-])`)
 	// Every token around an "@" must be a commit reference: dir/branch@hash or dir/branch @ hash,
 	// either side optionally in backticks. The "/" is required: name@hash alone has the shape of
 	// an address or a login, whatever the part after "@" looks like.
 	stageAcceptanceAt          = regexp.MustCompile("[\\w./+-]*`? ?@ ?`?[\\w.@-]*")
 	stageAcceptanceCommitRef   = regexp.MustCompile("^\\w[\\w.+-]*/(?:[\\w./+-]*\\w)?`?(?:@| @ )`?[0-9a-fA-F]{7,40}\\.*$")
-	stageAcceptanceSecretLabel = regexp.MustCompile(`(?i)(?:token|secret|password|passwd|api[_ -]?key|bearer|cookie|authorization|密钥|密码|口令|令牌|私钥|凭据|验证码)`)
-	stageAcceptanceSecretValue = regexp.MustCompile("(?i)^(?:\\s*(?:[:=：＝]|为|是)\\s*(?:`[^`]+`|[\"'“‘][^\"'”’]+[\"'”’]|[^\\s，。；、,.;!！?？`\"'”’]+)|\\s+(?:is|was)\\s+(?:`[^`]+`|[\"'“‘][^\"'”’]+[\"'”’])|\\s*(?:`[^`]+`|[\"'“‘][^\"'”’]+[\"'”’]))")
+	stageAcceptanceSecretLabel = regexp.MustCompile(`(?i)(?:(?:(?:api[_ -]?|access[_ -]?|private[_ -]?|signing[_ -]?|auth[_ -]?)key|token|secret|pass(?:word|phrase|wd)|bearer|cookie|authorization|credential|jwt)(?:(?:[_-][a-z0-9_-]+)+|(?:key|id|val(?:ue)?|hash|str(?:ing)?|secret|token|pass(?:word)?))?|密钥|密码|口令|令牌|私钥|凭据|验证码)`)
+	stageAcceptanceSecretValue = regexp.MustCompile("(?i)^(?:\\s*(?:[:=：＝]|等于|为|是)\\s*(?:`[^`]+`|[\"'“‘][^\"'”’]+[\"'”’]|[^\\s，。；、,.;!！?？`\"'”’]+)|\\s+(?:is|was)\\s+(?:`[^`]+`|[\"'“‘][^\"'”’]+[\"'”’])|\\s*(?:`[^`]+`|[\"'“‘][^\"'”’]+[\"'”’]))")
+	stageAcceptanceEnglishVerb = regexp.MustCompile(`(?i)^\s+(?:is|was)(\s+)`)
+	stageTokenStatus           = regexp.MustCompile(`(?i)^\s*[:：]\s*(?:expired|invalid|missing)(?:$|[\s，。；、,.;!！?？)])`)
+	stageBareSafeSourcePath    = regexp.MustCompile(`^(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:go|ts|tsx|js|jsx|py|rs|md|json|ya?ml|toml|sql|sh|css|html|txt)$`)
+	stageBareVersion           = regexp.MustCompile(`^v\d+(?:\.\d+){1,2}$`)
 )
 
 // isChineseWhether distinguishes status questions like "令牌是否过期" from assignments
-// starting with "是", while still refusing "是否为", "是否是", separators, quotes, or
-// credential-shaped tokens after "是否".
+// starting with "是", while still refusing "是否为", "是否是", "是否等于", separators, quotes,
+// or credential-shaped tokens after "是否".
 func isChineseWhether(rest string) bool {
 	trimmed := strings.TrimLeftFunc(rest, unicode.IsSpace)
 	if !strings.HasPrefix(trimmed, "是否") {
 		return false
 	}
 	after := strings.TrimLeftFunc(strings.TrimPrefix(trimmed, "是否"), unicode.IsSpace)
-	for _, prefix := range []string{"为", "是", ":", "：", "=", "＝", "`", "\"", "'", "“", "‘"} {
+	for _, prefix := range []string{"等于", "为", "是", ":", "：", "=", "＝", "`", "\"", "'", "“", "‘"} {
 		if strings.HasPrefix(after, prefix) {
 			return false
 		}
@@ -54,7 +58,7 @@ func isChineseWhether(rest string) bool {
 
 // looksLikeBareCredentialValue flags whitespace-separated ASCII tokens that contain
 // credential traits (digits, credential symbols, or uppercase letters after index 0),
-// while allowing ordinary English noun phrases like "token validation".
+// while allowing ordinary English noun phrases, safe relative source paths, and semver versions.
 func looksLikeBareCredentialValue(rest string) bool {
 	if rest == "" {
 		return false
@@ -77,6 +81,9 @@ func looksLikeBareCredentialValue(rest string) bool {
 	if len(tok) < 4 {
 		return false
 	}
+	if stageBareVersion.MatchString(tok) || (!strings.Contains(tok, "..") && stageBareSafeSourcePath.MatchString(tok)) {
+		return false
+	}
 	for i := 0; i < len(tok); i++ {
 		b := tok[i]
 		if ('0' <= b && b <= '9') || b == '_' || b == '.' || b == '/' || b == '+' || b == '=' || b == '-' || (i > 0 && 'A' <= b && b <= 'Z') {
@@ -84,6 +91,18 @@ func looksLikeBareCredentialValue(rest string) bool {
 		}
 	}
 	return false
+}
+
+func isStageBacktickIdentifier(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' && r != '.' && r != '-' {
+			return false
+		}
+	}
+	return true
 }
 
 func hasStageAddressOrMention(text string) bool {
@@ -136,9 +155,10 @@ func hasStageCredentialValue(text string) bool {
 		i = i + 1 + j
 	}
 	for _, m := range stageAcceptanceSecretLabel.FindAllStringIndex(text, -1) {
+		label := text[m[0]:m[1]]
 		rest := text[m[1]:]
 		for _, sp := range spans {
-			if m[0] == sp.start+1 && m[1] == sp.end-1 {
+			if m[1] == sp.end-1 && m[0] >= sp.start+1 && isStageBacktickIdentifier(text[sp.start+1:sp.end-1]) {
 				rest = text[sp.end:]
 				break
 			}
@@ -150,7 +170,13 @@ func hasStageCredentialValue(text string) bool {
 		if isChineseWhether(rest) {
 			continue
 		}
+		if strings.EqualFold(label, "token") && stageTokenStatus.MatchString(rest) {
+			continue
+		}
 		if stageAcceptanceSecretValue.MatchString(rest) || looksLikeBareCredentialValue(rest) {
+			return true
+		}
+		if verb := stageAcceptanceEnglishVerb.FindStringSubmatchIndex(rest); verb != nil && looksLikeBareCredentialValue(rest[verb[2]:]) {
 			return true
 		}
 	}
@@ -228,7 +254,7 @@ func startsStagePath(before, after string) bool {
 		return false
 	}
 	last, _ := utf8.DecodeLastRuneInString(before)
-	closed := last == ')' || last == '`' && strings.Count(before, "`")%2 == 0
+	closed := last == ')' || last == ']' || strings.ContainsRune("」』】”’》", last) || last == '`' && strings.Count(before, "`")%2 == 0
 	if !unicode.IsLetter(last) && !unicode.IsDigit(last) && !closed {
 		return true
 	}
@@ -240,16 +266,20 @@ func startsStagePath(before, after string) bool {
 	return !strings.Contains(run, "/") && stagePathDeep.MatchString(after)
 }
 
+func hasStageCredential(seen string) bool {
+	return stageAcceptancePrivate.MatchString(seen) || hasStageCredentialValue(seen) || RedactDiagnosticSecrets(seen) != seen
+}
+
 // publicResultText turns one original workspace/report sentence into text safe to repeat in a
 // chat channel. Anything that may be a path, link, mention, secret, code span or tool line is
 // refused whole, so a qualifier is never stripped away to leave a misleading fragment.
 func publicResultText(text string) string {
 	text = strings.Join(strings.Fields(text), " ")
-	if text == "" || followPrivate.MatchString(text) || milestoneLocalPath.MatchString(text) || stageInternal.MatchString(text) || strings.ContainsAny(foldStageText(text), "`/$@\\") {
+	if text == "" {
 		return ""
 	}
-	text = strings.TrimSpace(RedactDiagnosticSecrets(text))
-	if text == "" || followPrivate.MatchString(text) {
+	seen := foldStageText(text)
+	if followPrivate.MatchString(seen) || hasStageCredential(seen) || milestoneLocalPath.MatchString(seen) || stageInternal.MatchString(seen) || strings.ContainsAny(seen, "`/$@\\") {
 		return ""
 	}
 	if utf8.RuneCountInString(text) > publicResultMaxRunes {
@@ -279,7 +309,7 @@ func acceptedStageResultText(text string) (string, *stageRefusal) {
 	switch count := utf8.RuneCountInString(text); {
 	case text == "":
 		return "", &stageRefusal{key: MsgStageConclusionEmpty}
-	case stageAcceptancePrivate.MatchString(seen) || hasStageCredentialValue(seen) || RedactDiagnosticSecrets(seen) != seen:
+	case hasStageCredential(seen):
 		return "", &stageRefusal{key: MsgStageConclusionCredential}
 	case hasStageAddressOrMention(seen):
 		return "", &stageRefusal{key: MsgStageConclusionAddress}

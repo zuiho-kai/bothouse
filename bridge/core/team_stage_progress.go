@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -192,17 +193,23 @@ func (event stageEvent) deliver(chat, key, text string) error {
 		return newHandoffWatch(event.engine).send(event.platform, chat, text)
 	}
 	parts := sender.PrepareTaskText(text)
-	if len(parts) != 1 {
-		return errors.New("stage batch does not fit one channel message")
+	if len(parts) == 0 {
+		return errors.New("empty stage batch")
 	}
 	ctx, cancel := context.WithTimeout(event.engine.ctx, 30*time.Second)
 	defer cancel()
-	receipt, err := sender.SendTaskTextPart(ctx, chat, key, parts[0])
-	if err != nil {
-		return err
-	}
-	if strings.TrimSpace(receipt) == "" {
-		return errors.New("missing stage receipt from original channel")
+	for i, part := range parts {
+		partKey := key
+		if len(parts) > 1 {
+			partKey = fmt.Sprintf("%s:p%d", key, i)
+		}
+		receipt, err := sender.SendTaskTextPart(ctx, chat, partKey, part)
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(receipt) == "" {
+			return errors.New("missing stage receipt from original channel")
+		}
 	}
 	return nil
 }

@@ -197,6 +197,54 @@ func TestAcceptedStageResultTextAllowsSafeEngineeringSummariesAndBlocksPrivateCo
 			name:     "english-titlecase-noun-phrase",
 			headline: "Updated Token Validation checks.",
 		},
+		{
+			name:     "benign-key-prefix-backtick-mention",
+			headline: "已补齐 `sk-`、`ghp_` 前缀过滤，未上线。",
+		},
+		{
+			name:     "benign-key-prefix-list-mention",
+			headline: "已屏蔽 sk-、ghp_ 前缀密钥，未上线。",
+		},
+		{
+			name:     "redacted-sk-placeholder",
+			headline: "已将日志中的 sk-*** 替换为掩码，未上线。",
+		},
+		{
+			name:     "token-status-expired",
+			headline: "已修复 token: expired 未触发重登的问题，未上线。",
+		},
+		{
+			name:     "token-status-invalid",
+			headline: "已修复 token: invalid 处理逻辑，未上线。",
+		},
+		{
+			name:     "relative-source-path-after-credential-noun",
+			headline: "已修复凭据 bridge/core/redact.go 过滤逻辑，未上线。",
+		},
+		{
+			name:     "source-filename-after-token",
+			headline: "已修复 token team_result_text.go 过滤逻辑，未上线。",
+		},
+		{
+			name:     "version-after-token",
+			headline: "Updated token v2.1 parser.",
+		},
+		{
+			name:     "bracketed-chinese-slash-pair",
+			headline: "已核对「开发」/「验收」两阶段，未上线。",
+		},
+		{
+			name:     "heavy-bracket-slash-pair",
+			headline: "已核对【隔离】/【线上】状态，未上线。",
+		},
+		{
+			name:     "square-bracket-slash-pair",
+			headline: "已核对 [读]/[写] 权限，未上线。",
+		},
+		{
+			name:     "english-is-status",
+			headline: "The token is expired and triggers relogin.",
+		},
 	}
 
 	for _, tc := range allowed {
@@ -279,6 +327,31 @@ func TestAcceptedStageResultTextAllowsSafeEngineeringSummariesAndBlocksPrivateCo
 		{"invisible-letter-home", "已核对/\u3164Users/alice/out，未上线。", "alice"},
 		{"combining-mark-home", "已核对/\u0301Users/alice/out，未上线。", "alice"},
 		{"invisible-in-credential-label", "排查发现 to\u200bken=sampleSecretValue 未轮换。", "sampleSecretValue"},
+		{"invisible-in-credential-label-plain-value", "排查发现 to\u200bken=demoVal12345 未轮换。", "demoVal12345"},
+		{"invisible-in-chinese-label-plain-value", "排查发现 密\u200b钥：demoVal12345 未轮换。", "demoVal12345"},
+		{"fullwidth-credential-label-plain-value", "排查发现 ｔｏｋｅｎ＝demoVal12345 未轮换。", "demoVal12345"},
+		{"invisible-in-sk-prefix", "配置误写了 s\u200bk-demoVal12345。", "demoVal12345"},
+		{"backtick-prefixed-api-key-assignment", "排查发现 `OPENAI_API_KEY` = demoVal12345 未轮换。", "demoVal12345"},
+		{"backtick-prefixed-token-chinese-connector", "排查发现 `auth_token` 为 demoVal12345 未轮换。", "demoVal12345"},
+		{"backtick-prefixed-password-backtick-value", "排查发现 `db_password` `myPass12345` 未轮换。", "myPass12345"},
+		{"suffixed-secret-key", "排查发现 secret_key = demoVal12345 未轮换。", "demoVal12345"},
+		{"camelcase-secret-key", "排查发现 secretKey: demoVal12345 未轮换。", "demoVal12345"},
+		{"suffixed-token-prod", "排查发现 token_prod=demoVal12345 未轮换。", "demoVal12345"},
+		{"suffixed-api-key-v2", "排查发现 api_key_v2=demoVal12345 未轮换。", "demoVal12345"},
+		{"access-key-chinese-colon", "排查发现 access_key：demoVal12345 未轮换。", "demoVal12345"},
+		{"private-key-chinese-connector", "排查发现 private_key 为 demoVal12345 未轮换。", "demoVal12345"},
+		{"credential-backtick-value", "排查发现 credential `demoVal12345` 未轮换。", "demoVal12345"},
+		{"passphrase-assignment", "排查发现 passphrase=demoVal12345 未轮换。", "demoVal12345"},
+		{"english-is-bare-credential", "Found token is superVal12345 in logs.", "superVal12345"},
+		{"chinese-equals-value", "发现密钥等于 demoVal12345。", "demoVal12345"},
+		{"chinese-whether-equals-value", "已检查令牌是否等于 demoVal12345。", "demoVal12345"},
+		{"aws-access-key", "配置误写了 AKIAIOSFODNN7EXAMPLE。", "AKIAIOSFODNN7EXAMPLE"},
+		{"google-api-key", "配置误写了 AIzaSyDemoKey1234567890。", "AIzaSyDemoKey1234567890"},
+		{"slack-token", "配置误写了 xoxb-1234567890-abcdef。", "xoxb-1234567890-abcdef"},
+		{"gitlab-pat", "配置误写了 glpat-1234567890abcdef。", "glpat-1234567890abcdef"},
+		{"stripe-live-key", "配置误写了 sk_live_1234567890abcdef。", "sk_live_1234567890abcdef"},
+		{"unlabelled-jwt", "配置误写了 eyJhbGci.eyJzdWIi.SflKxwRJ。", "eyJhbGci.eyJzdWIi.SflKxwRJ"},
+		{"pem-private-key-header", "配置误写了 -----BEGIN RSA PRIVATE KEY-----。", "PRIVATE KEY"},
 		{"emphasized-path-after-symbol", "产物就绪✅_/Snapshot_，未上线。", "/Snapshot"},
 		{"wrapped-home", "已核对/`Users`/alice/x，未上线。", "alice"},
 		{"wrapped-parent-traversal", "产物在 pkg/`..`/secret，未上线。", "secret"},
@@ -666,5 +739,35 @@ func TestStageInboxStripsBracketedThinReportConclusion(t *testing.T) {
 	}
 	if !strings.Contains(inbox[0].Text, "补充说明：尚未上线。") {
 		t.Fatalf("following summary line was mistakenly deleted: %q", inbox[0].Text)
+	}
+}
+
+// Completing a signed stage pass with a corrected public conclusion must not be
+// blocked by initial report attachment checks that do not apply to conclusion-only updates.
+func TestSignedStageConclusionCorrectionSkipsReviewAttachmentGate(t *testing.T) {
+	engine, platform, rec := stageReleaseFixture(t, "成片已导出，证据在 /private/legacy/out.log。")
+	engine.teamExit.mu.Lock()
+	saved := engine.loadReportsLocked()[rec.Key]
+	saved.Body = "#46 成片已导出，证据在 /private/legacy/out.log。\n要你做的：打开页面审一下。\n\n细节：隔离验收证据已核对。"
+	saved.Headline = "成片已导出，证据在 /private/legacy/out.log。\n要你做的：打开页面审一下。"
+	saved.Closure.goalDecision = goalDecision{Result: "stage", Required: []string{"R1", "隔离"}, Stages: map[string]string{"隔离": "已有证据"}, Remaining: "实际入口验收"}
+	saved.Closure.Reviewer, saved.Closure.Coverage = "first-judge", "隔离证据已核"
+	if err := engine.saveReportsLocked(); err != nil {
+		engine.teamExit.mu.Unlock()
+		t.Fatal(err)
+	}
+	engine.teamExit.mu.Unlock()
+	recordTaskVerdict(engine.dataDir, 46, "stage", "隔离证据已核", time.Now())
+
+	engine.noteScheduledTurn(rec.JobID, "discord:chat1")
+	engine.setTurnModel("discord:chat1", "judge")
+	fixed := "隔离验证已完成，尚未上线。"
+	response := stagePassCall(t, engine, fixed)
+	if response.Code != http.StatusOK {
+		t.Fatalf("signed stage conclusion correction blocked: %d %q", response.Code, response.Body.String())
+	}
+	posts := platform.sentTo("discord:chat1")
+	if len(posts) != 1 || !strings.Contains(posts[0], fixed) {
+		t.Fatalf("want one post with corrected conclusion: %q", posts)
 	}
 }
