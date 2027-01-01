@@ -1651,8 +1651,11 @@ func (e *Engine) taskForumExitText(ctx context.Context, p Platform, session stri
 	// In the background: it takes the lock a board pass holds while it fetches channel history
 	// for every card, and the report must not wait for that (#2474, goroutine dump 12-07 16:06:
 	// the release sat in this call while the pass read history for #2167's card). The next pass
-	// puts the result on the card either way.
-	go e.taskForumRememberResult(hid, headline)
+	// puts the result on the card either way. Track it via startTeamGoroutine so shutdown
+	// (waitTeamBoard) joins the writer before returning or removing the team dir.
+	startTeamGoroutine(e, func() {
+		e.taskForumRememberResult(hid, headline)
+	})
 	return headline + "\n\n" + link, rc
 }
 

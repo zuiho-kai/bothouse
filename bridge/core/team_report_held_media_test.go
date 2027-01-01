@@ -61,10 +61,13 @@ func heldMediaFixture(t *testing.T, jobID string) (*Engine, *heldMediaPlatform, 
 	t.Helper()
 	p := &heldMediaPlatform{forumRoutingPlatform: &forumRoutingPlatform{stubForumPlatform: newStubForumPlatform()}}
 	e := NewEngine("lead", &stubAgent{}, []Platform{p}, "", LangChinese)
-	t.Cleanup(e.cancel)
 	e.dataDir = t.TempDir()
 	dir := t.TempDir()
 	e.team = &teamState{dir: dir, board: true, inject: true}
+	t.Cleanup(func() {
+		e.cancel()
+		waitTeamBoard(e)
+	})
 	writeTaskBoard(t, dir, team.TaskBoardFile, `{"id":1885,"what":"样片","status":"在做","chat":"discord:111","ws":"discord:222"}`+"\n")
 	key := "held-1885"
 	rec := &pendingReport{
@@ -177,11 +180,14 @@ func TestHeldReportAttachmentsReachChat(t *testing.T) {
 func TestHeldReportPassPostsSingleFinalVideoAndClearsStaleHeldMedia(t *testing.T) {
 	p := &heldMediaPlatform{forumRoutingPlatform: &forumRoutingPlatform{stubForumPlatform: newStubForumPlatform()}}
 	e := NewEngine("lead", &stubAgent{}, []Platform{p}, "", LangChinese)
-	t.Cleanup(e.cancel)
 	e.dataDir = t.TempDir()
 	e.platformReady = map[Platform]bool{p: true}
 	dir := t.TempDir()
 	e.SetTeam(dir, "lead", true)
+	t.Cleanup(func() {
+		e.cancel()
+		waitTeamBoard(e)
+	})
 	e.workspaceChatForTest = func(string) bool { return true }
 	store, err := NewTimerStore(t.TempDir())
 	if err != nil {
@@ -285,11 +291,14 @@ func TestHeldReportPassPostsSingleFinalVideoAndClearsStaleHeldMedia(t *testing.T
 func TestHeldReportPassMultiVideoLabelsAndASCIIFilenames(t *testing.T) {
 	p := &heldMediaPlatform{forumRoutingPlatform: &forumRoutingPlatform{stubForumPlatform: newStubForumPlatform()}}
 	e := NewEngine("lead", &stubAgent{}, []Platform{p}, "", LangChinese)
-	t.Cleanup(e.cancel)
 	e.dataDir = t.TempDir()
 	e.platformReady = map[Platform]bool{p: true}
 	dir := t.TempDir()
 	e.SetTeam(dir, "lead", true)
+	t.Cleanup(func() {
+		e.cancel()
+		waitTeamBoard(e)
+	})
 	e.workspaceChatForTest = func(string) bool { return true }
 	store, err := NewTimerStore(t.TempDir())
 	if err != nil {
