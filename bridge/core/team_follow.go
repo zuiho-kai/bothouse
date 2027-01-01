@@ -728,6 +728,31 @@ func reconcileFollowSwapState(item teamTaskBoardItem, record *followRecord) {
 	}
 }
 
+// boardHasNewerSwapFix reports whether the board holds an unverified fix registered after the
+// record's current round was dispatched (board review-fix does not touch the follow record).
+func boardHasNewerSwapFix(item teamTaskBoardItem, record *followRecord) bool {
+	return record.PendingSwapSync == nil && item.SwapState == "awaiting_author_verify" &&
+		(item.SwapCount != record.StageSwapCount || !strings.EqualFold(strings.TrimSpace(item.FixAuthor), record.StageFixAuthor) ||
+			strings.TrimSpace(item.FixCommit) != record.StageFixCommit)
+}
+
+// openSwapRound starts incremental verification of the recorded fix. Jobs and manual reviews
+// from before now looked at older code, so neither can conclude this round.
+func (record *followRecord) openSwapRound(now time.Time) {
+	record.StageSwapPending = true
+	record.StageSwapEscalated = false
+	record.StageReview = true
+	record.StageReviewDone = false
+	record.StageRequestedAt = now
+	record.ManualReviewID = 0
+	record.ManualReviewBound = ""
+	record.ReviewAssignee = ""
+	record.StageReviewJobs = nil
+	record.StageFallbackNotified = false
+	record.Pending = ""
+	record.request("复审人已追加修复提交，身份互换由登记的非本次修复人核对增量 diff", now)
+}
+
 func persistStageSwapToBoardChecked(dir string, id int, upd stageSwapPendingSync, now time.Time) error {
 	if dir == "" || id <= 0 || upd.SwapState == "" {
 		return nil
@@ -860,7 +885,7 @@ func flushPendingStageSwapSync(dir string, id int, now time.Time) (bool, error) 
 			}
 		}
 	}
-	_ = followTransaction(dir, func(book followBook) bool {
+	if err := followTransaction(dir, func(book followBook) bool {
 		rec := book[id]
 		if rec == nil || rec.PendingSwapSync == nil {
 			return false
@@ -883,7 +908,9 @@ func flushPendingStageSwapSync(dir string, id int, now time.Time) (bool, error) 
 			return true
 		}
 		return false
-	})
+	}); err != nil {
+		return false, fmt.Errorf("clear pending swap sync for #%d: %w", id, err)
+	}
 	return true, nil
 }
 
@@ -1287,9 +1314,18 @@ func followEvent(e *Engine, chat, source, text string, board int, input bool, jo
 			outcomeKind, outcomeCommit, outcomeNote = parseStageReviewOutcome(text)
 		}
 		if wasStageReviewer && (evidence.Result != "" || evidence.Decision != "" || evidence.Failure != "" || strings.HasPrefix(evidence.Risk, "风险") || outcomeKind == "fixed" || outcomeKind == "drift" || outcomeKind == "invalid_fix") {
+			newerFix := boardHasNewerSwapFix(item, record)
 			reconcileFollowSwapState(item, record)
 			swapLimit := effectiveSwapLimit(item)
-			switch outcomeKind {
+			verdict := outcomeKind
+			if newerFix && (verdict == "pass" || verdict == "fixed" && authorMatchesEngine(item.FixAuthor, e) && sameCommit(item.FixCommit, outcomeCommit)) {
+				verdict = "registered_fix"
+			}
+			switch verdict {
+			case "registered_fix":
+				// The board already counted this fix and named its verifier.
+				record.StageSwapNote = strings.TrimSpace(item.SwapNote)
+				record.openSwapRound(now)
 			case "drift":
 				orig := firstNonEmpty(record.StageOriginalAuthor, record.StageAuthor, item.OriginalAuthor, stripWorkspaceAuthorPrefix(item.Who))
 				record.StageOriginalAuthor = orig
@@ -1380,16 +1416,6 @@ func followEvent(e *Engine, chat, source, text string, board int, input bool, jo
 					}
 				} else {
 					record.StageSwapCount++
-					record.StageSwapPending = true
-					record.StageSwapEscalated = false
-					record.StageReview = true
-					record.StageReviewDone = false
-					record.ReviewAssignee = ""
-					record.StageReviewJobs = nil
-					record.StageFallbackNotified = false
-					record.Pending = ""
-					record.Started = time.Time{}
-					record.Attempts = 0
 					nextVerifier := orig
 					if prevFix != "" && !strings.EqualFold(prevFix, e.name) {
 						nextVerifier = prevFix
@@ -1424,7 +1450,7 @@ func followEvent(e *Engine, chat, source, text string, board int, input bool, jo
 						BaseBound:         item.Bound,
 					}
 					hasPendingSync = true
-					record.request("复审人已追加修复提交，身份互换由登记的非本次修复人核对增量 diff", now)
+					record.openSwapRound(now)
 				}
 			case "invalid_fix":
 				record.StageReview = true

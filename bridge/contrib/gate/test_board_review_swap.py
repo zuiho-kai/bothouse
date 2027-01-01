@@ -1088,6 +1088,21 @@ class ReviewSwapUnitTest(unittest.TestCase):
         self.assertNotEqual(self._cli("accepted", "212", project="other-d").returncode, 0)
         self.assertEqual(self._cli("accepted", "212", project="reviewer-b").returncode, 0)
 
+    def test_swap_writes_are_refused_from_another_channel(self):
+        self._seed({"id": 250, "what": "impl", "who": "工作区1author-a", "executor": "author-a",
+                    "dispatcher": "lead-c", "chat": "room:other"})
+        before = self._rows()
+        for args in (("review-fix", "250", "--by", "reviewer-b", "--commit", "111aaaa"),
+                     ("review-fix", "250", "--by", "reviewer-b", "--drift", "--note", "scope")):
+            self.assertNotEqual(self._cli(*args, project="reviewer-b").returncode, 0)
+            self.assertEqual(self._rows(), before)
+        self.board.review_fix(250, by="reviewer-b", drift=True, note="scope")
+        before = self._rows()
+        self.assertNotEqual(self._cli("review-resolve", "250", "--note", "ok", "--by", "lead-c").returncode, 0)
+        self.assertEqual(self._rows(), before)
+        self.assertEqual(
+            self._cli("review-resolve", "250", "--note", "ok", "--by", "lead-c", session_key="room:other").returncode, 0)
+
     def test_cap_escalation_retains_latest_fixer_and_blocks_self_approval_after_resolve(self):
         self._seed({
             "id": 220,

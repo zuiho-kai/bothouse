@@ -5582,7 +5582,7 @@ def main(argv):
             if len(argv) != 2:
                 sys.exit('用法：board review-fix <编号> --by <复审人> [--commit <提交>] [--original-author <原作者>] [--note "<摘要>"] [--drift] [--limit <上限>]')
             nid = int(argv[1].lstrip("#"))
-            refuse_foreign([nid], "board review-fix", allow_cross_channel=True)
+            refuse_foreign([nid], "board review-fix")
             limit_val = None
             if rf_limit is not None:
                 try:
@@ -5604,7 +5604,7 @@ def main(argv):
             if len(argv) != 2:
                 sys.exit('用法：board review-resolve <编号> --note "<拍板结论>" [--by <拍板人>] [--reset-count]')
             nid = int(argv[1].lstrip("#"))
-            refuse_foreign([nid], "board review-resolve", allow_cross_channel=True)
+            refuse_foreign([nid], "board review-resolve")
             try:
                 res = review_resolve(nid, note=rf_note, by=rf_by, reset_count=rr_reset)
             except ValueError as e:

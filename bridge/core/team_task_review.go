@@ -239,9 +239,10 @@ func (w *handoffWatch) reconcileTaskReviews(now time.Time, roundup bool) {
 			}
 			continue
 		}
+		auth := resolveTaskReviewSwapItem(e.team.dir, it)
 		unavailable := true
 		for _, x := range w.engines() {
-			if x.name == it.Reviewer && x.timerScheduler != nil {
+			if x.name == auth.Reviewer && x.timerScheduler != nil {
 				unavailable = false
 				break
 			}
@@ -256,10 +257,9 @@ func (w *handoffWatch) reconcileTaskReviews(now time.Time, roundup bool) {
 		if taskReviewOverdue(it, now) {
 			stage = "overdue"
 		}
-		if unavailable && it.Reviewer != "" {
+		if unavailable && auth.Reviewer != "" {
 			stage = "unavailable"
 		}
-		auth := resolveTaskReviewSwapItem(e.team.dir, it)
 		id := taskReviewJobID(e.team.dir, auth, reviewer.name, stage)
 		ref := taskReviewRef{Board: it.ID, ReturnedAt: it.ReturnedAt, Stage: stage, Tier: taskReviewTier(it), SwapState: auth.SwapState, SwapCount: auth.SwapCount}
 		prior := reviewer.timerScheduler.store.Get(id)

@@ -723,6 +723,7 @@ func applyGoalReport(owner *Engine, report *pendingReport) error {
 			wantsReview := receipt.NextAction == "non_author_review" && !isReviewCard(*step)
 			record.StageManaged = true
 			record.StageReview = wantsReview
+			record.StageSwapPending = wantsReview && step.SwapState == "awaiting_author_verify"
 			record.StageReviewDone = false
 			if wantsReview {
 				record.StageAuthor = strings.TrimSpace(report.Bot)
