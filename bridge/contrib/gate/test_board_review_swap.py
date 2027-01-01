@@ -358,7 +358,9 @@ class ReviewSwapUnitTest(unittest.TestCase):
         r3 = self.board.review_fix(32, by="reviewer-b", commit="333cccc")
         self.assertEqual((r3["outcome"], r3["reason"]), ("escalated", "limit"))
         for row in self._rows():
-            self.assertEqual((row["swap_state"], row["swap_count"], row["fix_author"]), ("escalated", 2, "author-a"))
+            self.assertEqual((row["swap_state"], row["swap_count"], row["fix_author"], row["fix_commit"]),
+                             ("escalated", 2, "reviewer-b", "333cccc"))
+            self.assertEqual(row["fix_commits"], ["111aaaa", "222bbbb", "333cccc"])
 
     def test_continuing_both_cards_in_either_order_keeps_records_aligned(self):
         keys = ("original_author", "fix_author", "fix_commit", "swap_count", "swap_limit", "swap_state")
@@ -956,6 +958,300 @@ class ReviewSwapUnitTest(unittest.TestCase):
 
             cycle_a = next(r for r in self._rows() if r["id"] == 130)
             self.assertEqual(self.board.resolve_review_fix_item(cycle_a).get("id"), 130)
+
+    def test_escalated_blocks_all_actors_including_initial_drift_until_resolved(self):
+        # Case A: escalated after a fix blocks even non-fix-author and lead until explicit resolve.
+        self._seed({
+            "id": 200,
+            "what": "escalated ordinary card",
+            "who": "工作区1author-a",
+            "executor": "author-a",
+            "dispatcher": "lead-c",
+            "chat": "room:chat",
+        })
+        self.board.review_fix(200, by="reviewer-b", commit="111aaaa", note="round 1")
+        self.board.review_fix(200, by="author-a", drift=True, note="spec conflict")
+
+        for actor in ("author-a", "lead-c", "reviewer-b"):
+            for cmd in (["accepted", "200"], ["done", "200", "0"]):
+                r = self._cli(*cmd, project=actor)
+                self.assertNotEqual(r.returncode, 0, f"{actor} {cmd} must be blocked while escalated")
+                self.assertIn("escalated", r.stderr)
+        self.assertEqual(self._rows("board-done.jsonl"), [])
+
+        # Explicit resolve restores non-fix-author approval while preserving fix_author exclusion.
+        self.assertEqual(
+            self._cli("review-resolve", "200", "--note", "keep v1 spec", project="lead-c").returncode,
+            0,
+        )
+        self.assertNotEqual(self._cli("accepted", "200", project="reviewer-b").returncode, 0)
+        self.assertEqual(self._cli("accepted", "200", project="author-a").returncode, 0)
+
+        # Case B: initial drift with NO fix_author still blocks approval directly and via linked review card.
+        self._seed(
+            {
+                "id": 201,
+                "what": "initial drift target",
+                "who": "工作区1author-a",
+                "executor": "author-a",
+                "dispatcher": "lead-c",
+                "status": "已交回",
+                "chat": "room:chat",
+            },
+            {
+                "id": 202,
+                "what": "initial drift review",
+                "who": "工作区2reviewer-b",
+                "executor": "reviewer-b",
+                "dispatcher": "lead-c",
+                "status": "已交回",
+                "task_kind": "review",
+                "review_target": 201,
+                "chat": "room:chat",
+            },
+        )
+        self.board.review_fix(201, by="reviewer-b", drift=True, note="initial ambiguity")
+        self.assertNotIn("fix_author", next(r for r in self._rows() if r["id"] == 201))
+        for card in ("201", "202"):
+            for actor in ("author-a", "lead-c"):
+                r = self._cli("done", card, "0", project=actor)
+                self.assertNotEqual(r.returncode, 0, f"{actor} done {card} must be blocked on initial drift")
+                self.assertIn("escalated", r.stderr)
+        self.assertEqual(
+            self._cli("review-resolve", "202", "--note", "clarified spec", project="lead-c").returncode,
+            0,
+        )
+        self.assertEqual(self._cli("done", "202", "0", project="author-a").returncode, 0)
+        self.assertEqual(self._cli("done", "201", "0", project="author-a").returncode, 0)
+
+    def test_multihop_chain_register_and_resolve_share_root_authority(self):
+        # leaf (212) -> middle (211) -> root (210)
+        self._seed(
+            {
+                "id": 210,
+                "what": "root impl",
+                "who": "工作区1author-a",
+                "executor": "author-a",
+                "dispatcher": "lead-c",
+                "status": "已交回",
+                "chat": "room:chat",
+            },
+            {
+                "id": 211,
+                "what": "middle review",
+                "who": "工作区2reviewer-b",
+                "executor": "reviewer-b",
+                "dispatcher": "lead-c",
+                "status": "已交回",
+                "task_kind": "review",
+                "review_target": 210,
+                "chat": "room:chat",
+            },
+            {
+                "id": 212,
+                "what": "leaf review",
+                "who": "工作区3other-d",
+                "executor": "other-d",
+                "dispatcher": "lead-c",
+                "status": "已交回",
+                "task_kind": "review",
+                "review_target": 211,
+                "chat": "room:chat",
+            },
+        )
+        # Round 1 on root, round 2 registered through leaf must update root and sync middle+leaf.
+        self.board.review_fix(210, by="reviewer-b", commit="111aaaa")
+        r2 = self.board.review_fix(212, by="other-d", commit="222bbbb")
+        self.assertEqual(r2["target_id"], 210)
+        self.assertEqual(r2["swap_count"], 2)
+        rows = {r["id"]: r for r in self._rows()}
+        for cid in (210, 211, 212):
+            self.assertEqual((rows[cid]["fix_author"], rows[cid]["fix_commit"], rows[cid]["swap_count"]),
+                             ("other-d", "222bbbb", 2), cid)
+        # Approval guard on leaf must block latest fixer (other-d).
+        self.assertNotEqual(self._cli("accepted", "212", project="other-d").returncode, 0)
+
+        # Escalate root (simulate middle without escalated too) and resolve through leaf.
+        self.board.review_fix(210, by="reviewer-b", drift=True, note="root drift")
+        raw = self._rows()
+        for r in raw:
+            if r["id"] == 211:
+                r["swap_state"] = "awaiting_author_verify"
+        self._seed(*raw)
+
+        res = self.board.review_resolve(212, note="approved root decision", by="lead-c")
+        self.assertEqual(res["target_id"], 210)
+        rows_after = {r["id"]: r for r in self._rows()}
+        for cid in (210, 211, 212):
+            self.assertEqual(rows_after[cid]["swap_state"], "resolved", cid)
+        # Approval on leaf now passes for non-fixer reviewer-b, still blocks fixer other-d.
+        self.assertNotEqual(self._cli("accepted", "212", project="other-d").returncode, 0)
+        self.assertEqual(self._cli("accepted", "212", project="reviewer-b").returncode, 0)
+
+    def test_cap_escalation_retains_latest_fixer_and_blocks_self_approval_after_resolve(self):
+        self._seed({
+            "id": 220,
+            "what": "cap attribution",
+            "who": "工作区1author-a",
+            "executor": "author-a",
+            "dispatcher": "lead-c",
+            "chat": "room:chat",
+        })
+        self.board.review_fix(220, by="reviewer-b", commit="111aaaa")
+        self.board.review_fix(220, by="author-a", commit="222bbbb")
+        r3 = self.board.review_fix(220, by="reviewer-b", commit="333cccc", note="third fix")
+        self.assertEqual((r3["outcome"], r3["reason"]), ("escalated", "limit"))
+        row = self._rows()[0]
+        self.assertEqual(row["swap_state"], "escalated")
+        self.assertEqual(row["swap_count"], 2)
+        self.assertEqual(row["fix_author"], "reviewer-b")
+        self.assertEqual(row["fix_commit"], "333cccc")
+        self.assertEqual(row["fix_commits"], ["111aaaa", "222bbbb", "333cccc"])
+
+        # reviewer-b cannot self-resolve its own c3 fix.
+        with self.assertRaises(ValueError):
+            self.board.review_resolve(220, note="self resolve", by="reviewer-b")
+        # Lead resolves; reviewer-b still cannot self-approve c3, while author-a can.
+        self.board.review_resolve(220, note="accept c3 for verification", by="lead-c")
+        self.assertNotEqual(self._cli("accepted", "220", project="reviewer-b").returncode, 0)
+        self.assertEqual(self._cli("accepted", "220", project="author-a").returncode, 0)
+
+    def test_linked_write_enforces_isolation_before_mutating_any_row(self):
+        setup_dir = self.root / "setup"
+        setup_dir.mkdir(exist_ok=True)
+        (setup_dir / "config.toml").write_text("[channel_isolation]\nenabled = true\n", encoding="utf-8")
+        (self.data_dir / "channel_isolation.json").write_text(
+            json.dumps({"enabled": True, "channels": {"room:secret": {"deny_bots": ["reviewer-b"]}}}),
+            encoding="utf-8",
+        )
+        # Case A: review card in room:chat links to isolated target in room:secret.
+        self._seed(
+            {
+                "id": 230,
+                "what": "secret impl",
+                "who": "工作区1author-a",
+                "executor": "author-a",
+                "dispatcher": "lead-c",
+                "chat": "room:secret",
+            },
+            {
+                "id": 231,
+                "what": "public review",
+                "who": "工作区2reviewer-b",
+                "executor": "reviewer-b",
+                "dispatcher": "lead-c",
+                "task_kind": "review",
+                "review_target": 230,
+                "chat": "room:chat",
+            },
+        )
+        before_a = self._rows()
+        # Even passing --by lead-c cannot bypass caller CC_PROJECT=reviewer-b isolation check.
+        r_a = self._cli("review-fix", "231", "--by", "lead-c", "--commit", "111aaaa", project="reviewer-b")
+        self.assertNotEqual(r_a.returncode, 0)
+        self.assertIn("无权", r_a.stderr)
+        self.assertEqual(self._rows(), before_a)
+
+        # Case B: public target has an isolated mirror; both review-fix and review-resolve reject without partial write.
+        self._seed(
+            {
+                "id": 232,
+                "what": "public impl",
+                "who": "工作区1author-a",
+                "executor": "author-a",
+                "dispatcher": "lead-c",
+                "swap_state": "escalated",
+                "fix_author": "author-a",
+                "fix_commit": "000aaaa",
+                "swap_count": 1,
+                "chat": "room:chat",
+            },
+            {
+                "id": 233,
+                "what": "secret mirror",
+                "who": "工作区2lead-c",
+                "executor": "lead-c",
+                "dispatcher": "lead-c",
+                "task_kind": "review",
+                "review_target": 232,
+                "swap_target": 232,
+                "swap_state": "escalated",
+                "fix_author": "author-a",
+                "fix_commit": "000aaaa",
+                "chat": "room:secret",
+            },
+        )
+        before_b = self._rows()
+        r_res = self._cli("review-resolve", "232", "--note", "try resolve", "--by", "lead-c", project="reviewer-b")
+        self.assertNotEqual(r_res.returncode, 0)
+        self.assertIn("无权", r_res.stderr)
+        self.assertEqual(self._rows(), before_b)
+
+    def test_returned_cleanup_runs_after_review_fix_and_preserves_verifier(self):
+        self._seed({
+            "id": 240,
+            "what": "ws cleanup test",
+            "who": "工作区1author-a",
+            "executor": "author-a",
+            "dispatcher": "lead-c",
+            "chat": "room:chat",
+            "ws": "room:ws2",
+            "sk": "room:ws2",
+            "bound": "2026-12-20T09:00:00+00:00",
+            "guard": "timer-guard-240",
+            "status": "在做",
+        })
+        cancelled = []
+        with patch.object(self.board, "_del_timer", side_effect=cancelled.append):
+            self.board.review_fix(240, by="reviewer-b", commit="abc1234", note="fix bug")
+            ok = self.board.returned(240, "lead-c")
+            self.assertTrue(ok)
+            # Second returned() call must be idempotent (no duplicate event).
+            self.assertTrue(self.board.returned(240, "lead-c"))
+
+        row = self._rows()[0]
+        self.assertNotIn("ws", row)
+        self.assertEqual(row.get("ws_was"), "room:ws2")
+        self.assertNotIn("guard", row)
+        self.assertEqual(cancelled, ["timer-guard-240"])
+        self.assertTrue(row.get("returned_at"))
+        self.assertEqual(row.get("reviewer"), "author-a")
+        self.assertEqual(row.get("fix_author"), "reviewer-b")
+        self.assertEqual(row.get("fix_commit"), "abc1234")
+        self.assertEqual(row.get("swap_state"), "awaiting_author_verify")
+        self.assertEqual(row.get("status"), "待核增量(abc1234)")
+        events = [e for e in self._rows("board-events.jsonl") if e.get("id") == "240" and e.get("kind") == "returned"]
+        self.assertEqual(len(events), 1)
+
+    def test_rollback_review_fix_preserves_concurrent_newer_transition(self):
+        self._seed(
+            {
+                "id": 250,
+                "what": "target",
+                "who": "工作区1author-a",
+                "executor": "author-a",
+                "dispatcher": "lead-c",
+                "chat": "room:chat",
+            },
+            {
+                "id": 251,
+                "what": "mirror",
+                "who": "工作区2reviewer-b",
+                "executor": "reviewer-b",
+                "dispatcher": "lead-c",
+                "task_kind": "review",
+                "review_target": 250,
+                "swap_target": 250,
+                "chat": "room:chat",
+            },
+        )
+        r1 = self.board.review_fix(250, by="reviewer-b", commit="111aaaa")
+        # Simulate a concurrent newer transition (round 2 fix) landing on disk before rollback fires.
+        self.board.review_fix(250, by="author-a", commit="222bbbb")
+        self.assertFalse(self.board.rollback_review_fix(r1["rollback"]))
+        rows = {r["id"]: r for r in self._rows()}
+        self.assertEqual((rows[250]["fix_author"], rows[250]["fix_commit"]), ("author-a", "222bbbb"))
+        self.assertEqual((rows[251]["fix_author"], rows[251]["fix_commit"]), ("author-a", "222bbbb"))
 
 
 if __name__ == "__main__":

@@ -740,18 +740,16 @@ def back(argv):
     if re.search(r"定谁(来)?(做|接|收|跟)|谁(来)?(做|接|收|跟)[^。\n]{0,8}(主角色|用户|你)(来)?定", unquoted):
         die("交回里写了「要主角色定谁做」这类话：剩余项请逐条写负责人和检查时间（项｜任务卡号/待开卡｜负责人｜检查时间或放弃原因），开不了卡的写放弃或阻塞原因，再交回。")
     swap_res = None
-    prev_items = []
     if fix_commit is not None or drift:
-        cur_row = on_board(int(nid))
-        if cur_row is not None:
-            prev_items.append(cur_row)
-            ref_id = board._parse_board_ref(cur_row.get("review_target"))
-            if ref_id is not None and ref_id != int(nid):
-                target_row = on_board(ref_id)
-                if target_row is not None:
-                    prev_items.append(target_row)
         try:
-            swap_res = board.review_fix(int(nid), by=_team.project(), commit=fix_commit, note=fix_note, drift=drift)
+            swap_res = board.review_fix(
+                int(nid),
+                by=_team.project(),
+                commit=fix_commit,
+                note=fix_note,
+                drift=drift,
+                mark_returned=False,
+            )
         except ValueError as e:
             die(str(e))
         if swap_res is None:
@@ -764,8 +762,8 @@ def back(argv):
         text = first + "\n\n" + rest
     r = _bridge.run("workspace", "exit", "--file", "-", input=text)
     if r.returncode != 0:
-        for snap in prev_items:
-            board.restore(snap)
+        if swap_res is not None:
+            board.rollback_review_fix(swap_res.get("rollback"))
         die(f"#{nid} 没交成：{_bridge.why(r)}")
     if swap_res is not None:
         target_part = f"（目标 #{swap_res['target_id']}）" if swap_res.get("target_id") and swap_res["target_id"] != int(nid) else ""
