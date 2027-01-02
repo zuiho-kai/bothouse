@@ -177,3 +177,119 @@ func TestApplyWizardDSHCarriesHomeModel(t *testing.T) {
 		_ = os.Remove(path)
 	}
 }
+
+// A DSH home using only llm-pi-ai (no llm-deepseek, no acp) must carry the custom provider definitions,
+// synthesize the acp model selection from agent-default-model, and validate only the selected provider's apiKeyEnv.
+func TestApplyWizardDSHOwnCustomProviderPiAI(t *testing.T) {
+	useRepoHooks(t)
+	noLocalGate(t)
+	fakeDiscord(t, map[string]string{fakeToken("333"): "Whale"})
+	dsh, _, _ := fakeDSH(t)
+	home := t.TempDir()
+	t.Setenv("DSH_HOME", home)
+	t.Setenv("DEEPSEEK_API_KEY", "")
+	t.Setenv("FIXTURE_GW_KEY", "")
+	t.Setenv("ALT_GW_KEY", "")
+	dshTestBridge(t)
+	if err := os.WriteFile(filepath.Join(home, "cordis.patch.yml"), []byte(
+		"- id: llm-pi-ai\n"+
+			"  config:\n"+
+			"    providers:\n"+
+			"      fixture-gw:\n"+
+			"        api: openai-completions\n"+
+			"        baseURL: https://gw.example/v1\n"+
+			"        apiKeyEnv: FIXTURE_GW_KEY\n"+
+			"      alt-gw:\n"+
+			"        api: openai-completions\n"+
+			"        baseURL: https://alt.example/v1\n"+
+			"        apiKeyEnv: ALT_GW_KEY\n"+
+			"- id: agent-default-model\n"+
+			"  config:\n"+
+			"    provider: fixture-gw\n"+
+			"    model: fixture-model\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	clis := []LocalCLI{{AgentType: "dsh", Path: dsh, InPath: true, Supported: true, Login: "logged_in"}}
+
+	// Missing custom key must fail naming FIXTURE_GW_KEY even if deepseek-account or DEEPSEEK_API_KEY exists.
+	credPath := filepath.Join(home, ".credentials.yaml")
+	if err := os.WriteFile(credPath, []byte(
+		"version: 1\nrefs:\n  DEEPSEEK_API_KEY: sk-official\nrecords:\n  deepseek-account-platform/default:\n    kind: grant\n    payload: {version: 1, token: fixture-token}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	data := t.TempDir()
+	res := ApplyWizard(context.Background(), WizardEnv{Store: newMemStore(), DataDir: data, CLIs: clis}, dshWizardReq(nil))
+	if res.Saved || !strings.Contains(res.Error, "FIXTURE_GW_KEY") {
+		t.Fatalf("missing custom key: got %+v, want error mentioning FIXTURE_GW_KEY", res)
+	}
+
+	// Stored custom key passes without copying into the role env, and writes llm-pi-ai + agent-default-model + acp.
+	if err := os.WriteFile(credPath, []byte("version: 1\nrefs:\n  FIXTURE_GW_KEY: sk-gw\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	patch, keyEnv, err := dshOwnModelPatch("")
+	if err != nil {
+		t.Fatalf("dshOwnModelPatch: %v", err)
+	}
+	if keyEnv != "FIXTURE_GW_KEY" {
+		t.Fatalf("keyEnv = %q, want FIXTURE_GW_KEY", keyEnv)
+	}
+	for _, want := range []string{"id: llm-pi-ai", "fixture-gw:", "https://gw.example/v1", "id: agent-default-model", "id: acp", "provider: fixture-gw", "model: fixture-model"} {
+		if !strings.Contains(patch, want) {
+			t.Errorf("patch lacks %q:\n%s", want, patch)
+		}
+	}
+	store := newMemStore()
+	res = ApplyWizard(context.Background(), WizardEnv{Store: store, DataDir: data, CLIs: clis}, dshWizardReq(nil))
+	if !res.Saved {
+		t.Fatalf("apply with stored custom key: %+v", res)
+	}
+	if store.projects["whale"].AgentEnv["FIXTURE_GW_KEY"] != "" {
+		t.Fatalf("unexpected copied key in env: %v", store.projects["whale"].AgentEnv)
+	}
+	b, _ := os.ReadFile(DSHPatchPath(data, "whale"))
+	for _, want := range []string{"id: llm-pi-ai", "fixture-gw:", "id: acp", "provider: fixture-gw", "model: fixture-model"} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("overlay lacks %q:\n%s", want, b)
+		}
+	}
+
+	// Key only in process env is forwarded to the role env.
+	_ = os.Remove(credPath)
+	t.Setenv("FIXTURE_GW_KEY", "sk-env-gw")
+	env, err := dshModelSetup("en", "whale", "", nil)
+	if err != nil || env["FIXTURE_GW_KEY"] != "sk-env-gw" {
+		t.Fatalf("env key: env=%v err=%v", env, err)
+	}
+	t.Setenv("FIXTURE_GW_KEY", "")
+
+	// An explicit acp entry overrides agent-default-model when selecting the provider whose key is checked.
+	if err := os.MkdirAll(filepath.Join(home, "profiles", "acp"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "profiles", "acp", "cordis.patch.yml"), []byte(
+		"- id: acp\n  config:\n    provider: alt-gw\n    model: alt-model\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(credPath, []byte("version: 1\nrefs:\n  FIXTURE_GW_KEY: sk-gw\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dshModelSetup("en", "whale", "", nil); err == nil || !strings.Contains(err.Error(), "ALT_GW_KEY") {
+		t.Fatalf("acp override missing ALT_GW_KEY: err=%v", err)
+	}
+
+	// Custom provider missing from llm-pi-ai must fail naming the provider instead of falling back to DEEPSEEK_API_KEY.
+	missingHome := t.TempDir()
+	t.Setenv("DSH_HOME", missingHome)
+	if err := os.WriteFile(filepath.Join(missingHome, "cordis.patch.yml"), []byte(
+		"- id: agent-default-model\n  config:\n    provider: ghost-gw\n    model: ghost-model\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(missingHome, ".credentials.yaml"), []byte(
+		"version: 1\nrecords:\n  deepseek-account-platform/default:\n    kind: grant\n    payload: {version: 1, token: fixture-token}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dshModelSetup("en", "whale", "", nil); err == nil || !strings.Contains(err.Error(), "ghost-gw") {
+		t.Fatalf("undefined custom provider: err=%v, want error mentioning ghost-gw", err)
+	}
+}

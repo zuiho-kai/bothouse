@@ -23,8 +23,8 @@ import (
 // dshDefaultKeyEnv is llm-deepseek's apiKeyEnv default (dsh-llm-deepseek-api-key).
 const dshDefaultKeyEnv = "DEEPSEEK_API_KEY"
 
-// dshModelEntryIDs are the entries that set DSH's model: the endpoint and key, the default model, the acp model.
-var dshModelEntryIDs = []string{"llm-deepseek", "agent-default-model", "acp"}
+// dshModelEntryIDs are the entries that set DSH's model: endpoints/providers, keys, default model, and acp model.
+var dshModelEntryIDs = []string{"llm-deepseek", "llm-pi-ai", "agent-default-model", "acp"}
 
 // dshProviderBase is the Anthropic endpoint DSH uses for p: the vendor's own, or a custom relay's base_url.
 func dshProviderBase(p WizardProvider) (string, error) {
@@ -51,44 +51,107 @@ func dshHomeLayers(dshHome string) []string {
 }
 
 // dshOwnModelPatch is the user's own model entries from dshHome (dshModelEntryIDs, each the config of the last
-// layer that sets it), as overlay text; "" when llm-deepseek is not set there. keyEnv is its apiKeyEnv.
+// layer that sets it), as overlay text; "" when the selected route has no matching definition. keyEnv is the
+// selected provider's apiKeyEnv.
 func dshOwnModelPatch(dshHome string) (patch, keyEnv string, err error) {
-	var entries []*yaml.Node
+	patch, _, keyEnv, err = dshOwnModelPatchWithProvider(dshHome)
+	return patch, keyEnv, err
+}
+
+func dshOwnModelPatchWithProvider(dshHome string) (patch, provider, keyEnv string, err error) {
+	cfgs := make(map[string]*yaml.Node, len(dshModelEntryIDs))
+	layers := dshHomeLayers(dshHome)
 	for _, id := range dshModelEntryIDs {
 		var cfg *yaml.Node
-		for _, l := range dshHomeLayers(dshHome) {
+		for _, l := range layers {
 			if c := dshPatchEntryConfig(l, id); c != nil {
 				cfg = c
 			}
 		}
-		if cfg == nil {
-			if id == "llm-deepseek" {
-				return "", "", nil
-			}
-			continue
+		if cfg != nil {
+			cfgs[id] = cfg
 		}
-		if id == "llm-deepseek" {
-			keyEnv = dshDefaultKeyEnv
-			if v := mapGet(cfg, "apiKeyEnv"); v != nil && strings.TrimSpace(v.Value) != "" {
-				keyEnv = strings.TrimSpace(v.Value)
+	}
+
+	provider = "deepseek-official"
+	for _, id := range []string{"acp", "agent-default-model"} {
+		if c := cfgs[id]; c != nil {
+			if v := mapGet(c, "provider"); v != nil && strings.TrimSpace(v.Value) != "" {
+				provider = strings.TrimSpace(v.Value)
+				break
 			}
+		}
+	}
+
+	switch provider {
+	case "deepseek-official":
+		cfg := cfgs["llm-deepseek"]
+		if cfg == nil {
+			return "", provider, "", nil
+		}
+		keyEnv = dshDefaultKeyEnv
+		if v := mapGet(cfg, "apiKeyEnv"); v != nil && strings.TrimSpace(v.Value) != "" {
+			keyEnv = strings.TrimSpace(v.Value)
+		}
+	case "deepseek-account":
+		// Account logins carry their credential in .credentials.yaml records rather than an apiKeyEnv.
+	default:
+		pi := cfgs["llm-pi-ai"]
+		if pi == nil {
+			return "", provider, "", nil
+		}
+		providers := mapGet(pi, "providers")
+		if providers == nil || providers.Kind != yaml.MappingNode {
+			return "", provider, "", nil
+		}
+		route := mapGet(providers, provider)
+		if route == nil || route.Kind != yaml.MappingNode {
+			return "", provider, "", nil
+		}
+		if v := mapGet(route, "apiKeyEnv"); v != nil && strings.TrimSpace(v.Value) != "" {
+			keyEnv = strings.TrimSpace(v.Value)
+		}
+	}
+
+	if cfgs["acp"] == nil && cfgs["agent-default-model"] != nil {
+		defaultCfg := cfgs["agent-default-model"]
+		acpCfg := &yaml.Node{Kind: yaml.MappingNode}
+		if v := mapGet(defaultCfg, "provider"); v != nil && strings.TrimSpace(v.Value) != "" {
+			mapSet(acpCfg, "provider", &yaml.Node{Kind: yaml.ScalarNode, Value: strings.TrimSpace(v.Value)})
+		}
+		if v := mapGet(defaultCfg, "model"); v != nil && strings.TrimSpace(v.Value) != "" {
+			mapSet(acpCfg, "model", &yaml.Node{Kind: yaml.ScalarNode, Value: strings.TrimSpace(v.Value)})
+		}
+		if len(acpCfg.Content) > 0 {
+			cfgs["acp"] = acpCfg
+		}
+	}
+
+	var entries []*yaml.Node
+	for _, id := range dshModelEntryIDs {
+		cfg := cfgs[id]
+		if cfg == nil {
+			continue
 		}
 		e := &yaml.Node{Kind: yaml.MappingNode}
 		mapSet(e, "id", &yaml.Node{Kind: yaml.ScalarNode, Value: id})
 		mapSet(e, "config", cfg)
 		entries = append(entries, e)
 	}
+	if len(entries) == 0 {
+		return "", provider, keyEnv, nil
+	}
 	var buf strings.Builder
 	buf.WriteString("# written by the bothouse setup wizard: the model setup from your DSH home (" + DSHHome(dshHome) + ").\n")
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)
 	if err := enc.Encode(&yaml.Node{Kind: yaml.SequenceNode, Content: entries}); err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	if err := enc.Close(); err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
-	return buf.String(), keyEnv, nil
+	return buf.String(), provider, keyEnv, nil
 }
 
 // dshCredentials reads what matters here from $DSH_HOME/.credentials.yaml: the stored refs (env name → key) and
@@ -157,11 +220,16 @@ func dshModelSetup(lang, project, dshHome string, p *WizardProvider) (map[string
 		}
 		return map[string]string{DSHKeyEnv: strings.TrimSpace(p.APIKey)}, nil
 	}
-	_, keyEnv, err := dshOwnModelPatch(dshHome)
+	_, provider, keyEnv, err := dshOwnModelPatchWithProvider(dshHome)
 	if err != nil {
 		return nil, err
 	}
-	if keyEnv == "" {
+	isCustom := provider != "" && provider != "deepseek-official" && provider != "deepseek-account"
+	if isCustom {
+		if keyEnv == "" {
+			return nil, &wizardCodedError{code: "dsh_no_key", msg: dshNoKeyText(lang, project, provider)}
+		}
+	} else if keyEnv == "" {
 		keyEnv = dshDefaultKeyEnv
 	}
 	refs, account := dshCredentials(dshHome)
@@ -171,7 +239,7 @@ func dshModelSetup(lang, project, dshHome string, p *WizardProvider) (map[string
 	if v := os.Getenv(keyEnv); v != "" {
 		return map[string]string{keyEnv: v}, nil
 	}
-	if account {
+	if !isCustom && account {
 		return nil, nil
 	}
 	return nil, &wizardCodedError{code: "dsh_no_key", msg: dshNoKeyText(lang, project, keyEnv)}
