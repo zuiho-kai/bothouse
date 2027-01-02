@@ -78,7 +78,7 @@ _TAGS_FLAG  := $(if $(_BUILD_TAGS),-tags '$(_BUILD_TAGS)',)
 
 PNPM ?= pnpm
 
-.PHONY: build build-noweb check-web-build run clean test test-fast test-full test-smoke test-e2e test-release test-release-local test-performance pre-test lint release release-all web hubsrc dshbundle
+.PHONY: build build-noweb check-web-build run clean test test-fast test-full test-smoke test-e2e test-release test-release-local test-performance pre-test lint release release-all web hubsrc dshbundle macos-window
 
 web:
 	cd web && $(PNPM) install --frozen-lockfile
@@ -104,6 +104,10 @@ dshbundle:
 
 check-web-build:
 	$(if $(filter no_web,$(_BUILD_TAGS)),$(error Web builds cannot exclude web; use make build-noweb for an API-only binary))
+
+# Standalone macOS WKWebView window helper (keeps the main bridge binary free of WebKit).
+macos-window:
+	MACOSX_DEPLOYMENT_TARGET=13.0 clang -O2 -fobjc-arc -framework Cocoa -framework WebKit -o BothouseWindow contrib/macos-window/main.m
 
 build: check-web-build web hubsrc dshbundle
 	go build $(_TAGS_FLAG) -ldflags "$(LDFLAGS)" -o $(APP) $(CMD)
@@ -188,12 +192,23 @@ release-all: check-web-build web dshbundle clean
 		echo "Building $(OUT)" && \
 		GOOS=$(GOOS) GOARCH=$(GOARCH) CGO_ENABLED=$(call release_cgo,$(GOOS)) CC="$(call release_cc,$(GOOS),$(GOARCH))" \
 			go build $(_TAGS_FLAG) -ldflags "$(call release_ldflags,$(GOOS))" -o $(OUT) $(CMD) && \
+		if [ "$(GOOS)" = darwin ]; then \
+			ARCH_CPU="$(if $(filter amd64,$(GOARCH)),x86_64,$(GOARCH))"; \
+			STAGE="$(DIST)/$(APP)-$(VERSION)-$(GOOS)-$(GOARCH)-pkg"; \
+			rm -rf "$$STAGE" && mkdir -p "$$STAGE" && \
+			cp "$(OUT)" "$$STAGE/$(APP)" && \
+			MACOSX_DEPLOYMENT_TARGET=13.0 clang -arch "$$ARCH_CPU" -O2 -fobjc-arc -framework Cocoa -framework WebKit \
+				-o "$$STAGE/BothouseWindow" contrib/macos-window/main.m && \
+			tar czf "$(OUT).tar.gz" -C "$$STAGE" "$(APP)" "BothouseWindow" && \
+			rm -rf "$$STAGE"; \
+		fi && \
 	) true
 	@echo "Packaging archives..."
 	@cd $(DIST) && for f in $(APP)-*; do \
 		case "$$f" in \
-			*.tar.gz|*.zip) continue ;; \
+			*.tar.gz|*.zip|*-pkg) continue ;; \
 			*.exe) zip "$${f%.exe}.zip" "$$f" ;; \
+			*darwin*) continue ;; \
 			*)     tar czf "$$f.tar.gz" "$$f" ;; \
 		esac; \
 	done
@@ -213,4 +228,9 @@ release: check-web-build dshbundle
 	$(eval OUT    := $(DIST)/$(APP)-$(VERSION)-$(GOOS)-$(GOARCH)$(EXT))
 	GOOS=$(GOOS) GOARCH=$(GOARCH) CGO_ENABLED=$(call release_cgo,$(GOOS)) CC="$(call release_cc,$(GOOS),$(GOARCH))" \
 		go build $(_TAGS_FLAG) -ldflags "$(call release_ldflags,$(GOOS))" -o $(OUT) $(CMD)
+	@if [ "$(GOOS)" = darwin ]; then \
+		ARCH_CPU="$(if $(filter amd64,$(GOARCH)),x86_64,$(GOARCH))"; \
+		MACOSX_DEPLOYMENT_TARGET=13.0 clang -arch "$$ARCH_CPU" -O2 -fobjc-arc -framework Cocoa -framework WebKit \
+			-o "$(DIST)/BothouseWindow" contrib/macos-window/main.m; \
+	fi
 	@echo "Built: $(OUT)"

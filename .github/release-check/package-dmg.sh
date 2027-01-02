@@ -1,7 +1,9 @@
 #!/bin/bash
-# Usage: package-dmg.sh UNIVERSAL_BINARY OUTPUT TAG [STAGE_DIR] (run on macOS).
+# Usage: package-dmg.sh UNIVERSAL_BINARY OUTPUT TAG [STAGE_DIR] [WINDOW_BINARY] (run on macOS).
 # STAGE_DIR (optional, recreated) keeps the staged Bothouse.app so the smoke test can check it
 # without mounting the dmg.
+# WINDOW_BINARY (optional, or WINDOW_BINARY env var) bundles the standalone BothouseWindow helper
+# into Contents/MacOS/BothouseWindow and signs it before sealing the app bundle.
 # Needs the release signing identity, like the step that calls it: SIGN_ID and SIGN_HASH
 # (release.yml:93-94) plus the keychain at $HOME/.config/bothouse-signing (release.yml:169-170).
 set -euo pipefail
@@ -9,8 +11,16 @@ binary="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 output=$2
 tag=$3
 stage_dir=${4:-}
+window_binary=${5:-${WINDOW_BINARY:-}}
+if [ -n "$window_binary" ]; then
+  window_binary="$(cd "$(dirname "$window_binary")" && pwd)/$(basename "$window_binary")"
+fi
 lipo "$binary" -verify_arch arm64
 lipo "$binary" -verify_arch x86_64
+if [ -n "$window_binary" ]; then
+  lipo "$window_binary" -verify_arch arm64
+  lipo "$window_binary" -verify_arch x86_64
+fi
 # API-only binaries can pass --version but cannot serve the desktop dashboard.
 # Check before touching the staging directory or accessing the signing keychain.
 "$binary" web --check
@@ -19,6 +29,10 @@ app="$stage/Bothouse.app"
 mkdir -p "$app/Contents/MacOS"
 cp "$binary" "$app/Contents/MacOS/bothouse"
 chmod 755 "$app/Contents/MacOS/bothouse"
+if [ -n "$window_binary" ]; then
+  cp "$window_binary" "$app/Contents/MacOS/BothouseWindow"
+  chmod 755 "$app/Contents/MacOS/BothouseWindow"
+fi
 mkdir -p "$app/Contents/Resources"
 cp "$(cd "$(dirname "$0")/../.." && pwd)/bridge/assets/brand/bothouse.icns" "$app/Contents/Resources/bothouse.icns"
 cat > "$app/Contents/Info.plist" <<PLIST
@@ -55,6 +69,9 @@ signdir="$HOME/.config/bothouse-signing"
 keychain="$signdir/bothouse-signing.keychain-db"
 security unlock-keychain "$keychain" < "$signdir/keychain.pass" >/dev/null
 trap 'security lock-keychain "$keychain"' EXIT
+if [ -f "$app/Contents/MacOS/BothouseWindow" ]; then
+  codesign --force --keychain "$keychain" --sign "$SIGN_HASH" --identifier "${SIGN_ID}.window" "$app/Contents/MacOS/BothouseWindow"
+fi
 codesign --force --keychain "$keychain" --sign "$SIGN_HASH" --identifier "$SIGN_ID" "$app"
 security lock-keychain "$keychain"
 # The bundle signing re-signs Contents/MacOS/bothouse with the same identity and adds an Info.plist

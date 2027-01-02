@@ -1192,6 +1192,7 @@ func runMain() {
 			clock.Close()
 			next.Close()
 		}
+		closeDesktopWindow()
 		instanceLock.Release()
 		dataDirLock.Release()
 		r := core.BeginRetire(cfg.DataDir, runningEngines)
@@ -1222,6 +1223,7 @@ func runMain() {
 		// BothouseWindow.exe that fell back to a new browser tab on every restart.
 		rememberDesktopWindowForRestart()
 	}
+	closeDesktopWindow()
 	if mgmtSrv != nil {
 		mgmtSrv.Stop()
 	}

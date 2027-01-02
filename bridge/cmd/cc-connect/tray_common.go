@@ -10,7 +10,7 @@ import (
 
 	"github.com/chenhg5/cc-connect/config"
 	"github.com/chenhg5/cc-connect/core"
-	"github.com/getlantern/systray"
+	"fyne.io/systray"
 )
 
 var (

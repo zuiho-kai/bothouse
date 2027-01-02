@@ -7,3 +7,5 @@ func requestOpenWindowAtStart(string) {}
 
 // showKeyRequestWindow: no desktop window here; the key request opens in a browser instead.
 func showKeyRequestWindow(string) bool { return false }
+
+func closeDesktopWindow() {}

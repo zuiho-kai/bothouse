@@ -34,6 +34,8 @@ func openDesktopWindow(rawURL string, _ bool) error {
 
 func hookDesktopReopen() {}
 
+func closeDesktopWindow() {}
+
 // showRunningInstanceWindow: bothouse.exe opened again (Start menu, desktop icon) while it already
 // runs shows that instance's window instead of failing on the instance lock (main.go).
 func showRunningInstanceWindow(configPath string) bool {

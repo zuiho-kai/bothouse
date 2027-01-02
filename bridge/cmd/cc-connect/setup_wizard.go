@@ -247,6 +247,7 @@ func runSetupOnly(cfg *config.Config, configPath string, release func()) bool {
 	select {
 	case <-desktopShutdown:
 		slog.Info("shutdown requested", "source", "tray")
+		closeDesktopWindow()
 		core.MarkUserQuit(configPath) // #3061: the channel page must not start the bridge again
 		core.StopChannelPageOnQuit()
 		stopDSHWeb()
@@ -256,6 +257,7 @@ func runSetupOnly(cfg *config.Config, configPath string, release func()) bool {
 		stopDesktopService()
 	case sig := <-sigCh:
 		slog.Info("shutdown requested", "source", "system_signal", "signal", sig.String())
+		closeDesktopWindow()
 		stopDSHWeb()
 		srv.Stop()
 		gateSup.Stop()
@@ -284,6 +286,7 @@ func runSetupOnly(cfg *config.Config, configPath string, release func()) bool {
 		if core.DesktopTray() {
 			rememberDesktopWindowForRestart()
 		}
+		closeDesktopWindow()
 		exe, err := os.Executable()
 		if err == nil {
 			err = restartProcess(core.BinaryFromBackupPath(exe))
