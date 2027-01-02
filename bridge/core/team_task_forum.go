@@ -1328,6 +1328,9 @@ func taskForumPermanentErr(err error) bool {
 	var mp *MissingPermissionError
 	return errors.Is(err, ErrDeliveryUnrecoverable) ||
 		errors.Is(err, ErrTeamWorkspacePermanent) ||
+		errors.Is(err, ErrNotTeamChannel) ||
+		errors.Is(err, ErrTaskForumWorkspaceCategory) ||
+		errors.Is(err, ErrChannelGone) ||
 		errors.As(err, &mp)
 }
 

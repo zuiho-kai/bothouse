@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"log/slog"
 	"strings"
 	"time"
@@ -83,6 +84,11 @@ func (e *Engine) catchUpMissed(p Platform, skip map[string]bool) {
 	for ch, mark := range marks {
 		msgs, err := r.MissedMessages(ch, mark, since)
 		if err != nil {
+			if errors.Is(err, ErrChannelGone) {
+				pruned := e.sessions.PruneChannel(prefix + ch)
+				slog.Info("restart catch-up: pruned gone channel", "project", e.name, "channel", ch, "pruned_sessions", pruned)
+				continue
+			}
 			slog.Warn("restart catch-up: read failed", "project", e.name, "channel", ch, "error", err)
 			continue
 		}

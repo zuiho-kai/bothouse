@@ -221,6 +221,9 @@ type handoffWatch struct {
 	// round: while tick runs, the posts to each owner chat, sent as one post per chat at its end
 	// (#2510: a chat is followed as a whole). nil outside a tick: sendOwner posts at once.
 	round map[string]*watchRoundPost
+	// closeRetry tracks backoff and circuit-breaker state for auto-closing returned items
+	// when automatic verification is disabled.
+	closeRetry map[int]*taskReviewCloseState
 }
 
 func newHandoffWatch(e *Engine) *handoffWatch {
