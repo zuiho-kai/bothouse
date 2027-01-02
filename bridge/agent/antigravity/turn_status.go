@@ -378,6 +378,63 @@ func (n *nativeTrajectory) stalledBehindTool(conversationID string, turnStart, m
 	return false, cur
 }
 
+// stalledWithoutTool checks native trajectory progress when stream-json went
+// silent with no tracked activeTools (for example, background steps or
+// scheduled timers that never emitted a stream tool event). Unlike
+// stalledBehindTool, it requires positive native evidence of progress or an
+// active non-planner/scheduled step so genuinely hung planner turns still stop
+// promptly on the first stall interval.
+func (n *nativeTrajectory) stalledWithoutTool(conversationID string, turnStart, turnLast int, prev trajStallState, logSig string, now time.Time) (bool, trajStallState) {
+	steps := n.Trajectory.Steps
+	if n.Trajectory.CascadeID != conversationID || n.NumTotalSteps != len(steps) || len(steps) == 0 || turnStart < 0 || turnStart >= len(steps) {
+		return true, trajStallState{}
+	}
+	last := steps[len(steps)-1]
+	if n.Status == "CASCADE_RUN_STATUS_IDLE" {
+		hasRunningTask := false
+		for _, step := range steps[turnStart:] {
+			if step.Status != "CORTEX_STEP_STATUS_RUNNING" || step.isDaemonTask() {
+				continue
+			}
+			if step.hasUnexpiredSchedule(now) {
+				return false, trajStallState{}
+			}
+			hasRunningTask = true
+		}
+		cur := trajStallState{
+			status:     n.Status,
+			steps:      len(steps),
+			lastStatus: last.Status,
+			logSig:     logSig,
+		}
+		if !hasRunningTask {
+			return true, cur
+		}
+		if prev.steps > 0 && cur == prev {
+			return true, cur
+		}
+		return false, cur
+	}
+	if n.Status != "CASCADE_RUN_STATUS_RUNNING" {
+		return true, trajStallState{}
+	}
+	if last.Status == "CORTEX_STEP_STATUS_RUNNING" && last.Type != "CORTEX_STEP_TYPE_PLANNER_RESPONSE" {
+		return false, trajStallState{}
+	}
+	if len(steps) <= turnLast+1 {
+		return true, trajStallState{}
+	}
+	cur := trajStallState{
+		status:     n.Status,
+		steps:      len(steps),
+		lastStatus: last.Status,
+	}
+	if prev.steps > 0 && cur == prev {
+		return true, cur
+	}
+	return false, cur
+}
+
 // currentTurnRejection returns "" when the native record proves the current
 // turn completed cleanly and produced exactly this response; otherwise a
 // content-free reason code.

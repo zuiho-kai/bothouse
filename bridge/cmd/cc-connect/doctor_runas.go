@@ -20,32 +20,6 @@ import (
 	"github.com/chenhg5/cc-connect/core"
 )
 
-// runDoctor dispatches `cc-connect doctor ...`. Today the only subcommand
-// is `user-isolation`, but this function is the growth point for future
-// diagnostics.
-func runDoctor(args []string) {
-	if len(args) == 0 || isHelpArg(args[0]) {
-		out := os.Stderr
-		if len(args) > 0 {
-			out = os.Stdout
-		}
-		fmt.Fprintln(out, "usage: bothouse doctor <subcommand>")
-		fmt.Fprintln(out, "subcommands:")
-		fmt.Fprintln(out, "  user-isolation   audit run_as_user projects and emit an isolation report")
-		if len(args) == 0 {
-			os.Exit(2)
-		}
-		return
-	}
-	switch args[0] {
-	case "user-isolation":
-		runDoctorUserIsolation(args[1:])
-	default:
-		fmt.Fprintf(os.Stderr, "unknown doctor subcommand %q\n", args[0])
-		os.Exit(2)
-	}
-}
-
 // runDoctorUserIsolation runs preflight + isolation probe for one or all
 // projects that have run_as_user set, writes a JSON report per project,
 // and exits 0 on full clean, 1 otherwise.

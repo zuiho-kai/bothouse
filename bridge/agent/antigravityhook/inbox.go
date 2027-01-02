@@ -87,6 +87,21 @@ func (b *Inbox) Open() error {
 	return nil
 }
 
+// IsClosed reports whether the inbox has already been drained or marked closed
+// by the Stop hook. Callers can check it before running side effects such as
+// archiving attachments, while PutWithID still enforces the closed state under
+// the directory lock.
+func (b *Inbox) IsClosed() bool {
+	b.mu.Lock()
+	drained := b.drained
+	b.mu.Unlock()
+	if drained {
+		return true
+	}
+	_, err := os.Stat(filepath.Join(b.Dir, inboxClosed))
+	return err == nil
+}
+
 // Put adds one message for the running turn; ErrTurnEnding once its Stop hook let it end.
 func (b *Inbox) Put(text string) error {
 	return b.PutWithID("", text)

@@ -12,7 +12,7 @@ import (
 )
 
 func runMemory(args []string) {
-	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
+	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		fmt.Println("Usage: cc-connect memory <forget|pending|check-zones> [options]")
 		fmt.Println("  forget --session <id> [--wiki <dir>] [--dry-run | --confirm] [--json]")
 		fmt.Println("  pending <list|enqueue|approve|reject> [--wiki <dir>] [--json]")

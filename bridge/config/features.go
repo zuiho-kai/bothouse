@@ -230,6 +230,9 @@ var featureSwitches = []FeatureSwitch{
 	gPlain("channel_isolation.enabled", false, "频道记忆与上下文隔离", "按频道屏蔽指定角色访问记忆、历史会话、任务同步、知识库整理及跨频道上下文（需配合频道隔离规则；不阻断同系统账号直接读盘）。",
 		"Channel memory & context isolation", "Block selected roles from accessing a channel's memory, history, task sync, wiki export/ingest, and cross-channel context (configure rules via CLI or Channel Isolation; does not block same-OS-user direct disk reads).",
 		func(c *Config) *bool { return &c.ChannelIsolation.Enabled }),
+	g("relay.bot_loop_protection.enabled", true, false, "频道级双 Bot 熔断保护", "同一频道短时间内仅由 Bot 连续互相触发而无真人介入时自动熔断暂停转发，真人发言或重置后恢复。",
+		"Channel bot-loop circuit breaker", "Automatically pause bot-to-bot forwarding in a channel when bots trigger each other rapidly without human participation.",
+		func(c *Config) **bool { return &c.Relay.BotLoopProtection.Enabled }),
 
 	// ── per project ──
 	p("auto_compress.enabled", false, false, "自动压缩上下文", "上下文太长时自动压缩一次。",

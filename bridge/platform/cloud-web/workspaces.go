@@ -53,7 +53,7 @@ func (p *Platform) teamWorkspaceRequest(ctx context.Context, op, chatID, name st
 		// Only a gateway that told its capabilities without team_workspace does not support it
 		// (code review of PR #139, item 3).
 		if k, ok := p.tp.(interface{ CapabilitiesKnown() bool }); ok && !k.CapabilitiesKnown() {
-			return wireTeamWorkspaceAck{}, fmt.Errorf("cloud_web: gateway capabilities not known yet (not registered), retry later")
+			return wireTeamWorkspaceAck{}, fmt.Errorf("cloud_web: gateway capabilities not known yet (not registered), retry later: %w", core.ErrPlatformNotReady)
 		}
 		return wireTeamWorkspaceAck{}, fmt.Errorf("cloud_web: gateway has no %s capability: %w", capTeamWorkspace, core.ErrNotTeamChannel)
 	}

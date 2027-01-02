@@ -233,6 +233,7 @@ var topLevelCommandHandlers = map[string]func([]string){
 	"model":        runModel,
 	"proactive":    runProactive,
 	"workspace":    runWorkspace,
+	"checkpoint":   runCheckpoint,
 	"channel":      runChannel,
 	"ctx":          runCtx,
 	"timer":        runTimer,
@@ -441,21 +442,7 @@ func runMain() {
 	defer dataDirLock.Release()
 	// Only the server owns the daemon log. Agent-side commands can inherit
 	// CC_LOG_FILE while running in a read-only sandbox.
-	var logWriter io.Writer
-	var logCloser io.Closer
-	if logFile := os.Getenv("CC_LOG_FILE"); logFile != "" {
-		maxSize, maxSizeSrc := resolveLogMaxSize(preScanLogMaxSizeFlag(os.Args[1:]))
-		maxBackups, maxBackupsSrc := resolveLogMaxBackups(preScanLogMaxBackupsFlag(os.Args[1:]))
-		fmt.Fprintf(os.Stderr, "log: redirecting to %s with max_size=%d bytes (source: %s), max_backups=%d (source: %s)\n", logFile, maxSize, maxSizeSrc, maxBackups, maxBackupsSrc)
-		w, err := daemon.NewRotatingWriter(logFile, maxSize, maxBackups)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "failed to open log file %s: %v\n", logFile, err)
-			os.Exit(1)
-		}
-		logWriter = w
-		logCloser = w
-		slog.SetDefault(slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: slog.LevelInfo})))
-	}
+	logWriter, logCloser := setupDaemonLogRotation(os.Args[1:])
 
 	core.ClearUserQuit(configPath) // #3061: running again, so the channel page may revive it after a crash
 	core.InitLineHealth(configPath)
@@ -1033,6 +1020,13 @@ func runMain() {
 		mgmtSrv.SetSecretDataDir(cfg.DataDir)
 		mgmtSrv.SetKeyRequestOpener(keyRequestOpener(cfg.Management.Host, port, cfg.Management.Token))
 		mgmtSrv.SetConfigFilePath(configPath)
+		if initialHash, err := core.ComputeConfigFileHash(configPath); err == nil {
+			mgmtSrv.SetAppliedConfigHash(initialHash)
+		}
+		mgmtSrv.SetConfigValidator(func(path string) error {
+			_, err := config.ValidateConfigFile(path, false)
+			return err
+		})
 		wireGlobalSettings(mgmtSrv)
 		wireFeatures(mgmtSrv)
 		wireAutostart(mgmtSrv)
@@ -1114,7 +1108,14 @@ func runMain() {
 	rt.setReady(true)
 	watchCtx, watchCancel := context.WithCancel(context.Background())
 	defer watchCancel()
-	go watchConfigAccess(watchCtx, configPath, rt.runningEnginesByName, cfg, withStartedEntriesLookup(rt.startedEntriesForEngine))
+	watchOpts := []func(*configAccessWatcher){withStartedEntriesLookup(rt.startedEntriesForEngine)}
+	if mgmtSrv != nil {
+		watchOpts = append(watchOpts, withConfigWatchCallbacks(
+			func(err error) { mgmtSrv.RecordConfigReloadError(err.Error()) },
+			func() { mgmtSrv.ClearConfigReloadError() },
+		))
+	}
+	go watchConfigAccess(watchCtx, configPath, rt.runningEnginesByName, cfg, watchOpts...)
 	// #2349: tell the owner when startup had to put the last good config back (platforms need a moment to connect).
 	go func() { time.Sleep(20 * time.Second); core.FlushLineHealthStartNote(rt.runningEngines()) }()
 
@@ -2059,6 +2060,10 @@ Commands:
     status           Show daemon status
     logs             View daemon logs (-f to follow, -n N for last N lines)
 
+  doctor             Run read-only diagnostics (processes, symlinks, channels, gate/rerank, config drift, LaunchAgent)
+                     (--json for structured output, --fix for whitelisted safe reversible fixes)
+    user-isolation   Audit run_as_user projects and emit an isolation report
+
   send               Send a message to an active session via internal API
                      (-m <text> | --stdin, -p <project>, -s <session>)
 
@@ -2306,6 +2311,9 @@ func configuredLeadCandidates(dataDir string, projs []config.ProjectConfig) []co
 // and once per config reload (not per project).
 func applyGlobalRuntimeSettings(cfg *config.Config) {
 	core.SetAuxDigestEndpoint(cfg.AuxModels.Resolve("digest"))
+	blp := cfg.Relay.BotLoopProtection
+	blpEnabled := blp.Enabled == nil || *blp.Enabled
+	core.ConfigureBotLoopProtection(blpEnabled, blp.MaxRounds, time.Duration(blp.WindowSecs)*time.Second)
 	if err := team.LoadExitRulesFile(cfg.Team.ExitRulesFile); err != nil {
 		slog.Warn("config: failed to load [team] exit_rules_file; keeping previous rules", "path", cfg.Team.ExitRulesFile, "error", err)
 	}

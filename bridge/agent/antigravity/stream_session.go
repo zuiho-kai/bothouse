@@ -186,12 +186,13 @@ func streamIdleResultError(status, detail string) error {
 
 // CancelTurn: the stream transport keeps one agy process for the whole
 // conversation and agy's stream-json input has no cancel event, so a single turn
-// cannot be stopped without stopping the process. Returning an error makes core
-// fall back to Close; the next message resumes the saved conversation in a new
-// process (as after a turn timeout). Overrides the embedded per-turn CancelTurn,
-// which only works for the one-process-per-turn transport.
+// cannot be stopped without stopping the process. Returning ErrCancelTurnUnsupported
+// makes core fall back to Close cleanly without logging an unexpected warning;
+// the next message resumes the saved conversation in a new process (as after a
+// turn timeout). Overrides the embedded per-turn CancelTurn, which only works
+// for the one-process-per-turn transport.
 func (s *streamSession) CancelTurn() error {
-	return fmt.Errorf("antigravity: stream transport cannot cancel a single turn")
+	return fmt.Errorf("antigravity: stream transport cannot cancel a single turn: %w", core.ErrCancelTurnUnsupported)
 }
 
 // NeedsRecycle implements core.SessionRecycleChecker. It reports whether a
@@ -275,15 +276,16 @@ func (s *streamSession) checkStall() {
 	if rearmIfWaiting() {
 		return
 	}
-	if len(s.activeTools) > 0 {
+	hasActiveTools := len(s.activeTools) > 0
+	if hasActiveTools || s.turn.seen {
 		quota := s.quota
 		convID := s.turn.conversationID
 		if convID == "" {
 			convID = s.CurrentSessionID()
 		}
-		turnStart := 0
+		turnStart, turnLast := 0, -1
 		if s.turn.seen {
-			turnStart = s.turn.start
+			turnStart, turnLast = s.turn.start, s.turn.last
 		}
 		maxToolIdx := -1
 		for idx := range s.activeTools {
@@ -319,6 +321,20 @@ func (s *streamSession) checkStall() {
 				slog.Warn("antigravity: stall trajectory probe failed", "error", err)
 			} else if traj != nil {
 				stalled, nextTraj = traj.stalledBehindTool(convID, turnStart, maxToolIdx, prevTraj, logSig, time.Now())
+			}
+			if !stalled {
+				s.stalledTraj = nextTraj
+				timer.Reset(s.stallTimeout)
+				s.mu.Unlock()
+				return
+			}
+		} else if quota != nil && convID != "" {
+			stalled := true
+			var nextTraj trajStallState
+			if err != nil {
+				slog.Warn("antigravity: stall trajectory probe failed", "error", err)
+			} else if traj != nil {
+				stalled, nextTraj = traj.stalledWithoutTool(convID, turnStart, turnLast, prevTraj, logSig, time.Now())
 			}
 			if !stalled {
 				s.stalledTraj = nextTraj

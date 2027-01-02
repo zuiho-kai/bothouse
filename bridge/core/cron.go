@@ -54,6 +54,11 @@ type CronJob struct {
 	// FailStreak: runs failed in a row since the last success. The first failure of a streak
 	// wakes the job's own session to look into it (cron_fail_wake.go); later ones do not.
 	FailStreak int `json:"fail_streak,omitempty"`
+	// NextRetryAt holds the earliest time the next scheduled run is allowed after repeated failures.
+	NextRetryAt time.Time `json:"next_retry_at,omitempty"`
+	// CircuitBroken stops automatic scheduled runs after too many consecutive failures until
+	// the job is edited, re-enabled, or run manually to success.
+	CircuitBroken bool `json:"circuit_broken,omitempty"`
 
 	resumeCron  *TurnJournalEntry
 	eventEnv    []string        // the firing event as CC_EVENT* variables, for an exec run (cron_event.go)
@@ -81,7 +86,17 @@ func (j *CronJob) IsShellJob() bool {
 	return j.Exec != ""
 }
 
-const defaultCronJobTimeout = 30 * time.Minute
+const (
+	defaultCronJobTimeout = 30 * time.Minute
+
+	// Fast-trip jobs targeting an unregistered project so orphaned crons stop flooding logs.
+	cronProjectNotFoundTripStreak = 3
+	// Start exponential backoff at this failure streak and circuit-break at cronCircuitBreakStreak.
+	cronBackoffStartStreak = 4
+	cronCircuitBreakStreak = 10
+	cronBackoffBase        = 5 * time.Minute
+	cronBackoffMax         = 2 * time.Hour
+)
 
 var (
 	ErrCronJobNotFound      = errors.New("cron job not found")
@@ -183,9 +198,10 @@ type cronWrite struct {
 }
 
 type cronMark struct {
-	err    error
-	streak int
-	at     time.Time
+	err     error
+	streak  int
+	at      time.Time
+	tripped bool
 }
 
 // Adjacent finishes waiting for the store may share one atomic write.
@@ -281,12 +297,56 @@ func (s *CronStore) Remove(id string) bool {
 	return false
 }
 
+func clearCronBreaker(j *CronJob) {
+	j.FailStreak = 0
+	j.NextRetryAt = time.Time{}
+	j.CircuitBroken = false
+	j.LastError = ""
+}
+
+func cronBackoffDelay(streak int) time.Duration {
+	if streak < cronBackoffStartStreak {
+		return 0
+	}
+	shift := streak - cronBackoffStartStreak
+	if shift > 10 {
+		shift = 10
+	}
+	d := cronBackoffBase << shift
+	if d > cronBackoffMax {
+		d = cronBackoffMax
+	}
+	return d
+}
+
+// ResetBreaker clears persisted backoff and circuit-breaker state for id.
+func (s *CronStore) ResetBreaker(id string) bool {
+	w := s.lockWrite("", nil)
+	defer s.unlockWrite(w)
+	for _, j := range s.jobs {
+		if j.ID == id {
+			if !j.CircuitBroken && j.FailStreak == 0 && j.NextRetryAt.IsZero() {
+				return false
+			}
+			clearCronBreaker(j)
+			if err := s.save(); err != nil {
+				slog.Warn("cron: failed to save after reset breaker", "error", err)
+			}
+			return true
+		}
+	}
+	return false
+}
+
 func (s *CronStore) SetEnabled(id string, enabled bool) bool {
 	w := s.lockWrite("", nil)
 	defer s.unlockWrite(w)
 	for _, j := range s.jobs {
 		if j.ID == id {
 			j.Enabled = enabled
+			if enabled && (j.CircuitBroken || !j.NextRetryAt.IsZero()) {
+				clearCronBreaker(j)
+			}
 			if err := s.save(); err != nil {
 				slog.Warn("cron: failed to save after set enabled", "error", err)
 			}
@@ -336,10 +396,15 @@ func (s *CronStore) MarkRun(id string, err error) int {
 // Return this attempt's timestamp too: a run snapshot may predate another
 // attempt, and failure wake-ups use the timestamp as part of their identity.
 func (s *CronStore) markRun(id string, err error) (int, time.Time) {
+	streak, at, _ := s.markRunWithTripped(id, err)
+	return streak, at
+}
+
+func (s *CronStore) markRunWithTripped(id string, err error) (int, time.Time, bool) {
 	m := &cronMark{err: err}
 	w := s.lockWrite(id, m)
 	if w == nil {
-		return m.streak, m.at
+		return m.streak, m.at, m.tripped
 	}
 	defer s.unlockWrite(w)
 	changed := false
@@ -351,11 +416,22 @@ func (s *CronStore) markRun(id string, err error) (int, time.Time) {
 		delete(w.marks, j.ID)
 		j.LastRun = time.Now()
 		if r.err != nil {
+			wasBroken := j.CircuitBroken
 			j.LastError = r.err.Error()
 			j.FailStreak++
+			tripAt := cronCircuitBreakStreak
+			if errors.Is(r.err, ErrCronProjectNotFound) {
+				tripAt = cronProjectNotFoundTripStreak
+			}
+			if j.FailStreak >= tripAt {
+				j.CircuitBroken = true
+				j.NextRetryAt = time.Time{}
+				r.tripped = !wasBroken
+			} else if d := cronBackoffDelay(j.FailStreak); d > 0 {
+				j.NextRetryAt = j.LastRun.Add(d)
+			}
 		} else {
-			j.LastError = ""
-			j.FailStreak = 0
+			clearCronBreaker(j)
 		}
 		r.streak, r.at = j.FailStreak, j.LastRun
 		changed = true
@@ -368,7 +444,7 @@ func (s *CronStore) markRun(id string, err error) (int, time.Time) {
 			slog.Warn("cron: failed to save after mark run", "error", saveErr)
 		}
 	}
-	return m.streak, m.at
+	return m.streak, m.at, m.tripped
 }
 
 // List and its filtered variants return snapshots. Callers format the
@@ -437,6 +513,16 @@ func (s *CronStore) Update(id string, field string, value any) bool {
 			if err := updateJobField(j, field, value); err != nil {
 				return false
 			}
+			switch field {
+			case "project", "session_key", "cron_expr", "prompt", "exec", "work_dir", "executor", "model":
+				if j.CircuitBroken || !j.NextRetryAt.IsZero() {
+					clearCronBreaker(j)
+				}
+			case "enabled":
+				if j.Enabled && (j.CircuitBroken || !j.NextRetryAt.IsZero()) {
+					clearCronBreaker(j)
+				}
+			}
 			if saveErr := s.save(); saveErr != nil {
 				slog.Warn("cron: failed to save after update", "error", saveErr)
 			}
@@ -446,7 +532,14 @@ func (s *CronStore) Update(id string, field string, value any) bool {
 	return false
 }
 
-var cronReadOnlyFields = map[string]bool{"id": true, "created_at": true, "last_run": true, "last_error": true}
+var cronReadOnlyFields = map[string]bool{
+	"id":             true,
+	"created_at":     true,
+	"last_run":       true,
+	"last_error":     true,
+	"next_retry_at":  true,
+	"circuit_broken": true,
+}
 
 // EditedCronJob returns a copy of job with one field changed, checked the way a new job is
 // (validateCronJob, cron expression). Every edit entry decides on this copy, so an edit cannot
@@ -694,6 +787,12 @@ func (cs *CronScheduler) Start() error {
 	cs.started = true
 	jobs := cs.store.List()
 	for _, job := range jobs {
+		if job.CircuitBroken && cs.engines[job.Project] != nil && strings.Contains(job.LastError, ErrCronProjectNotFound.Error()) {
+			cs.store.ResetBreaker(job.ID)
+			job.CircuitBroken = false
+			job.FailStreak = 0
+			job.NextRetryAt = time.Time{}
+		}
 		if !job.Enabled || job.IsEventJob() {
 			continue
 		}
@@ -1033,6 +1132,16 @@ func (cs *CronScheduler) runJobWithWait(schedule context.Context, job *CronJob, 
 	if !manual && !job.Enabled {
 		return nil
 	}
+	if !manual {
+		if job.CircuitBroken {
+			slog.Debug("cron: skipping circuit-broken job", "id", job.ID, "project", job.Project, "streak", job.FailStreak)
+			return nil
+		}
+		if !job.NextRetryAt.IsZero() && time.Now().Before(job.NextRetryAt) {
+			slog.Debug("cron: skipping job in failure backoff", "id", job.ID, "project", job.Project, "streak", job.FailStreak, "next_retry_at", job.NextRetryAt)
+			return nil
+		}
+	}
 	if job.isForumNight() {
 		cs.runForumNight(schedule, job)
 		return nil
@@ -1046,10 +1155,15 @@ func (cs *CronScheduler) runJobWithWait(schedule context.Context, job *CronJob, 
 		if job.resumeCron != nil {
 			return ErrCronProjectNotFound
 		}
-		slog.Error("cron: project not found", "job", job.ID, "project", job.Project, "manual", manual)
-		err := fmt.Errorf("project %q not found", job.Project)
-		cs.store.MarkRun(job.ID, err)
-		cs.notifyFailure(job, err)
+		err := fmt.Errorf("%w: %q", ErrCronProjectNotFound, job.Project)
+		streak, _, tripped := cs.store.markRunWithTripped(job.ID, err)
+		if tripped {
+			slog.Warn("cron: project not found; job circuit-broken", "job", job.ID, "project", job.Project, "streak", streak)
+			cs.notifyFailure(job, fmt.Errorf("已连续 %d 次找不到所属项目，自动熔断停止空刷（修复配置或重新启用后恢复）：%w", streak, err))
+		} else {
+			slog.Error("cron: project not found", "job", job.ID, "project", job.Project, "manual", manual, "streak", streak)
+			cs.notifyFailure(job, err)
+		}
 		return nil
 	}
 	// Pinned jobs check their actual CLI's quota in ExecuteCronJob. Never
@@ -1141,12 +1255,17 @@ func (cs *CronScheduler) runJobWithWait(schedule context.Context, job *CronJob, 
 		return nil
 	}
 
-	streak, at := cs.store.markRun(job.ID, err)
+	streak, at, tripped := cs.store.markRunWithTripped(job.ID, err)
 	boardTouchJob(engine, job.SessionKey) // maomao fork: next run on the channel task board
 
 	if err != nil {
-		slog.Error("cron: job failed", "id", job.ID, "manual", manual, "error", err, "streak", streak)
-		cs.notifyFailure(job, err)
+		if tripped {
+			slog.Warn("cron: job circuit-broken after consecutive failures", "id", job.ID, "project", job.Project, "manual", manual, "streak", streak, "error", err)
+			cs.notifyFailure(job, fmt.Errorf("已连续失败 %d 次触发熔断暂停自动执行（修改任务或重新启用后恢复）：%w", streak, err))
+		} else {
+			slog.Error("cron: job failed", "id", job.ID, "manual", manual, "error", err, "streak", streak)
+			cs.notifyFailure(job, err)
+		}
 		wake := *job
 		wake.LastRun = at
 		if job.Executor == "" {

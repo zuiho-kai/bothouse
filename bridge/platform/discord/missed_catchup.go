@@ -34,6 +34,13 @@ func snowflakeAt(t time.Time) string {
 	return strconv.FormatInt(ms<<22, 10)
 }
 
+func wrapMissedMessagesErr(err error) error {
+	if isChannelGoneRESTErr(err) {
+		return fmt.Errorf("discord: missed messages: %w: %w", core.ErrChannelGone, err)
+	}
+	return fmt.Errorf("discord: missed messages: %w", err)
+}
+
 // MissedMessages implements core.MissedMessageReader: the posts in channelID after afterID,
 // posted since since, that would have started a turn, oldest first. They go through the same
 // filters as a live message (mention, allow lists, reply route, and the id dedup that keeps a
@@ -51,7 +58,7 @@ func (p *Platform) MissedMessages(channelID, afterID string, since time.Time) ([
 	for page := 0; page < missedMaxPages; page++ {
 		got, err := s.ChannelMessages(channelID, missedPageSize, "", after, "")
 		if err != nil {
-			return nil, fmt.Errorf("discord: missed messages: %w", err)
+			return nil, wrapMissedMessagesErr(err)
 		}
 		if len(got) == 0 {
 			break

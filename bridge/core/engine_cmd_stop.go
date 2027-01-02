@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -15,6 +16,8 @@ func (e *Engine) cmdStop(p Platform, msg *Message) {
 	// latest forked session, so resuming after /stop is safe and no longer
 	// triggers the recycling loop from issue #830.
 	iKey := e.interactiveKeyForSessionKey(msg.SessionKey)
+	MarkWatchdogPaused(msg.SessionKey, e.name, "user_stop")
+	cancelIdleWakesForKey(e, msg.SessionKey)
 	e.revokeInteractiveAuthorization(iKey)
 	noteTurnOutcome(e, iKey, outcomeStopped(outcomeReasonUserStop))
 	if !e.stopInteractiveSession(iKey, p, msg.ReplyCtx) {
@@ -48,6 +51,8 @@ func (e *Engine) cmdCancel(p Platform, msg *Message) {
 	slog.Info("cmdCancel: stopping execution and creating new session", "session_key", msg.SessionKey)
 
 	// Stop the current execution (like /stop)
+	MarkWatchdogPaused(msg.SessionKey, e.name, "user_cancel")
+	cancelIdleWakesForKey(e, msg.SessionKey)
 	e.revokeInteractiveAuthorization(interactiveKey)
 	noteTurnOutcome(e, interactiveKey, outcomeStopped(outcomeReasonUserStop))
 	stopped := e.stopInteractiveSession(interactiveKey, p, msg.ReplyCtx)
@@ -156,8 +161,13 @@ func (e *Engine) stopInteractiveStateWithQueue(sessionKey string, want *interact
 
 		cancelErr := canceller.CancelTurn()
 		if cancelErr != nil {
-			slog.Warn("agent session CancelTurn failed, falling back to Close",
-				"session_key", sessionKey, "error", cancelErr)
+			if errors.Is(cancelErr, ErrCancelTurnUnsupported) {
+				slog.Info("agent session CancelTurn unsupported on transport, falling back to Close",
+					"session_key", sessionKey, "error", cancelErr)
+			} else {
+				slog.Warn("agent session CancelTurn failed, falling back to Close",
+					"session_key", sessionKey, "error", cancelErr)
+			}
 			// Fall through to normal cleanup below.
 			e.interactiveMu.Lock()
 			goto normalCleanup
@@ -187,8 +197,11 @@ func (e *Engine) stopInteractiveStateWithQueue(sessionKey string, want *interact
 normalCleanup:
 	var closed chan struct{}
 	closing := state.agentCloseDone != nil
+	state.mu.Lock()
+	if state.retryCancel != nil {
+		state.retryCancel()
+	}
 	if keepQueued {
-		state.mu.Lock()
 		state.resetHandoff = true
 		if closing {
 			state.abortCloseDone = state.agentCloseDone
@@ -196,8 +209,8 @@ normalCleanup:
 			closed = make(chan struct{})
 			state.abortCloseDone = closed
 		}
-		state.mu.Unlock()
 	}
+	state.mu.Unlock()
 	state.markStopped()
 	// The turn closer owns the existing completion barrier. Keep it discoverable
 	// by the next message until that Close has actually finished; /stop must not

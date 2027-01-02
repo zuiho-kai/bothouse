@@ -10,6 +10,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/chenhg5/cc-connect/internal/codexhome"
 	"log/slog"
@@ -290,6 +291,15 @@ func (e *Engine) sweepIdleTeamWorkspaces(now time.Time) []string {
 			if pool, err = e.TeamWorkspacePool(chat); err == nil {
 				break
 			}
+			if errors.Is(err, ErrPlatformNotReady) {
+				slog.Debug("team workspace idle sweep: platform not ready, skipping", "platform", plat, "chat", chat, "error", err)
+				break
+			}
+			if errors.Is(err, ErrChannelGone) {
+				pruned := pruneDeadTeamChannel(e, chat)
+				slog.Info("team workspace idle sweep: pruned gone channel", "chat", chat, "pruned_sessions", pruned)
+				continue
+			}
 			slog.Warn("team workspace idle sweep: pool unreadable", "chat", chat, "error", err)
 		}
 		if err != nil {
@@ -332,6 +342,32 @@ func (e *Engine) sweepIdleTeamWorkspaces(now time.Time) []string {
 		}
 	}
 	return deleted
+}
+
+// pruneDeadTeamChannel removes a permanently gone channel (HTTP 404 Unknown Channel)
+// from every loaded session manager and clears any empty parent entry from team_workspaces.json.
+func pruneDeadTeamChannel(e *Engine, chat string) int {
+	pruned := 0
+	for _, sm := range e.allSessionManagers() {
+		pruned += sm.PruneChannel(chat)
+	}
+	if e.dataDir == "" {
+		return pruned
+	}
+	path := teamWorkspacePath(e.dataDir)
+	teamWorkspaceStore.mu.Lock()
+	defer teamWorkspaceStore.mu.Unlock()
+	st, err := loadTeamWorkspacesLocked(path)
+	if err != nil {
+		return pruned
+	}
+	if list, ok := st.Parents[chat]; ok && len(list) == 0 {
+		delete(st.Parents, chat)
+		if err := saveTeamWorkspacesLocked(path, st); err != nil {
+			slog.Warn("team workspace: saving after pruning gone parent failed", "chat", chat, "error", err)
+		}
+	}
+	return pruned
 }
 
 // dropGoneTeamWorkspaceRecords drops the pool record of every workspace whose channel the platform

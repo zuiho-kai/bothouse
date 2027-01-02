@@ -975,6 +975,61 @@ func (sm *SessionManager) recordPastAgentIDLocked(id string) {
 	sm.pastAgentIDs = append(sm.pastAgentIDs, id)
 }
 
+// PruneChannel removes persisted sessions for a permanently gone channel (e.g., HTTP 404
+// Unknown Channel), preserving every associated agent session ID in pastAgentIDs so usage
+// accounting remains accurate. Returns the number of removed session records.
+func (sm *SessionManager) PruneChannel(chat string) int {
+	if sm == nil || chat == "" {
+		return 0
+	}
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+
+	var matchedKeys []string
+	for k := range sm.userSessions {
+		if chatOf(k) == chat {
+			matchedKeys = append(matchedKeys, k)
+		}
+	}
+	for k := range sm.activeSession {
+		if chatOf(k) == chat && !slices.Contains(matchedKeys, k) {
+			matchedKeys = append(matchedKeys, k)
+		}
+	}
+	for k := range sm.userMeta {
+		if chatOf(k) == chat && !slices.Contains(matchedKeys, k) {
+			matchedKeys = append(matchedKeys, k)
+		}
+	}
+	if len(matchedKeys) == 0 {
+		return 0
+	}
+	pruned := 0
+	for _, k := range matchedKeys {
+		for _, sid := range sm.userSessions[k] {
+			if s := sm.sessions[sid]; s != nil {
+				s.mu.Lock()
+				agentID := s.AgentSessionID
+				past := slices.Clone(s.PastAgentSessionIDs)
+				s.mu.Unlock()
+				sm.recordPastAgentIDLocked(agentID)
+				for _, pid := range past {
+					sm.recordPastAgentIDLocked(pid)
+				}
+			}
+			sm.removeSessionRecordLocked(sid)
+			pruned++
+		}
+		delete(sm.userSessions, k)
+		delete(sm.activeSession, k)
+		delete(sm.userMeta, k)
+		delete(sm.activation, k)
+		delete(sm.resetting, k)
+	}
+	sm.saveLocked()
+	return pruned
+}
+
 // keepPastAgentIDsLocked takes over the agent session IDs of records removed from userKey. They go
 // to userKey's active session: readers of the store file (channel isolation, scoring) tell which
 // chat a transcript belongs to by the record that lists it. Without one they stay with the manager.

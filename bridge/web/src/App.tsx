@@ -33,6 +33,7 @@ import ForumPage from '@/pages/Forum/ForumPage';
 import GlobalTasks from '@/pages/Tasks/GlobalTasks';
 import InboxPage from '@/pages/Inbox/InboxPage';
 import MobileControlPage from '@/pages/MobileControl/MobileControlPage';
+import ReviewPage from '@/pages/Review/ReviewPage';
 import DesktopShell from '@/pages/Desktop/DesktopShell';
 import KeyRequestPage from '@/pages/KeyRequest/KeyRequestPage';
 
@@ -123,6 +124,7 @@ export default function App() {
         <Route path="isolation" element={<IsolationPage />} />
         <Route path="forum" element={<ForumPage />} />
         <Route path="inbox" element={<InboxPage />} />
+        <Route path="review" element={<ReviewPage />} />
         <Route path="plugins" element={<PluginHubPage />} />
         <Route path="plugins/dsh" element={<KeepQueryRedirect to="/plugins" />} />
         <Route path="plugins/pet" element={<Navigate to="/plugins" replace />} />
