@@ -2898,11 +2898,20 @@ func TestCUJ_Permission2_SessionApproveAllAcrossTurnCloseAndReset(t *testing.T) 
 }
 
 func TestCUJ_TeamArchiveBoardOnlyGoalDelayedReportAndResume(t *testing.T) {
+	for _, caller := range []string{"lead", "worker"} {
+		t.Run(caller, func(t *testing.T) { runArchiveAndResume(t, caller) })
+	}
+}
+
+func runArchiveAndResume(t *testing.T, caller string) {
 	p := newStubForumPlatform()
 	e := NewEngine("lead", &stubAgent{}, []Platform{p}, "", LangEnglish)
 	e.dataDir = t.TempDir()
 	e.SetTeam(t.TempDir(), "lead", true)
 	e.ensureTeamWS()
+	worker := NewEngine("worker", &stubAgent{}, nil, "", LangEnglish)
+	worker.dataDir = e.dataDir
+	worker.SetTeam(e.team.dir, "worker", false)
 	writeBoard := func(name string, rows ...map[string]any) {
 		t.Helper()
 		var buf strings.Builder
@@ -2918,7 +2927,7 @@ func TestCUJ_TeamArchiveBoardOnlyGoalDelayedReportAndResume(t *testing.T) {
 	}
 	writeBoard(team.TaskBoardFile, map[string]any{
 		"id": 21, "what": "board-only protected goal", "short": "protected goal",
-		"status": "在做", "who": "lead", "at": "12-01 10:00",
+		"status": "在做", "who": worker.name, "executor": worker.name, "at": "12-01 10:00",
 		"chat": "discord:chatA", "sk": "discord:chatA", "dispatcher": e.name,
 		"goal": true, "closure_original": "deliver feature end to end",
 	})
@@ -2927,7 +2936,7 @@ func TestCUJ_TeamArchiveBoardOnlyGoalDelayedReportAndResume(t *testing.T) {
 		t.Fatalf("initial forum post = %+v, want active unarchived post", fp)
 	}
 
-	s := &APIServer{engines: map[string]*Engine{e.name: e}}
+	s := &APIServer{engines: map[string]*Engine{e.name: e, worker.name: worker}}
 	transition := func(body string) (int, TeamTaskTransitionResult) {
 		rec := httptest.NewRecorder()
 		s.handleTeamTaskTransition(rec, httptest.NewRequest(http.MethodPost, "/team/task/transition", strings.NewReader(body)))
@@ -2950,7 +2959,7 @@ func TestCUJ_TeamArchiveBoardOnlyGoalDelayedReportAndResume(t *testing.T) {
 	writeBoard(team.TaskBoardFile)
 	writeBoard(team.TaskBoardDoneFile, map[string]any{
 		"id": 21, "what": "board-only protected goal", "short": "protected goal",
-		"status": "已归档", "who": "lead", "at": "12-01 10:00", "done_at": "12-01 10:05",
+		"status": "已归档", "who": worker.name, "executor": worker.name, "at": "12-01 10:00", "done_at": "12-01 10:05",
 		"chat": "discord:chatA", "sk": "discord:chatA", "dispatcher": e.name,
 		"goal": true, "archived": true, "archive_why": "replaced by newer plan",
 	})
@@ -2969,21 +2978,21 @@ func TestCUJ_TeamArchiveBoardOnlyGoalDelayedReportAndResume(t *testing.T) {
 	}
 
 	// Action 3: Explicitly resume the archived goal from its owning chat and verify visible state reopens.
-	chk := checkWS(`{"board":21,"action":"resume","project":"lead","session_key":"discord:chatA"}`)
+	chk := checkWS(`{"board":21,"action":"resume","project":"` + caller + `","session_key":"discord:chatA"}`)
 	if !chk.Allowed || chk.State != string(TeamTaskClosed) {
 		t.Fatalf("resume check after board-only archive = %+v, want allowed closed", chk)
 	}
-	if code, res := transition(`{"id":21,"to":"paused","reopen":true,"project":"lead","session_key":"discord:chatA"}`); code != http.StatusOK || !res.Known || res.State != string(TeamTaskPaused) {
+	if code, res := transition(`{"id":21,"to":"paused","reopen":true,"project":"` + caller + `","session_key":"discord:chatA"}`); code != http.StatusOK || !res.Known || res.State != string(TeamTaskPaused) {
 		t.Fatalf("reopen transition = %d %+v, want 200 known=true paused", code, res)
 	}
 	writeBoard(team.TaskBoardDoneFile)
 	writeBoard(team.TaskBoardFile, map[string]any{
 		"id": 21, "what": "board-only protected goal", "short": "protected goal",
-		"status": "待接续", "who": "lead", "at": "12-01 10:10", "paused": "12-01 10:10",
+		"status": "待接续", "who": chk.Board["who"], "executor": chk.Board["executor"], "at": "12-01 10:10", "paused": "12-01 10:10",
 		"chat": "discord:chatA", "sk": "discord:chatA", "dispatcher": e.name, "goal": true,
 	})
 	e.syncTaskForum()
-	if fp := p.post("th1"); fp.archived || fp.tag != TaskForumTagPaused || strings.Contains(fp.card, "**📦 已归档**") {
+	if fp := p.post("th1"); fp.archived || fp.tag != TaskForumTagPaused || strings.Contains(fp.card, "**📦 已归档**") || !strings.Contains(fp.card, worker.name) {
 		t.Fatalf("post after resume = %+v, want unarchived paused post", fp)
 	}
 }
