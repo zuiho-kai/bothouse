@@ -238,6 +238,7 @@ var topLevelCommandHandlers = map[string]func([]string){
 	"timer":        runTimer,
 	"vent":         runVent,
 	"secret":       runSecret,
+	"memory":       runMemory,
 	"at":           runTimer,
 	"relay":        runRelay,
 	"sessions":     runSessions,
