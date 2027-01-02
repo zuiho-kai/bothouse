@@ -10,14 +10,22 @@ export interface QuotaEntry {
   quota?: Quota | null
   tightest?: QuotaWindow
   left?: number
-  /** #3116: the member's CLI is not logged in, so no quota can ever show until it is. */
+  /** The member's CLI is not logged in, so no quota can show until sign-in completes. */
   needsLogin?: boolean
+  /** True when usage reached or exceeded the 80% warning threshold. */
+  quotaWarning?: boolean
+  warningBadgeText?: string
+  warningDetailText?: string
+  /** CLI login command shown with a one-click copy action when login expired. */
+  loginCommand?: string
+  copyLoginLabel?: string
+  copiedLoginLabel?: string
 }
 
 // 来源：沿用两端底部栏最多展示五位成员，超过时保留四位并展开其余成员。
 const MAX_INLINE_ROLES = 5
 function level(left: number): 'low' | 'mid' | 'ok' {
-  return left < LOW ? 'low' : left < MID ? 'mid' : 'ok'
+  return left <= LOW ? 'low' : left < MID ? 'mid' : 'ok'
 }
 function fmtShortReset(sec: number, t: QuotaTranslate): string {
   if (sec < 3600) return t('quotaMinutesShort', { m: Math.max(1, Math.ceil(sec / 60)) })
@@ -26,19 +34,48 @@ function fmtShortReset(sec: number, t: QuotaTranslate): string {
 }
 
 export function QuotaBar({ entries, t, testId }: { entries: readonly QuotaEntry[]; t: QuotaTranslate; testId?: string }) {
-  const [activeId, setActiveId] = useState<string | undefined>()
+  const [hoverId, setHoverId] = useState<string | undefined>()
+  const [pinnedId, setPinnedId] = useState<string | undefined>()
   const [overflowOpen, setOverflowOpen] = useState(false)
+  const [copiedId, setCopiedId] = useState<string | undefined>()
+  const activeId = pinnedId ?? hoverId
+  useEffect(() => {
+    if (!copiedId) return
+    const timer = window.setTimeout(() => setCopiedId(undefined), 2000)
+    return () => { window.clearTimeout(timer) }
+  }, [copiedId])
   useEffect(() => {
     if (activeId === undefined && !overflowOpen) return
     const key = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setActiveId(undefined)
+        setHoverId(undefined)
+        setPinnedId(undefined)
         setOverflowOpen(false)
       }
     }
     document.addEventListener('keydown', key)
     return () => { document.removeEventListener('keydown', key) }
   }, [activeId, overflowOpen])
+
+  const copyCommand = async (entryId: string, cmd: string) => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(cmd)
+      } else {
+        const ta = document.createElement('textarea')
+        ta.value = cmd
+        ta.style.position = 'fixed'
+        ta.style.opacity = '0'
+        document.body.appendChild(ta)
+        ta.select()
+        document.execCommand('copy')
+        ta.remove()
+      }
+      setCopiedId(entryId)
+    } catch {
+      setCopiedId(entryId)
+    }
+  }
 
   if (entries.length === 0) return null
 
@@ -53,7 +90,7 @@ export function QuotaBar({ entries, t, testId }: { entries: readonly QuotaEntry[
       className={css.statusBar}
       data-testid={testId}
       aria-label={t('quotaTitle')}
-      onMouseLeave={() => { setActiveId(undefined); setOverflowOpen(false) }}
+      onMouseLeave={() => { setHoverId(undefined); setOverflowOpen(false) }}
     >
       <div className={css.qsLeft}>
         <span className={css.qsLabel}>
@@ -62,6 +99,7 @@ export function QuotaBar({ entries, t, testId }: { entries: readonly QuotaEntry[
         </span>
         {inlineEntries.map(({ tightest: w, left, ...m }) => {
           const lv = left === undefined ? 'unknown' : level(left)
+          const warn80 = Boolean(m.quotaWarning || (left !== undefined && left <= LOW))
           const resetShort = left !== undefined && (w?.reset_after_seconds ?? 0) > 0
             ? t('quotaResetShort', { when: fmtShortReset(w!.reset_after_seconds as number, t) })
             : ''
@@ -70,13 +108,24 @@ export function QuotaBar({ entries, t, testId }: { entries: readonly QuotaEntry[
               key={m.id}
               data-testid={testId ? 'desktop-quota-chip-' + m.id : undefined}
               type="button"
-              className={`${css.qChip} ${lv === 'low' ? css.qChipLow : lv === 'mid' ? css.qChipMid : ''}`}
-              data-level={lv}
+              className={`${css.qChip} ${lv === 'low' || warn80 ? css.qChipLow : lv === 'mid' ? css.qChipMid : ''} ${m.needsLogin ? css.qChipLogin : ''}`}
+              data-level={warn80 && lv === 'unknown' ? 'low' : lv}
+              data-quota-warning={warn80 || undefined}
+              data-needs-login={m.needsLogin || undefined}
               data-open={activeId === m.id || undefined}
               aria-label={t('quotaOf', { name: m.name })}
-              onMouseEnter={() => { setOverflowOpen(false); setActiveId(m.id) }}
-              onFocus={() => { setOverflowOpen(false); setActiveId(m.id) }}
-              onClick={() => { setActiveId(activeId === m.id ? undefined : m.id) }}
+              onMouseEnter={() => { setOverflowOpen(false); setHoverId(m.id) }}
+              onFocus={() => { setOverflowOpen(false); setHoverId(m.id) }}
+              onClick={() => {
+                setOverflowOpen(false)
+                if (pinnedId === m.id) {
+                  setPinnedId(undefined)
+                  setHoverId(undefined)
+                } else {
+                  setPinnedId(m.id)
+                  setHoverId(m.id)
+                }
+              }}
             >
               {m.avatar}
               <span className={css.qName}>{m.name}</span>
@@ -88,6 +137,11 @@ export function QuotaBar({ entries, t, testId }: { entries: readonly QuotaEntry[
               <span className={css.qPct} data-level={lv}>
                 {m.quota?.kind === 'api' ? balanceText(m.quota, t) : left !== undefined ? `${left}%` : m.needsLogin === true ? t('quotaNeedLogin') : t('quotaAfterUse')}
               </span>
+              {warn80 && (
+                <span className={css.qWarnBadge} data-testid="quota-80-warn">
+                  {m.warningBadgeText || '≥80%'}
+                </span>
+              )}
               {resetShort !== '' && <span className={css.qReset}>{resetShort}</span>}
             </button>
           )
@@ -96,7 +150,7 @@ export function QuotaBar({ entries, t, testId }: { entries: readonly QuotaEntry[
           <button
             type="button"
             className={css.qOverflowPill}
-            onMouseEnter={() => { setActiveId(undefined); setOverflowOpen(true) }}
+            onMouseEnter={() => { setHoverId(undefined); setPinnedId(undefined); setOverflowOpen(true) }}
             onClick={() => { setOverflowOpen(!overflowOpen) }}
           >
             <span>{t('quotaMore', { count: overflowEntries.length })}</span>
@@ -144,6 +198,24 @@ export function QuotaBar({ entries, t, testId }: { entries: readonly QuotaEntry[
                   </div>
                 )
               })}
+            </div>
+          )}
+          {(activeEntry.quotaWarning || (activeEntry.left !== undefined && activeEntry.left <= LOW)) && (
+            <div className={css.qPopWarn} data-testid="quota-80-popover-warn">
+              {activeEntry.warningDetailText || 'Usage ≥ 80% — prepare a same-vendor backup account or switch model explicitly.'}
+            </div>
+          )}
+          {activeEntry.needsLogin === true && activeEntry.loginCommand && (
+            <div className={css.qPopLoginBox} data-testid="quota-login-command-box">
+              <code className={css.qPopLoginCmd}>{activeEntry.loginCommand}</code>
+              <button
+                type="button"
+                data-testid="quota-copy-login-cmd"
+                className={css.qPopCopyBtn}
+                onClick={() => { void copyCommand(activeEntry.id, activeEntry.loginCommand!) }}
+              >
+                {copiedId === activeEntry.id ? (activeEntry.copiedLoginLabel || 'Copied') : (activeEntry.copyLoginLabel || 'Copy login command')}
+              </button>
             </div>
           )}
         </section>

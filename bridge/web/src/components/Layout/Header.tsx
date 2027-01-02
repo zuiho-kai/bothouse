@@ -1,8 +1,9 @@
 import { useTranslation } from 'react-i18next';
 import { saveInterfaceLanguage } from '../../../../../shared/interfaceLanguage';
 import { useState, useEffect } from 'react';
-import { NavLink, useLocation } from 'react-router-dom';
+import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { RefreshCw, LogOut, Languages, LayoutGrid, ChevronDown, Plus } from 'lucide-react';
+import { listInbox } from '@/api/inbox';
 import { cn } from '@/lib/utils';
 import { usePresence } from '@/components/ui/usePresence';
 import { useThemeStore, NEXT_THEME, NEXT_WIZARD_THEME } from '@/store/theme';
@@ -42,7 +43,40 @@ export default function Header() {
   const { t, i18n } = useTranslation();
   const { theme, resolved, setTheme } = useThemeStore();
   const { pathname, search } = useLocation();
+  const navigate = useNavigate();
   const isSetup = pathname === '/setup';
+  const [inboxUnread, setInboxUnread] = useState(0);
+
+  useEffect(() => {
+    if (isSetup) return;
+    let active = true;
+    const poll = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void listInbox()
+        .then((r) => {
+          if (!active) return;
+          const count = typeof r.badge_count === 'number'
+            ? r.badge_count
+            : (r.items ?? []).filter((it) => it.kind !== 'result').length;
+          setInboxUnread(count);
+        })
+        .catch(() => {});
+    };
+    poll();
+    const timer = setInterval(poll, 15_000);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'u') {
+        e.preventDefault();
+        navigate('/inbox');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      active = false;
+      clearInterval(timer);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isSetup, navigate]);
   const entry = isSetup ? setupEntry(new URLSearchParams(search)) : 'initial';
   // The roles page carries its own add menu and refresh button next to the list, so the two
   // top-bar shortcuts would be a second copy of the same controls.
@@ -126,6 +160,14 @@ export default function Header() {
                   <>
                     <Icon size={15} strokeWidth={isActive ? 2.1 : 1.8} className={cn('shrink-0', isActive ? 'text-accent-text' : 'text-ink-mute')} />
                     <span className={cn('sr-only lg:not-sr-only', isActive && 'sm:not-sr-only')}>{t(`nav.${key}`)}</span>
+                    {key === 'inbox' && inboxUnread > 0 && (
+                      <span
+                        data-testid="header-inbox-badge"
+                        className="ml-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-semibold tabular-nums text-white"
+                      >
+                        {inboxUnread > 99 ? '99+' : inboxUnread}
+                      </span>
+                    )}
                   </>
                 )}
               </NavLink>

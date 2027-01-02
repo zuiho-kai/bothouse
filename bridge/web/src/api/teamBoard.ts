@@ -1,5 +1,7 @@
 import api from './client';
 
+export type CanonicalBoardState = 'running' | 'needs_you' | 'in_review' | 'blocked' | 'done';
+
 /** One open row of the team task board (bridge core/management_team_board.go, GET /team/board). */
 export interface BoardRow {
   id: number;
@@ -10,6 +12,16 @@ export interface BoardRow {
   what: string;
   /** stuck | running | waiting | paused | review | release | on_hold | done */
   state: string;
+  /** Canonical 4-state enum (plus done for completed substeps). */
+  canonical_state?: CanonicalBoardState;
+  /** Single-line human-readable checkpoint summary. */
+  checkpoint?: string;
+  /** Elapsed duration in seconds when known. */
+  elapsed_seconds?: number;
+  /** Real attributed USD cost when priced; undefined when unpriced. */
+  cost_usd?: number | null;
+  /** Explicitly true when the model or task has no verified price. */
+  unpriced?: boolean;
   note?: string;
   chats: string[];
   /** "<platform>:<id>": the channel the row belongs to */
@@ -23,6 +35,8 @@ export interface BoardRow {
   dispatcher?: string;
   assigner?: string;
   at?: string;
+  at_ts?: number;
+  progress_at?: number;
   goal?: boolean;
   whole_task?: boolean;
   goal_owner?: string;

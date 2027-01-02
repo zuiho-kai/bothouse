@@ -164,7 +164,11 @@
     "quotaDaysHours": "{{d}}日{{h}}時間",
     "quotaMinutesShort": "{{m}}分",
     "quotaHoursShort": "{{h}}時間",
-    "quotaDaysShort": "{{d}}日"
+    "quotaDaysShort": "{{d}}日",
+    "quotaWarningBadge": "≥80%",
+    "quotaWarning80": "使用率が 80% 以上です — 同一ベンダーの予備アカウントまたは明示的なモデル切替をご検討ください。",
+    "copyLoginCmd": "ログインコマンドをコピー",
+    "copiedLoginCmd": "コピー済み"
   },
   "autostart": {
     "title": "ログイン時に起動",
@@ -199,7 +203,8 @@
   "roles": {
     "settings": "ロール設定",
     "title": "ロール管理",
-    "all": "All",    "subtitle": "すべてのロールの状態、現在の作業、モデル設定、使用量をまとめて確認できます",
+    "all": "All",
+    "subtitle": "すべてのロールの状態、現在の作業、モデル設定、使用量をまとめて確認できます",
     "noRoles": "ロールが設定されていません",
     "membersIntentOff": "Server Members Intent がオフです",
     "openDeveloperPortal": "Discord Developer Portal を開く",
@@ -232,7 +237,6 @@
       "paused": "一時停止",
       "login": "要ログイン"
     }
-
   },
   "dashboard": {
     "title": "ダッシュボード",
@@ -330,7 +334,8 @@
       "heartbeat": "ハートビート",
       "settings": "設定",
       "social": "投稿"
-    },    "select": "選択",
+    },
+    "select": "選択",
     "preview": "プレビュー",
     "noPlatforms": "プラットフォーム未接続",
     "on": "オン",
@@ -353,7 +358,6 @@
     "deleteFailed": "削除できなかったプロジェクト（{{count}}件）：{{names}}",
     "deleteNeedsRestart": "プロジェクトを削除しました。変更を適用するにはサービスを再起動してください。",
     "deleteBody": "選択した{{count}}件のプロジェクトと設定を削除します。この操作は取り消せません。"
-
   },
   "sessions": {
     "historyReadOnly": "この会話は読み取り専用です。送信するには現在の会話を開いてください。",
@@ -383,7 +387,8 @@
     "bridgeConnected": "接続済み",
     "bridgeConnecting": "接続中...",
     "bridgeDisconnected": "未接続",
-    "bridgeNotAvailable": "ブリッジが利用できません。config.toml で [bridge] を有効にしてください。",    "select": "選択",
+    "bridgeNotAvailable": "ブリッジが利用できません。config.toml で [bridge] を有効にしてください。",
+    "select": "選択",
     "preview": "プレビュー",
     "lastMessage": "最新メッセージ",
     "searchPlaceholder": "セッション、メンバー、メッセージを検索",
@@ -400,7 +405,6 @@
     "deleteFailed": "削除できなかったセッション記録：{{count}}件。",
     "deleteTitle": "セッションを削除",
     "deleteBody": "選択した{{count}}件のセッション記録を削除します。この操作は取り消せません。"
-
   },
   "providers": {
     "title": "プロバイダー",
@@ -609,7 +613,28 @@
       "release": "リリース待ち",
       "on_hold": "保留中",
       "done": "完了"
-    }
+    },
+    "canonical": {
+      "needs_you": "Needs You",
+      "blocked": "Blocked",
+      "in_review": "In Review",
+      "running": "Running"
+    },
+    "unpriced": "Unpriced",
+    "configInSync": "設定は適用・同期済み（{{hash}}）",
+    "configDriftTitle": "保存済み設定と適用中設定に差分があります",
+    "configDriftDetail": "適用中 {{applied}} · 保存済み {{saved}}",
+    "configApplyNow": "今すぐ再読込",
+    "configReloaded": "設定を再読込しました",
+    "actionStop": "停止",
+    "actionStopHint": "実行を停止し自動リトライ・監視も一時停止",
+    "actionSwitchModel": "モデル切替",
+    "actionResetStuck": "停止状態リセット",
+    "actionResetStuckHint": "応答停止したセッション状態をリセット",
+    "stoppedWithWatchPaused": "{{project}} を停止しました（リトライ・監視を一時停止）",
+    "resetStuckDone": "{{project}} の停止状態をリセットしました",
+    "modelSwitched": "{{project}} を {{model}} に切替えました",
+    "noModelsAvailable": "利用可能なモデルがありません"
   },
   "nextReview": {
     "title": "Next プロジェクトのタスク",
@@ -666,10 +691,10 @@
     "confirmDelete": "本当に削除しますか？",
     "close": "閉じる",
     "saving": "保存中…",
-    "saved": "保存しました",    "clearSearch": "検索をクリア",
+    "saved": "保存しました",
+    "clearSearch": "検索をクリア",
     "name": "名前",
     "deleting": "削除中…"
-
   },
   "setup": {
     "unconfiguredRedirect": "まだロールが設定されていないため、先にセットアップウィザードを開きました。完了するとチームページとホームが開けます。",
@@ -713,8 +738,8 @@
       "invalidHttpUrl": "{{field}} は有効な http(s) URL または host[:port] である必要があります",
       "invalidWsUrl": "WebSocket URL は ws:// または wss:// で始める必要があります",
       "publicUrlRequiredGateway": "登録 URL を設定する場合は公開 Webhook URL が必須です"
-    },    "acpCommand": "ACP 起動コマンド"
-
+    },
+    "acpCommand": "ACP 起動コマンド"
   },
   "fields": {
     "botToken": "ボットトークン",
@@ -782,12 +807,35 @@
     "search": "Find a role",
     "you": "You",
     "sessionCount": "{{count}} 件のセッション",
-    "empty": "まだメッセージはありません",    "send": "送信",
+    "empty": "まだメッセージはありません",
+    "send": "送信",
     "user": "メンバー",
     "chat": "セッション名",
     "unsupportedMessage": "[未対応のメッセージ]",
-    "sessionUnavailable": "このセッションは利用できません。セッション一覧から別のセッションを選んでください。"
-
+    "sessionUnavailable": "このセッションは利用できません。セッション一覧から別のセッションを選んでください。",
+    "deliveryModeLabel": "送信モード",
+    "deliverySteer": "割り込み Steer",
+    "deliverySteerHint": "現在のターンを中断して直ちに実行します",
+    "deliveryQueue": "順番待ち Queue",
+    "deliveryQueueHint": "現在のターン完了後に実行します",
+    "stopAtomic": "停止",
+    "stopAtomicHint": "実行を停止し自動リトライと監視も一時停止します",
+    "stopAtomicNotice": "実行を停止し自動リトライと監視を一時停止しました（リトライ {{retries}} 件解除）",
+    "stopAtomicFallback": "停止コマンドを送信しました",
+    "rateLimitTitle": "レート制限クールダウン中",
+    "rateLimitBackupSelect": "同一ベンダーの予備アカウント",
+    "rateLimitSwitchBackup": "予備アカウントに切替えて続行",
+    "rateLimitBackupSwitched": "予備アカウント {{home}} に切替えて再開しました",
+    "rateLimitSwitchModel": "要約付きでモデル切替",
+    "rateLimitExplicitModelNote": "対象モデルを明示選択してください（他社への自動切替は行いません）：",
+    "rateLimitConfirmSwitchModel": "切替えて再開",
+    "rateLimitModelSwitched": "{{model}} に切替えて再開しました",
+    "rateLimitSummaryPlaceholder": "新しいモデルへ引き継ぐ要約（任意）...",
+    "rateLimitHasBackupHint": "同一ベンダーの予備アカウントに切替えて再開するか、要約付きでモデルを変更してください。",
+    "rateLimitNoBackupHint": "予備アカウントがありません。送信したメッセージは下のカウントダウンキューに保持されます。",
+    "rateLimitQueueTitle": "待機キュー（{{count}} 件）",
+    "rateLimitQueueSendNow": "今すぐ送信",
+    "rateLimitInputPlaceholder": "レート制限中：メッセージは上の待機キューに入ります..."
   },
   "cmd": {
     "search": "コマンドを検索...",
@@ -1008,7 +1056,8 @@
     "download": "ダウンロード",
     "free": "無料",
     "freemium": "フリーミアム",
-    "paid": "有料",    "global": "全ロールに表示",
+    "paid": "有料",
+    "global": "全ロールに表示",
     "managed": "管理対象スキル",
     "pending": "承認待ち",
     "awaiting": "承認待ち",
@@ -1025,7 +1074,6 @@
     "installUnavailable": "インストール元がありません",
     "installed": "インストール済み",
     "install": "管理ライブラリにインストール"
-
   },
   "theme": {
     "light": "ライト",

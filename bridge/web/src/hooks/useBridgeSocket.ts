@@ -27,19 +27,24 @@ export interface BridgeConfig {
 
 export type BridgeStatus = 'connecting' | 'registering' | 'connected' | 'disconnected' | 'error';
 
+export type DeliveryMode = 'steer' | 'queue';
+
 export interface UseBridgeSocketOptions {
   bridgeCfg: BridgeConfig | null;
   platformName?: string;
   expectedSessionId?: string;
   sessionKey: string;
   projectName?: string;
+  deliveryMode?: DeliveryMode;
   onMessage: (msg: BridgeIncoming) => void;
 }
 
-export function useBridgeSocket({ bridgeCfg, platformName = 'web', sessionKey, projectName, expectedSessionId, onMessage }: UseBridgeSocketOptions) {
+export function useBridgeSocket({ bridgeCfg, platformName = 'web', sessionKey, projectName, expectedSessionId, deliveryMode = 'queue', onMessage }: UseBridgeSocketOptions) {
   const wsRef = useRef<WebSocket | null>(null);
   const onMessageRef = useRef(onMessage);
   onMessageRef.current = onMessage;
+  const deliveryModeRef = useRef<DeliveryMode>(deliveryMode);
+  deliveryModeRef.current = deliveryMode;
   const pingRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const [status, setStatus] = useState<BridgeStatus>('disconnected');
 
@@ -64,6 +69,7 @@ export function useBridgeSocket({ bridgeCfg, platformName = 'web', sessionKey, p
       content,
       reply_ctx: sessionKey,
       project: projectName || '',
+      delivery_mode: deliveryModeRef.current,
     });
     return sent ? msgId : undefined;
   }, [send, sessionKey, projectName, expectedSessionId]);

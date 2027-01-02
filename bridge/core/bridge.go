@@ -124,6 +124,7 @@ type bridgeMessage struct {
 	Content           string            `json:"content"`
 	ReplyCtx          string            `json:"reply_ctx"`
 	Project           string            `json:"project,omitempty"`
+	DeliveryMode      string            `json:"delivery_mode,omitempty"`
 	Images            []bridgeImageData `json:"images,omitempty"`
 	Files             []bridgeFileData  `json:"files,omitempty"`
 	Audio             *bridgeAudioData  `json:"audio,omitempty"`
@@ -1033,6 +1034,12 @@ func (a *bridgeAdapter) handleMessage(raw json.RawMessage) {
 		Mentioned:      m.Mentioned,
 		Direct:         m.Direct,
 		AddressedOther: m.AddressedOther,
+	}
+	switch strings.ToLower(strings.TrimSpace(m.DeliveryMode)) {
+	case "steer":
+		msg.abortFront = true
+	case "queue":
+		msg.abortFront = false
 	}
 	if m.ExpectedSessionID != nil {
 		msg.Content = strings.TrimSpace(m.Content)

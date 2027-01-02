@@ -83,21 +83,35 @@ func (m *ManagementServer) handleTeamBoard(w http.ResponseWriter, r *http.Reques
 		ReviewAccepted string     `json:"review_accepted_at,omitempty"`
 		ReviewRejected string     `json:"review_rejected,omitempty"`
 
+		CanonicalState string   `json:"canonical_state,omitempty"`
+		Checkpoint     string   `json:"checkpoint,omitempty"`
+		ElapsedSeconds int64    `json:"elapsed_seconds,omitempty"`
+		CostUSD        *float64 `json:"cost_usd,omitempty"`
+		Unpriced       bool     `json:"unpriced,omitempty"`
+
 		Metrics *teamTaskMetrics `json:"metrics,omitempty"`
 	}
 	withNames := r.URL.Query().Get("names") == "1"
 	chatNames := map[string][2]string{}
+	nowRef := time.Now()
 	row := func(it teamTaskBoardItem, state, note string) item {
 		name := strings.TrimSpace(it.Short)
 		if name == "" {
 			name = strings.TrimSpace(it.What)
 		}
+		itemMetrics := metrics[it.ID]
+		costUSD, unpriced := boardCostInfo(m.usageLedger, eng, it)
 		out := item{
 			ID: it.ID, Name: name, Status: strings.TrimSpace(it.Status), Who: it.Who, Paused: it.Paused != "",
 			What: strings.TrimSpace(it.What), State: state, Note: note, Chats: it.chats(), WSName: it.wsName,
 			At: it.At, AtTS: it.AtTS, PausedAt: it.PausedAt, DoneAt: it.DoneAt, ProgressAt: it.ProgressAt, Bound: it.Bound,
 			Dispatcher: strings.TrimSpace(it.Dispatcher), NextTS: it.NextTS, WaitUntil: it.WaitUntil,
-			Metrics: metrics[it.ID],
+			CanonicalState: canonicalBoardState(state),
+			Checkpoint:     boardCheckpoint(it, state, note),
+			ElapsedSeconds: boardElapsedSeconds(it, itemMetrics, nowRef),
+			CostUSD:        costUSD,
+			Unpriced:       unpriced,
+			Metrics:        itemMetrics,
 		}
 		if it.Assigner != nil {
 			out.Assigner = strings.TrimSpace(it.Assigner.Name)
@@ -117,6 +131,8 @@ func (m *ManagementServer) handleTeamBoard(w http.ResponseWriter, r *http.Reques
 			// Keep that failure visible even if another branch is still running.
 			if out.ReviewRejected != "" && (state == "done" || state == "paused") {
 				out.State, out.Status = "stuck", out.ReviewRejected
+				out.CanonicalState = canonicalBoardState(out.State)
+				out.Checkpoint = boardCheckpoint(it, out.State, out.Status)
 			} else if state == "done" {
 				out.ReviewAccepted = it.ReviewAccepted
 			}

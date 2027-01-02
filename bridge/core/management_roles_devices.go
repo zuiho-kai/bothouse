@@ -53,6 +53,13 @@ type RoleInfo struct {
 	Source string     `json:"source,omitempty"`
 	Quota  *RoleQuota `json:"quota,omitempty"`
 
+	Vendor             string   `json:"vendor,omitempty"`
+	CoolingUntil       string   `json:"cooling_until,omitempty"`
+	QuotaWarning       bool     `json:"quota_warning,omitempty"`
+	LoginCommand       string   `json:"login_command,omitempty"`
+	AccountHome        string   `json:"account_home,omitempty"`
+	BackupAccountHomes []string `json:"backup_account_homes,omitempty"`
+
 	ConversationModel string  `json:"conversation_model,omitempty"`
 	PermissionMode    *string `json:"permission_mode,omitempty"`
 }
@@ -283,18 +290,30 @@ func (m *ManagementServer) bridgeRoles(ctx context.Context) []RoleInfo {
 			mode := switcher.GetMode()
 			permissionMode = &mode
 		}
+		vendor := inferAgentVendor(e.agent.Name(), model)
+		currentHome := strings.TrimSpace(accountHomeOf(e.agent))
+		coolingUntil := ""
+		if until := e.quotaCooling(); until.After(time.Now()) {
+			coolingUntil = until.Format(time.RFC3339)
+		}
 		roles = append(roles, RoleInfo{
-			Name:          name,
-			DisplayName:   e.DisplayName(),
-			AgentType:     e.agent.Name(),
-			Model:         model,
-			Online:        online,
-			Busy:          busy,
-			CurrentTask:   currentTask,
-			Paused:        paused,
-			Platforms:     platforms,
-			SessionsCount: len(e.sessions.AllSessions()),
-			Quota:         quota,
+			Name:               name,
+			DisplayName:        e.DisplayName(),
+			AgentType:          e.agent.Name(),
+			Model:              model,
+			Online:             online,
+			Busy:               busy,
+			CurrentTask:        currentTask,
+			Paused:             paused,
+			Platforms:          platforms,
+			SessionsCount:      len(e.sessions.AllSessions()),
+			Quota:              quota,
+			Vendor:             vendor,
+			CoolingUntil:       coolingUntil,
+			QuotaWarning:       hasQuotaWarning(quota),
+			LoginCommand:       loginCommandForAgent(e.agent.Name()),
+			AccountHome:        currentHome,
+			BackupAccountHomes: collectBackupAccountHomes(engines, name, vendor, currentHome),
 
 			ConversationModel: conversationModel,
 			PermissionMode:    permissionMode,
@@ -428,6 +447,9 @@ func (m *ManagementServer) handleRoleRoutes(w http.ResponseWriter, r *http.Reque
 			"paused":  req.Paused,
 			"message": fmt.Sprintf("role %s pause state set to %v", e.DisplayName(), req.Paused),
 		})
+
+	case "reset-stuck":
+		m.handleRoleResetStuck(w, r, roleName, e)
 
 	default:
 		mgmtError(w, http.StatusNotFound, "unknown role action")

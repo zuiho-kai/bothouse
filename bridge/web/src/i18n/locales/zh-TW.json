@@ -166,7 +166,11 @@
     "quotaDaysHours": "{{d}} 天 {{h}} 小時",
     "quotaMinutesShort": "{{m}}分",
     "quotaHoursShort": "{{h}}時",
-    "quotaDaysShort": "{{d}}天"
+    "quotaDaysShort": "{{d}}天",
+    "quotaWarningBadge": "≥80%",
+    "quotaWarning80": "額度已用 ≥80% — 建議準備同廠商備用帳號或顯式更換模型。",
+    "copyLoginCmd": "複製登入指令",
+    "copiedLoginCmd": "已複製"
   },
   "autostart": {
     "title": "開機自動啟動",
@@ -201,7 +205,8 @@
   "roles": {
     "settings": "角色設定",
     "title": "團隊與角色",
-    "all": "全部",    "subtitle": "在同一處查看所有角色的狀態、目前工作、模型設定與用量",
+    "all": "全部",
+    "subtitle": "在同一處查看所有角色的狀態、目前工作、模型設定與用量",
     "noRoles": "尚未設定角色",
     "membersIntentOff": "尚未啟用 Server Members Intent",
     "openDeveloperPortal": "開啟 Discord Developer Portal",
@@ -234,7 +239,6 @@
       "paused": "已暫停",
       "login": "需登入"
     }
-
   },
   "dashboard": {
     "dshMembers": "DSH 成員",
@@ -334,7 +338,8 @@
       "settings": "設定",
       "persona": "人設",
       "social": "說說"
-    },    "select": "選取",
+    },
+    "select": "選取",
     "preview": "預覽",
     "noPlatforms": "尚未連接平台",
     "on": "開啟",
@@ -357,7 +362,6 @@
     "deleteFailed": "無法刪除的角色（{{count}}）：{{names}}",
     "deleteNeedsRestart": "角色已刪除。請重新啟動服務以套用變更。",
     "deleteBody": "選取的角色（{{count}} 個）及其設定將會刪除。此操作無法復原。"
-
   },
   "sessions": {
     "historyReadOnly": "這段對話已改為唯讀。若要傳送訊息，請開啟目前的對話。",
@@ -387,7 +391,8 @@
     "bridgeConnected": "已連線",
     "bridgeConnecting": "連線中...",
     "bridgeDisconnected": "未連線",
-    "bridgeNotAvailable": "Bridge 未啟用。請在 config.toml 中啟用 [bridge] 以支援網頁聊天。",    "select": "選取",
+    "bridgeNotAvailable": "Bridge 未啟用。請在 config.toml 中啟用 [bridge] 以支援網頁聊天。",
+    "select": "選取",
     "preview": "預覽",
     "lastMessage": "最後一則訊息",
     "searchPlaceholder": "搜尋工作階段、成員或訊息",
@@ -404,7 +409,6 @@
     "deleteFailed": "無法刪除的工作階段記錄：{{count}}。",
     "deleteTitle": "刪除工作階段",
     "deleteBody": "選取的工作階段記錄（{{count}} 個）將會刪除。此操作無法復原。"
-
   },
   "providers": {
     "title": "供應商",
@@ -622,10 +626,10 @@
     "confirmDelete": "確定要刪除嗎？",
     "close": "關閉",
     "saving": "儲存中…",
-    "saved": "已儲存",    "clearSearch": "清除搜尋",
+    "saved": "已儲存",
+    "clearSearch": "清除搜尋",
     "name": "名稱",
     "deleting": "刪除中…"
-
   },
   "setup": {
     "unconfiguredRedirect": "還沒設定好任何角色，所以先打開了安裝精靈。完成精靈後，團隊與角色頁和首頁就能打開了。",
@@ -669,8 +673,8 @@
       "invalidHttpUrl": "{{field}} 必須是有效的 http(s) URL 或 host[:port]",
       "invalidWsUrl": "WebSocket 位址必須以 ws:// 或 wss:// 開頭",
       "publicUrlRequiredGateway": "設定註冊 URL 時必須提供公開 Webhook 位址"
-    },    "acpCommand": "ACP 啟動命令"
-
+    },
+    "acpCommand": "ACP 啟動命令"
   },
   "fields": {
     "botToken": "機器人 Token",
@@ -738,12 +742,35 @@
     "search": "找角色",
     "you": "你",
     "sessionCount": "{{count}} 個會話",
-    "empty": "還沒說過話",    "send": "傳送",
+    "empty": "還沒說過話",
+    "send": "傳送",
     "user": "成員",
     "chat": "工作階段名稱",
     "unsupportedMessage": "[不支援的訊息]",
-    "sessionUnavailable": "此會話無法使用，請從會話列表選擇其他會話。"
-
+    "sessionUnavailable": "此會話無法使用，請從會話列表選擇其他會話。",
+    "deliveryModeLabel": "訊息投遞模式",
+    "deliverySteer": "立即插話 Steer",
+    "deliverySteerHint": "立即中斷目前輪次並優先執行此訊息",
+    "deliveryQueue": "本輪後 Queue",
+    "deliveryQueueHint": "等目前輪次完成後再依序執行",
+    "stopAtomic": "停止",
+    "stopAtomicHint": "原子化停止執行並同步暫停自動重試與看門",
+    "stopAtomicNotice": "已停止目前執行，並同步暫停自動重試與看門（清除 {{retries}} 筆重試）",
+    "stopAtomicFallback": "已向目前對話發送停止指令",
+    "rateLimitTitle": "觸發限流冷卻中",
+    "rateLimitBackupSelect": "選擇同廠商備用帳號",
+    "rateLimitSwitchBackup": "切同廠商備用號繼續",
+    "rateLimitBackupSwitched": "已切換至備用帳號 {{home}} 並自動續跑排隊訊息",
+    "rateLimitSwitchModel": "顯式帶摘要換模型",
+    "rateLimitExplicitModelNote": "請手動確認目標模型（不靜默跨廠商切換），切換後將攜帶交接摘要續跑：",
+    "rateLimitConfirmSwitchModel": "確認切換並續跑",
+    "rateLimitModelSwitched": "已切換至 {{model}} 並攜帶摘要續跑",
+    "rateLimitSummaryPlaceholder": "可選：輸入交給新模型的上下文摘要…",
+    "rateLimitHasBackupHint": "可一鍵切換同廠商備用號續跑，或顯式帶摘要更換模型。",
+    "rateLimitNoBackupHint": "目前無備用帳號，冷卻期間發送的訊息會留在下方倒數佇列，不會遺失。",
+    "rateLimitQueueTitle": "倒數排隊佇列（{{count}} 則）",
+    "rateLimitQueueSendNow": "立即發送",
+    "rateLimitInputPlaceholder": "限流冷卻中：訊息會暫存於上方倒數佇列…"
   },
   "cmd": {
     "search": "搜尋命令...",
@@ -964,7 +991,8 @@
     "download": "下載",
     "free": "免費",
     "freemium": "免費增值",
-    "paid": "付費",    "global": "全域，所有角色皆可見",
+    "paid": "付費",
+    "global": "全域，所有角色皆可見",
     "managed": "受管理的技能",
     "pending": "待核准",
     "awaiting": "待核准",
@@ -981,7 +1009,6 @@
     "installUnavailable": "沒有可用的安裝來源",
     "installed": "已安裝",
     "install": "安裝至管理技能庫"
-
   },
   "theme": {
     "light": "淺色",
@@ -999,7 +1026,15 @@
     "hint": "位址可能拼錯了，或這個頁面已經移走。",
     "home": "回首頁"
   },
-  "platformName": { "dsh": "聊天頻道", "cloud_web": "自建平台", "feishu": "飛書", "weixin": "微信", "wecom": "企業微信", "qq": "QQ", "qqbot": "QQ 機器人" },
+  "platformName": {
+    "dsh": "聊天頻道",
+    "cloud_web": "自建平台",
+    "feishu": "飛書",
+    "weixin": "微信",
+    "wecom": "企業微信",
+    "qq": "QQ",
+    "qqbot": "QQ 機器人"
+  },
   "dsh": {
     "channels": "頻道",
     "readError": "DSH 讀取失敗",
@@ -1137,7 +1172,28 @@
       "release": "待上線",
       "on_hold": "等待中",
       "done": "已完成"
-    }
+    },
+    "canonical": {
+      "needs_you": "Needs You",
+      "blocked": "Blocked",
+      "in_review": "In Review",
+      "running": "Running"
+    },
+    "unpriced": "Unpriced",
+    "configInSync": "設定已套用並同步（{{hash}}）",
+    "configDriftTitle": "已儲存設定與執行中設定不一致",
+    "configDriftDetail": "執行中 {{applied}} · 已儲存 {{saved}}",
+    "configApplyNow": "立即重新載入",
+    "configReloaded": "設定已重新載入",
+    "actionStop": "停止",
+    "actionStopHint": "原子化停止並暫停自動重試與看門",
+    "actionSwitchModel": "換模型",
+    "actionResetStuck": "重置假死",
+    "actionResetStuckHint": "一鍵清除假死對話狀態",
+    "stoppedWithWatchPaused": "已停止 {{project}}（重試與看門已暫停）",
+    "resetStuckDone": "已重置 {{project}} 的假死狀態",
+    "modelSwitched": "已將 {{project}} 切換至 {{model}}",
+    "noModelsAvailable": "此專案沒有可切換的模型"
   },
   "livestreams": {
     "model": {

@@ -23,19 +23,24 @@ import (
 //	POST /api/v1/team/inbox/seen     mark the action-needed items on screen read (persisted for the rail badge)
 
 type inboxItem struct {
-	ID            string        `json:"id"`   // "ask:<board id>" or "perm:<approval id>"
-	Kind          string        `json:"kind"` // "ask", "permission", "question", "result", "exception"
-	Project       string        `json:"project"`
-	Title         string        `json:"title"`
-	Text          string        `json:"text"`
-	Channel       string        `json:"channel"` // "<platform>:<id>"
-	ChannelName   string        `json:"channel_name"`
-	Who           string        `json:"who,omitempty"`
-	At            string        `json:"at,omitempty"`
-	Question      *UserQuestion `json:"question,omitempty"`
-	QuestionIndex int           `json:"question_index"`
-	BoardID       int           `json:"board_id,omitempty"`
-	TaskURL       string        `json:"task_url,omitempty"`
+	ID               string        `json:"id"`   // "ask:<board id>" or "perm:<approval id>"
+	Kind             string        `json:"kind"` // "ask", "permission", "question", "result", "exception"
+	DecisionCategory string        `json:"decision_category,omitempty"`
+	Project          string        `json:"project"`
+	Title            string        `json:"title"`
+	Text             string        `json:"text"`
+	Channel          string        `json:"channel"` // "<platform>:<id>"
+	ChannelName      string        `json:"channel_name"`
+	Who              string        `json:"who,omitempty"`
+	At               string        `json:"at,omitempty"`
+	Question         *UserQuestion `json:"question,omitempty"`
+	QuestionIndex    int           `json:"question_index"`
+	BoardID          int           `json:"board_id,omitempty"`
+	TaskURL          string        `json:"task_url,omitempty"`
+	CoolingUntil     string        `json:"cooling_until,omitempty"`
+	Vendor           string        `json:"vendor,omitempty"`
+	AccountHome      string        `json:"account_home,omitempty"`
+	BackupHomes      []string      `json:"backup_homes,omitempty"`
 
 	Metrics *teamTaskMetrics `json:"metrics,omitempty"`
 }
@@ -302,17 +307,26 @@ func answerAskFromPanel(engines []*Engine, id int, answer string) error {
 
 func (m *ManagementServer) inboxItems() []inboxItem {
 	engines := m.inboxEngines()
-	items := []inboxItem{}
-	items = append(items, inboxAsks(engines)...)
+	now := time.Now()
+	archived := readInboxArchived(inboxArchivePath(engines))
+	raw := []inboxItem{}
+	raw = append(raw, inboxAsks(engines)...)
 	for _, e := range engines {
-		items = append(items, inboxPending(e)...)
+		raw = append(raw, inboxPending(e)...)
 	}
-	items = append(items, inboxReports(engines)...)
+	raw = append(raw, inboxRateLimitItems(engines, now)...)
+	raw = append(raw, inboxReports(engines)...)
 	metrics := readTeamTaskMetrics(engines)
-	for index := range items {
-		if items[index].BoardID > 0 {
-			items[index].Metrics = metrics[items[index].BoardID]
+	items := make([]inboxItem, 0, len(raw))
+	for _, item := range raw {
+		if _, isArchived := archived[item.ID]; isArchived {
+			continue
 		}
+		item.DecisionCategory = classifyInboxDecisionCategory(item)
+		if item.BoardID > 0 {
+			item.Metrics = metrics[item.BoardID]
+		}
+		items = append(items, item)
 	}
 	return items
 }
@@ -399,10 +413,13 @@ func (m *ManagementServer) handleInbox(w http.ResponseWriter, r *http.Request) {
 	}
 	m.inboxMu.Lock()
 	defer m.inboxMu.Unlock()
+	engines := m.inboxEngines()
 	items := m.inboxItems()
-	pending, exceptions, badge := inboxCounts(items, readInboxSeen(inboxSeenPath(m.inboxEngines())))
+	progress := inboxProgressItems(engines, time.Now())
+	pending, exceptions, badge := inboxCounts(items, readInboxSeen(inboxSeenPath(engines)))
 	mgmtJSON(w, http.StatusOK, map[string]any{
 		"items":           items,
+		"progress":        progress,
 		"pending_count":   pending,
 		"exception_count": exceptions,
 		"badge_count":     badge,

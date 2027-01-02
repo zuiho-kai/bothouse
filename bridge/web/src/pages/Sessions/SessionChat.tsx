@@ -5,14 +5,17 @@ import { useParams, Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   ArrowLeft, Send, User, RotateCw, Circle, WifiOff,
   Copy, Check, FileText, Loader2, Slash, ChevronDown,
+  Square, Zap, ListOrdered,
 } from 'lucide-react';
 import { Badge, Button } from '@/components/ui';
 import { getSession, listSessions, type Session, type SessionDetail } from '@/api/sessions';
 import { getProject, shownName } from '@/api/projects';
+import { listRoles, type RoleInfo } from '@/api/roles';
+import { stopProjectAtomic } from '@/api/uxActions';
 import { EarlierHistoryButton } from '@/components/EarlierHistoryButton';
 import { HISTORY_PAGE_SIZE, historyRows, useEarlierHistory } from '@/hooks/useEarlierHistory';
 import { useSessionModel } from '@/hooks/useSessionModel';
-import { useBridgeSocket, fetchBridgeConfig, type BridgeConfig, type BridgeIncoming, type BridgeStatus } from '@/hooks/useBridgeSocket';
+import { useBridgeSocket, fetchBridgeConfig, type BridgeConfig, type BridgeIncoming, type BridgeStatus, type DeliveryMode } from '@/hooks/useBridgeSocket';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeHighlight from 'rehype-highlight';
@@ -24,6 +27,7 @@ import CommandPalette, { type SlashCommand, slashCommands } from './CommandPalet
 import CommandResultPanel, { type CommandResult } from './CommandResultPanel';
 import NewSessionDialog from './NewSessionDialog';
 import RoleSessionDrawer from './RoleSessionDrawer';
+import { RateLimitCard, type QueuedPrompt } from './RateLimitCard';
 import { webSessionKey } from './sessionListModel';
 
 // ── Markdown renderers ───────────────────────────────────────
@@ -308,7 +312,35 @@ export default function SessionChat() {
   const [loading, setLoading] = useState(true);
   const [typing, setTyping] = useState(false);
   const [bridgeCfg, setBridgeCfg] = useState<BridgeConfig | null>(null);
+  const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>('queue');
+  const [stopping, setStopping] = useState(false);
+  const [stopNotice, setStopNotice] = useState('');
+  const [roleMeta, setRoleMeta] = useState<RoleInfo | null>(null);
+  const [coolingUntilMs, setCoolingUntilMs] = useState(0);
+  const [queuedPrompts, setQueuedPrompts] = useState<QueuedPrompt[]>([]);
+  const queuedPromptsRef = useRef<QueuedPrompt[]>([]);
+  queuedPromptsRef.current = queuedPrompts;
   const messagesEnd = useRef<HTMLDivElement>(null);
+
+  const refreshRoleMeta = useCallback(async (proj: string) => {
+    if (!proj) return;
+    try {
+      const res = await listRoles();
+      const found = (res.roles || []).find(r => r.name === proj) || null;
+      setRoleMeta(found);
+      const ts = found?.cooling_until ? Date.parse(found.cooling_until) : NaN;
+      setCoolingUntilMs(Number.isFinite(ts) && ts > Date.now() ? ts : 0);
+    } catch {
+      // Older backend or isolated test without /roles mock.
+    }
+  }, []);
+
+  useEffect(() => {
+    setRoleMeta(null);
+    setCoolingUntilMs(0);
+    setStopNotice('');
+    if (project) void refreshRoleMeta(project);
+  }, [project, refreshRoleMeta]);
 
   // Command palette / result panel / session drawer
   const [cmdOpen, setCmdOpen] = useState(false);
@@ -498,14 +530,22 @@ export default function SessionChat() {
       const deleted = msg as Extract<BridgeIncoming, { type: 'delete_message' }>;
       if (!deleted.preview_handle) return;
       setMessages(prev => prev.filter(m => m.previewHandle !== deleted.preview_handle));
+    } else if (msg.type === 'error') {
+      const errMsg = `${(msg as { code?: string }).code || ''} ${(msg as { message?: string }).message || ''}`;
+      if (/429|rate[_\s-]?limit|quota|too many requests|限流/i.test(errMsg)) {
+        setCoolingUntilMs(prev => Math.max(prev, Date.now() + 60_000));
+        if (project) void refreshRoleMeta(project);
+      }
+      setTyping(false);
     }
-  }, [target.reject, webMode, project, webKey]);
+  }, [target.reject, webMode, project, webKey, refreshRoleMeta]);
 
   const { status: bridgeStatus, sendMessage: bridgeSend, sendCardAction, sendPreviewAck, resetSession } = useBridgeSocket({
     bridgeCfg: sessionKey && !target.readOnly && (webMode || loaded) ? bridgeCfg : null,
     expectedSessionId: displayed?.id ?? '',
     sessionKey,
     projectName: project,
+    deliveryMode,
     onMessage: handleBridgeMessage,
   });
 
@@ -522,13 +562,13 @@ export default function SessionChat() {
     return () => clearTimeout(timer);
   }, [sending]);
 
-  const handleSend = useCallback(() => {
-    if (target.readOnly || !input.trim() || bridgeStatus !== 'connected') return;
-    const content = input.trim();
-    const msgId = bridgeSend(input);
-    if (!msgId) return;
-    setInput('');
+  const dispatchPrompt = useCallback((rawText: string) => {
+    const content = rawText.trim();
+    if (!content) return false;
+    const msgId = bridgeSend(rawText);
+    if (!msgId) return false;
     setSending(true);
+    setStopNotice('');
     const cmdToken = content.split(' ')[0];
     if (KNOWN_COMMANDS.has(cmdToken) && !CHAT_COMMANDS.has(cmdToken)) {
       pendingCmdRef.current = cmdToken;
@@ -539,7 +579,89 @@ export default function SessionChat() {
         content,
       }]);
     }
-  }, [input, bridgeStatus, bridgeSend, target.readOnly]);
+    return true;
+  }, [bridgeSend]);
+
+  const flushQueuedPrompts = useCallback((summaryPrefix?: string) => {
+    const pending = queuedPromptsRef.current;
+    setQueuedPrompts([]);
+    if (bridgeStatus !== 'connected' || target.readOnly) return;
+    if (summaryPrefix) {
+      const merged = pending.length > 0
+        ? `${summaryPrefix}\n\n${pending.map(p => p.content).join('\n')}`
+        : summaryPrefix;
+      dispatchPrompt(merged);
+      return;
+    }
+    for (const item of pending) {
+      dispatchPrompt(item.content);
+    }
+  }, [bridgeStatus, target.readOnly, dispatchPrompt]);
+
+  const handleSend = useCallback(() => {
+    if (target.readOnly || !input.trim() || bridgeStatus !== 'connected') return;
+    const content = input.trim();
+    const cmdToken = content.split(' ')[0];
+    const isSlash = KNOWN_COMMANDS.has(cmdToken);
+    if (coolingUntilMs > Date.now() && !isSlash) {
+      setQueuedPrompts(prev => [
+        ...prev,
+        { id: `q-${Date.now()}-${prev.length + 1}`, content, createdAt: Date.now() },
+      ]);
+      setInput('');
+      return;
+    }
+    if (dispatchPrompt(input)) {
+      setInput('');
+    }
+  }, [input, bridgeStatus, target.readOnly, coolingUntilMs, dispatchPrompt]);
+
+  const handleAtomicStop = useCallback(async () => {
+    if (!project || stopping) return;
+    setStopping(true);
+    setStopNotice('');
+    try {
+      const res = await stopProjectAtomic(project, { session_key: sessionKey, pause_watchdog: true });
+      setTyping(false);
+      setStopNotice(t('chat.stopAtomicNotice', { retries: res.cancelled_retries ?? 0 }));
+    } catch {
+      if (bridgeStatus === 'connected' && !target.readOnly) {
+        bridgeSend('/stop');
+      }
+      setTyping(false);
+      setStopNotice(t('chat.stopAtomicFallback'));
+    } finally {
+      setStopping(false);
+    }
+  }, [project, stopping, sessionKey, t, bridgeStatus, target.readOnly, bridgeSend]);
+
+  const handleBackupSwitched = useCallback((newHome: string) => {
+    setCoolingUntilMs(0);
+    setRoleMeta(prev => prev ? {
+      ...prev,
+      cooling_until: undefined,
+      account_home: newHome,
+      backup_account_homes: (prev.backup_account_homes || []).filter(h => h !== newHome),
+    } : prev);
+    flushQueuedPrompts();
+  }, [flushQueuedPrompts]);
+
+  const handleModelSwitchedWithSummary = useCallback((_model: string, summary: string) => {
+    setCoolingUntilMs(0);
+    setRoleMeta(prev => prev ? { ...prev, cooling_until: undefined } : prev);
+    flushQueuedPrompts(summary || undefined);
+  }, [flushQueuedPrompts]);
+
+  const handleCooldownExpired = useCallback(() => {
+    setCoolingUntilMs(0);
+    flushQueuedPrompts();
+  }, [flushQueuedPrompts]);
+
+  const defaultHandoffSummary = (() => {
+    const recent = [...messages].reverse().find(m => m.content.trim())?.content.trim() || '';
+    const snippet = recent.length > 160 ? `${recent.slice(0, 159)}…` : recent;
+    return snippet ? `[Handoff summary] ${snippet}` : '';
+  })();
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -701,55 +823,140 @@ export default function SessionChat() {
 
       {/* Input */}
       <div data-ui="chat-composer-rule" className="border-t border-gray-200 dark:border-gray-800 pt-3 pb-1 shrink-0">
+        {!target.readOnly && (
+          <RateLimitCard
+            project={project}
+            vendor={roleMeta?.vendor}
+            currentModel={sessionModel || roleMeta?.conversation_model || roleMeta?.model}
+            accountHome={roleMeta?.account_home}
+            backupAccountHomes={roleMeta?.backup_account_homes}
+            coolingUntilMs={coolingUntilMs}
+            queuedPrompts={queuedPrompts}
+            defaultSummary={defaultHandoffSummary}
+            onBackupSwitched={handleBackupSwitched}
+            onModelSwitchedWithSummary={handleModelSwitchedWithSummary}
+            onFlushQueuedNow={() => flushQueuedPrompts()}
+            onRemoveQueued={qid => setQueuedPrompts(prev => prev.filter(p => p.id !== qid))}
+            onCooldownExpired={handleCooldownExpired}
+          />
+        )}
         {target.readOnly ? (
           <HistoricalSessionNotice draft={input} href={target.activeId ? `/sessions/${encodeURIComponent(project)}/${encodeURIComponent(target.activeId)}` : undefined} />
         ) : canSend ? (
-          <div className="flex gap-3">
-            {/* Slash command palette trigger */}
-            <div className="relative">
-              <button
-                ref={cmdBtnRef}
-                type="button"
-                onClick={() => setCmdOpen(!cmdOpen)}
-                title={t('chat.commands')}
-                aria-label={t('chat.commands')}
-                aria-expanded={cmdOpen}
-                className={cn(
-                  'grid h-full min-h-[46px] w-12 place-items-center rounded-xl border transition-[background-color,color,transform] active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50',
-                  cmdOpen
-                    ? 'border-accent/40 bg-accent/10 text-accent'
-                    : 'border-gray-300 text-gray-400 hover:bg-gray-100 hover:text-gray-600 dark:border-gray-700 dark:hover:bg-gray-800 dark:hover:text-gray-200',
-                )}
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div
+                role="radiogroup"
+                aria-label={t('chat.deliveryModeLabel')}
+                className="inline-flex items-center rounded-lg border border-gray-200 bg-gray-50 p-0.5 dark:border-gray-700 dark:bg-gray-800/80"
               >
-                <Slash size={18} />
-              </button>
-              <CommandPalette
-                open={cmdOpen}
-                onClose={() => setCmdOpen(false)}
-                onSelect={handleCmdSelect}
-                anchorRef={cmdBtnRef}
-              />
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={deliveryMode === 'steer'}
+                  data-testid="composer-mode-steer"
+                  onClick={() => setDeliveryMode('steer')}
+                  title={t('chat.deliverySteerHint')}
+                  className={cn(
+                    'inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors',
+                    deliveryMode === 'steer'
+                      ? 'bg-amber-500 text-white shadow-sm'
+                      : 'text-gray-600 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white',
+                  )}
+                >
+                  <Zap size={11} />
+                  {t('chat.deliverySteer')}
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={deliveryMode === 'queue'}
+                  data-testid="composer-mode-queue"
+                  onClick={() => setDeliveryMode('queue')}
+                  title={t('chat.deliveryQueueHint')}
+                  className={cn(
+                    'inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors',
+                    deliveryMode === 'queue'
+                      ? 'bg-accent text-white shadow-sm dark:text-black'
+                      : 'text-gray-600 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white',
+                  )}
+                >
+                  <ListOrdered size={11} />
+                  {t('chat.deliveryQueue')}
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2">
+                {stopNotice && (
+                  <span
+                    data-testid="composer-stop-notice"
+                    role="status"
+                    className="rounded-md bg-red-500/10 px-2 py-0.5 text-[11px] font-medium text-red-700 dark:text-red-300"
+                  >
+                    {stopNotice}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  data-testid="composer-stop-btn"
+                  disabled={stopping}
+                  onClick={() => { void handleAtomicStop(); }}
+                  title={t('chat.stopAtomicHint')}
+                  className="inline-flex items-center gap-1 rounded-lg border border-red-500/35 bg-red-500/10 px-2.5 py-1 text-[11px] font-semibold text-red-700 transition-colors hover:bg-red-500/20 disabled:opacity-50 dark:text-red-300"
+                >
+                  <Square size={10} className="fill-current" />
+                  {t('chat.stopAtomic')}
+                </button>
+              </div>
             </div>
-            <input
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={handleKeyDown}
-              placeholder={t('chat.inputPlaceholder')}
-              className="flex-1 px-4 py-3 text-sm rounded-xl border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent transition-colors placeholder:text-gray-400"
-              disabled={sending}
-            />
-            <button
-              onClick={handleSend}
-              disabled={sending || !input.trim()}
-              aria-label={t('chat.send', '发送')}
-              className="px-4 py-3 rounded-xl bg-accent text-white dark:text-black yellow:text-gray-900 hover:bg-accent-dim transition-[background-color,transform] active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:opacity-50 flex items-center gap-2"
-            >
-              {sending ? (
-                <Loader2 size={18} className="animate-spin" />
-              ) : (
-                <Send size={18} />
-              )}
-            </button>
+
+            <div className="flex gap-3">
+              {/* Slash command palette trigger */}
+              <div className="relative">
+                <button
+                  ref={cmdBtnRef}
+                  type="button"
+                  onClick={() => setCmdOpen(!cmdOpen)}
+                  title={t('chat.commands')}
+                  aria-label={t('chat.commands')}
+                  aria-expanded={cmdOpen}
+                  className={cn(
+                    'grid h-full min-h-[46px] w-12 place-items-center rounded-xl border transition-[background-color,color,transform] active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50',
+                    cmdOpen
+                      ? 'border-accent/40 bg-accent/10 text-accent'
+                      : 'border-gray-300 text-gray-400 hover:bg-gray-100 hover:text-gray-600 dark:border-gray-700 dark:hover:bg-gray-800 dark:hover:text-gray-200',
+                  )}
+                >
+                  <Slash size={18} />
+                </button>
+                <CommandPalette
+                  open={cmdOpen}
+                  onClose={() => setCmdOpen(false)}
+                  onSelect={handleCmdSelect}
+                  anchorRef={cmdBtnRef}
+                />
+              </div>
+              <input
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={handleKeyDown}
+                placeholder={coolingUntilMs > Date.now() ? t('chat.rateLimitInputPlaceholder') : t('chat.inputPlaceholder')}
+                className="flex-1 px-4 py-3 text-sm rounded-xl border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent transition-colors placeholder:text-gray-400"
+                disabled={sending}
+              />
+              <button
+                onClick={handleSend}
+                disabled={sending || !input.trim()}
+                aria-label={t('chat.send', '发送')}
+                className="px-4 py-3 rounded-xl bg-accent text-white dark:text-black yellow:text-gray-900 hover:bg-accent-dim transition-[background-color,transform] active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:opacity-50 flex items-center gap-2"
+              >
+                {sending ? (
+                  <Loader2 size={18} className="animate-spin" />
+                ) : (
+                  <Send size={18} />
+                )}
+              </button>
+            </div>
           </div>
         ) : unavailable || (!webMode && !sessionKey && !loading) ? (
           <p className="px-4 py-3 text-sm text-gray-400">{t('chat.sessionUnavailable', 'Conversation unavailable. Choose another from the session list.')}</p>
