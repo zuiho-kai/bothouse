@@ -797,6 +797,7 @@ const (
 	MsgWatchIdleEscalate            MsgKey = "watch_idle_escalate"
 	MsgBotLoopPaused                MsgKey = "bot_loop_paused"                  // posted in the chat when bots only confirmed each other
 	MsgBotLoopLeadWake              MsgKey = "bot_loop_lead_wake"               // told to the lead's turn, not to the chat
+	MsgBotLoopCircuitTripped        MsgKey = "bot_loop_circuit_tripped"         // posted in the chat when sliding-window bot-loop circuit breaker trips
 	MsgWorkspaceNonOwnerMentionHint MsgKey = "workspace_non_owner_mention_hint" // posted when a bot mentions a non-owner in an occupied workspace
 	MsgWorkspaceNonOwnerMentionWake MsgKey = "workspace_non_owner_mention_wake" // told to the workspace owner when its mention was ignored
 	MsgWatchUntitledAccept          MsgKey = "watch_untitled_accept"
@@ -1453,6 +1454,13 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "【系統】隊友之間已連續 %d 輪只互相回話、沒有動手（沒用工具），橋先停下不再接力，交給主角色%s拍板。",
 		LangJapanese:           "【システム】チームメイト同士が %d ターン続けて返事をし合うだけで、ツールを使っていません。ブリッジは中継を止めました。次の判断は主担当%sに任せます。",
 		LangSpanish:            "[Sistema] Los bots llevan %d turnos seguidos solo respondiéndose entre sí, sin usar ninguna herramienta. El puente dejó de pasar el turno; decide el rol principal %s.",
+	},
+	MsgBotLoopCircuitTripped: {
+		LangEnglish:            "[System] Bot-loop circuit breaker tripped: %d bot-to-bot turns occurred within %ds without human intervention. Forwarding between bots is paused until a human sends a message or resets the breaker.",
+		LangChinese:            "【系统】频道双 Bot 熔断保护已触发：%d 秒内连续出现 %d 轮仅由 Bot 互相触发且无真人介入的对话，已暂停 Bot 间自动转发；真人发言或手动重置后将自动恢复。",
+		LangTraditionalChinese: "【系統】頻道雙 Bot 熔斷保護已觸發：%d 秒內連續出現 %d 輪僅由 Bot 互相觸發且無真人介入的對話，已暫停 Bot 間自動轉發；真人發言或手動重置後將自動恢復。",
+		LangJapanese:           "【システム】ボット循環サーキットブレーカーが作動しました：%d 秒以内に人間の介入なしでボット同士のやり取りが %d 回続いたため転送を一時停止しました。人間が発言するかリセットすると再開します。",
+		LangSpanish:            "[Sistema] Cortacircuitos de bucle entre bots activado: ocurrieron %d turnos entre bots en %ds sin intervención humana. El reenvío entre bots está pausado hasta que hable una persona o se reinicie el cortacircuitos.",
 	},
 	MsgBotLoopLeadWake: {
 		LangEnglish:            "[System] In this channel your teammates took %d turns in a row only answering each other, with no tool used, so the bridge stopped passing the conversation on. Read what they said above and decide: settle it and @ the teammate who should act, or ask the user if you cannot decide.",

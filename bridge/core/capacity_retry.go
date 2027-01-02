@@ -682,6 +682,11 @@ func (e *Engine) flushCapacityPending() {
 			cancelNextReservation(e, p.nextTicket)
 			continue
 		}
+		if IsWatchdogPaused(p.key) {
+			cancelNextReservation(e, p.nextTicket)
+			slog.Info("capacity re-delivery: suppressed due to atomic stop hold", "key", p.key)
+			continue
+		}
 		if !e.stillOwnsHandoff(p.handoff) {
 			cancelNextReservation(e, p.nextTicket)
 			slog.Warn("capacity re-delivery: the held message's task was handed on, paused or ended; not re-delivered", "key", p.handoff.key)

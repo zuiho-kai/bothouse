@@ -139,6 +139,10 @@ type ManagementServer struct {
 	saveProviderAPIKey func(project, provider, apiKey string) error
 	saveAgentEnv       func(project, key, value string) error // DSH roles: config.SaveAgentEnv
 	secretDataDir      string                                 // where "bothouse secret ask" stores values (secret_store.go)
+
+	// config runtime hash/drift tracking & pre-reload schema validation
+	configState     *ConfigRuntimeState
+	configValidator func(path string) error
 }
 
 // setupMgmtHandover is the setup wizard's management server when the roles continue in the same
@@ -163,6 +167,7 @@ func NewManagementServer(port int, token string, corsOrigins []string) *Manageme
 		engines:     make(map[string]*Engine),
 		startedAt:   time.Now(),
 		roleEvents:  newRoleEventBroker(),
+		configState: NewConfigRuntimeState(),
 	}
 }
 
@@ -187,6 +192,48 @@ func (m *ManagementServer) SetWikiSubScript(p string)                    { m.wik
 func (m *ManagementServer) SetTimerScheduler(ts *TimerScheduler)         { m.timerScheduler = ts }
 func (m *ManagementServer) SetHeartbeatScheduler(hs *HeartbeatScheduler) { m.heartbeatScheduler = hs }
 func (m *ManagementServer) SetBridgeServer(bs *BridgeServer)             { m.bridgeServer = bs }
+
+func (m *ManagementServer) ensureConfigState() *ConfigRuntimeState {
+	if m.configState == nil {
+		m.configState = NewConfigRuntimeState()
+	}
+	return m.configState
+}
+
+// SetAppliedConfigHash records the SHA-256 hash of the configuration currently applied in memory.
+func (m *ManagementServer) SetAppliedConfigHash(hash string) {
+	m.ensureConfigState().SetAppliedHash(hash)
+}
+
+// SetConfigValidator sets a schema pre-validator executed before /api/v1/reload applies config changes.
+func (m *ManagementServer) SetConfigValidator(fn func(path string) error) {
+	m.mu.Lock()
+	m.configValidator = fn
+	m.mu.Unlock()
+}
+
+// RecordConfigReload updates the applied config hash and pending-restart keys after a reload.
+func (m *ManagementServer) RecordConfigReload(hash string, pendingRestart []string) {
+	m.ensureConfigState().RecordReloadSuccess(hash, pendingRestart)
+}
+
+// RecordConfigReloadError records the latest config validation or reload failure without mutating running state.
+func (m *ManagementServer) RecordConfigReloadError(errMsg string) {
+	m.ensureConfigState().RecordReloadError(errMsg)
+}
+
+// ClearConfigReloadError clears any previously recorded config watcher load error.
+func (m *ManagementServer) ClearConfigReloadError() {
+	m.ensureConfigState().ClearReloadError()
+}
+
+// ConfigStateSnapshot returns the current saved vs applied config hash and drift state.
+func (m *ManagementServer) ConfigStateSnapshot() ConfigStateSnapshot {
+	m.mu.RLock()
+	cfgPath := m.configFilePath
+	m.mu.RUnlock()
+	return m.ensureConfigState().Snapshot(cfgPath)
+}
 func (m *ManagementServer) SetSetupFeishuSave(fn func(FeishuSetupSaveRequest) error) {
 	m.setupFeishuSave = fn
 }
@@ -471,6 +518,11 @@ func (m *ManagementServer) buildHandler(mux *http.ServeMux) http.Handler {
 	mux.HandleFunc(prefix+"/update/apply", m.wrap(m.handleUpdateApply))
 	mux.HandleFunc(prefix+"/update/ack", m.wrap(m.handleUpdateAck))
 	mux.HandleFunc(prefix+"/reload", m.wrap(m.handleReload))
+	mux.HandleFunc(prefix+"/stop", m.wrap(m.handleAtomicStop))
+	mux.HandleFunc(prefix+"/stop/holds", m.wrap(m.handleStopHolds))
+	mux.HandleFunc(prefix+"/stop/resume", m.wrap(m.handleStopResume))
+	mux.HandleFunc(prefix+"/bot-loop/status", m.wrap(m.handleBotLoopStatus))
+	mux.HandleFunc(prefix+"/bot-loop/reset", m.wrap(m.handleBotLoopReset))
 	mux.HandleFunc(prefix+"/config", m.wrap(m.handleConfig))
 	mux.HandleFunc(prefix+"/settings", m.wrap(m.handleGlobalSettings))
 	mux.HandleFunc(prefix+"/features", m.wrap(m.handleFeatures))   // 功能开关 (management_features.go)
@@ -908,6 +960,7 @@ func (m *ManagementServer) handleStatus(w http.ResponseWriter, r *http.Request) 
 	}
 
 	slices.Sort(shellPIDs)
+	cfgSnap := m.ensureConfigState().Snapshot(m.configFilePath)
 	resp := map[string]any{
 		"version":              CurrentVersion,
 		"scheduled_shell_pids": shellPIDs,
@@ -918,6 +971,18 @@ func (m *ManagementServer) handleStatus(w http.ResponseWriter, r *http.Request) 
 		"next_clock":           nextClock,
 		"projects_count":       len(m.engines),
 		"bridge_adapters":      adapters,
+		"applied_config_hash":  cfgSnap.AppliedConfigHash,
+		"saved_config_hash":    cfgSnap.SavedConfigHash,
+		"config_drift":         cfgSnap.ConfigDrift,
+	}
+	if cfgSnap.ConfigReloadError != "" {
+		resp["config_reload_error"] = cfgSnap.ConfigReloadError
+	}
+	if len(cfgSnap.ConfigPendingRestart) > 0 {
+		resp["config_pending_restart"] = cfgSnap.ConfigPendingRestart
+	}
+	if cfgSnap.AppliedAt != "" {
+		resp["config_applied_at"] = cfgSnap.AppliedAt
 	}
 	if m.cronScheduler != nil {
 		resp["manual_cron_running"] = m.cronScheduler.manualRunning.Load()
@@ -1041,6 +1106,8 @@ func (m *ManagementServer) handleReload(w http.ResponseWriter, r *http.Request) 
 	// but that one exits on this bridge's lock: a restart is what loads the new projects.
 	m.mu.RLock()
 	setupMode := m.hotLoad == nil && len(m.engines) == 0
+	validator := m.configValidator
+	cfgPath := m.configFilePath
 	m.mu.RUnlock()
 	if setupMode {
 		select {
@@ -1052,31 +1119,62 @@ func (m *ManagementServer) handleReload(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	if validator != nil && cfgPath != "" {
+		if err := validator(cfgPath); err != nil {
+			m.RecordConfigReloadError(err.Error())
+			mgmtError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+
 	var updated []string
+	var pendingRestart []string
 	var reloadErr error
 	WithAccessReloadLock(func() {
 		m.mu.RLock()
 		defer m.mu.RUnlock()
 		for name, e := range m.engines {
 			if e.configReloadFunc != nil {
-				if _, err := e.configReloadFunc(); err != nil {
+				res, err := e.configReloadFunc()
+				if err != nil {
 					reloadErr = fmt.Errorf("reload %s: %v", name, err)
 					return
+				}
+				if res != nil {
+					for _, k := range res.RestartKeys {
+						pendingRestart = append(pendingRestart, name+": "+k)
+					}
 				}
 				updated = append(updated, name)
 			}
 		}
 	})
 	if reloadErr != nil {
+		m.RecordConfigReloadError(reloadErr.Error())
 		mgmtError(w, http.StatusInternalServerError, reloadErr.Error())
 		return
 	}
 
+	if cfgPath != "" {
+		if h, err := ComputeConfigFileHash(cfgPath); err == nil {
+			m.RecordConfigReload(h, pendingRestart)
+		}
+	} else {
+		m.RecordConfigReload("", pendingRestart)
+	}
+	cfgSnap := m.ConfigStateSnapshot()
+
 	// after the read lock: a hot-loaded project registers itself here (RegisterEngine takes m.mu)
 	resp := map[string]any{
-		"message":          "config reloaded",
-		"projects_updated": updated,
-		"projects_added":   []string{},
+		"message":             "config reloaded",
+		"projects_updated":    updated,
+		"projects_added":      []string{},
+		"applied_config_hash": cfgSnap.AppliedConfigHash,
+		"saved_config_hash":   cfgSnap.SavedConfigHash,
+		"config_drift":        cfgSnap.ConfigDrift,
+	}
+	if len(pendingRestart) > 0 {
+		resp["pending_restart"] = pendingRestart
 	}
 	if m.hotLoad != nil {
 		hl := m.hotLoad()
@@ -1253,6 +1351,8 @@ func (m *ManagementServer) handleProjectRoutes(w http.ResponseWriter, r *http.Re
 		m.handleProjectSessions(w, r, projName, engine, rest)
 	case "send":
 		m.handleProjectSend(w, r, engine)
+	case "stop":
+		m.handleProjectStop(w, r, projName)
 	case "providers":
 		m.handleProjectProviders(w, r, engine, rest)
 	case "provider-refs":
