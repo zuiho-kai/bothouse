@@ -165,6 +165,9 @@ func TestCloudWebTeamWorkspaceUnknownCapsRetryable(t *testing.T) {
 	if err == nil || errors.Is(err, core.ErrNotTeamChannel) || errors.Is(err, core.ErrTeamWorkspacePermanent) {
 		t.Fatalf("err = %v, want a retryable error", err)
 	}
+	if !errors.Is(err, core.ErrPlatformNotReady) {
+		t.Fatalf("err = %v, want ErrPlatformNotReady", err)
+	}
 	if len(g.frames) != 0 {
 		t.Fatalf("frames = %v, want none", g.frames)
 	}
