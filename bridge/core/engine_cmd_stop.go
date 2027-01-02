@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -156,8 +157,13 @@ func (e *Engine) stopInteractiveStateWithQueue(sessionKey string, want *interact
 
 		cancelErr := canceller.CancelTurn()
 		if cancelErr != nil {
-			slog.Warn("agent session CancelTurn failed, falling back to Close",
-				"session_key", sessionKey, "error", cancelErr)
+			if errors.Is(cancelErr, ErrCancelTurnUnsupported) {
+				slog.Info("agent session CancelTurn unsupported on transport, falling back to Close",
+					"session_key", sessionKey, "error", cancelErr)
+			} else {
+				slog.Warn("agent session CancelTurn failed, falling back to Close",
+					"session_key", sessionKey, "error", cancelErr)
+			}
 			// Fall through to normal cleanup below.
 			e.interactiveMu.Lock()
 			goto normalCleanup

@@ -875,6 +875,11 @@ type NativeCommandAgent interface {
 	NativeCommand(ctx context.Context, text string) (name string, readOnly bool)
 }
 
+// ErrCancelTurnUnsupported reports that an AgentSession implementing
+// AgentSessionCanceller cannot cancel a single turn on its active transport
+// and expects the engine to fall back to Close().
+var ErrCancelTurnUnsupported = errors.New("cancel turn unsupported on this transport")
+
 // AgentSessionCanceller is an optional interface for agent sessions that support
 // cancelling the current turn without terminating the session or its underlying
 // process. When implemented, the engine calls CancelTurn instead of Close() for
