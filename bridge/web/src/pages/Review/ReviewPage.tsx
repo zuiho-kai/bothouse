@@ -499,7 +499,7 @@ export default function ReviewPage() {
         </div>
       )}
       {notice && (
-        <div className="rounded-card border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-800 dark:text-emerald-200" role="status" data-testid="review-notice">
+        <div className="break-all rounded-card border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-800 dark:text-emerald-200" role="status" data-testid="review-notice">
           {notice}
         </div>
       )}
@@ -519,7 +519,7 @@ export default function ReviewPage() {
       {terminalMode && data && (
         <div
           data-testid="raw-terminal-panel"
-          className="space-y-3 rounded-card border border-white/10 bg-[#0d1117] p-4 font-mono text-xs text-emerald-300 shadow-ui-1"
+          className="space-y-3 overflow-x-hidden rounded-card border border-white/10 bg-[#0d1117] p-4 font-mono text-xs text-emerald-300 shadow-ui-1"
         >
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2">
             <span className="flex items-center gap-2 font-semibold text-white">
@@ -529,9 +529,9 @@ export default function ReviewPage() {
               Open live session terminal →
             </Link>
           </div>
-          <div>$ cd {JSON.stringify(data.repo_dir)}</div>
-          <div>$ git status -sb # branch: {data.branch} ({data.head})</div>
-          <div>Changed files: {data.files.length} (+{data.additions} / -{data.deletions}) · Pinned notes: {pinnedNotes.length} · Checkpoints: {data.checkpoints.length}</div>
+          <div className="break-all whitespace-pre-wrap">$ cd {JSON.stringify(data.repo_dir)}</div>
+          <div className="break-all whitespace-pre-wrap">$ git status -sb # branch: {data.branch} ({data.head})</div>
+          <div className="break-all whitespace-pre-wrap">Changed files: {data.files.length} (+{data.additions} / -{data.deletions}) · Pinned notes: {pinnedNotes.length} · Checkpoints: {data.checkpoints.length}</div>
         </div>
       )}
 

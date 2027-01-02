@@ -158,7 +158,7 @@ func TakeSetupManagementServer() *ManagementServer { return setupMgmtHandover.Sw
 
 // NewManagementServer creates a new management API server.
 func NewManagementServer(port int, token string, corsOrigins []string) *ManagementServer {
-	return &ManagementServer{
+	m := &ManagementServer{
 		port:        port,
 		token:       token,
 		corsOrigins: corsOrigins,
@@ -166,6 +166,8 @@ func NewManagementServer(port int, token string, corsOrigins []string) *Manageme
 		startedAt:   time.Now(),
 		roleEvents:  newRoleEventBroker(),
 	}
+	m.reviewDispatch = m.deliverReviewNotes
+	return m
 }
 
 // SetHost sets the listen address ("" or "127.0.0.1" = this machine only, "0.0.0.0" = all

@@ -88,6 +88,10 @@ describe('ReviewPage', () => {
       terminal_route: '/sessions/demo',
       terminal_cmd: 'cd "/workspace/demo"',
     });
+    vi.mocked(reviewApi.rollbackGitCheckpoint).mockResolvedValue({
+      target_ref: 'refs/bothouse/checkpoints/very-long-session-scope-name/1700000-turn-1',
+      restored_files: 2,
+    });
   });
 
   it('renders Checks Merge Gate, pinned line notes, Send N notes button, and escape hatches', async () => {
@@ -137,5 +141,43 @@ describe('ReviewPage', () => {
       </MemoryRouter>,
     );
     expect(html).toContain('Cross-Model Review');
+  });
+
+  it('wraps rollback notices and long terminal paths', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <ReviewPage />
+        </MemoryRouter>,
+      );
+    });
+
+    const rollbackBtn = container.querySelector('[data-testid="checkpoint-rollback-btn"]') as HTMLButtonElement;
+    expect(rollbackBtn).toBeTruthy();
+    await act(async () => {
+      rollbackBtn.click();
+    });
+    const notice = container.querySelector('[data-testid="review-notice"]') as HTMLElement;
+    expect(notice).toBeTruthy();
+    expect(notice.className).toContain('break-all');
+    expect(notice.textContent).toContain('refs/bothouse/checkpoints/very-long-session-scope-name/1700000-turn-1');
+
+    const termBtn = container.querySelector('[data-testid="escape-terminal-toggle"]') as HTMLButtonElement;
+    await act(async () => {
+      termBtn.click();
+    });
+    const terminal = container.querySelector('[data-testid="raw-terminal-panel"]') as HTMLElement;
+    expect(terminal).toBeTruthy();
+    expect(terminal.className).toContain('overflow-x-hidden');
+    expect(terminal.innerHTML).toContain('break-all');
+
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
   });
 });

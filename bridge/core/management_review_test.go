@@ -218,3 +218,72 @@ func TestReviewDiffNotesBatchSendAndChecksGate(t *testing.T) {
 		t.Fatalf("expected 400 on path traversal, got %d", code)
 	}
 }
+
+func TestReviewNotesSendRequiresDispatch(t *testing.T) {
+	repo := initTestGitRepo(t)
+	if err := os.WriteFile(filepath.Join(repo, "main.go"), []byte("package main\n\nfunc main() {\n\tprintln(\"v2\")\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dataDir := t.TempDir()
+	mgmt := NewManagementServer(0, "", nil)
+	mgmt.RegisterEngine("demo", &Engine{name: "demo", dataDir: dataDir, baseWorkDir: repo})
+	mux := http.NewServeMux()
+	mgmt.registerReviewRoutes(mux, "/api/v1")
+
+	code, nRes := doReviewJSON(t, mux, http.MethodPost, "/api/v1/review/notes", map[string]any{
+		"project": "demo",
+		"file":    "main.go",
+		"line":    4,
+		"body":    "Need a real delivery path.",
+	})
+	if code != http.StatusOK {
+		t.Fatalf("POST note failed: %d %+v", code, nRes)
+	}
+
+	mgmt.reviewDispatch = nil
+	code, sendRes := doReviewJSON(t, mux, http.MethodPost, "/api/v1/review/notes/send", map[string]any{
+		"project":     "demo",
+		"target_role": "author",
+	})
+	if code == http.StatusOK {
+		t.Fatalf("send must not succeed without delivering notes to an engine: %+v", sendRes)
+	}
+}
+
+func TestReviewDiffRejectsOptionLikeBaseRef(t *testing.T) {
+	_, mux, _, _ := newReviewTestServer(t)
+	code, res := doReviewJSON(t, mux, http.MethodGet, "/api/v1/review/diff?project=demo&base=-O/tmp/pwn", nil)
+	if code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for option-like base ref, got %d %+v", code, res)
+	}
+}
+
+func TestReviewNotesSendDefaultDispatchRequiresEngineAgent(t *testing.T) {
+	repo := initTestGitRepo(t)
+	if err := os.WriteFile(filepath.Join(repo, "main.go"), []byte("package main\n\nfunc main() {\n\tprintln(\"v2\")\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dataDir := t.TempDir()
+	mgmt := NewManagementServer(0, "", nil)
+	mgmt.RegisterEngine("demo", &Engine{name: "demo", dataDir: dataDir, baseWorkDir: repo})
+	mux := http.NewServeMux()
+	mgmt.registerReviewRoutes(mux, "/api/v1")
+
+	code, nRes := doReviewJSON(t, mux, http.MethodPost, "/api/v1/review/notes", map[string]any{
+		"project": "demo",
+		"file":    "main.go",
+		"line":    4,
+		"body":    "Need a real delivery path.",
+	})
+	if code != http.StatusOK {
+		t.Fatalf("POST note failed: %d %+v", code, nRes)
+	}
+
+	code, sendRes := doReviewJSON(t, mux, http.MethodPost, "/api/v1/review/notes/send", map[string]any{
+		"project":     "demo",
+		"target_role": "author",
+	})
+	if code == http.StatusOK {
+		t.Fatalf("send must fail when the engine has no agent to receive notes: %+v", sendRes)
+	}
+}

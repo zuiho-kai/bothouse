@@ -1,11 +1,13 @@
 package core
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -41,7 +43,7 @@ type ReviewDispatchPacket struct {
 
 // ReviewCheckGate models a single gate inside the Checks Merge Gate card.
 type ReviewCheckGate struct {
-	Key     string `json:"key"`    // cross_model_review, test_run, unresolved_notes, diff_size
+	Key     string `json:"key"` // cross_model_review, test_run, unresolved_notes, diff_size
 	Label   string `json:"label"`
 	Status  string `json:"status"` // pass, warn, fail, pending
 	Blocker bool   `json:"blocker"`
@@ -51,15 +53,15 @@ type ReviewCheckGate struct {
 
 // ReviewChecksRecord stores the latest author/reviewer model verdict and test run evidence.
 type ReviewChecksRecord struct {
-	AuthorModel      string `json:"author_model,omitempty"`
-	ReviewerModel    string `json:"reviewer_model,omitempty"`
-	ReviewVerdict    string `json:"review_verdict,omitempty"` // approved, changes_requested, pending
-	ReviewSummary    string `json:"review_summary,omitempty"`
-	TestStatus       string `json:"test_status,omitempty"` // passed, failed, pending
-	TestCommand      string `json:"test_command,omitempty"`
-	TestSummary      string `json:"test_summary,omitempty"`
-	MaxLinesBlocker  int    `json:"max_lines_blocker,omitempty"`
-	UpdatedAt        string `json:"updated_at,omitempty"`
+	AuthorModel     string `json:"author_model,omitempty"`
+	ReviewerModel   string `json:"reviewer_model,omitempty"`
+	ReviewVerdict   string `json:"review_verdict,omitempty"` // approved, changes_requested, pending
+	ReviewSummary   string `json:"review_summary,omitempty"`
+	TestStatus      string `json:"test_status,omitempty"` // passed, failed, pending
+	TestCommand     string `json:"test_command,omitempty"`
+	TestSummary     string `json:"test_summary,omitempty"`
+	MaxLinesBlocker int    `json:"max_lines_blocker,omitempty"`
+	UpdatedAt       string `json:"updated_at,omitempty"`
 }
 
 // ReviewChecksResult is the evaluated merge gate response.
@@ -192,8 +194,12 @@ func collectRepoDiff(repoDir, baseRef string) (branch, head string, files []Revi
 	}
 
 	diffArgs := []string{"diff", "--no-color", "--unified=3"}
-	if strings.TrimSpace(baseRef) != "" {
-		diffArgs = append(diffArgs, strings.TrimSpace(baseRef))
+	baseRef = strings.TrimSpace(baseRef)
+	if strings.HasPrefix(baseRef, "-") {
+		return "", "", nil, 0, 0, fmt.Errorf("invalid base ref")
+	}
+	if baseRef != "" {
+		diffArgs = append(diffArgs, baseRef)
 	} else {
 		diffArgs = append(diffArgs, "HEAD")
 	}
@@ -688,6 +694,28 @@ func (m *ManagementServer) handleReviewNotes(w http.ResponseWriter, r *http.Requ
 	}
 }
 
+func (m *ManagementServer) deliverReviewNotes(pkt ReviewDispatchPacket) error {
+	m.mu.RLock()
+	eng := m.engines[pkt.Project]
+	m.mu.RUnlock()
+	if eng == nil {
+		return fmt.Errorf("no running engine for project %q", pkt.Project)
+	}
+	if eng.agent == nil {
+		return fmt.Errorf("engine %q cannot receive review notes", pkt.Project)
+	}
+	prompt := pkt.Prompt
+	project := pkt.Project
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		defer cancel()
+		if _, err := eng.HandleRelay(ctx, "review", "relay:review:notes", prompt); err != nil {
+			slog.Warn("review notes delivery failed", "project", project, "error", err)
+		}
+	}()
+	return nil
+}
+
 func (m *ManagementServer) handleReviewNotesSend(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		mgmtError(w, http.StatusMethodNotAllowed, "POST only")
@@ -697,7 +725,7 @@ func (m *ManagementServer) handleReviewNotesSend(w http.ResponseWriter, r *http.
 		Project     string   `json:"project"`
 		Repo        string   `json:"repo"`
 		NoteIDs     []string `json:"note_ids"`
-		TargetRole  string   `json:"target_role"`  // author, reviewer, rework
+		TargetRole  string   `json:"target_role"` // author, reviewer, rework
 		TargetModel string   `json:"target_model"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -744,11 +772,13 @@ func (m *ManagementServer) handleReviewNotesSend(w http.ResponseWriter, r *http.
 	dispatchFn := m.reviewDispatch
 	m.reviewMu.Unlock()
 
-	if dispatchFn != nil {
-		if err := dispatchFn(pkt); err != nil {
-			mgmtError(w, http.StatusBadGateway, fmt.Sprintf("dispatch failed: %v", err))
-			return
-		}
+	if dispatchFn == nil {
+		mgmtError(w, http.StatusServiceUnavailable, "review dispatch is not configured")
+		return
+	}
+	if err := dispatchFn(pkt); err != nil {
+		mgmtError(w, http.StatusBadGateway, fmt.Sprintf("dispatch failed: %v", err))
+		return
 	}
 
 	m.reviewMu.Lock()
