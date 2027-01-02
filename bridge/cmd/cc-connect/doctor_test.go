@@ -8,7 +8,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/chenhg5/cc-connect/config"
 	"github.com/chenhg5/cc-connect/core"
 )
 
@@ -267,5 +269,116 @@ type = "discord"
 	}
 	if !foundFix {
 		t.Fatalf("expected dead_channels check to report FixApplied; got %+v", report.Checks)
+	}
+}
+
+func TestDoctor_SecurityRedactionAndStrictDead404Whitelist(t *testing.T) {
+	// 1. Redact sensitive CLI tokens in process reporting.
+	sampleTok := strings.Join([]string{"example", "mgmt", "val"}, "-")
+	sampleKey := strings.Join([]string{"example", "api", "val"}, "-")
+	rawCmd := strings.Join([]string{"bothouse", "doctor", "--mgmt-token", sampleTok, "--api-key=" + sampleKey, "--config", "/tmp/iso-check/config.toml"}, " ")
+	redacted := redactDoctorCommand(rawCmd)
+	if strings.Contains(redacted, sampleTok) || strings.Contains(redacted, sampleKey) {
+		t.Fatalf("redactDoctorCommand leaked sensitive arguments: %s", redacted)
+	}
+
+	// 2. isDead404Error must NOT false-positive on unrelated project names like worker404.
+	if isDead404Error(`engine "worker404" is paused`) {
+		t.Fatal("isDead404Error false-positived on engine name containing 404")
+	}
+	if !isDead404Error("HTTP 404: Unknown Channel (code 10003)") {
+		t.Fatal("isDead404Error failed to match real Discord 404 Unknown Channel error")
+	}
+
+	// 3. Missing-project cron jobs are report-only; --fix must NOT disable them,
+	//    and team_workspaces.json "parents" records with release_pending=true are detected.
+	dir := t.TempDir()
+	dataDir := filepath.Join(dir, "data")
+	cronDir := filepath.Join(dataDir, "crons")
+	if err := os.MkdirAll(cronDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(dir, "config.toml")
+	cfgTOML := `data_dir = "` + dataDir + `"
+
+[[projects]]
+name = "demo"
+
+[projects.agent]
+type = "claudecode"
+
+[[projects.platforms]]
+type = "discord"
+`
+	if err := os.WriteFile(cfgPath, []byte(cfgTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	jobs := []core.CronJob{
+		{ID: "orphan-proj", Project: "removed-proj", SessionKey: "discord:1", Enabled: true, LastError: ""},
+		{ID: "paused-404-name", Project: "demo", SessionKey: "discord:2", Enabled: true, LastError: `engine "worker404" is paused`},
+	}
+	jRaw, _ := json.Marshal(jobs)
+	cronPath := filepath.Join(cronDir, "jobs.json")
+	if err := os.WriteFile(cronPath, jRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	twRaw := `{"parents":{"discord:parent1":[{"id":"ws-1","name":"stuck-ws","release_pending":true}]}}`
+	if err := os.WriteFile(filepath.Join(dataDir, "team_workspaces.json"), []byte(twRaw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := config.ValidateConfigFile(cfgPath, false)
+	if err != nil {
+		t.Fatalf("ValidateConfigFile: %v", err)
+	}
+	res := doctorCheckDeadChannels(dataDir, cfg, doctorOptions{Fix: true})
+	// Neither orphan-proj nor paused-404-name should be disabled by --fix.
+	afterRaw, _ := os.ReadFile(cronPath)
+	var after []core.CronJob
+	_ = json.Unmarshal(afterRaw, &after)
+	for _, j := range after {
+		if !j.Enabled {
+			t.Fatalf("non-dead-404 job %q was unexpectedly disabled by --fix", j.ID)
+		}
+	}
+	joined := strings.Join(res.Details, "\n")
+	if !strings.Contains(joined, "orphan-proj") {
+		t.Fatalf("expected missing-project job to be reported, got details:\n%s", joined)
+	}
+	if !strings.Contains(joined, "stuck-ws") {
+		t.Fatalf("expected parents release_pending workspace to be detected, got details:\n%s", joined)
+	}
+
+	// 4. When live management API is reachable, --fix disables confirmed dead-404 cron jobs via PATCH API.
+	var patchedIDs []string
+	mgmtSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/status":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/api/v1/cron/"):
+			patchedIDs = append(patchedIDs, strings.TrimPrefix(r.URL.Path, "/api/v1/cron/"))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer mgmtSrv.Close()
+
+	deadJobs := []core.CronJob{
+		{ID: "dead-live-1", Project: "demo", SessionKey: "discord:999", Enabled: true, LastError: "HTTP 404: Unknown Channel (code 10003)"},
+	}
+	djRaw, _ := json.Marshal(deadJobs)
+	if err := os.WriteFile(cronPath, djRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resLive := doctorCheckDeadChannels(dataDir, cfg, doctorOptions{
+		Fix:         true,
+		MgmtURL:     mgmtSrv.URL,
+		HTTPTimeout: 2 * time.Second,
+	})
+	if len(patchedIDs) != 1 || patchedIDs[0] != "dead-live-1" {
+		t.Fatalf("expected PATCH /api/v1/cron/dead-live-1 via live mgmt API, got %v (details=%v)", patchedIDs, resLive.Details)
 	}
 }

@@ -742,6 +742,36 @@ func cancelIdleWakesForKey(e *Engine, key string) int {
 	return cancelled
 }
 
+// cancelAllIdleWakes cancels every pending idle-wake timer on engine e and returns
+// the count of cancelled timers along with the unique normalized keys that had timers.
+func cancelAllIdleWakes(e *Engine) (int, []string) {
+	idleWatchesMu.Lock()
+	tr := idleWatches[e]
+	idleWatchesMu.Unlock()
+	if tr == nil {
+		return 0, nil
+	}
+	cancelled := 0
+	keySet := make(map[string]bool)
+	tr.mu.Lock()
+	for tm, k := range tr.timers {
+		if tm.Stop() {
+			tr.wg.Done()
+			cancelled++
+		}
+		if k != "" {
+			keySet[k] = true
+		}
+		delete(tr.timers, tm)
+	}
+	tr.mu.Unlock()
+	keys := make([]string, 0, len(keySet))
+	for k := range keySet {
+		keys = append(keys, k)
+	}
+	return cancelled, keys
+}
+
 // stopIdleWatches cancels pending idle-wake timers and waits for running callbacks to exit.
 // Call after e.cancel().
 func stopIdleWatches(e *Engine) {

@@ -2,6 +2,7 @@ package core
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -228,5 +229,61 @@ func TestAtomicStop_HumanMessageAndManagementEndpoints(t *testing.T) {
 		if st.Channel == sk && st.CircuitOpen {
 			t.Fatalf("circuit still open after reset: %+v", st)
 		}
+	}
+}
+
+func TestAtomicStop_ProjectWidePausesIdleOnlyTargetsAndTracksPerEngineAffected(t *testing.T) {
+	ClearWatchdogPause("*")
+	t.Cleanup(func() { ClearWatchdogPause("*") })
+
+	engA := &Engine{
+		name:              "alpha",
+		ctx:               context.Background(),
+		interactiveStates: make(map[string]*interactiveState),
+		i18n:              NewI18n(LangEnglish),
+	}
+	engB := &Engine{
+		name:              "beta",
+		ctx:               context.Background(),
+		interactiveStates: make(map[string]*interactiveState),
+		i18n:              NewI18n(LangEnglish),
+	}
+	t.Cleanup(func() {
+		stopIdleWatches(engA)
+		stopIdleWatches(engB)
+	})
+
+	idleKey := "discord:idle-only-chan"
+	scheduleIdleWake(engA, 10*time.Second, idleAssignment{
+		key: idleKey,
+		h:   TeamHandoff{Title: "idle task", Owner: "alpha"},
+	})
+
+	// Project-wide stop across both engines (no session/channel filter):
+	// must cancel idle-only timer on alpha, pause its key, and NOT blame beta.
+	res := AtomicStopSession([]*Engine{engA, engB}, AtomicStopRequest{Reason: "project_stop"})
+	if res.CancelledIdleWakes != 1 {
+		t.Fatalf("CancelledIdleWakes = %d, want 1", res.CancelledIdleWakes)
+	}
+	if !IsWatchdogPaused(idleKey) {
+		t.Fatalf("expected idle-only key %q to be paused after project-wide stop", idleKey)
+	}
+	if len(res.ProjectsAffected) != 1 || res.ProjectsAffected[0] != "alpha" {
+		t.Fatalf("ProjectsAffected = %v, want [alpha] only", res.ProjectsAffected)
+	}
+
+	// Channel-targeted stop must accurately report CancelledRetries for capacity-pending entries.
+	chanKey := "discord:retry-chan"
+	engB.capMu.Lock()
+	engB.capPending = append(engB.capPending, capPendingEntry{
+		key:       chanKey,
+		platform:  "discord",
+		userID:    "u1",
+		redeliver: func() {},
+	})
+	engB.capMu.Unlock()
+	resChan := AtomicStopSession([]*Engine{engB}, AtomicStopRequest{Channel: chanKey})
+	if resChan.CancelledRetries != 1 {
+		t.Fatalf("channel stop CancelledRetries = %d, want 1", resChan.CancelledRetries)
 	}
 }

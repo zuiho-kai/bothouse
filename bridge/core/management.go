@@ -1130,6 +1130,7 @@ func (m *ManagementServer) handleReload(w http.ResponseWriter, r *http.Request) 
 	var updated []string
 	var pendingRestart []string
 	var reloadErr error
+	var reloadedHash string
 	WithAccessReloadLock(func() {
 		m.mu.RLock()
 		defer m.mu.RUnlock()
@@ -1148,6 +1149,11 @@ func (m *ManagementServer) handleReload(w http.ResponseWriter, r *http.Request) 
 				updated = append(updated, name)
 			}
 		}
+		if cfgPath != "" {
+			if h, err := ComputeConfigFileHash(cfgPath); err == nil {
+				reloadedHash = h
+			}
+		}
 	})
 	if reloadErr != nil {
 		m.RecordConfigReloadError(reloadErr.Error())
@@ -1155,13 +1161,7 @@ func (m *ManagementServer) handleReload(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if cfgPath != "" {
-		if h, err := ComputeConfigFileHash(cfgPath); err == nil {
-			m.RecordConfigReload(h, pendingRestart)
-		}
-	} else {
-		m.RecordConfigReload("", pendingRestart)
-	}
+	m.RecordConfigReload(reloadedHash, pendingRestart)
 	cfgSnap := m.ConfigStateSnapshot()
 
 	// after the read lock: a hot-loaded project registers itself here (RegisterEngine takes m.mu)

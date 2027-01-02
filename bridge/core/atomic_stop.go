@@ -198,8 +198,9 @@ func AtomicStopSession(engines []*Engine, req AtomicStopRequest) AtomicStopResul
 		}
 
 		// Cancel any armed idle-wake timers for the target.
+		engineIdleWakes := 0
 		if pauseTarget != "" {
-			res.CancelledIdleWakes += cancelIdleWakesForKey(e, pauseTarget)
+			engineIdleWakes += cancelIdleWakesForKey(e, pauseTarget)
 		}
 
 		affected := false
@@ -232,13 +233,8 @@ func AtomicStopSession(engines []*Engine, req AtomicStopRequest) AtomicStopResul
 				affected = true
 			}
 		} else if targetChannel != "" {
-			plat, _, hasColon := strings.Cut(targetChannel, ":")
-			if hasColon && plat != "" {
-				if n := e.stopChannel(plat, targetChannel, ""); n > 0 {
-					stoppedSet[targetChannel] = true
-					affected = true
-				}
-			}
+			// Cancel pending capacity retries BEFORE stopChannel so cancelled retries
+			// are accurately counted in res.CancelledRetries rather than swallowed.
 			normTarget := normalizeWatchdogStopKey(targetChannel)
 			held := cancelCapacityPending(e, func(entry capPendingEntry) bool {
 				return entry.key == targetChannel || (normTarget != "" && normalizeWatchdogStopKey(entry.key) == normTarget)
@@ -250,8 +246,16 @@ func AtomicStopSession(engines []*Engine, req AtomicStopRequest) AtomicStopResul
 				}
 				affected = true
 			}
+			plat, _, hasColon := strings.Cut(targetChannel, ":")
+			if hasColon && plat != "" {
+				if n := e.stopChannel(plat, targetChannel, ""); n > 0 {
+					stoppedSet[targetChannel] = true
+					affected = true
+				}
+			}
 		} else {
-			// Project-wide stop: stop every live interactive session on this engine.
+			// Project-wide stop: discover and pause live interactive sessions, pending
+			// capacity retries, armed idle-wake timers, and open handoff targets.
 			e.interactiveMu.Lock()
 			keys := make([]string, 0, len(e.interactiveStates))
 			for k := range e.interactiveStates {
@@ -259,12 +263,53 @@ func AtomicStopSession(engines []*Engine, req AtomicStopRequest) AtomicStopResul
 			}
 			e.interactiveMu.Unlock()
 
+			// Step 1: Discover and pause idle-wake and handoff targets before teardown.
+			idleCancelled, idleKeys := cancelAllIdleWakes(e)
+			engineIdleWakes += idleCancelled
+			for _, k := range idleKeys {
+				if pauseWatchdog {
+					MarkWatchdogPaused(k, e.name, reason)
+					res.WatchdogPaused = true
+				}
+			}
+			if e.dataDir != "" {
+				var handoffKeys []string
+				teamWorkspaceStore.mu.Lock()
+				if st, err := loadTeamWorkspacesLocked(teamWorkspacePath(e.dataDir)); err == nil && st != nil {
+					for wsKey, hs := range st.Handoffs {
+						for _, h := range hs {
+							if e.watchOwns(nil, h.Owner) {
+								handoffKeys = append(handoffKeys, wsKey)
+								break
+							}
+						}
+					}
+					for wsKey, hs := range st.ScriptWatches {
+						for _, h := range hs {
+							if e.watchOwns(nil, h.Owner) {
+								handoffKeys = append(handoffKeys, wsKey)
+								break
+							}
+						}
+					}
+				}
+				teamWorkspaceStore.mu.Unlock()
+				for _, wsKey := range handoffKeys {
+					if pauseWatchdog {
+						MarkWatchdogPaused(wsKey, e.name, reason)
+						res.WatchdogPaused = true
+					}
+					engineIdleWakes += cancelIdleWakesForKey(e, wsKey)
+					affected = true
+				}
+			}
+
 			for _, k := range keys {
 				if pauseWatchdog {
 					MarkWatchdogPaused(k, e.name, reason)
 					res.WatchdogPaused = true
 				}
-				res.CancelledIdleWakes += cancelIdleWakesForKey(e, k)
+				engineIdleWakes += cancelIdleWakesForKey(e, k)
 				e.revokeInteractiveAuthorization(k)
 				noteTurnOutcome(e, k, outcomeStopped(outcomeReasonUserStop))
 				if e.stopInteractiveSessionWithOptions(k, true) {
@@ -286,7 +331,8 @@ func AtomicStopSession(engines []*Engine, req AtomicStopRequest) AtomicStopResul
 			}
 		}
 
-		if affected || res.CancelledIdleWakes > 0 {
+		res.CancelledIdleWakes += engineIdleWakes
+		if affected || engineIdleWakes > 0 {
 			projSet[e.name] = true
 		}
 	}

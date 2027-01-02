@@ -213,6 +213,18 @@ func noteBotLoopTurn(e *Engine, sessionKey string, tools int) {
 	}
 	caller, ok := e.callerTurnOf(sessionKey)
 	if ok && caller.kind != CallerBot {
+		if caller.kind == CallerScheduled {
+			// A scheduled/cron turn resets the idle-bot-turn counter, but must NOT
+			// clear a tripped dual-bot sliding-window circuit breaker without human
+			// intervention or an explicit reset.
+			botLoops.mu.Lock()
+			if st := botLoops.m[key]; st != nil {
+				st.idle = 0
+				st.paused = false
+			}
+			botLoops.mu.Unlock()
+			return
+		}
 		resetBotLoop(sessionKey)
 		return
 	}

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
+	ccconnect "github.com/chenhg5/cc-connect"
 )
 
 // SchemaIssue describes a single field-level configuration validation failure.
@@ -54,7 +55,8 @@ func ValidateSchemaPermissive(cfg *Config) error {
 	return cfg.validateSchemaInternal(true)
 }
 
-// ValidateTOML parses raw TOML bytes and validates the resulting configuration schema.
+// ValidateTOML parses raw TOML bytes, resolves env/secret placeholders on the
+// temporary validation copy (matching Load), and validates the configuration schema.
 func ValidateTOML(raw []byte, permissive bool) (*Config, error) {
 	cfg := &Config{Log: LogConfig{Level: "info"}}
 	if _, err := toml.Decode(string(raw), cfg); err != nil {
@@ -62,6 +64,15 @@ func ValidateTOML(raw []byte, permissive bool) (*Config, error) {
 			Issues: []SchemaIssue{{Field: "toml", Message: fmt.Sprintf("invalid TOML syntax: %v", err)}},
 		}
 	}
+	resolveEnvInConfig(cfg)
+	if cfg.DataDir == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			cfg.DataDir = ccconnect.DataDir(home)
+		} else {
+			cfg.DataDir = ".bothouse"
+		}
+	}
+	resolveSecretsInConfig(cfg)
 	if err := cfg.validateSchemaInternal(permissive); err != nil {
 		return nil, err
 	}
@@ -89,7 +100,7 @@ func (c *Config) validateSchemaInternal(permissive bool) error {
 	}
 
 	switch strings.ToLower(strings.TrimSpace(c.Language)) {
-	case "", "auto", "en", "zh", "zh-cn", "zh-tw", "ja", "es":
+	case "", "auto", "en", "english", "zh", "chinese", "zh-cn", "zh-tw", "zh_tw", "zhtw", "ja", "japanese", "es", "spanish":
 	default:
 		add("language", fmt.Sprintf("unsupported language %q (expected one of: en, zh, zh-TW, ja, es, auto)", c.Language))
 	}
@@ -288,14 +299,14 @@ func (c *Config) validateSchemaInternal(permissive bool) error {
 func validateHTTPURL(raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return fmt.Errorf("invalid URL %q: %v", raw, err)
+		return fmt.Errorf("invalid URL syntax")
 	}
 	scheme := strings.ToLower(u.Scheme)
 	if scheme != "http" && scheme != "https" {
-		return fmt.Errorf("invalid URL %q: scheme must be http or https", raw)
+		return fmt.Errorf("invalid URL: scheme must be http or https")
 	}
 	if strings.TrimSpace(u.Host) == "" {
-		return fmt.Errorf("invalid URL %q: host is required", raw)
+		return fmt.Errorf("invalid URL: host is required")
 	}
 	return nil
 }

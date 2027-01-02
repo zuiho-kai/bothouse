@@ -203,10 +203,18 @@ func runDoctorDiagnostics(opts doctorOptions) doctorReport {
 		}
 	}
 
+	var knownTokens []string
+	if t := strings.TrimSpace(opts.MgmtToken); t != "" {
+		knownTokens = append(knownTokens, t)
+	}
+	if cfg != nil && strings.TrimSpace(cfg.Management.Token) != "" {
+		knownTokens = append(knownTokens, strings.TrimSpace(cfg.Management.Token))
+	}
+
 	checks := []doctorCheckResult{
-		doctorCheckProcesses(),
+		doctorCheckProcesses(knownTokens...),
 		doctorCheckDanglingSymlinks(dataDir, cfg),
-		doctorCheckDeadChannels(dataDir, cfg, opts.Fix),
+		doctorCheckDeadChannels(dataDir, cfg, opts),
 		doctorCheckGateAndRerank(cfg, opts),
 		doctorCheckConfigSchemaAndDrift(opts.ConfigPath, cfg, cfgErr, opts),
 		doctorCheckBinaryAndLaunchAgent(opts),
@@ -248,7 +256,7 @@ func expandDoctorPath(p string) string {
 }
 
 // 1. Orphan / zombie / stale related processes (report-only; never kills active processes).
-func doctorCheckProcesses() doctorCheckResult {
+func doctorCheckProcesses(knownTokens ...string) doctorCheckResult {
 	res := doctorCheckResult{
 		ID:       "orphan_processes",
 		Category: "Orphan & Stale Processes",
@@ -279,11 +287,13 @@ func doctorCheckProcesses() doctorCheckResult {
 			continue
 		}
 		if strings.Contains(strings.ToUpper(pr.Stat), "Z") {
-			details = append(details, fmt.Sprintf("zombie process pid=%d ppid=%d elapsed=%s cmd=%s", pr.PID, pr.PPID, pr.Elapsed, truncateDoctorStr(cmd, 140)))
+			safeCmd := truncateDoctorStr(redactDoctorCommand(cmd, knownTokens...), 140)
+			details = append(details, fmt.Sprintf("zombie process pid=%d ppid=%d elapsed=%s cmd=%s", pr.PID, pr.PPID, pr.Elapsed, safeCmd))
 			continue
 		}
 		if strings.Contains(lower, ".test") || strings.Contains(lower, "iso-check") || strings.Contains(lower, "testhold") {
-			details = append(details, fmt.Sprintf("stale test/hold process pid=%d ppid=%d elapsed=%s cmd=%s", pr.PID, pr.PPID, pr.Elapsed, truncateDoctorStr(cmd, 140)))
+			safeCmd := truncateDoctorStr(redactDoctorCommand(cmd, knownTokens...), 140)
+			details = append(details, fmt.Sprintf("stale test/hold process pid=%d ppid=%d elapsed=%s cmd=%s", pr.PID, pr.PPID, pr.Elapsed, safeCmd))
 		}
 		if strings.Contains(lower, "gate.py") {
 			gateProcs = append(gateProcs, pr)
@@ -339,6 +349,42 @@ func listSystemProcesses() ([]doctorProcInfo, error) {
 		})
 	}
 	return procs, nil
+}
+
+func redactDoctorCommand(cmd string, knownTokens ...string) string {
+	fields := strings.Fields(cmd)
+	for i := 0; i < len(fields); i++ {
+		f := fields[i]
+		lower := strings.ToLower(f)
+		if eq := strings.IndexByte(f, '='); eq > 0 {
+			k := strings.ToLower(f[:eq])
+			if isSensitiveArgName(k) {
+				fields[i] = f[:eq+1] + "[REDACTED]"
+				continue
+			}
+		}
+		if strings.HasPrefix(lower, "-") && isSensitiveArgName(strings.TrimLeft(lower, "-")) {
+			if i+1 < len(fields) {
+				fields[i+1] = "[REDACTED]"
+				i++
+			}
+		}
+	}
+	out := strings.Join(fields, " ")
+	for _, tok := range knownTokens {
+		out = core.RedactToken(out, tok)
+	}
+	return out
+}
+
+func isSensitiveArgName(name string) bool {
+	return strings.Contains(name, "token") ||
+		strings.Contains(name, "secret") ||
+		strings.Contains(name, "password") ||
+		strings.Contains(name, "passwd") ||
+		strings.Contains(name, "api-key") ||
+		strings.Contains(name, "apikey") ||
+		strings.Contains(name, "auth")
 }
 
 // 2. Dangling symlinks under usage / session / workspace configured paths.
@@ -429,7 +475,8 @@ func scanDanglingSymlinks(dir string, depth, maxDepth int, seen map[string]bool,
 }
 
 // 3. Dead channels / invalid targets (404 persisted jobs, unregistered platforms, misplaced admin_from).
-func doctorCheckDeadChannels(dataDir string, cfg *config.Config, fix bool) doctorCheckResult {
+func doctorCheckDeadChannels(dataDir string, cfg *config.Config, opts doctorOptions) doctorCheckResult {
+	fix := opts.Fix
 	res := doctorCheckResult{
 		ID:       "dead_channels",
 		Category: "Dead Channels & Targets",
@@ -445,6 +492,8 @@ func doctorCheckDeadChannels(dataDir string, cfg *config.Config, fix bool) docto
 		if _, err := os.Stat(sessDir); os.IsNotExist(err) {
 			if mkErr := os.MkdirAll(sessDir, 0o755); mkErr == nil {
 				fixes = append(fixes, fmt.Sprintf("created missing sessions directory %s", sessDir))
+			} else {
+				details = append(details, fmt.Sprintf("failed to create sessions directory %s: %v", sessDir, mkErr))
 			}
 		}
 	}
@@ -476,7 +525,9 @@ func doctorCheckDeadChannels(dataDir string, cfg *config.Config, fix bool) docto
 		}
 	}
 
-	// Inspect persisted crons/jobs.json for dead 404 channels or orphaned projects.
+	// Inspect persisted crons/jobs.json for confirmed dead 404 channels or orphaned projects.
+	// Only confirmed dead-channel 404 cron jobs are eligible for automatic --fix disabling;
+	// missing-project jobs are report-only.
 	if dataDir != "" {
 		cronPath := filepath.Join(dataDir, "crons", "jobs.json")
 		if raw, err := os.ReadFile(cronPath); err == nil {
@@ -487,50 +538,78 @@ func doctorCheckDeadChannels(dataDir string, cfg *config.Config, fix bool) docto
 					if !j.Enabled {
 						continue
 					}
-					deadReason := ""
 					if isDead404Error(j.LastError) {
-						deadReason = fmt.Sprintf("last_error indicates dead/404 channel (%s)", truncateDoctorStr(j.LastError, 100))
+						deadIndices = append(deadIndices, i)
+						details = append(details, fmt.Sprintf("cron job %q (project=%s session=%s): last_error indicates dead/404 channel (%s)", j.ID, j.Project, j.SessionKey, truncateDoctorStr(j.LastError, 100)))
 					} else if len(knownProjects) > 0 && j.Project != "" {
 						if _, exists := knownProjects[j.Project]; !exists {
-							deadReason = fmt.Sprintf("project %q is not present in config.toml", j.Project)
+							details = append(details, fmt.Sprintf("cron job %q (project=%s session=%s): project %q is not present in config.toml (report-only)", j.ID, j.Project, j.SessionKey, j.Project))
 						}
-					}
-					if deadReason != "" {
-						deadIndices = append(deadIndices, i)
-						details = append(details, fmt.Sprintf("cron job %q (project=%s session=%s): %s", j.ID, j.Project, j.SessionKey, deadReason))
 					}
 				}
 				if len(deadIndices) > 0 {
 					res.Fixable = true
 					if fix {
-						bakPath := fmt.Sprintf("%s.bak.%s", cronPath, time.Now().UTC().Format("20060102T150405Z"))
-						if wErr := os.WriteFile(bakPath, raw, 0o600); wErr != nil {
-							details = append(details, fmt.Sprintf("failed to write reversible backup %s: %v", bakPath, wErr))
-						} else {
+						mgmtBase, mgmtToken := resolveDoctorMgmtEndpoint(cfg, opts)
+						if mgmtBase != "" && isDoctorMgmtReachable(mgmtBase, mgmtToken, opts.HTTPTimeout) {
+							// Coordinate disables through the live daemon's cron API so the
+							// in-memory scheduler does not keep firing or overwrite jobs.json.
 							disabledIDs := make([]string, 0, len(deadIndices))
 							for _, idx := range deadIndices {
-								jobs[idx].Enabled = false
-								disabledIDs = append(disabledIDs, jobs[idx].ID)
+								id := jobs[idx].ID
+								if err := disableCronJobViaMgmt(mgmtBase, mgmtToken, id, opts.HTTPTimeout); err != nil {
+									details = append(details, fmt.Sprintf("failed to disable dead-channel cron job %q via live management API: %v", id, err))
+								} else {
+									disabledIDs = append(disabledIDs, id)
+								}
 							}
-							if updated, mErr := json.MarshalIndent(jobs, "", "  "); mErr == nil {
-								if wErr := os.WriteFile(cronPath, updated, 0o600); wErr == nil {
+							if len(disabledIDs) > 0 {
+								fixes = append(fixes, fmt.Sprintf("disabled dead-channel cron job(s) via live management API: %s", strings.Join(disabledIDs, ", ")))
+							}
+						} else {
+							bakPath := fmt.Sprintf("%s.bak.%s", cronPath, time.Now().UTC().Format("20060102T150405Z"))
+							if wErr := os.WriteFile(bakPath, raw, 0o600); wErr != nil {
+								details = append(details, fmt.Sprintf("failed to write reversible backup %s: %v", bakPath, wErr))
+							} else {
+								disabledIDs := make([]string, 0, len(deadIndices))
+								for _, idx := range deadIndices {
+									jobs[idx].Enabled = false
+									disabledIDs = append(disabledIDs, jobs[idx].ID)
+								}
+								if updated, mErr := json.MarshalIndent(jobs, "", "  "); mErr != nil {
+									details = append(details, fmt.Sprintf("failed to encode updated %s: %v", cronPath, mErr))
+								} else if wErr := os.WriteFile(cronPath, updated, 0o600); wErr != nil {
+									details = append(details, fmt.Sprintf("failed to write updated %s: %v", cronPath, wErr))
+								} else {
 									fixes = append(fixes, fmt.Sprintf("backed up %s -> %s and disabled dead-target cron job(s): %s", cronPath, bakPath, strings.Join(disabledIDs, ", ")))
 								}
 							}
 						}
 					}
 				}
+			} else {
+				details = append(details, fmt.Sprintf("unable to parse %s: %v", cronPath, err))
 			}
+		} else if !os.IsNotExist(err) {
+			details = append(details, fmt.Sprintf("unable to read %s: %v", cronPath, err))
 		}
 
 		// Inspect team_workspaces.json for stuck release_pending records.
 		twPath := filepath.Join(dataDir, "team_workspaces.json")
 		if raw, err := os.ReadFile(twPath); err == nil {
 			var tw struct {
+				Parents    map[string][]core.TeamWorkspace `json:"parents"`
 				Workspaces map[string][]core.TeamWorkspace `json:"workspaces"`
 				Pool       map[string][]core.TeamWorkspace `json:"pool"`
 			}
 			if err := json.Unmarshal(raw, &tw); err == nil {
+				for owner, list := range tw.Parents {
+					for _, ws := range list {
+						if ws.ReleasePending {
+							details = append(details, fmt.Sprintf("team_workspaces.json: workspace %q (%s) under parent %s has release_pending=true", ws.Name, ws.ID, owner))
+						}
+					}
+				}
 				for owner, list := range tw.Workspaces {
 					for _, ws := range list {
 						if ws.ReleasePending {
@@ -545,7 +624,11 @@ func doctorCheckDeadChannels(dataDir string, cfg *config.Config, fix bool) docto
 						}
 					}
 				}
+			} else {
+				details = append(details, fmt.Sprintf("unable to parse %s: %v", twPath, err))
 			}
+		} else if !os.IsNotExist(err) {
+			details = append(details, fmt.Sprintf("unable to read %s: %v", twPath, err))
 		}
 	}
 
@@ -563,15 +646,82 @@ func doctorCheckDeadChannels(dataDir string, cfg *config.Config, fix bool) docto
 	return res
 }
 
+func resolveDoctorMgmtEndpoint(cfg *config.Config, opts doctorOptions) (string, string) {
+	mgmtBase := strings.TrimRight(strings.TrimSpace(opts.MgmtURL), "/")
+	token := strings.TrimSpace(opts.MgmtToken)
+	if mgmtBase == "" && cfg != nil && cfg.Management.Enabled != nil && *cfg.Management.Enabled {
+		host := strings.TrimSpace(cfg.Management.Host)
+		if host == "" || host == "0.0.0.0" {
+			host = "127.0.0.1"
+		}
+		port := cfg.Management.Port
+		if port <= 0 {
+			port = 9820
+		}
+		mgmtBase = fmt.Sprintf("http://%s:%d", host, port)
+		if token == "" {
+			token = cfg.Management.Token
+		}
+	}
+	return mgmtBase, token
+}
+
+func isDoctorMgmtReachable(mgmtBase, token string, timeout time.Duration) bool {
+	if mgmtBase == "" {
+		return false
+	}
+	req, err := http.NewRequest(http.MethodGet, mgmtBase+"/api/v1/status", nil)
+	if err != nil {
+		return false
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	client := &http.Client{Timeout: timeout}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
+}
+
+func disableCronJobViaMgmt(mgmtBase, token, jobID string, timeout time.Duration) error {
+	req, err := http.NewRequest(http.MethodPatch, mgmtBase+"/api/v1/cron/"+jobID, strings.NewReader(`{"enabled":false}`))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	client := &http.Client{Timeout: timeout}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
 func isDead404Error(errMsg string) bool {
 	if errMsg == "" {
 		return false
 	}
 	lower := strings.ToLower(errMsg)
-	return strings.Contains(lower, "404") ||
-		strings.Contains(lower, "unknown channel") ||
+	return strings.Contains(lower, "unknown channel") ||
+		strings.Contains(lower, "channel not found") ||
+		strings.Contains(lower, "chat not found") ||
 		strings.Contains(lower, "10003") ||
-		strings.Contains(lower, "channel not found")
+		strings.Contains(lower, "http 404") ||
+		strings.Contains(lower, "status 404") ||
+		strings.Contains(lower, "status code 404") ||
+		strings.Contains(lower, "404 not found") ||
+		strings.Contains(lower, "code\":10003") ||
+		strings.Contains(lower, "code\": 10003")
 }
 
 // 4. Gate (127.0.0.1:9930) & Rerank/Embed (127.0.0.1:9932/health) connectivity & ready check.

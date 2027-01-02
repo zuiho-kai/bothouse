@@ -112,3 +112,39 @@ func TestBotLoopCircuit_SlidingWindowAgesOutAndExplicitResetWorks(t *testing.T) 
 		t.Fatalf("after explicit reset: botCall = %s, want self", got)
 	}
 }
+
+func TestBotLoopCircuit_ScheduledTurnDoesNotClearTrippedCircuit(t *testing.T) {
+	origCfg := BotLoopProtectionStateConfig()
+	origNow := botLoopNow
+	t.Cleanup(func() {
+		ConfigureBotLoopProtection(origCfg.Enabled, origCfg.MaxRounds, origCfg.Window)
+		botLoopNow = origNow
+	})
+
+	now := time.Date(2027, 1, 2, 14, 0, 0, 0, time.UTC)
+	botLoopNow = func() time.Time { return now }
+	ConfigureBotLoopProtection(true, 2, 60*time.Second)
+
+	bp := newBotLoopPair(t, "circuit-sched")
+	bp.turn(bp.a, bp.pa, true, 1, "r1")
+	bp.turn(bp.b, bp.pb, true, 1, "r2")
+
+	// Circuit is now open; bot call must be blocked.
+	if got := bp.botCall(bp.a, bp.pa); got != AddrOther {
+		t.Fatalf("before scheduled turn: botCall = %s, want other", got)
+	}
+
+	// Simulate a scheduled/cron turn finishing on the channel: must NOT clear the tripped circuit.
+	bp.a.noteCallerTurn(bp.sk, "discord", "cron", "cron", bp.sk, false, true, false, false)
+	noteBotLoopTurn(bp.a, bp.sk, 1)
+
+	if got := bp.botCall(bp.b, bp.pb); got != AddrOther {
+		t.Fatalf("scheduled turn unexpectedly cleared tripped circuit: botCall = %s, want other", got)
+	}
+
+	// Human intervention still recovers it.
+	bp.humanSays(bp.a, bp.pa)
+	if got := bp.botCall(bp.b, bp.pb); got != AddrSelf {
+		t.Fatalf("after human message: botCall = %s, want self", got)
+	}
+}

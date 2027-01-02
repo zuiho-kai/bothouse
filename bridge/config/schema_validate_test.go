@@ -195,3 +195,55 @@ type = "discord"
 		t.Fatalf("config on disk was modified despite schema error:\ngot:\n%s\nwant:\n%s", string(after), initial)
 	}
 }
+
+func TestValidateTOML_ResolvesEnvPlaceholdersAndLegacyLanguageAliases(t *testing.T) {
+	t.Setenv("TEST_SCHEMA_PROVIDER_URL", "https://api.example.com/v1")
+	for _, alias := range []string{"chinese", "english", "zh_TW", "zhtw", "japanese", "spanish"} {
+		raw := `language = "` + alias + `"
+
+[[providers]]
+name = "envprov"
+base_url = "${TEST_SCHEMA_PROVIDER_URL}"
+
+[[projects]]
+name = "demo"
+
+[projects.agent]
+type = "claudecode"
+provider_refs = ["envprov"]
+
+[[projects.platforms]]
+type = "discord"
+`
+		if _, err := ValidateTOML([]byte(raw), false); err != nil {
+			t.Fatalf("ValidateTOML rejected valid alias %q with env placeholder: %v", alias, err)
+		}
+	}
+}
+
+func TestValidateTOML_URLErrorDoesNotLeakCredentials(t *testing.T) {
+	sampleCred := strings.Join([]string{"example", "cred", "val"}, "-")
+	sampleQuery := strings.Join([]string{"example", "query", "val"}, "-")
+	raw := `
+[[providers]]
+name = "badprov"
+base_url = "ftp://example-user:` + sampleCred + `@example.com/v1?api_key=` + sampleQuery + `"
+
+[[projects]]
+name = "demo"
+
+[projects.agent]
+type = "claudecode"
+
+[[projects.platforms]]
+type = "discord"
+`
+	_, err := ValidateTOML([]byte(raw), false)
+	if err == nil {
+		t.Fatal("expected URL validation failure for ftp scheme")
+	}
+	msg := err.Error()
+	if strings.Contains(msg, sampleCred) || strings.Contains(msg, sampleQuery) {
+		t.Fatalf("URL validation error leaked sensitive credential material: %s", msg)
+	}
+}
