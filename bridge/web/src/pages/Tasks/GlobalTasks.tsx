@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   AlarmClock, ChevronDown, Circle, CircleAlert, CircleCheck, Clock, CornerDownRight,
@@ -8,6 +8,7 @@ import {
 import { EmptyState, PageHeader } from '@/components/ui';
 import { OpenChannels } from '@/components/OpenChannels';
 import { listAllBoards, type BoardRow } from '@/api/teamBoard';
+import { getStatus, reloadConfig, type SystemStatus } from '@/api/status';
 import { listModels, setModel } from '@/api/providers';
 import { resetRoleStuck, stopProjectAtomic } from '@/api/uxActions';
 import { deleteTimer, listTimers, type TimerJob } from '@/api/cron';
@@ -104,6 +105,79 @@ function CanonicalPill({ row }: { row: BoardRow }) {
       <span className={cn('h-1.5 w-1.5 rounded-full', tone.dot)} aria-hidden="true" />
       {t(`globalTasks.canonical.${cs}`)}
     </span>
+  );
+}
+
+function ConfigDriftBanner({ status, onReloaded }: { status: SystemStatus | null; onReloaded: () => void }) {
+  const { t } = useTranslation();
+  const [reloading, setReloading] = useState(false);
+  const [msg, setMsg] = useState('');
+  if (!status) return null;
+  const applied = status.appliedConfigHash ?? status.applied_config_hash ?? '';
+  const saved = status.savedConfigHash ?? status.saved_config_hash ?? '';
+  const drift = Boolean(status.configDrift ?? status.config_drift ?? (applied && saved && applied !== saved));
+  if (!drift && !applied && !saved) return null;
+
+  const handleReload = async () => {
+    setReloading(true);
+    setMsg('');
+    try {
+      await reloadConfig();
+      setMsg(t('globalTasks.configReloaded'));
+      onReloaded();
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : String(e));
+    } finally {
+      setReloading(false);
+    }
+  };
+
+  if (!drift) {
+    const shortHash = (applied || saved).slice(0, 8);
+    return (
+      <div
+        role="status"
+        data-testid="config-sync-pill"
+        className="flex flex-wrap items-center justify-between gap-2 rounded-card border border-hairline bg-surface-sunken/40 px-4 py-2 text-xs text-ink-soft"
+      >
+        <span className="flex items-center gap-2">
+          <span className="h-2 w-2 rounded-full bg-emerald-500" aria-hidden="true" />
+          {t('globalTasks.configInSync', { hash: shortHash })}
+        </span>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      role="status"
+      data-testid="config-drift-banner"
+      className="flex flex-wrap items-center justify-between gap-3 rounded-card border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-900 dark:text-amber-200"
+    >
+      <div className="min-w-0 flex-1 space-y-0.5">
+        <p className="font-semibold">{t('globalTasks.configDriftTitle')}</p>
+        <p className="text-[11px] opacity-85">
+          {t('globalTasks.configDriftDetail', {
+            saved: saved ? saved.slice(0, 8) : '—',
+            applied: applied ? applied.slice(0, 8) : '—',
+          })}
+          {msg ? ` · ${msg}` : ''}
+        </p>
+      </div>
+      <button
+        type="button"
+        disabled={reloading}
+        onClick={handleReload}
+        data-testid="config-drift-reload"
+        className={cn(
+          'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-control bg-amber-600 px-3 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-60',
+          pressable,
+        )}
+      >
+        <RefreshCw size={12} className={cn(reloading && 'animate-spin')} />
+        {t('globalTasks.configApplyNow')}
+      </button>
+    </div>
   );
 }
 
@@ -484,6 +558,7 @@ export default function GlobalTasks() {
   const { t } = useTranslation();
   const [rows, setRows] = useState<BoardRow[]>([]);
   const [timers, setTimers] = useState<TimerJob[]>([]);
+  const [sysStatus, setSysStatus] = useState<SystemStatus | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -492,6 +567,16 @@ export default function GlobalTasks() {
   const [canonicalFilter, setCanonicalFilter] = useState<'all' | ActiveCanonicalState>('all');
   const [removing, setRemoving] = useState<string>();
   const inFlight = useRef(false);
+
+  const loadConfigStatus = useCallback(() => {
+    void getStatus()
+      .then((s) => setSysStatus(s && typeof s === 'object' ? s : null))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    loadConfigStatus();
+  }, [loadConfigStatus]);
 
   const refresh = useCallback(async () => {
     if (inFlight.current) return;
@@ -568,6 +653,8 @@ export default function GlobalTasks() {
           </button>
         }
       />
+
+      <ConfigDriftBanner status={sysStatus} onReloaded={loadConfigStatus} />
 
       <NextReview />
 

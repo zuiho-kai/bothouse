@@ -6,7 +6,10 @@ import { getStatus, type SystemStatus } from '@/api/status';
 import { listAllBoards, type BoardRow } from '@/api/teamBoard';
 import GlobalTasks, { rowLink } from './GlobalTasks';
 
-vi.mock('@/api/status', () => ({ getStatus: vi.fn().mockResolvedValue({}) }));
+vi.mock('@/api/status', () => ({
+  getStatus: vi.fn().mockResolvedValue({}),
+  reloadConfig: vi.fn().mockResolvedValue({ message: 'reloaded' }),
+}));
 vi.mock('@/api/projects', () => ({ listProjects: vi.fn().mockResolvedValue({ projects: [] }) }));
 vi.mock('@/api/teamBoard', () => ({ listAllBoards: vi.fn() }));
 vi.mock('@/api/cron', () => ({

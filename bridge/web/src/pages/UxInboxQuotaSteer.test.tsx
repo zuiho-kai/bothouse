@@ -18,6 +18,8 @@ const mocks = vi.hoisted(() => ({
   stopProjectAtomic: vi.fn(),
   resetRoleStuck: vi.fn(),
   listAllBoards: vi.fn(),
+  getStatus: vi.fn(),
+  reloadConfig: vi.fn(),
   listModels: vi.fn(),
   setModel: vi.fn(),
   listTimers: vi.fn(),
@@ -49,6 +51,11 @@ vi.mock('@/api/uxActions', () => ({
 
 vi.mock('@/api/teamBoard', () => ({
   listAllBoards: mocks.listAllBoards,
+}));
+
+vi.mock('@/api/status', () => ({
+  getStatus: mocks.getStatus,
+  reloadConfig: mocks.reloadConfig,
 }));
 
 vi.mock('@/api/providers', () => ({
@@ -136,6 +143,17 @@ beforeEach(async () => {
     reset_sessions: 1,
     canceled_retries: 1,
     message: 'reset',
+  });
+  mocks.getStatus.mockResolvedValue({
+    status: 'running',
+    uptime_seconds: 120,
+    projects_count: 1,
+  });
+  mocks.reloadConfig.mockResolvedValue({
+    message: 'reloaded',
+    projects_added: [],
+    projects_removed: [],
+    projects_updated: [],
   });
   mocks.listModels.mockResolvedValue({ models: ['gpt-5', 'gpt-5-mini'], current: 'gpt-5' });
   mocks.setModel.mockResolvedValue({ model: 'gpt-5-mini', message: 'ok' });
@@ -241,7 +259,15 @@ describe('Needs You inbox, 4-state task board, 80% quota bar, and Steer/Queue + 
     expect(mocks.archiveInbox).toHaveBeenCalledWith('ratelimit:codex-bot');
   });
 
-  it('shows 4-state overview, 1-line checkpoint, Unpriced label, and in-place Stop/Reset on GlobalTasks', async () => {
+  it('shows 4-state overview, 1-line checkpoint, Unpriced label, in-place Stop/Reset, and config drift banner on GlobalTasks', async () => {
+    mocks.getStatus.mockResolvedValue({
+      status: 'running',
+      uptime_seconds: 120,
+      projects_count: 1,
+      appliedConfigHash: 'aaaa1111bbbb',
+      savedConfigHash: 'cccc2222dddd',
+      configDrift: true,
+    });
     mocks.listAllBoards.mockResolvedValue({
       items: [
         {
@@ -271,6 +297,15 @@ describe('Needs You inbox, 4-state task board, 80% quota bar, and Steer/Queue + 
 
     await mount(<MemoryRouter><GlobalTasks /></MemoryRouter>);
 
+    // Config drift banner is shown and triggers shared reloadConfig().
+    const drift = host.querySelector('[data-testid="config-drift-banner"]')!;
+    expect(drift).toBeTruthy();
+    expect(drift.textContent).toContain('aaaa1111');
+    expect(drift.textContent).toContain('cccc2222');
+    const reloadBtn = drift.querySelector<HTMLButtonElement>('[data-testid="config-drift-reload"]')!;
+    await act(async () => reloadBtn.click());
+    expect(mocks.reloadConfig).toHaveBeenCalledTimes(1);
+
     // 4-state overview bar & card metadata.
     expect(host.querySelector('[data-testid="board-4state-bar"]')).toBeTruthy();
     expect(host.querySelector('[data-testid="canonical-state-42"]')?.getAttribute('data-canonical-state')).toBe('blocked');
@@ -289,6 +324,62 @@ describe('Needs You inbox, 4-state task board, 80% quota bar, and Steer/Queue + 
       host.querySelector<HTMLButtonElement>('[data-testid="action-reset-42"]')?.click();
     });
     expect(mocks.resetRoleStuck).toHaveBeenCalledWith('codex-bot');
+  });
+
+  it('supports snake_case config drift fields, renders interpolated in-sync hash without placeholder leak, and degrades gracefully when hashes are absent', async () => {
+    mocks.listAllBoards.mockResolvedValue({ items: [] });
+
+    // 1) snake_case drift fields from /status
+    mocks.getStatus.mockResolvedValue({
+      status: 'running',
+      uptime_seconds: 60,
+      projects_count: 1,
+      applied_config_hash: '11223344aabb',
+      saved_config_hash: '55667788ccdd',
+      config_drift: true,
+    });
+    await mount(<MemoryRouter><GlobalTasks /></MemoryRouter>);
+    const snakeDrift = host.querySelector('[data-testid="config-drift-banner"]')!;
+    expect(snakeDrift).toBeTruthy();
+    expect(snakeDrift.textContent).toContain('11223344');
+    expect(snakeDrift.textContent).toContain('55667788');
+    await act(async () => {
+      snakeDrift.querySelector<HTMLButtonElement>('[data-testid="config-drift-reload"]')?.click();
+    });
+    expect(mocks.reloadConfig).toHaveBeenCalledTimes(1);
+
+    act(() => root.unmount());
+    host.remove();
+
+    // 2) in-sync pill interpolates short hash once with no {{hash}} leak
+    mocks.getStatus.mockResolvedValue({
+      status: 'running',
+      uptime_seconds: 60,
+      projects_count: 1,
+      applied_config_hash: '99887766eeee',
+      saved_config_hash: '99887766eeee',
+      config_drift: false,
+    });
+    await mount(<MemoryRouter><GlobalTasks /></MemoryRouter>);
+    expect(host.querySelector('[data-testid="config-drift-banner"]')).toBeNull();
+    const syncPill = host.querySelector('[data-testid="config-sync-pill"]')!;
+    expect(syncPill).toBeTruthy();
+    expect(syncPill.textContent).toContain('99887766');
+    expect(syncPill.textContent).not.toContain('{{hash}}');
+    expect(syncPill.textContent?.match(/99887766/g)).toHaveLength(1);
+
+    act(() => root.unmount());
+    host.remove();
+
+    // 3) backend omits config hash fields -> degrades gracefully without rendering banner or pill
+    mocks.getStatus.mockResolvedValue({
+      status: 'running',
+      uptime_seconds: 60,
+      projects_count: 1,
+    });
+    await mount(<MemoryRouter><GlobalTasks /></MemoryRouter>);
+    expect(host.querySelector('[data-testid="config-drift-banner"]')).toBeNull();
+    expect(host.querySelector('[data-testid="config-sync-pill"]')).toBeNull();
   });
 
   it('highlights 80% used quota warning and offers one-click login command copy when expired', async () => {

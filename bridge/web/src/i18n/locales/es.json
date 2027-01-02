@@ -621,6 +621,11 @@
       "running": "Running"
     },
     "unpriced": "Unpriced",
+    "configInSync": "Configuración aplicada y sincronizada ({{hash}})",
+    "configDriftTitle": "La configuración guardada difiere de la aplicada",
+    "configDriftDetail": "Aplicada {{applied}} · Guardada {{saved}}",
+    "configApplyNow": "Recargar ahora",
+    "configReloaded": "Configuración recargada",
     "actionStop": "Detener",
     "actionStopHint": "Detener y pausar reintentos y vigilantes",
     "actionSwitchModel": "Cambiar modelo",
