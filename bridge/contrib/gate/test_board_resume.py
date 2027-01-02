@@ -132,6 +132,21 @@ class CompletedTaskResume(unittest.TestCase):
         self.assertNotIn("returned_at", row)
         self.assertNotIn("reviewer", row)
 
+    def test_resume_claim_uses_trimmed_executor(self):
+        log = self.root / "project"
+        self.bridge.write_text(
+            "#!/bin/sh\n"
+            "if [ \"$2\" = check ]; then echo '{\"allowed\":true}'; exit 0; fi\n"
+            f"if [ \"$2\" = claim ]; then printf '%s' \"$CC_PROJECT\" > '{log}'; fi\n"
+            "echo '{}'\n"
+        )
+        row = dict(id=1, chat="discord:chat", who="工作区3worker", ws_was="discord:ws-old",
+                   paused="12-01 05:00", dispatcher="dispatcher", executor=" worker ")
+        self.active.write_text(json.dumps(row) + "\n")
+        result = self.cli("resume", "1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(log.read_text(), "worker")
+
     def test_resume_without_rebind_and_pause_clear_stale_returned_at(self):
         """Both board resume (even without workspace rebind) and board pause clear stale returned_at."""
         rec = {

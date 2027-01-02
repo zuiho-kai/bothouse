@@ -2515,6 +2515,11 @@ def _ws_id_by_name(cc, chat, name):
     return next((f"{plat}:{w['id']}" for w in pool if isinstance(w, dict) and w.get("name") == name and w.get("id")), None)
 
 
+def dispatch_roles(it):
+    """Use the same project names for claims as the bridge's resume check."""
+    return (it.get("dispatcher") or "").strip(), (it.get("executor") or "").strip()
+
+
 def reoccupy(it, ws):
     """暂停或把「谁」改走时工作区已放回池子（park），可能已被别的聊天频道领走；这时恢复，工作区会同时归两个聊天频道、
     上报串到后来的频道。所以 resume / 把「谁」改回工作区之前，先以交活的聊天频道（it["chat"]）向桥认领它
@@ -2523,7 +2528,8 @@ def reoccupy(it, ws):
     cc, chat = _cc_bin(), it.get("chat")
     if not cc or not chat or not ws:
         return None
-    worker = it.get("executor") or it.get("dispatcher")
+    dispatcher, executor = dispatch_roles(it)
+    worker = executor or dispatcher
     env = dict(os.environ, CC_PROJECT=worker) if worker else None
     try:
         # --board：桥按编号把这件活记回「派出」（#699），看门恢复后只写这一条的进展
@@ -5290,14 +5296,13 @@ def slim(dry=False):
     return stats
 
 
-def _done_completed(nid):
-    """这个编号不在板上，且完成记录里最后一条是手动完成（不是自动收起）。"""
+def _restore_candidate(nid):
+    """Return the same latest record unprune would restore, including auto-pruned rows."""
     with _locked():
         if any(i.get("id") == nid for i in _read_locked()):
-            return False
+            return None
         recs = _read_locked("board-done.jsonl")
-    last = next((r for r in reversed(recs) if r.get("id") == nid), None)
-    return bool(last) and not last.get("auto_pruned")
+    return next((r for r in reversed(recs) if r.get("id") == nid), None)
 
 
 def unprune(nid):
@@ -5332,12 +5337,17 @@ def unprune(nid):
     return rec
 
 
-def take_back(nid, checked=False):
+def take_back(nid, checked=False, automatic=False):
     """已完成或自动收起的条目拿回板上暂停着，board resume 和 th again 共用。完成后返工先让桥把这件从「已关」
     拿回暂停，桥拒绝就退出、板不动。返回放回的条目；本来就在板上、或没有它的记录返回 None。"""
     if not checked:
         check_task(nid, "resume")
-    if _done_completed(nid):
+    row = _restore_candidate(nid)
+    if not row:
+        return None
+    if automatic and (row.get("halted") or row.get("user_paused")):
+        sys.exit(f'#{nid} 已叫停，先 board resume {nid}')
+    if not row.get("auto_pruned"):
         task_state(nid, "paused", "rework", reopen=True)
     return unprune(nid)
 

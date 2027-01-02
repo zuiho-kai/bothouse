@@ -932,15 +932,15 @@ def isolated(project, chat):
 def workers(it, chat):
     """活由谁接（新活、续做都按它），按先后：本机指定的固定执行者（_local.pick_project）、原来派的人、跑这条命令的人。排前面的额度冷却才轮到下一个。
     频道对谁隔离就不交给谁。返回（名单，固定执行者或 ""）。"""
+    dispatcher, executor = board.dispatch_roles(it)
     if it.get('step_digest'):
-        fixed = it.get('executor') or ''
-        project = fixed or it['dispatcher']
-        return ([] if isolated(project, chat) else [project]), fixed
-    if it.get('dispatcher') and (it.get('step_goal') or it.get('paused')) and _team.project() != it['dispatcher']:
-        fixed = it.get('executor') or ''
+        project = executor or dispatcher
+        return ([] if not project or isolated(project, chat) else [project]), executor
+    if dispatcher and (it.get('step_goal') or it.get('paused') or executor) and _team.project() != dispatcher:
+        fixed = executor
     else:
         fixed = str(_local.call("pick_project", str(it.get("where") or ""), str(it.get("what") or "")) or "").strip()
-    names = [p for p in dict.fromkeys((fixed, it.get("dispatcher"), _team.project())) if p and not isolated(p, chat)]
+    names = [p for p in dict.fromkeys((fixed, dispatcher, _team.project())) if p and not isolated(p, chat)]
     return names, fixed
 
 
@@ -968,7 +968,8 @@ def model_for(it, project, model, tier=None, must=False):
     bad = _model.check(want, effort, project) if want else None
     if not bad:
         return want, effort, None
-    if model or project == (it.get("executor") or it.get("dispatcher")):
+    dispatcher, executor = board.dispatch_roles(it)
+    if model or project == (executor or dispatcher):
         die(f"#{it['id']} 的模型 {want} 不能用：{bad}；用 --model <id> 换一个", EXIT_CONFIG)
     print(f"th: {project} 用不了记着的模型 {want}，按它自己的模型做", file=sys.stderr)
     return None, None, None
@@ -994,9 +995,10 @@ def take(it, chat, model, tier=None, must=False):
         die(f"#{it['id']} 的来源频道对接活的人都隔离了，没交", EXIT_CONFIG)
     state = (board.workspace_state().get("tasks") or {}).get(str(it["id"])) or {}
     own, task = str(state.get("session_ws") or it.get("ws_was") or ""), str(it.get("what") or "")
+    dispatcher, executor = board.dispatch_roles(it)
     for k, project in enumerate(names):
         want, effort, used = model_for(it, project, model, tier, must)
-        same = project == (it.get("executor") or it.get("dispatcher"))  # 换了人接：原工作区没有他的会话，不优先
+        same = project == (executor or dispatcher)  # 换了人接：原工作区没有他的会话，不优先
         try:
             picked = pick(chat, task, it["id"], project, own if same else "",
                           leave=str(it.get("pause_why") or "").startswith(board.REROUTE_WHY), idle_only=it.get('step_pending'))
@@ -1015,9 +1017,10 @@ def hand_over(it, chat, to, model, path, text, again=""):
     nid, (key, name, project, fixed, want, effort, tier) = it["id"], to
     caller = _team.project()
     # 固定执行者只跑活，验收、提问找派活的人：跑这条命令的，或（就是执行者自己在跑时）原来派的
-    boss = project if not fixed else it.get("dispatcher") or caller if caller == project else caller
-    if fixed and it.get('dispatcher') and project == it.get('executor'):
-        boss = it['dispatcher']
+    dispatcher, executor = board.dispatch_roles(it)
+    boss = project if not fixed else caller
+    if fixed and dispatcher and project in (caller, executor):
+        boss = dispatcher
     if model:
         board.set_model(nid, model)
         board.set_work_tier(nid, None)
@@ -1089,7 +1092,7 @@ def redo(nid, head, why, user=False, model=None, accept=None, stamp=None):
     refuse_stopped(nid, it)
     check_continuation(it or board.item_by_id(nid), why)
     if not it:
-        it = board.take_back(nid, checked=True)
+        it = board.take_back(nid, checked=True, automatic=True)
         if not it:
             die(f"#{nid} 不在任务板上，已完成记录里也没有")
         g = board.goal_of_step(nid)

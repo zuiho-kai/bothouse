@@ -386,3 +386,38 @@ func TestArchivedBoardItemExcludedFromCompletionHelpers(t *testing.T) {
 		t.Fatal("wholeSteps treated an archived step as completed")
 	}
 }
+
+func TestTeamTaskTransitionAPIReopenAllowsExecutor(t *testing.T) {
+	e, _, _ := exitFixture(t, nil)
+	e.SetTeam(t.TempDir(), "exec", false)
+	e.ensureTeamWS()
+	if err := e.ClaimTeamWorkspaceTask("discord:chatA", "ws1", "工作区1", "", "#22", 22); err != nil {
+		t.Fatal(err)
+	}
+	writeBoardRows(t, e.team.dir, team.TaskBoardDoneFile,
+		map[string]any{
+			"id": 22, "what": "executor-owned closed task", "chat": "discord:chatA", "sk": "discord:chatA",
+			"dispatcher": "other-lead", "executor": e.name, "done_at": "01-01 12:00",
+		},
+	)
+	s := &APIServer{engines: map[string]*Engine{e.name: e}}
+	call := func(body string) (int, string, TeamTaskTransitionResult) {
+		rec := httptest.NewRecorder()
+		s.handleTeamTaskTransition(rec, httptest.NewRequest(http.MethodPost, "/team/task/transition", strings.NewReader(body)))
+		var r TeamTaskTransitionResult
+		_ = json.Unmarshal(rec.Body.Bytes(), &r)
+		return rec.Code, strings.TrimSpace(rec.Body.String()), r
+	}
+	if code, body, r := call(`{"id":22,"to":"closed","why":"done"}`); code != http.StatusOK || r.State != string(TeamTaskClosed) {
+		t.Fatalf("close setup = %d %q %+v, want 200 closed", code, body, r)
+	}
+
+	// Cross-chat reopen by executor is still rejected.
+	if code, body, _ := call(`{"id":22,"to":"paused","reopen":true,"project":"` + e.name + `","session_key":"discord:chatB"}`); code != http.StatusConflict {
+		t.Fatalf("cross-chat executor reopen = %d %q, want 409", code, body)
+	}
+	// Owning-chat reopen by executor succeeds and moves task to paused.
+	if code, body, r := call(`{"id":22,"to":"paused","reopen":true,"project":"` + e.name + `","session_key":"discord:chatA"}`); code != http.StatusOK || !r.Known || r.State != string(TeamTaskPaused) {
+		t.Fatalf("owning-chat executor reopen = %d %q %+v, want 200 paused", code, body, r)
+	}
+}

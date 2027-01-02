@@ -167,18 +167,29 @@ func (e workspaceStateChecker) checkTeamWorkspaceLocked(req TeamWorkspaceCheckRe
 	}
 	key := teamChatKey(req.SessionKey)
 	workspace := isTeamWorkspaceChannelLocked(st, key, "") || req.Handoff != ""
-	chat, _ := res.Board["chat"].(string)
-	if chat == "" {
-		chat, _ = res.Board["sk"].(string)
-	}
+	boardChat, _ := res.Board["chat"].(string)
+	chat := taskOwnerOf(teamTaskBoardItem{Chat: boardChat})
 	if known {
 		if current.Chat == "" {
 			return deny("任务归属未记录")
 		}
-		chat = current.Chat
+		// A board move changes the owner before the next claim refreshes the task.
+		// Returns still belong to the handoff that is currently running.
+		if req.Action == "return" || boardChat == "" {
+			chat = current.Chat
+		}
+	} else if boardChat == "" {
+		chat, _ = res.Board["sk"].(string)
 	}
 	if chat == "" {
 		return deny("任务板来源聊天未记录")
+	}
+	if req.Action == "resume" || req.Action == "take" {
+		// The caller that resumes a task and the worker claiming it can differ.
+		iso := channelIsolatorForStateLocked(e.Engine, st)
+		if iso.IsDenied(e.name, chat, nil) || iso.IsDenied(e.name, req.SessionKey, nil) {
+			return deny("当前频道已对本角色隔离，不能恢复或接手")
+		}
 	}
 	if req.Action == "take" || req.Action == "return" {
 		if goal := goalOfStep(e.Engine, req.Board); goal != nil && followHalted(*goal) {
@@ -209,8 +220,11 @@ func (e workspaceStateChecker) checkTeamWorkspaceLocked(req TeamWorkspaceCheckRe
 		}
 	case "resume":
 		dispatcher, _ := res.Board["dispatcher"].(string)
-		if workspace || key != teamChatKey(chat) || (!e.isTeamLead() && dispatcher != e.name) {
-			return deny("显式恢复仅允许所属聊天的当前主角色或原委派者")
+		executor, _ := res.Board["executor"].(string)
+		dispatcher = strings.TrimSpace(dispatcher)
+		executor = strings.TrimSpace(executor)
+		if workspace || key != teamChatKey(chat) || (!e.isTeamLead() && dispatcher != e.name && executor != e.name) {
+			return deny("显式恢复仅允许所属聊天的当前主角色、原委派者或执行者")
 		}
 		if !known {
 			return deny("任务状态未知，不能从旧交接推定恢复权限")
