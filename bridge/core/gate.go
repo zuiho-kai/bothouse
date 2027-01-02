@@ -983,6 +983,11 @@ func injectInto(e *Engine, s *Session, interactiveKey string, in preTurnInput) i
 // ErrMidTurnUnconfirmed marks a written input whose acknowledgement was lost.
 var ErrMidTurnUnconfirmed = errors.New("mid-turn delivery unconfirmed")
 
+// ErrMidTurnTurnEnding marks an expected race where the running turn already
+// entered its closing phase before mid-turn input was accepted, so the bridge
+// should quietly queue the message for the next turn.
+var ErrMidTurnTurnEnding = errors.New("mid-turn input rejected: turn is ending")
+
 func injectWithReceipt(e *Engine, s *Session, interactiveKey string, in preTurnInput) (injectResult, error) {
 	if in.msg == nil || s == nil {
 		// fall through to the running turn
@@ -1047,7 +1052,11 @@ func injectWithReceipt(e *Engine, s *Session, interactiveKey string, in preTurnI
 	}
 	// The running turn's context already has the standing blocks (inject.go).
 	if err := send(content, token, images, files); err != nil {
-		slog.Warn("gate: mid-turn inject failed", "error", err)
+		if errors.Is(err, ErrMidTurnTurnEnding) {
+			slog.Debug("gate: mid-turn inject skipped because turn is ending; queueing", "error", err)
+		} else {
+			slog.Warn("gate: mid-turn inject failed", "error", err)
+		}
 		state.mu.Lock()
 		state.injectedReplyCtxs = withoutInjectedReply(state.injectedReplyCtxs, rec)
 		state.midTurnSent = withoutInjectedReply(state.midTurnSent, rec)

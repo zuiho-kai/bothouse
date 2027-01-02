@@ -24,6 +24,40 @@ import (
 // roughly half the map (iteration order is arbitrary) to bound memory.
 const toolInputCacheMaxEntries = 1000
 
+// acpStderrMaxBytes bounds the retained child stderr tail used for crash
+// diagnostics so chatty ACP servers cannot grow memory or logs unboundedly.
+const acpStderrMaxBytes = 64 << 10
+
+type acpStderrTail struct {
+	mu  sync.Mutex
+	max int
+	buf []byte
+}
+
+func (t *acpStderrTail) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.max <= 0 {
+		return len(p), nil
+	}
+	if len(p) >= t.max {
+		t.buf = append(t.buf[:0], p[len(p)-t.max:]...)
+		return len(p), nil
+	}
+	t.buf = append(t.buf, p...)
+	if over := len(t.buf) - t.max; over > 0 {
+		copy(t.buf, t.buf[over:])
+		t.buf = t.buf[:t.max]
+	}
+	return len(p), nil
+}
+
+func (t *acpStderrTail) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return string(t.buf)
+}
+
 type acpSession struct {
 	core.SubTaskTracker
 	subTaskRuns    subTaskRuns
@@ -36,6 +70,7 @@ type acpSession struct {
 	cancel         context.CancelFunc
 	wg             sync.WaitGroup
 	alive          atomic.Bool
+	closing        atomic.Bool
 	closeOnce      sync.Once
 	closeErr       error // published by closeOnce
 	closeSupported bool  // immutable after a successful session binding
@@ -178,8 +213,8 @@ func newACPSession(ctx context.Context, cfg acpSessionConfig) (*acpSession, erro
 		return nil, fmt.Errorf("acp: stdout pipe: %w", err)
 	}
 	cmd.Stdout = stdoutW
-	var stderrBuf bytes.Buffer
-	cmd.Stderr = io.MultiWriter(&stderrBuf, os.Stderr)
+	stderrBuf := &acpStderrTail{max: acpStderrMaxBytes}
+	cmd.Stderr = stderrBuf
 
 	s.cmd = cmd
 	s.tr = newTransport(stdoutR, stdin, s.onNotification, s.onServerRequest)
@@ -267,10 +302,11 @@ func newACPSession(ctx context.Context, cfg acpSessionConfig) (*acpSession, erro
 		}
 
 		if waitErr != nil {
-			msg := stderrBuf.String()
-			if msg != "" {
+			if s.closing.Load() || sessionCtx.Err() != nil {
+				slog.Debug("acp: process exited during close", "error", waitErr)
+			} else if msg := strings.TrimSpace(stderrBuf.String()); msg != "" {
 				slog.Error("acp: process exited", "error", waitErr, "stderr", msg)
-				s.emit(core.Event{Type: core.EventError, Error: fmt.Errorf("%s", strings.TrimSpace(msg))})
+				s.emit(core.Event{Type: core.EventError, Error: fmt.Errorf("%s", msg)})
 			} else {
 				slog.Debug("acp: process exited", "error", waitErr)
 			}
@@ -1236,6 +1272,7 @@ func (s *acpSession) Alive() bool {
 func (s *acpSession) Close() error {
 	s.CloseSubTasks()
 	s.closeOnce.Do(func() {
+		s.closing.Store(true)
 		wasAlive := s.alive.Swap(false)
 		// The prompt response can precede durable storage. Let capable servers
 		// drain and flush the session before CommandContext kills the process.
