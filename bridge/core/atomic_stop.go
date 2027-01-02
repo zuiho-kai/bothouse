@@ -257,9 +257,18 @@ func AtomicStopSession(engines []*Engine, req AtomicStopRequest) AtomicStopResul
 			// Project-wide stop: discover and pause live interactive sessions, pending
 			// capacity retries, armed idle-wake timers, and open handoff targets.
 			e.interactiveMu.Lock()
-			keys := make([]string, 0, len(e.interactiveStates))
+			keys := make([]string, 0, len(e.interactiveStates)+len(e.nativeCompactions))
+			seenKeys := make(map[string]bool, len(e.interactiveStates)+len(e.nativeCompactions))
 			for k := range e.interactiveStates {
 				keys = append(keys, k)
+				seenKeys[k] = true
+			}
+			// Native compactions can run on a key with no live interactive state;
+			// stopInteractiveStateWithQueue cancels them by key, so include them.
+			for k := range e.nativeCompactions {
+				if !seenKeys[k] {
+					keys = append(keys, k)
+				}
 			}
 			e.interactiveMu.Unlock()
 

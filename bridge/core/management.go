@@ -1032,6 +1032,7 @@ func (m *ManagementServer) handleRestart(w http.ResponseWriter, r *http.Request)
 func (m *ManagementServer) reloadRunning() ([]string, error) {
 	var pending []string
 	var reloadErr error
+	var reloadedHash string
 	WithAccessReloadLock(func() {
 		m.mu.RLock()
 		defer m.mu.RUnlock()
@@ -1048,8 +1049,21 @@ func (m *ManagementServer) reloadRunning() ([]string, error) {
 				pending = append(pending, name+": "+k)
 			}
 		}
+		if m.configFilePath != "" {
+			if h, err := ComputeConfigFileHash(m.configFilePath); err == nil {
+				reloadedHash = h
+			}
+		}
 	})
-	return pending, reloadErr
+	if reloadErr != nil {
+		m.RecordConfigReloadError(reloadErr.Error())
+		return pending, reloadErr
+	}
+	// reloadRunning applies the same per-engine config reload as /api/v1/reload;
+	// without recording the hash here every management-driven save would leave
+	// config_drift stuck on in /api/v1/status.
+	m.RecordConfigReload(reloadedHash, pending)
+	return pending, nil
 }
 
 // reloadPlatformSave applies live-reloadable allowlist fields after a platform settings

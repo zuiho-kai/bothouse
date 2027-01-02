@@ -287,3 +287,35 @@ func TestAtomicStop_ProjectWidePausesIdleOnlyTargetsAndTracksPerEngineAffected(t
 		t.Fatalf("channel stop CancelledRetries = %d, want 1", resChan.CancelledRetries)
 	}
 }
+
+// A project-wide atomic stop must also cancel native compactions, which can run
+// on a key that has no live interactive state.
+func TestAtomicStop_ProjectWideCancelsNativeCompaction(t *testing.T) {
+	e := NewEngine("demo", &stubAgent{}, nil, "", LangEnglish)
+	t.Cleanup(func() { _ = e.Stop() })
+
+	compactKey := "discord:compact-only"
+	cancelled := false
+	_, cancel := context.WithCancel(context.Background())
+	op := &nativeCompaction{cancel: func() {
+		cancelled = true
+		cancel()
+	}}
+	e.interactiveMu.Lock()
+	e.nativeCompactions = map[string]*nativeCompaction{compactKey: op}
+	e.interactiveMu.Unlock()
+
+	res := AtomicStopSession([]*Engine{e}, AtomicStopRequest{Project: "demo", Reason: "user_stop"})
+	if !cancelled {
+		t.Fatal("project-wide atomic stop did not cancel the native compaction")
+	}
+	found := false
+	for _, s := range res.StoppedSessions {
+		if s == compactKey {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("compaction key %q missing from stopped_sessions: %v", compactKey, res.StoppedSessions)
+	}
+}

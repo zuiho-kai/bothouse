@@ -156,3 +156,43 @@ func TestManagementReload_RejectsInvalidConfigAndPreservesHealthyState(t *testin
 		t.Fatalf("expected empty ConfigReloadError, got %q", snap.ConfigReloadError)
 	}
 }
+
+// reloadRunning applies the same per-engine config reload as /api/v1/reload, so
+// it must also refresh applied_config_hash / pending_restart; otherwise every
+// management-driven save leaves config_drift stuck on.
+func TestReloadRunning_UpdatesAppliedHashAndClearsDrift(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.toml")
+	raw := "language = \"en\"\n"
+	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewManagementServer(0, "tok", nil)
+	m.SetConfigFilePath(cfgPath)
+
+	eng := NewEngine("demo", &stubAgent{}, nil, "", LangEnglish)
+	t.Cleanup(func() { _ = eng.Stop() })
+	eng.SetConfigReloadFunc(func() (*ConfigReloadResult, error) {
+		return &ConfigReloadResult{}, nil
+	})
+	m.RegisterEngine("demo", eng)
+
+	if _, err := m.reloadRunning(); err != nil {
+		t.Fatalf("reloadRunning: %v", err)
+	}
+	snap := m.ConfigStateSnapshot()
+	wantHash, err := ComputeConfigFileHash(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.AppliedConfigHash != wantHash {
+		t.Fatalf("applied_config_hash = %q, want %q", snap.AppliedConfigHash, wantHash)
+	}
+	if snap.ConfigDrift {
+		t.Fatal("config_drift = true right after reloadRunning applied the on-disk config")
+	}
+	if len(snap.ConfigPendingRestart) != 0 {
+		t.Fatalf("config_pending_restart = %v, want empty", snap.ConfigPendingRestart)
+	}
+}

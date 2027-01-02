@@ -247,3 +247,24 @@ type = "discord"
 		t.Fatalf("URL validation error leaked sensitive credential material: %s", msg)
 	}
 }
+
+func TestValidateTOML_ProviderRefMayNameInlineProvider(t *testing.T) {
+	raw := `
+[[projects]]
+name = "demo"
+
+[projects.agent]
+type = "claudecode"
+provider_refs = ["inline-prov"]
+
+[[projects.agent.providers]]
+name = "inline-prov"
+base_url = "https://api.example.com/v1"
+
+[[projects.platforms]]
+type = "discord"
+`
+	if _, err := ValidateTOML([]byte(raw), false); err != nil {
+		t.Fatalf("provider_refs naming an inline provider must pass (ResolveProviderRefs gives inline precedence): %v", err)
+	}
+}

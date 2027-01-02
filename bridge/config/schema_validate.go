@@ -263,8 +263,10 @@ func (c *Config) validateSchemaInternal(permissive bool) error {
 				add(fmt.Sprintf("%s.agent.provider_refs[%d]", prefix, j), "provider reference must not be empty")
 				continue
 			}
-			if !permissive && !globalProviders[rn] {
-				add(fmt.Sprintf("%s.agent.provider_refs[%d]", prefix, j), fmt.Sprintf("references unknown global provider %q", rn))
+			// A ref may name an inline [[projects.agent.providers]] entry (inline
+			// override takes precedence in ResolveProviderRefs) or a global one.
+			if !permissive && !projProviders[rn] && !globalProviders[rn] {
+				add(fmt.Sprintf("%s.agent.provider_refs[%d]", prefix, j), fmt.Sprintf("references unknown provider %q", rn))
 			} else if globalProviders[rn] {
 				projProviders[rn] = true
 			}
