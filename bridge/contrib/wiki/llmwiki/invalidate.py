@@ -23,6 +23,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lossless
+import memory_zones
 
 from wikiroot import wiki_root  # noqa: E402
 WIKI = wiki_root(__file__, __name__)  # see wikiroot.py: one rule for every tool
@@ -142,11 +143,14 @@ def judge(groups, ask=None, by=None):
 
 
 def body(text):
-    """[(行号, 行)]：页面正文里的条目行（不含 frontmatter、标题、「## 历史」节）。"""
+    """[(行号, 行)]：页面正文里的条目行（不含 frontmatter、标题、「## 历史」节、人工定稿区）。"""
     out, sec, lines = [], "", text.split("\n")
+    human_lines = memory_zones.human_line_indices(text)
     m = lossless.FRONT.match(text)
     start = m.group(0).count("\n") if m else 0
     for i, l in enumerate(lines[start:], start):
+        if i in human_lines:
+            continue
         if l.startswith("## "):
             sec = l[3:]
             continue
@@ -168,11 +172,16 @@ def to_history(text, olds, at=None):
     """把 olds（原文行）连同子行原样挪到页末「## 历史」（没有就建），首行顶格。返回 (新文本, 挪了几行)。
     at（可选，行号集合）：只挪这几行；同一句在页里出现多次时（如各条经验下的「11-21 频道」）不连带挪走别处的。"""
     lines = text.rstrip("\n").split("\n")
+    human_lines = memory_zones.human_line_indices(text)
     keep = set(olds)
     take = []
     for i, l in body("\n".join(lines)):
+        if i in human_lines:
+            continue
         if l in keep and (at is None or i in at) and not any(i in b for b in take):
-            take.append(block(lines, i))
+            blk = block(lines, i)
+            if not (set(blk) & human_lines):
+                take.append(blk)
     if not take:
         return text, 0
     gone = {i for b in take for i in b}

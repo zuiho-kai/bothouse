@@ -65,6 +65,7 @@ export const navGroups: NavGroup[] = [
     key: 'connect',
     items: [
       { key: 'apps', path: '/apps', icon: Smartphone },
+      { key: 'mobileControl', path: '/mobile', icon: MonitorSmartphone },
       { key: 'livestreams', path: '/livestreams', icon: Radio },
       { key: 'models', path: '/models', icon: Cpu },
       { key: 'providers', path: '/providers', icon: Plug },

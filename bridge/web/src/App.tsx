@@ -32,6 +32,7 @@ import IsolationPage from '@/pages/Isolation/IsolationPage';
 import ForumPage from '@/pages/Forum/ForumPage';
 import GlobalTasks from '@/pages/Tasks/GlobalTasks';
 import InboxPage from '@/pages/Inbox/InboxPage';
+import MobileControlPage from '@/pages/MobileControl/MobileControlPage';
 import ReviewPage from '@/pages/Review/ReviewPage';
 import DesktopShell from '@/pages/Desktop/DesktopShell';
 import KeyRequestPage from '@/pages/KeyRequest/KeyRequestPage';
@@ -119,6 +120,7 @@ export default function App() {
         {/* 闸门设置 (#217): 装好以后改谁在什么时候接话，不用重装 */}
         <Route path="gate" element={<GateSettingsPage />} />
         <Route path="features" element={<FeaturesPage />} />
+        <Route path="mobile" element={<MobileControlPage />} />
         <Route path="isolation" element={<IsolationPage />} />
         <Route path="forum" element={<ForumPage />} />
         <Route path="inbox" element={<InboxPage />} />

@@ -542,24 +542,46 @@ class Plan:
                                     for k in ("fact", "quote"))), f"{op['page']}（已有同样的行）")
         return rejected
 
-    def write(self):
+    def write(self, *, pending_mode: bool = False, source: str = "propose"):
+        import memory_zones
+
+        queued = []
         for path, text in self.files.items():
             target = self.root / path
-            if not target.exists() or target.read_text() != text:
+            old_text = target.read_text() if target.exists() else ""
+            if old_text == text:
+                continue
+            memory_zones.assert_human_zones_preserved(old_text, text)
+            if pending_mode:
+                queued.append(
+                    memory_zones.enqueue_pending(
+                        self.root,
+                        path,
+                        text,
+                        source=source,
+                        summary=f"Proposed update for {path}",
+                    )
+                )
+            else:
                 target.write_text(text)
+        return queued
 
 
 def insert_lines(text, key, lines, allowed):
-    """Append `lines` at the end of section `key` (date-suffixed headings match); create it in schema order."""
+    """Append `lines` at the end of section `key` (date-suffixed headings match); create it in schema order.
+
+    Respects `<!-- bothouse:ai-start/end -->` and never inserts inside `<!-- bothouse:human-start/end -->`.
+    """
+    import memory_zones
+
     rows = text.splitlines()
     heads = [(i, r[3:]) for i, r in enumerate(rows) if r.startswith("## ")]
     own = [i for i, h in heads if h.startswith(key)]
     if own:
         start = own[0]
         end = next((i for i, _ in heads if i > start), len(rows))
-        while end > start + 1 and not rows[end - 1].strip():
-            end -= 1
-        rows[end:end] = lines
+        insert_at = memory_zones.find_safe_insert_index(rows, start, end)
+        rows[insert_at:insert_at] = lines
     else:
         later = [i for i, h in heads if any(h.startswith(s) for s in allowed[allowed.index(key) + 1:])]
         if later:

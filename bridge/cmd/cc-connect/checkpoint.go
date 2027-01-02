@@ -15,6 +15,13 @@ func runCheckpoint(args []string) {
 		os.Exit(2)
 	}
 	sub := args[0]
+	if sub == "-h" || sub == "--help" || sub == "help" {
+		fmt.Println("Usage: bothouse checkpoint <create|list|rollback> [flags]")
+		fmt.Println("  create   [--repo <dir>] [--session <key>] [--project <name>] [--turn <id>] [--label <text>] [--json]")
+		fmt.Println("  list     [--repo <dir>] [--session <key>] [--json]")
+		fmt.Println("  rollback --ref <ref> [--repo <dir>] [--session <key>] [--json]")
+		return
+	}
 	rest := args[1:]
 	switch sub {
 	case "create":

@@ -64,6 +64,7 @@ type ManagementServer struct {
 
 	cronScheduler      *CronScheduler
 	wikiSubScript      string // sub-wiki.sh of the agent.closed hook, for the wizard (core/setup_wiki.go)
+	defaultWikiDir     string // optional explicit wiki root for memory pending/forget endpoints
 	timerScheduler     *TimerScheduler
 	heartbeatScheduler *HeartbeatScheduler
 	bridgeServer       *BridgeServer
@@ -622,6 +623,9 @@ func (m *ManagementServer) buildHandler(mux *http.ServeMux) http.Handler {
 
 	// Image generation (生图, opt-in via [image_gen])
 	m.registerImageGenRoutes(mux, prefix)
+
+	// Memory transparency: human/AI zones, pending queue, and dry-run forget
+	m.registerMemoryRoutes(mux, prefix)
 
 	// Global Providers
 	mux.HandleFunc(prefix+"/providers", m.wrap(m.handleGlobalProviders))
