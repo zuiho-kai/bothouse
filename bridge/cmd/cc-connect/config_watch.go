@@ -30,11 +30,20 @@ type configAccessWatcher struct {
 	lastLoadErr      string
 	prevPlatEntries  map[string][]core.PlatformReloadEntry
 	startedEntries   map[string][]core.PlatformReloadEntry
+	onLoadError      func(error)
+	onLoadOK         func()
 }
 
 func withStartedEntriesLookup(fn func(*core.Engine) []core.PlatformReloadEntry) func(*configAccessWatcher) {
 	return func(w *configAccessWatcher) {
 		w.startedForEngine = fn
+	}
+}
+
+func withConfigWatchCallbacks(onLoadError func(error), onLoadOK func()) func(*configAccessWatcher) {
+	return func(w *configAccessWatcher) {
+		w.onLoadError = onLoadError
+		w.onLoadOK = onLoadOK
 	}
 }
 
@@ -95,10 +104,16 @@ func (w *configAccessWatcher) stepLocked() {
 			slog.Warn("config watch: skipping invalid config", "path", w.path, "error", err)
 			w.lastLoadErr = err.Error()
 		}
+		if w.onLoadError != nil {
+			w.onLoadError(err)
+		}
 		return
 	}
 	wasInitialized := w.initialized
 	w.lastLoadErr = ""
+	if w.onLoadOK != nil {
+		w.onLoadOK()
+	}
 	w.initialized = true
 	w.lastInfo = st
 	w.lastMod = st.ModTime()

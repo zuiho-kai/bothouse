@@ -571,3 +571,107 @@ token = "synthetic"
 		t.Fatal("expected config watcher to disable runtime channel isolation")
 	}
 }
+
+
+func TestConfigAccessWatcher_InvalidConfigReportsErrorAndKeepsHealthyState(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.toml")
+	validTOML := `
+language = "en"
+
+[[projects]]
+name = "demo"
+admin_from = "admin1"
+
+[projects.agent]
+type = "claudecode"
+
+[[projects.platforms]]
+type = "telegram"
+[projects.platforms.options]
+token = "tok"
+allow_from = "u1"
+`
+	writeUpdatedConfig(t, cfgPath, validTOML)
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	plat := &watchTestPlatform{name: "telegram", allowFrom: "u1"}
+	eng := core.NewEngine("demo", &stubMainAgent{}, []core.Platform{plat}, "", core.LangEnglish)
+	t.Cleanup(func() { _ = eng.Stop() })
+	eng.SetAdminFrom("admin1")
+
+	mgmt := core.NewManagementServer(0, "tok", nil)
+	mgmt.SetConfigFilePath(cfgPath)
+	initialHash, err := core.ComputeConfigFileHash(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgmt.SetAppliedConfigHash(initialHash)
+
+	w := newConfigAccessWatcher(
+		cfgPath,
+		func() map[string]*core.Engine { return map[string]*core.Engine{"demo": eng} },
+		cfg,
+		withConfigWatchCallbacks(
+			func(err error) { mgmt.RecordConfigReloadError(err.Error()) },
+			func() { mgmt.ClearConfigReloadError() },
+		),
+	)
+	w.step()
+
+	// Write an invalid schema config to disk (bad language + bad port).
+	badTOML := `
+language = "bad-lang"
+
+[management]
+port = 99999
+
+[[projects]]
+name = "demo"
+admin_from = "admin2"
+
+[projects.agent]
+type = "claudecode"
+
+[[projects.platforms]]
+type = "telegram"
+[projects.platforms.options]
+token = "tok"
+allow_from = "u2"
+`
+	writeUpdatedConfig(t, cfgPath, badTOML)
+	w.step()
+
+	// Healthy state must remain completely untouched.
+	if plat.getAllowFrom() != "u1" {
+		t.Fatalf("allow_from mutated on invalid config: got %q, want u1", plat.getAllowFrom())
+	}
+	if core.EngineAdminFrom(eng) != "admin1" {
+		t.Fatalf("admin_from mutated on invalid config: got %q, want admin1", core.EngineAdminFrom(eng))
+	}
+	snap := mgmt.ConfigStateSnapshot()
+	if snap.AppliedConfigHash != initialHash {
+		t.Fatalf("applied hash mutated on invalid config: got %q, want %q", snap.AppliedConfigHash, initialHash)
+	}
+	if !snap.ConfigDrift {
+		t.Fatal("expected ConfigDrift = true on invalid config")
+	}
+	if snap.ConfigReloadError == "" {
+		t.Fatal("expected ConfigReloadError to be populated on invalid config")
+	}
+
+	// Restore valid config -> watcher reloads allowlist and clears load error.
+	fixedTOML := strings.ReplaceAll(validTOML, `allow_from = "u1"`, `allow_from = "u1,u3"`)
+	writeUpdatedConfig(t, cfgPath, fixedTOML)
+	w.step()
+	if plat.getAllowFrom() != "u1,u3" {
+		t.Fatalf("allow_from = %q after recovery, want u1,u3", plat.getAllowFrom())
+	}
+	snap = mgmt.ConfigStateSnapshot()
+	if snap.ConfigReloadError != "" {
+		t.Fatalf("expected ConfigReloadError to clear after valid reload, got %q", snap.ConfigReloadError)
+	}
+}

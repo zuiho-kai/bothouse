@@ -587,10 +587,19 @@ type RoleConfig struct {
 	RateLimit        *RateLimitConfig `toml:"rate_limit,omitempty"` // nil = inherit global
 }
 
+// BotLoopProtectionConfig configures the channel-level sliding-window circuit breaker
+// that halts rapid bot-to-bot trigger loops when no human participates.
+type BotLoopProtectionConfig struct {
+	Enabled    *bool `toml:"enabled,omitempty"`     // nil = enabled (default)
+	MaxRounds  int   `toml:"max_rounds,omitempty"`  // max bot-triggered turns within window; 0 = default (10)
+	WindowSecs int   `toml:"window_secs,omitempty"` // sliding window duration in seconds; 0 = default (120)
+}
+
 // RelayConfig controls bot-to-bot relay behavior.
 type RelayConfig struct {
-	TimeoutSecs *int   `toml:"timeout_secs"`         // max seconds to wait for relay response; 0 = disabled; default 120
-	Visibility  string `toml:"visibility,omitempty"` // "full" (default), "summary", or "none" for group visibility echoes
+	TimeoutSecs       *int                    `toml:"timeout_secs"`                  // max seconds to wait for relay response; 0 = disabled; default 120
+	Visibility        string                  `toml:"visibility,omitempty"`          // "full" (default), "summary", or "none" for group visibility echoes
+	BotLoopProtection BotLoopProtectionConfig `toml:"bot_loop_protection,omitempty"` // channel-level bot-to-bot sliding-window circuit breaker
 }
 
 // SpeechConfig configures speech-to-text for voice messages.
@@ -1802,7 +1811,7 @@ func (c *Config) validateInternal(permissive bool) error {
 			}
 		}
 	}
-	return nil
+	return c.validateSchemaInternal(permissive)
 }
 
 // validateSessionInstructionsFile rejects a session_instructions entry whose
@@ -2420,6 +2429,11 @@ func saveConfig(cfg any) error {
 	}
 
 	formatted := formatTOML(buf.String())
+	if _, err := ValidateTOML([]byte(formatted), true); err != nil {
+		tmp.Close()
+		os.Remove(tmpPath)
+		return err
+	}
 	if _, err := tmp.WriteString(formatted); err != nil {
 		tmp.Close()
 		os.Remove(tmpPath)
@@ -4446,6 +4460,9 @@ func writeRawConfig(content string) error {
 
 // writeConfigText atomically persists exact bytes, without formatting the file.
 func writeConfigText(content string) error {
+	if _, err := ValidateTOML([]byte(content), true); err != nil {
+		return err
+	}
 	dir := filepath.Dir(ConfigPath)
 	tmp, err := os.CreateTemp(dir, ".config-*.tmp")
 	if err != nil {
