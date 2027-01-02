@@ -1288,6 +1288,32 @@ class ThTest(unittest.TestCase):
         claim = [c for c in self.bridge_calls() if c["argv"][:2] == ["workspace", "claim"]][-1]
         self.assertEqual(claim["project"], "second")
 
+    def test_again_by_executor_normalizes_board_roles(self):
+        nid = self.board_row("-", dispatcher=" lead-proj ", executor=" second ", paused=None)
+        self.env["CC_PROJECT"] = "second"
+        result = self.th("again", str(nid), "continue")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        row = self.board()[0]
+        self.assertEqual((row.get("dispatcher"), row.get("executor")), ("lead-proj", "second"))
+        claims = [c["project"] for c in self.bridge_calls() if c["argv"][:2] == ["workspace", "claim"]]
+        self.assertEqual(claims, ["second"])
+
+    def test_again_does_not_reopen_stopped_archive(self):
+        archive = self.root / "board" / "board-done.jsonl"
+        self.env["CC_PROJECT"] = "second"
+        for flag in ("halted", "user_paused"):
+            with self.subTest(flag=flag):
+                row = dict(id=1, chat="test:100", dispatcher="lead-proj", executor="second",
+                           archived=True, done_at="12-08 10:00", **{flag: True})
+                archive.write_text(json.dumps(row) + "\n", encoding="utf-8")
+                result = self.th("again", "1", "continue")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("已叫停", result.stderr)
+                self.assertEqual(self.board(), [])
+                self.assertEqual(json.loads(archive.read_text(encoding="utf-8")), row)
+                self.assertFalse(any(c["argv"][:2] in (["workspace", "transition"], ["workspace", "claim"])
+                                     for c in self.bridge_calls()))
+
     def test_again_by_executor_still_refuses_halted_card(self):
         _, nid = self.asked()
         rows = self.board()

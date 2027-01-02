@@ -380,6 +380,23 @@ func TestTeamWorkspaceCheckExplicitResumeExecutor(t *testing.T) {
 	}
 }
 
+func TestWorkspaceMovedTaskUsesBoardOwner(t *testing.T) {
+	engine := workspaceCheckFixture2986(t, teamWorkspaceState{
+		Tasks: map[int]TeamTask{1: {ID: 1, State: TeamTaskPaused, Chat: "discord:old"}},
+	}, []map[string]any{{"id": 1, "chat": "discord:new", "sk": "discord:old", "executor": "lead"}}, nil)
+	engine.SetTeam(engine.team.dir, "exec", false)
+	for _, action := range []string{"resume", "take"} {
+		for session, allowed := range map[string]bool{"discord:old": false, "discord:new": true} {
+			res := (workspaceStateChecker{engine}).CheckTeamWorkspace(TeamWorkspaceCheckRequest{
+				Board: 1, Project: engine.name, SessionKey: session, Action: action,
+			})
+			if res.Allowed != allowed {
+				t.Errorf("%s from %s: allowed=%v, want %v", action, session, res.Allowed, allowed)
+			}
+		}
+	}
+}
+
 func TestTeamWorkspaceCheckExplicitResumeExecutorIsolationAndSwapGuard(t *testing.T) {
 	t.Run("isolated_channel_denies_executor_resume", func(t *testing.T) {
 		engine := workspaceCheckFixture2986(t, teamWorkspaceState{
@@ -393,11 +410,13 @@ func TestTeamWorkspaceCheckExplicitResumeExecutorIsolationAndSwapGuard(t *testin
 		if err := os.WriteFile(isoFile, []byte(`{"channels":{"discord:200":{"deny_bots":["lead"]}}}`), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		res := (workspaceStateChecker{engine}).CheckTeamWorkspace(TeamWorkspaceCheckRequest{
-			Board: 411, Action: "resume", Project: engine.name, SessionKey: "discord:200:user",
-		})
-		if res.Allowed || !strings.Contains(res.Message, "隔离") {
-			t.Fatalf("isolated channel unexpectedly allowed executor resume: %+v", res)
+		for _, action := range []string{"resume", "take"} {
+			res := (workspaceStateChecker{engine}).CheckTeamWorkspace(TeamWorkspaceCheckRequest{
+				Board: 411, Action: action, Project: engine.name, SessionKey: "discord:200:user",
+			})
+			if res.Allowed || !strings.Contains(res.Message, "隔离") {
+				t.Errorf("isolated executor %s: %+v", action, res)
+			}
 		}
 	})
 
