@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -99,6 +100,12 @@ type UsageImporter struct {
 	stateLoaded bool
 	stateDirty  bool
 	state       usageImportState
+
+	// brokenSymlinks remembers dangling symlink paths (key -> link target) that were
+	// already warned about so missing external volumes do not trigger repeated warnings
+	// every sync cycle. Entries clear automatically when the target reappears or the
+	// symlink is removed.
+	brokenSymlinks map[string]string
 }
 
 func NewUsageImporter(dataDir string, ledger *UsageLedger, sources ...UsageLogSource) *UsageImporter {
@@ -304,6 +311,10 @@ func (im *UsageImporter) Sync() error {
 	roles := im.sessionRolesLocked()
 	st := im.loadStateLocked()
 	var firstErr error
+	var seenBroken map[string]struct{}
+	if len(im.brokenSymlinks) > 0 {
+		seenBroken = make(map[string]struct{}, len(im.brokenSymlinks))
+	}
 	for _, src := range im.sources {
 		var files []string
 		var err error
@@ -336,10 +347,31 @@ func (im *UsageImporter) Sync() error {
 				records, err = readUsageLines(path, src, sid, &next)
 			}
 			if err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					if target, dangling := isDanglingSymlink(path); dangling {
+						if im.brokenSymlinks == nil {
+							im.brokenSymlinks = map[string]string{}
+						}
+						if seenBroken != nil {
+							seenBroken[key] = struct{}{}
+						}
+						if prev, warned := im.brokenSymlinks[key]; !warned || prev != target {
+							im.brokenSymlinks[key] = target
+							slog.Warn("usage import: skipping dangling symlink", "source", src.Name(), "path", path, "target", target)
+						}
+						continue
+					}
+				}
 				if firstErr == nil {
 					firstErr = fmt.Errorf("usage import %s: %w", path, err)
 				}
 				continue
+			}
+			if len(im.brokenSymlinks) > 0 {
+				if _, wasBroken := im.brokenSymlinks[key]; wasBroken {
+					delete(im.brokenSymlinks, key)
+					slog.Info("usage import: dangling symlink recovered", "source", src.Name(), "path", path)
+				}
 			}
 			for i := range records {
 				records[i].Role = role
@@ -359,6 +391,13 @@ func (im *UsageImporter) Sync() error {
 			}
 		}
 	}
+	if seenBroken != nil {
+		for key := range im.brokenSymlinks {
+			if _, stillPresent := seenBroken[key]; !stillPresent {
+				delete(im.brokenSymlinks, key)
+			}
+		}
+	}
 	if im.stateDirty || !im.stateStamp.Exists() {
 		if err := im.saveStateLocked(st); err != nil {
 			if firstErr == nil {
@@ -369,6 +408,17 @@ func (im *UsageImporter) Sync() error {
 		}
 	}
 	return firstErr
+}
+
+// isDanglingSymlink reports whether path itself is a symlink whose target cannot
+// currently be resolved.
+func isDanglingSymlink(path string) (string, bool) {
+	fi, err := os.Lstat(path)
+	if err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		return "", false
+	}
+	target, _ := os.Readlink(path)
+	return target, true
 }
 
 // readUsageLines parses complete lines after st.Offset and advances it. A

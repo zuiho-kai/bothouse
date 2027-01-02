@@ -221,6 +221,9 @@ type handoffWatch struct {
 	// round: while tick runs, the posts to each owner chat, sent as one post per chat at its end
 	// (#2510: a chat is followed as a whole). nil outside a tick: sendOwner posts at once.
 	round map[string]*watchRoundPost
+	// closeRetry tracks backoff and circuit-breaker state for auto-closing returned items
+	// when automatic verification is disabled.
+	closeRetry map[int]*taskReviewCloseState
 }
 
 func newHandoffWatch(e *Engine) *handoffWatch {
@@ -566,6 +569,9 @@ const watchRearmRetry = 15 * time.Second
 // some watch still waits for its platform.
 func (w *handoffWatch) rearmIdleWakes(idle []idleAssignment) (waiting bool) {
 	for _, a := range idle {
+		if IsWatchdogPaused(a.key) {
+			continue
+		}
 		plat, _, _ := strings.Cut(a.key, ":")
 		if w.e.lookupReadyPlatform(plat) == nil {
 			waiting = true
@@ -642,6 +648,10 @@ func (w *handoffWatch) updateHandoffIfDue(key string, h TeamHandoff, f func(*Tea
 // check handles one due handoff; returns its next check time (zero: no longer watched).
 func (w *handoffWatch) check(d watchDue, now time.Time) time.Time {
 	key, h := d.key, d.h
+	if IsWatchdogPaused(key) {
+		slog.Info("team watch: check deferred due to atomic stop hold", "workspace", key, "chat", h.Chat)
+		return now.Add(watchRetryDelay)
+	}
 	if w.e.team != nil && h.Board > 0 && followBlocked(readTeamTaskBoard(w.e.team.dir))[h.Board] {
 		return now.Add(h.checkAfter())
 	}
@@ -1208,6 +1218,10 @@ func (e *Engine) chatHearsStops(p Platform, chat string) bool {
 }
 
 func (w *handoffWatch) autoResume(p Platform, key string, h TeamHandoff) {
+	if IsWatchdogPaused(key) {
+		slog.Info("team watch: autoResume suppressed due to atomic stop hold", "workspace", key, "chat", h.Chat)
+		return
+	}
 	plat, _, _ := strings.Cut(key, ":")
 	stopped := 0
 	for _, x := range w.engines() {

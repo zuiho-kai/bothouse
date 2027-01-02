@@ -31,6 +31,10 @@ var capacityCooldownBase = 5 * time.Minute // 用户原话「5分钟开始」；
 
 const capacityCooldownMax = 20 * time.Minute // 用户原话「最多 20 分钟」
 
+// capPausedFlushDelay is how soon a capacity flush re-checks entries deferred by
+// an atomic-stop watchdog hold; the hold itself is what gates redelivery.
+const capPausedFlushDelay = 30 * time.Second
+
 var quotaResetDurationRE = regexp.MustCompile(`(?i)Resets in ([0-9hms.]+)`)
 
 // QuotaCoolingDuration reads the countdown of a spent-quota refusal ("quota" or
@@ -677,9 +681,18 @@ func (e *Engine) flushCapacityPending() {
 	e.capPending = nil
 	e.capArmed = false
 	e.capMu.Unlock()
+	var held []capPendingEntry
 	for _, p := range pending {
 		if e.ctx.Err() != nil {
 			cancelNextReservation(e, p.nextTicket)
+			continue
+		}
+		if IsWatchdogPaused(p.key) {
+			// A stop hold suppresses re-delivery, not the message: keep the entry
+			// queued (ahead of anything deferred since) and retry after the hold
+			// may have lifted, instead of silently dropping the user's message.
+			slog.Info("capacity re-delivery: deferred due to atomic stop hold", "key", p.key)
+			held = append(held, p)
 			continue
 		}
 		if !e.stillOwnsHandoff(p.handoff) {
@@ -688,6 +701,13 @@ func (e *Engine) flushCapacityPending() {
 			continue
 		}
 		p.redeliver()
+	}
+	if len(held) > 0 {
+		e.capMu.Lock()
+		e.capPending = append(held, e.capPending...)
+		e.capArmed = true
+		e.capMu.Unlock()
+		time.AfterFunc(capPausedFlushDelay, e.flushCapacityPending)
 	}
 }
 

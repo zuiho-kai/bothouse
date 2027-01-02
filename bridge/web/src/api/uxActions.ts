@@ -8,17 +8,25 @@ export const archiveInbox = (id: string) =>
 export const switchProjectAccountHome = (project: string, home: string) =>
   api.post<{ home: string; changed: boolean }>(`/projects/${encodeURIComponent(project)}/account-home`, { home });
 
-/** Atomic stop: halts active turn(s) and pauses automatic retries/watchdogs simultaneously. */
-export interface AtomicStopResult {
-  project: string;
-  stopped: boolean;
-  stopped_sessions: number;
-  canceled_retries: number;
-  watch_paused: boolean;
-  message: string;
+/** Atomic stop request payload aligned with core AtomicStopRequest. */
+export interface AtomicStopRequest {
+  session_key?: string;
+  channel?: string;
+  reason?: string;
+  pause_watchdog?: boolean;
 }
 
-export const stopProjectAtomic = (project: string, body?: { session_key?: string; pause_watch?: boolean }) =>
+/** Atomic stop result aligned with core AtomicStopResult. */
+export interface AtomicStopResult {
+  stopped_sessions: string[];
+  cancelled_retries: number;
+  cancelled_idle_wakes: number;
+  watchdog_paused: boolean;
+  pause_key?: string;
+  projects_affected: string[];
+}
+
+export const stopProjectAtomic = (project: string, body?: AtomicStopRequest) =>
   api.post<AtomicStopResult>(`/projects/${encodeURIComponent(project)}/stop`, body ?? {});
 
 /** One-click reset of stuck/zombie interactive session state for a role. */

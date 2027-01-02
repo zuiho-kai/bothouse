@@ -942,3 +942,38 @@ func TestCapacityRetry_MentionedMessageKeepsMustReplyAfterCooldown(t *testing.T)
 		}
 	}
 }
+
+// A watchdog pause hold defers capacity re-delivery; the held message must stay
+// queued and be re-delivered after the hold lifts, not dropped silently.
+func TestFlushCapacityPending_PausedHoldDefersThenRedelivers(t *testing.T) {
+	sk := "discord:paused-cap-chan"
+	t.Cleanup(func() { ClearWatchdogPause(sk) })
+
+	e := NewEngine("test", &resultAgent{}, nil, "", LangEnglish)
+	t.Cleanup(func() { _ = e.Stop() })
+
+	var delivered []string
+	e.capMu.Lock()
+	e.capPending = append(e.capPending, capPendingEntry{key: sk, redeliver: func() { delivered = append(delivered, "held") }})
+	e.capMu.Unlock()
+
+	MarkWatchdogPaused(sk, "test", "user_stop")
+	e.flushCapacityPending()
+
+	if len(delivered) != 0 {
+		t.Fatalf("paused entry re-delivered during stop hold: %v", delivered)
+	}
+	e.capMu.Lock()
+	pending := len(e.capPending)
+	e.capMu.Unlock()
+	if pending != 1 {
+		t.Fatalf("paused entry was dropped instead of re-queued: pending=%d", pending)
+	}
+
+	// Hold lifts (human message / resume): the next flush re-delivers in order.
+	ClearWatchdogPause(sk)
+	e.flushCapacityPending()
+	if strings.Join(delivered, ",") != "held" {
+		t.Fatalf("delivered = %v after hold cleared, want [held]", delivered)
+	}
+}

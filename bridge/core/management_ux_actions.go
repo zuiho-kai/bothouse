@@ -375,75 +375,9 @@ func (m *ManagementServer) handleInboxArchive(w http.ResponseWriter, r *http.Req
 	mgmtJSON(w, http.StatusOK, map[string]any{"archived": id})
 }
 
-// handleProjectStop performs an atomic stop on active turns for a project/session
-// and pauses automatic retries/watchdogs so a stopped run does not immediately respawn.
-func (m *ManagementServer) handleProjectStop(w http.ResponseWriter, r *http.Request, projName string, e *Engine) {
-	if r.Method != http.MethodPost {
-		mgmtError(w, http.StatusMethodNotAllowed, "POST only")
-		return
-	}
-	var body struct {
-		SessionKey string `json:"session_key"`
-		PauseWatch *bool  `json:"pause_watch"`
-	}
-	if r.Body != nil {
-		_ = json.NewDecoder(r.Body).Decode(&body)
-	}
-	pauseWatch := true
-	if body.PauseWatch != nil {
-		pauseWatch = *body.PauseWatch
-	}
-
-	stoppedCount := 0
-	sessionKey := strings.TrimSpace(body.SessionKey)
-	if sessionKey != "" {
-		iKey := e.interactiveKeyForSessionKey(sessionKey)
-		e.revokeInteractiveAuthorization(iKey)
-		noteTurnOutcome(e, iKey, outcomeStopped(outcomeReasonUserStop))
-		if e.stopInteractiveSession(iKey, nil, nil) {
-			stoppedCount++
-		} else if found := e.findInteractiveKeyForSession(sessionKey); found != "" && found != iKey {
-			e.revokeInteractiveAuthorization(found)
-			noteTurnOutcome(e, found, outcomeStopped(outcomeReasonUserStop))
-			if e.stopInteractiveSession(found, nil, nil) {
-				stoppedCount++
-			}
-		}
-	} else {
-		e.interactiveMu.Lock()
-		keys := make([]string, 0, len(e.interactiveStates))
-		for k := range e.interactiveStates {
-			keys = append(keys, k)
-		}
-		e.interactiveMu.Unlock()
-		for _, k := range keys {
-			e.revokeInteractiveAuthorization(k)
-			noteTurnOutcome(e, k, outcomeStopped(outcomeReasonUserStop))
-			if e.stopInteractiveSession(k, nil, nil) {
-				stoppedCount++
-			}
-		}
-	}
-
-	canceledHolds := cancelCapacityPending(e, func(entry capPendingEntry) bool {
-		return sessionKey == "" || entry.key == sessionKey || strings.HasSuffix(entry.key, ":"+sessionKey)
-	})
-	if pauseWatch {
-		e.SetPaused(true)
-	}
-
-	mgmtJSON(w, http.StatusOK, map[string]any{
-		"project":          projName,
-		"stopped":          stoppedCount > 0 || len(canceledHolds) > 0,
-		"stopped_sessions": stoppedCount,
-		"canceled_retries": len(canceledHolds),
-		"watch_paused":     pauseWatch,
-		"message":          fmt.Sprintf("stopped %d active session(s); auto-retry and watchdog paused", stoppedCount),
-	})
-}
-
-// handleRoleResetStuck clears stuck interactive states and capacity holds for a role
-// and unpauses it so the workspace can accept new turns cleanly.
+// handleRoleResetStuck clears stuck interactive states, capacity holds, and
+// watchdog pause holds for a role and unpauses it so the workspace can accept
+// new turns cleanly.
 func (m *ManagementServer) handleRoleResetStuck(w http.ResponseWriter, r *http.Request, roleName string, e *Engine) {
 	if r.Method != http.MethodPost {
 		mgmtError(w, http.StatusMethodNotAllowed, "POST only")
@@ -457,7 +391,13 @@ func (m *ManagementServer) handleRoleResetStuck(w http.ResponseWriter, r *http.R
 	e.interactiveMu.Unlock()
 
 	for _, k := range keys {
+		ClearWatchdogPause(k)
 		e.cleanupInteractiveState(k)
+	}
+	for _, h := range ListWatchdogPauses() {
+		if h.Project == roleName {
+			ClearWatchdogPause(h.Key)
+		}
 	}
 	canceledHolds := cancelCapacityPending(e, func(capPendingEntry) bool { return true })
 	if e.IsPaused() {

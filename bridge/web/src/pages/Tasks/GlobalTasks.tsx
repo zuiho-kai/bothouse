@@ -309,7 +309,7 @@ function ItemActions({ row, onMutated }: { row: BoardRow; onMutated: () => void 
     setBusy('stop');
     setFeedback('');
     try {
-      await stopProjectAtomic(targetRole, { pause_watch: true });
+      await stopProjectAtomic(targetRole, { pause_watchdog: true });
       setFeedback(t('globalTasks.stoppedWithWatchPaused', { project: targetRole }));
       onMutated();
     } catch (e) {

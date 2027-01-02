@@ -19,6 +19,8 @@ export interface SystemStatus {
   applied_config_hash?: string;
   saved_config_hash?: string;
   config_drift?: boolean;
+  config_reload_error?: string;
+  config_pending_restart?: string[];
 }
 
 export const getStatus = () => api.get<SystemStatus>('/status');

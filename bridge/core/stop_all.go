@@ -141,6 +141,10 @@ func (e *Engine) cmdStopAll(p Platform, msg *Message) {
 		}
 		onlyBy = msg.UserID
 	}
+	if onlyBy == "" {
+		MarkWatchdogPaused(msg.SessionKey, e.name, "stop_all")
+		cancelIdleWakesForKey(e, msg.SessionKey)
+	}
 	if e.stopChannel(msg.Platform, msg.SessionKey, onlyBy) == 0 {
 		// Stay quiet when idle so a multi-bot channel is not flooded with
 		// "nothing running" replies from every bot.

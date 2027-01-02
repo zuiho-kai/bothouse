@@ -202,7 +202,19 @@ func (w *handoffWatch) reconcileTaskReviews(now time.Time, roundup bool) {
 	}
 	groups := map[string]*group{}
 	load := map[string]int{} // reviews handed to each role in this scan: spread a batch of handbacks
-	for _, it := range readTeamTaskBoard(e.team.dir) {
+	boardItems := readTeamTaskBoard(e.team.dir)
+	if len(w.closeRetry) > 0 {
+		openIDs := make(map[int]struct{}, len(boardItems))
+		for _, it := range boardItems {
+			openIDs[it.ID] = struct{}{}
+		}
+		for id := range w.closeRetry {
+			if _, ok := openIDs[id]; !ok {
+				delete(w.closeRetry, id)
+			}
+		}
+	}
+	for _, it := range boardItems {
 		// A paused item waits for its owner's resume: no hourly reminder, no wake-up
 		// (user 11-07 「隔壁这在跑啥」: paused #15/#20 left a card every hour).
 		if it.Paused != "" {
@@ -230,12 +242,9 @@ func (w *handoffWatch) reconcileTaskReviews(now time.Time, roundup bool) {
 		if teamReviewDisabled.Load() {
 			// Verification off: a delivered handback closes as done, no reviewer is woken. Delivered
 			// means its report reached the chat channel for this handoff: a report still held for
-			// the lead, or one the lead sent back for rework, is not done (#1492 常识: #1489 was
-			// closed two minutes after its held report was sent back, PR still a draft).
+			// the lead, or one the lead sent back for rework, is not done.
 			if it.ReviewRejected == "" && e.isTeamLead() && e.handbackPosted(it) {
-				if out, err := e.runLeadScript(it.Chat, "board", "done", strconv.Itoa(it.ID), "0", "交回即完成（自动验收已关）"); err != nil {
-					slog.Warn("task review: close handback failed", "board", it.ID, "error", err, "output", string(out))
-				}
+				w.tryAutoCloseHandback(e, it, now)
 			}
 			continue
 		}
@@ -289,6 +298,107 @@ func (e *Engine) handbackPosted(it teamTaskBoardItem) bool {
 		return e.exitReportedBefore(it.ID)
 	}
 	return e.exitReportedSinceBound(it.ID, it.Bound)
+}
+
+const (
+	taskReviewCloseBaseBackoff = time.Minute
+	taskReviewCloseMaxBackoff  = 16 * time.Minute
+	taskReviewCloseMaxAttempts = 5
+)
+
+type taskReviewCloseState struct {
+	bound      string
+	returnedAt time.Time
+	attempts   int
+	nextRetry  time.Time
+	tripped    bool
+	alerted    bool
+}
+
+// taskReviewAutoCloseBlockedReason mirrors board.py's closure preconditions so
+// auto-close under teamReviewDisabled never repeatedly forks `board done` when
+// closure requirements (milestones, pending steps, or independent closure proof
+// on protected items) are not satisfied.
+func taskReviewAutoCloseBlockedReason(dir string, it teamTaskBoardItem) string {
+	if it.Milestones != nil {
+		allEvidenced := true
+		for _, m := range it.Milestones.Items {
+			if strings.TrimSpace(m.Evidence) == "" {
+				allEvidenced = false
+				break
+			}
+		}
+		if it.Milestones.Achieved != len(it.Milestones.Items) || (strings.TrimSpace(it.Milestones.ConfirmedBy) == "" && !allEvidenced) {
+			return "目标里程碑尚未全部核实达标"
+		}
+	}
+	if it.StepPending {
+		return "排队步骤尚未执行"
+	}
+	if !protectedGoal(&it) {
+		return ""
+	}
+	if goalBlocked(&it) {
+		return "任务处于暂停、等待或已退回状态"
+	}
+	if len(it.DependsOn) > 0 && !boardDepsClosed(it.DependsOn, closedBoardIDs(dir), it.ID) {
+		return "前置任务尚未全部完成"
+	}
+	if !finalGoalReady(dir, &it) {
+		return fmt.Sprintf("缺少有效的异模型终验凭据（closures/%d.json）", it.ID)
+	}
+	return ""
+}
+
+func (w *handoffWatch) tryAutoCloseHandback(e *Engine, it teamTaskBoardItem, now time.Time) {
+	if w.closeRetry == nil {
+		w.closeRetry = map[int]*taskReviewCloseState{}
+	}
+	st := w.closeRetry[it.ID]
+	if st == nil || st.bound != it.Bound || !st.returnedAt.Equal(it.ReturnedAt) {
+		st = &taskReviewCloseState{bound: it.Bound, returnedAt: it.ReturnedAt}
+		w.closeRetry[it.ID] = st
+	}
+	if reason := taskReviewAutoCloseBlockedReason(e.team.dir, it); reason != "" {
+		if !st.alerted {
+			slog.Warn("task review: auto-close blocked by closure preconditions", "board", it.ID, "reason", reason)
+			leadAutowake(e, it.Chat,
+				fmt.Sprintf("自动收口受阻 #%d", it.ID),
+				fmt.Sprintf("自动验收关闭状态下无法直接收口任务 #%d：%s。请核实后补齐终验凭据或手动收口。", it.ID, reason),
+				it.ID,
+			)
+			st.alerted = true
+		}
+		return
+	}
+	if st.tripped || (!st.nextRetry.IsZero() && now.Before(st.nextRetry)) {
+		return
+	}
+	out, err := e.runLeadScript(it.Chat, "board", "done", strconv.Itoa(it.ID), "0", "交回即完成（自动验收已关）")
+	if err == nil {
+		delete(w.closeRetry, it.ID)
+		return
+	}
+	st.attempts++
+	if st.attempts >= taskReviewCloseMaxAttempts {
+		st.tripped = true
+		slog.Warn("task review: close handback circuit-broken", "board", it.ID, "attempts", st.attempts, "error", err, "output", string(out))
+		if !st.alerted {
+			leadAutowake(e, it.Chat,
+				fmt.Sprintf("自动收口连续失败已熔断 #%d", it.ID),
+				fmt.Sprintf("任务 #%d 连续 %d 次自动关闭失败，已停止自动重试。最后错误：%s。请核实后手动处理。", it.ID, st.attempts, strings.TrimSpace(string(out))),
+				it.ID,
+			)
+			st.alerted = true
+		}
+		return
+	}
+	delay := taskReviewCloseBaseBackoff << (st.attempts - 1)
+	if delay > taskReviewCloseMaxBackoff {
+		delay = taskReviewCloseMaxBackoff
+	}
+	st.nextRetry = now.Add(delay)
+	slog.Warn("task review: close handback failed", "board", it.ID, "attempt", st.attempts, "next_retry_in", delay, "error", err, "output", string(out))
 }
 
 // teamReviewDisabled: [team_review] disabled = true closes handbacks without a verifier.

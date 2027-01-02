@@ -111,31 +111,36 @@ func TestInboxProgressStaleDetection(t *testing.T) {
 }
 
 func TestProjectAtomicStopAndRoleResetStuck(t *testing.T) {
+	ClearWatchdogPause("*")
+	t.Cleanup(func() { ClearWatchdogPause("*") })
+
 	f := newInboxFixture(t)
 	f.permission("discord:chat2:u1", "appr-stop")
 
-	rec := f.do(http.MethodPost, "/api/v1/projects/maomao/stop", `{"session_key":"discord:chat2:u1"}`)
+	rec := f.do(http.MethodPost, "/api/v1/projects/maomao/stop", `{"session_key":"discord:chat2:u1","pause_watchdog":true}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST stop: %d %s", rec.Code, rec.Body.String())
 	}
 	var stopEnv struct {
-		Data struct {
-			WatchPaused bool `json:"watch_paused"`
-		} `json:"data"`
+		Data AtomicStopResult `json:"data"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &stopEnv); err != nil {
 		t.Fatal(err)
 	}
-	if !stopEnv.Data.WatchPaused || !f.e.IsPaused() {
-		t.Fatalf("expected atomic stop to pause engine watchdogs, watch_paused=%v paused=%v", stopEnv.Data.WatchPaused, f.e.IsPaused())
+	if !stopEnv.Data.WatchdogPaused || !IsWatchdogPaused("discord:chat2:u1") {
+		t.Fatalf("expected atomic stop to pause watchdogs, res=%+v paused=%v", stopEnv.Data, IsWatchdogPaused("discord:chat2:u1"))
 	}
 
+	f.e.SetPaused(true)
 	resetRec := f.do(http.MethodPost, "/api/v1/roles/maomao/reset-stuck", `{}`)
 	if resetRec.Code != http.StatusOK {
 		t.Fatalf("POST reset-stuck: %d %s", resetRec.Code, resetRec.Body.String())
 	}
 	if f.e.IsPaused() {
 		t.Fatalf("expected reset-stuck to unpause role")
+	}
+	if IsWatchdogPaused("discord:chat2:u1") {
+		t.Fatalf("expected reset-stuck to clear role watchdog pause holds")
 	}
 }
 
@@ -214,15 +219,30 @@ func TestInboxArchiveRateLimitDoesNotHideNextEpisode(t *testing.T) {
 }
 
 func TestProjectStopSessionKeyMatchesOnSegmentBoundary(t *testing.T) {
+	ClearWatchdogPause("*")
+	t.Cleanup(func() { ClearWatchdogPause("*") })
+
 	f := newInboxFixture(t)
 	f.e.capPending = append(f.e.capPending,
 		capPendingEntry{key: "ws:chat2"},
 		capPendingEntry{key: "ws:otherchat2"},
 	)
 
-	rec := f.do(http.MethodPost, "/api/v1/projects/maomao/stop", `{"session_key":"chat2","pause_watch":false}`)
+	rec := f.do(http.MethodPost, "/api/v1/projects/maomao/stop", `{"session_key":"ws:chat2","pause_watchdog":false}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST stop: %d %s", rec.Code, rec.Body.String())
+	}
+	var stopEnv struct {
+		Data AtomicStopResult `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &stopEnv); err != nil {
+		t.Fatal(err)
+	}
+	if stopEnv.Data.CancelledRetries != 1 || stopEnv.Data.WatchdogPaused {
+		t.Fatalf("unexpected stop result: %+v", stopEnv.Data)
+	}
+	if IsWatchdogPaused("ws:chat2") {
+		t.Fatalf("expected pause_watchdog=false not to set watchdog pause hold")
 	}
 	f.e.capMu.Lock()
 	defer f.e.capMu.Unlock()

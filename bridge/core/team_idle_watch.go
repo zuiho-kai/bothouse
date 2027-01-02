@@ -360,6 +360,10 @@ func watchTurnEndedHow(e *Engine, p Platform, key, text string, worked, failed, 
 		return
 	}
 	key = teamChatKey(key)
+	if IsWatchdogPaused(key) {
+		slog.Info("idle watch: turn-end hook skipped due to atomic stop hold", "key", key, "project", e.name)
+		return
+	}
 	// Timer wrappers may omit optional platform capabilities.
 	if raw := e.lookupReadyPlatform(p.Name()); raw != nil {
 		p = raw
@@ -657,7 +661,7 @@ func (e *Engine) backgroundRunStartedSince(key string, since time.Time) bool {
 type idleWatchTracker struct {
 	mu      sync.Mutex
 	stopped bool
-	timers  map[*time.Timer]struct{}
+	timers  map[*time.Timer]string
 	wg      sync.WaitGroup
 }
 
@@ -674,13 +678,16 @@ func idleWatchOf(e *Engine) *idleWatchTracker {
 	}
 	tr := idleWatches[e]
 	if tr == nil {
-		tr = &idleWatchTracker{timers: map[*time.Timer]struct{}{}}
+		tr = &idleWatchTracker{timers: map[*time.Timer]string{}}
 		idleWatches[e] = tr
 	}
 	return tr
 }
 
 func scheduleIdleWake(e *Engine, d time.Duration, a idleAssignment) {
+	if IsWatchdogPaused(a.key) {
+		return
+	}
 	tr := idleWatchOf(e)
 	if tr == nil {
 		return
@@ -703,8 +710,66 @@ func scheduleIdleWake(e *Engine, d time.Duration, a idleAssignment) {
 		}
 		e.fireIdleWake(a)
 	})
-	tr.timers[tm] = struct{}{}
+	tr.timers[tm] = normalizeWatchdogStopKey(a.key)
 	tr.mu.Unlock()
+}
+
+// cancelIdleWakesForKey cancels all pending idle-wake timers for key on engine e
+// and returns the number of timers stopped before firing.
+func cancelIdleWakesForKey(e *Engine, key string) int {
+	norm := normalizeWatchdogStopKey(key)
+	if norm == "" {
+		return 0
+	}
+	idleWatchesMu.Lock()
+	tr := idleWatches[e]
+	idleWatchesMu.Unlock()
+	if tr == nil {
+		return 0
+	}
+	cancelled := 0
+	tr.mu.Lock()
+	for tm, k := range tr.timers {
+		if k == norm {
+			if tm.Stop() {
+				tr.wg.Done()
+				cancelled++
+			}
+			delete(tr.timers, tm)
+		}
+	}
+	tr.mu.Unlock()
+	return cancelled
+}
+
+// cancelAllIdleWakes cancels every pending idle-wake timer on engine e and returns
+// the count of cancelled timers along with the unique normalized keys that had timers.
+func cancelAllIdleWakes(e *Engine) (int, []string) {
+	idleWatchesMu.Lock()
+	tr := idleWatches[e]
+	idleWatchesMu.Unlock()
+	if tr == nil {
+		return 0, nil
+	}
+	cancelled := 0
+	keySet := make(map[string]bool)
+	tr.mu.Lock()
+	for tm, k := range tr.timers {
+		if tm.Stop() {
+			tr.wg.Done()
+			cancelled++
+		}
+		if k != "" {
+			keySet[k] = true
+		}
+		delete(tr.timers, tm)
+	}
+	tr.mu.Unlock()
+	keys := make([]string, 0, len(keySet))
+	for k := range keySet {
+		keys = append(keys, k)
+	}
+	return cancelled, keys
 }
 
 // stopIdleWatches cancels pending idle-wake timers and waits for running callbacks to exit.
@@ -747,6 +812,10 @@ func armIdleWakeRetry(e *Engine, a idleAssignment) {
 }
 
 func (e *Engine) fireIdleWake(a idleAssignment) {
+	if IsWatchdogPaused(a.key) {
+		slog.Info("idle watch: wake suppressed due to atomic stop hold", "workspace", a.key, "project", e.name)
+		return
+	}
 	if e.team != nil && a.h.Board > 0 && followBlocked(readTeamTaskBoard(e.team.dir))[a.h.Board] {
 		return
 	}

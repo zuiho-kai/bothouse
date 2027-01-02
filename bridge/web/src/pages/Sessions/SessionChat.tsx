@@ -621,9 +621,9 @@ export default function SessionChat() {
     setStopping(true);
     setStopNotice('');
     try {
-      const res = await stopProjectAtomic(project, { session_key: sessionKey, pause_watch: true });
+      const res = await stopProjectAtomic(project, { session_key: sessionKey, pause_watchdog: true });
       setTyping(false);
-      setStopNotice(t('chat.stopAtomicNotice', { retries: res.canceled_retries ?? 0 }));
+      setStopNotice(t('chat.stopAtomicNotice', { retries: res.cancelled_retries ?? 0 }));
     } catch {
       if (bridgeStatus === 'connected' && !target.readOnly) {
         bridgeSend('/stop');

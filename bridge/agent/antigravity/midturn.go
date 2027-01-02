@@ -2,6 +2,7 @@ package antigravity
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -145,9 +146,15 @@ func (as *antigravitySession) putMidTurn(prompt, messageID string, images []core
 	if as.inbox == nil {
 		return fmt.Errorf("antigravity: mid-turn input unavailable")
 	}
+	if as.inbox.IsClosed() {
+		return fmt.Errorf("antigravity: mid-turn input: %w: %w", core.ErrMidTurnTurnEnding, antigravityhook.ErrTurnEnding)
+	}
 	text, saved, _ := as.attachRefs(prompt, images, files)
 	core.ArchiveAttachments(append([]string(nil), saved...))
 	if err := as.inbox.PutWithID(messageID, text); err != nil {
+		if errors.Is(err, antigravityhook.ErrTurnEnding) {
+			return fmt.Errorf("antigravity: mid-turn input: %w: %w", core.ErrMidTurnTurnEnding, err)
+		}
 		return fmt.Errorf("antigravity: mid-turn input: %w", err)
 	}
 	return nil

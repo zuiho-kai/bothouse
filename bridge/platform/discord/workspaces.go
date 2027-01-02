@@ -253,9 +253,21 @@ var permBlocks = map[string]string{
 	permPinMessages:    "，任务板标注不上（任务板照常更新，只是没钉在频道顶上）",
 }
 
+// isChannelGoneRESTErr reports whether err is a Discord 404 Unknown Channel response. Callers
+// prune the channel's sessions on it, so a 404 without that code (no JSON body, unknown route)
+// does not count.
+func isChannelGoneRESTErr(err error) bool {
+	var rest *discordgo.RESTError
+	return errors.As(err, &rest) && rest.Response != nil && rest.Response.StatusCode == http.StatusNotFound &&
+		rest.Message != nil && rest.Message.Code == discordgo.ErrCodeUnknownChannel
+}
+
 // workspaceErr marks Discord 4xx other than 429 (no permission, channel gone) as permanent so
 // core stops retrying them; 429 and 5xx stay retryable (code review of PR #135, item 2).
 func workspaceErr(err error) error {
+	if isChannelGoneRESTErr(err) {
+		return fmt.Errorf("%w: %w: %w", core.ErrTeamWorkspacePermanent, core.ErrChannelGone, err)
+	}
 	var rest *discordgo.RESTError
 	if errors.As(err, &rest) && rest.Response != nil {
 		if c := rest.Response.StatusCode; c >= 400 && c < 500 && c != http.StatusTooManyRequests {

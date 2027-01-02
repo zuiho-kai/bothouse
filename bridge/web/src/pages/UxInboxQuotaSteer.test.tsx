@@ -130,12 +130,12 @@ beforeEach(async () => {
   mocks.answerInbox.mockResolvedValue({ answered: 'ok' });
   mocks.switchProjectAccountHome.mockResolvedValue({ home: '/accounts/codex-backup', changed: true });
   mocks.stopProjectAtomic.mockResolvedValue({
-    project: 'codex-bot',
-    stopped: true,
-    stopped_sessions: 1,
-    canceled_retries: 2,
-    watch_paused: true,
-    message: 'stopped',
+    stopped_sessions: ['web:s1'],
+    cancelled_retries: 2,
+    cancelled_idle_wakes: 0,
+    watchdog_paused: true,
+    pause_key: 'web:s1',
+    projects_affected: ['codex-bot'],
   });
   mocks.resetRoleStuck.mockResolvedValue({
     role: 'codex-bot',
@@ -318,7 +318,7 @@ describe('Needs You inbox, 4-state task board, 80% quota bar, and Steer/Queue + 
     await act(async () => {
       host.querySelector<HTMLButtonElement>('[data-testid="action-stop-42"]')?.click();
     });
-    expect(mocks.stopProjectAtomic).toHaveBeenCalledWith('codex-bot', { pause_watch: true });
+    expect(mocks.stopProjectAtomic).toHaveBeenCalledWith('codex-bot', { pause_watchdog: true });
 
     await act(async () => {
       host.querySelector<HTMLButtonElement>('[data-testid="action-reset-42"]')?.click();
@@ -501,8 +501,10 @@ describe('Needs You inbox, 4-state task board, 80% quota bar, and Steer/Queue + 
     await act(async () => {
       host.querySelector<HTMLButtonElement>('[data-testid="composer-stop-btn"]')?.click();
     });
-    expect(mocks.stopProjectAtomic).toHaveBeenCalledWith('codex-bot', { session_key: 'web:s1', pause_watch: true });
-    expect(host.querySelector('[data-testid="composer-stop-notice"]')).toBeTruthy();
+    expect(mocks.stopProjectAtomic).toHaveBeenCalledWith('codex-bot', { session_key: 'web:s1', pause_watchdog: true });
+    const stopNotice = host.querySelector('[data-testid="composer-stop-notice"]');
+    expect(stopNotice).toBeTruthy();
+    expect(stopNotice?.textContent).toContain('2 retries cleared');
 
     // Trigger rate-limit WS error frame -> opens explicit model switch panel (never auto-switches).
     act(() => {
