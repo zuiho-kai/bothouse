@@ -152,6 +152,87 @@ func TestQuotaWarningThresholdAndVendorHelpers(t *testing.T) {
 	if got := loginCommandForAgent("codex"); got != "codex login" {
 		t.Errorf("loginCommandForAgent(codex) = %q, want codex login", got)
 	}
+	// The agent type decides the account vendor; the model only breaks ties for
+	// unrecognized agent types.
+	if got := inferAgentVendor("codex", "claude-sonnet-4-5"); got != "codex" {
+		t.Errorf("inferAgentVendor(codex, claude-*) = %q, want codex", got)
+	}
+	if got := inferAgentVendor("gemini", ""); got != "gemini" {
+		t.Errorf("inferAgentVendor(gemini) = %q, want gemini", got)
+	}
+	if got := inferAgentVendor("acp", "gpt-5"); got != "codex" {
+		t.Errorf("inferAgentVendor(acp, gpt-5) = %q, want codex", got)
+	}
+}
+
+func TestInboxArchiveRateLimitDoesNotHideNextEpisode(t *testing.T) {
+	f := newInboxFixture(t)
+	f.e.quotaUntil = time.Now().Add(30 * time.Minute)
+
+	rateLimitID := func() string {
+		rec := f.do(http.MethodGet, "/api/v1/team/inbox", "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET inbox: %d %s", rec.Code, rec.Body.String())
+		}
+		var env struct {
+			Data struct {
+				Items []inboxItem `json:"items"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+			t.Fatal(err)
+		}
+		for _, it := range env.Data.Items {
+			if strings.HasPrefix(it.ID, "ratelimit:maomao:") {
+				return it.ID
+			}
+		}
+		return ""
+	}
+
+	first := rateLimitID()
+	if first == "" {
+		t.Fatal("expected a rate-limit inbox item while cooling")
+	}
+	rec := f.do(http.MethodPost, "/api/v1/team/inbox/archive", `{"id":"`+first+`"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("archive: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := rateLimitID(); got != "" {
+		t.Fatalf("archived episode still listed: %q", got)
+	}
+
+	// A new cooling deadline is a new episode and must surface again.
+	f.e.quotaUntil = time.Now().Add(90 * time.Minute)
+	second := rateLimitID()
+	if second == "" {
+		t.Fatal("next rate-limit episode was hidden by the archived id")
+	}
+	if second == first {
+		t.Fatalf("rate-limit id did not change between episodes: %q", second)
+	}
+}
+
+func TestProjectStopSessionKeyMatchesOnSegmentBoundary(t *testing.T) {
+	f := newInboxFixture(t)
+	f.e.capPending = append(f.e.capPending,
+		capPendingEntry{key: "ws:chat2"},
+		capPendingEntry{key: "ws:otherchat2"},
+	)
+
+	rec := f.do(http.MethodPost, "/api/v1/projects/maomao/stop", `{"session_key":"chat2","pause_watch":false}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST stop: %d %s", rec.Code, rec.Body.String())
+	}
+	f.e.capMu.Lock()
+	defer f.e.capMu.Unlock()
+	if len(f.e.capPending) != 1 || f.e.capPending[0].key != "ws:otherchat2" {
+		keys := make([]string, 0, len(f.e.capPending))
+		for _, entry := range f.e.capPending {
+			keys = append(keys, entry.key)
+		}
+		t.Fatalf("capPending = %v, want only ws:otherchat2 retained", keys)
+	}
 }
 
 func TestTeamBoardIncludesCanonicalStateAndUnpriced(t *testing.T) {

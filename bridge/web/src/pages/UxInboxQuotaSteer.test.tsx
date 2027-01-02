@@ -17,9 +17,7 @@ const mocks = vi.hoisted(() => ({
   switchProjectAccountHome: vi.fn(),
   stopProjectAtomic: vi.fn(),
   resetRoleStuck: vi.fn(),
-  reloadBridgeConfig: vi.fn(),
   listAllBoards: vi.fn(),
-  getStatus: vi.fn(),
   listModels: vi.fn(),
   setModel: vi.fn(),
   listTimers: vi.fn(),
@@ -47,15 +45,10 @@ vi.mock('@/api/uxActions', () => ({
   switchProjectAccountHome: mocks.switchProjectAccountHome,
   stopProjectAtomic: mocks.stopProjectAtomic,
   resetRoleStuck: mocks.resetRoleStuck,
-  reloadBridgeConfig: mocks.reloadBridgeConfig,
 }));
 
 vi.mock('@/api/teamBoard', () => ({
   listAllBoards: mocks.listAllBoards,
-}));
-
-vi.mock('@/api/status', () => ({
-  getStatus: mocks.getStatus,
 }));
 
 vi.mock('@/api/providers', () => ({
@@ -144,7 +137,6 @@ beforeEach(async () => {
     canceled_retries: 1,
     message: 'reset',
   });
-  mocks.reloadBridgeConfig.mockResolvedValue({ message: 'reloaded' });
   mocks.listModels.mockResolvedValue({ models: ['gpt-5', 'gpt-5-mini'], current: 'gpt-5' });
   mocks.setModel.mockResolvedValue({ model: 'gpt-5-mini', message: 'ok' });
   mocks.listTimers.mockResolvedValue({ timers: [] });
@@ -249,15 +241,7 @@ describe('Needs You inbox, 4-state task board, 80% quota bar, and Steer/Queue + 
     expect(mocks.archiveInbox).toHaveBeenCalledWith('ratelimit:codex-bot');
   });
 
-  it('shows 4-state overview, 1-line checkpoint, Unpriced label, in-place Stop/Reset, and config drift banner on GlobalTasks', async () => {
-    mocks.getStatus.mockResolvedValue({
-      status: 'running',
-      uptime_seconds: 120,
-      projects_count: 1,
-      appliedConfigHash: 'aaaa1111bbbb',
-      savedConfigHash: 'cccc2222dddd',
-      configDrift: true,
-    });
+  it('shows 4-state overview, 1-line checkpoint, Unpriced label, and in-place Stop/Reset on GlobalTasks', async () => {
     mocks.listAllBoards.mockResolvedValue({
       items: [
         {
@@ -286,15 +270,6 @@ describe('Needs You inbox, 4-state task board, 80% quota bar, and Steer/Queue + 
     });
 
     await mount(<MemoryRouter><GlobalTasks /></MemoryRouter>);
-
-    // Config drift banner is shown and triggers reload.
-    const drift = host.querySelector('[data-testid="config-drift-banner"]')!;
-    expect(drift).toBeTruthy();
-    expect(drift.textContent).toContain('aaaa1111');
-    expect(drift.textContent).toContain('cccc2222');
-    const reloadBtn = drift.querySelector<HTMLButtonElement>('[data-testid="config-drift-reload"]')!;
-    await act(async () => reloadBtn.click());
-    expect(mocks.reloadBridgeConfig).toHaveBeenCalledTimes(1);
 
     // 4-state overview bar & card metadata.
     expect(host.querySelector('[data-testid="board-4state-bar"]')).toBeTruthy();

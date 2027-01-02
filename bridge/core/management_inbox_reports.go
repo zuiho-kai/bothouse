@@ -69,7 +69,9 @@ func inboxReports(engines []*Engine) []inboxItem {
 			}
 			seen[identity] = true
 			out = append(out, inboxItem{
-				ID: "exception:" + identity, Kind: "exception", Project: engine.name,
+				// failure.At keeps the id unique per exception episode so archiving
+				// one stop exception does not hide a later one on the same board.
+				ID: "exception:" + identity + ":" + strconv.FormatInt(failure.At.Unix(), 10), Kind: "exception", Project: engine.name,
 				Title: "#" + strconv.Itoa(board) + " " + teamTaskBoardShort(*item),
 				Text:  engine.i18n.T(MsgInboxOwnerException), Channel: failure.Chat,
 				ChannelName: inboxChannelName(engine, failure.Chat), Who: item.Who,

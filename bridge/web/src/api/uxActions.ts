@@ -28,6 +28,3 @@ export const resetRoleStuck = (role: string) =>
     {},
   );
 
-/** Trigger config reload to reconcile saved vs applied config hash drift. */
-export const reloadBridgeConfig = () =>
-  api.post<{ message: string }>('/reload', {});

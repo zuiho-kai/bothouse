@@ -621,11 +621,6 @@
       "running": "Running"
     },
     "unpriced": "Unpriced",
-    "configInSync": "設定は適用・同期済み（{{hash}}）",
-    "configDriftTitle": "保存済み設定と適用中設定に差分があります",
-    "configDriftDetail": "適用中 {{applied}} · 保存済み {{saved}}",
-    "configApplyNow": "今すぐ再読込",
-    "configReloaded": "設定を再読込しました",
     "actionStop": "停止",
     "actionStopHint": "実行を停止し自動リトライ・監視も一時停止",
     "actionSwitchModel": "モデル切替",

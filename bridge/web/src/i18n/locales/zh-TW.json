@@ -1179,11 +1179,6 @@
       "running": "Running"
     },
     "unpriced": "Unpriced",
-    "configInSync": "設定已套用並同步（{{hash}}）",
-    "configDriftTitle": "已儲存設定與執行中設定不一致",
-    "configDriftDetail": "執行中 {{applied}} · 已儲存 {{saved}}",
-    "configApplyNow": "立即重新載入",
-    "configReloaded": "設定已重新載入",
     "actionStop": "停止",
     "actionStopHint": "原子化停止並暫停自動重試與看門",
     "actionSwitchModel": "換模型",

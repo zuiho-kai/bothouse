@@ -12,13 +12,6 @@ export interface SystemStatus {
   bridge_adapters: { platform: string; project: string; capabilities: string[] }[];
   /** Present only when the bridge WebSocket server is running (management.go handleStatus). */
   bridge?: { enabled: boolean; port: number; path: string; token: string; token_set: boolean };
-  /** Optional saved-vs-applied config hash metadata; gracefully absent on older servers. */
-  appliedConfigHash?: string;
-  savedConfigHash?: string;
-  configDrift?: boolean;
-  applied_config_hash?: string;
-  saved_config_hash?: string;
-  config_drift?: boolean;
 }
 
 export const getStatus = () => api.get<SystemStatus>('/status');

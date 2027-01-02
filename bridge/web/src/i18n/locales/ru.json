@@ -621,11 +621,6 @@
       "running": "Running"
     },
     "unpriced": "Unpriced",
-    "configInSync": "Конфигурация применена и синхронизирована ({{hash}})",
-    "configDriftTitle": "Сохранённая конфигурация отличается от применённой",
-    "configDriftDetail": "Применено {{applied}} · Сохранено {{saved}}",
-    "configApplyNow": "Перезагрузить",
-    "configReloaded": "Конфигурация перезагружена",
     "actionStop": "Стоп",
     "actionStopHint": "Остановить и поставить повторы и наблюдатели на паузу",
     "actionSwitchModel": "Сменить модель",

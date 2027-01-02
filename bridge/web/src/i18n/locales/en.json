@@ -1322,11 +1322,6 @@
       "running": "Running"
     },
     "unpriced": "Unpriced",
-    "configInSync": "Config applied & in sync ({{hash}})",
-    "configDriftTitle": "Saved config differs from running config",
-    "configDriftDetail": "Applied {{applied}} · Saved {{saved}}",
-    "configApplyNow": "Reload now",
-    "configReloaded": "Config reloaded",
     "actionStop": "Stop",
     "actionStopHint": "Atomically stop run and pause retries/watchdogs",
     "actionSwitchModel": "Switch model",

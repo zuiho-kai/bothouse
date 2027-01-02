@@ -1322,11 +1322,6 @@
       "running": "Running"
     },
     "unpriced": "Unpriced",
-    "configInSync": "配置已生效并同步（{{hash}}）",
-    "configDriftTitle": "已保存配置尚未生效（saved ≠ applied）",
-    "configDriftDetail": "运行中 {{applied}} · 已保存 {{saved}}",
-    "configApplyNow": "立即重载生效",
-    "configReloaded": "配置已重载生效",
     "actionStop": "停止",
     "actionStopHint": "原子化停止并暂停自动重试与看门",
     "actionSwitchModel": "换模型",

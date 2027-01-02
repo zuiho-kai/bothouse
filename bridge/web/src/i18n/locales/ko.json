@@ -621,11 +621,6 @@
       "running": "Running"
     },
     "unpriced": "Unpriced",
-    "configInSync": "설정 적용 및 동기화됨 ({{hash}})",
-    "configDriftTitle": "저장된 설정과 실행 중 설정이 다릅니다",
-    "configDriftDetail": "적용됨 {{applied}} · 저장됨 {{saved}}",
-    "configApplyNow": "지금 다시 불러오기",
-    "configReloaded": "설정을 다시 불러왔습니다",
     "actionStop": "중지",
     "actionStopHint": "실행 중지 및 자동 재시도·감시 일시 중지",
     "actionSwitchModel": "모델 변경",

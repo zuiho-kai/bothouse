@@ -112,35 +112,28 @@ func boardElapsedSeconds(it teamTaskBoardItem, metrics *teamTaskMetrics, now tim
 	return 0
 }
 
-func boardCostInfo(ledger *UsageLedger, eng *Engine, it teamTaskBoardItem) (*float64, bool) {
-	if ledger == nil || eng == nil || eng.agent == nil {
-		return nil, true
-	}
-	model := strings.TrimSpace(modelOf(eng.agent))
-	if model == "" {
-		return nil, true
-	}
-	if _, ok := lookupPrice(ledger.prices, model); !ok {
-		return nil, true
-	}
+func boardCostInfo(*UsageLedger, *Engine, teamTaskBoardItem) (*float64, bool) {
 	// Per-board cost ledger attribution is not tracked separately yet; report unpriced
 	// rather than fabricating a zero or guessed amount.
-	_ = it
 	return nil, true
 }
 
 func inferAgentVendor(agentType, model string) string {
-	key := strings.ToLower(strings.TrimSpace(agentType + " " + model))
-	switch {
-	case strings.Contains(key, "claude") || strings.Contains(key, "anthropic"):
-		return "claude"
-	case strings.Contains(key, "codex") || strings.Contains(key, "openai") || strings.Contains(key, "gpt") || strings.Contains(key, "o1") || strings.Contains(key, "o3") || strings.Contains(key, "o4"):
-		return "codex"
-	case strings.Contains(key, "gemini") || strings.Contains(key, "antigravity") || strings.Contains(key, "agy"):
-		return "gemini"
-	default:
-		return strings.ToLower(strings.TrimSpace(agentType))
+	// The CLI/account vendor comes from the agent type first; the model only
+	// breaks the tie for agent types we do not recognize (a codex role on a
+	// claude-* model must still group with codex accounts).
+	for _, s := range []string{agentType, model} {
+		key := strings.ToLower(strings.TrimSpace(s))
+		switch {
+		case strings.Contains(key, "claude") || strings.Contains(key, "anthropic"):
+			return "claude"
+		case strings.Contains(key, "codex") || strings.Contains(key, "openai") || strings.Contains(key, "gpt") || strings.Contains(key, "o1") || strings.Contains(key, "o3") || strings.Contains(key, "o4"):
+			return "codex"
+		case strings.Contains(key, "gemini") || strings.Contains(key, "antigravity") || strings.Contains(key, "agy"):
+			return "gemini"
+		}
 	}
+	return strings.ToLower(strings.TrimSpace(agentType))
 }
 
 func loginCommandForAgent(agentType string) string {
@@ -243,7 +236,9 @@ func inboxRateLimitItems(engines []*Engine, now time.Time) []inboxItem {
 		currentHome := strings.TrimSpace(accountHomeOf(e.agent))
 		backups := collectBackupAccountHomes(byName, e.name, vendor, currentHome)
 		out = append(out, inboxItem{
-			ID:               "ratelimit:" + e.name,
+			// The deadline is part of the id so archiving one cooling episode does
+			// not suppress the next rate-limit item for the same role.
+			ID:               "ratelimit:" + e.name + ":" + strconv.FormatInt(until.Unix(), 10),
 			Kind:             "exception",
 			DecisionCategory: inboxCategoryRateLimit,
 			Project:          e.name,
@@ -431,7 +426,7 @@ func (m *ManagementServer) handleProjectStop(w http.ResponseWriter, r *http.Requ
 	}
 
 	canceledHolds := cancelCapacityPending(e, func(entry capPendingEntry) bool {
-		return sessionKey == "" || entry.key == sessionKey || strings.HasSuffix(entry.key, sessionKey)
+		return sessionKey == "" || entry.key == sessionKey || strings.HasSuffix(entry.key, ":"+sessionKey)
 	})
 	if pauseWatch {
 		e.SetPaused(true)
