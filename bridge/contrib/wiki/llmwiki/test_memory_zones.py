@@ -153,6 +153,27 @@ class MemoryZonesTest(unittest.TestCase):
             self.assertIn("Fresh approved AI note", final_text)
             self.assertIn("Human manual note", final_text)
 
+    def test_propose_write_pending_mode_does_not_touch_disk(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            page = root / "ops" / "deploy-notes.md"
+            page.parent.mkdir(parents=True)
+            page.write_text(SAMPLE_DOC, encoding="utf-8")
+            plan = propose.Plan.__new__(propose.Plan)
+            plan.root = root
+            plan.files = {
+                "ops/deploy-notes.md": SAMPLE_DOC.replace(
+                    "<!-- bothouse:ai-end -->",
+                    "- Queued background insight\n<!-- bothouse:ai-end -->",
+                )
+            }
+            queued = plan.write(pending_mode=True, source="propose")
+            self.assertEqual(len(queued), 1)
+            self.assertEqual(page.read_text(encoding="utf-8"), SAMPLE_DOC)
+            pending = memory_zones.list_pending(root)
+            self.assertEqual(len(pending), 1)
+            self.assertIn("Queued background insight", pending[0]["proposed_content"])
+
 
 if __name__ == "__main__":
     unittest.main()

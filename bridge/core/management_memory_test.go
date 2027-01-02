@@ -106,3 +106,25 @@ func TestManagementMemoryEndpoints(t *testing.T) {
 		t.Fatalf("human zone must survive confirmed forget")
 	}
 }
+
+func TestResolveWikiDirPrefersConfiguredHomeWiki(t *testing.T) {
+	home := t.TempDir()
+	wiki := filepath.Join(home, "wiki")
+	if err := os.MkdirAll(wiki, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("WIKI_DIR", "")
+	t.Setenv("BOTHOUSE_WIKI_DIR", "")
+	t.Setenv("BOTHOUSE_DATA_DIR", "")
+
+	m := NewManagementServer(0, "", nil)
+	m.wizardDataDir = t.TempDir()
+	got, err := m.resolveWikiDir("")
+	if err != nil {
+		t.Fatalf("resolveWikiDir: %v", err)
+	}
+	if got != wiki {
+		t.Fatalf("expected home wiki %q, got %q", wiki, got)
+	}
+}

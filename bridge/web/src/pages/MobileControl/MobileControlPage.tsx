@@ -104,7 +104,7 @@ export default function MobileControlPage() {
     try {
       const [inboxRes, pendingRes, rolesRes] = await Promise.all([
         listInbox().catch(() => ({ items: [] })),
-        listMemoryPending({ status: 'pending' }).catch(() => ({ wiki_dir: '', items: [] })),
+        listMemoryPending({ status: 'pending' }),
         listRoles().catch(() => ({ roles: [] })),
       ]);
       setInboxItems((inboxRes.items ?? []).filter((it) => it.kind !== 'result'));

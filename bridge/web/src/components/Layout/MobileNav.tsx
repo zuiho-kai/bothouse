@@ -45,7 +45,7 @@ export default function MobileNav() {
                   <span className={cn('grid h-7 w-12 place-items-center rounded-pill transition-colors duration-base', isActive && 'bg-accent-wash')}>
                     <Icon size={19} strokeWidth={isActive ? 2.1 : 1.8} />
                   </span>
-                  <span className="truncate">{t(`nav.${key}`)}</span>
+                  <span className="w-full max-w-full truncate px-0.5 text-center">{t(`nav.${key}`)}</span>
                 </>
               )}
             </NavLink>

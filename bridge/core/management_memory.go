@@ -25,11 +25,14 @@ func (m *ManagementServer) resolveWikiDir(explicit string) (string, error) {
 	if d != "" {
 		return filepath.Abs(d)
 	}
+	if envDir := strings.TrimSpace(os.Getenv("WIKI_DIR")); envDir != "" {
+		return filepath.Abs(envDir)
+	}
 	if envDir := strings.TrimSpace(os.Getenv("BOTHOUSE_WIKI_DIR")); envDir != "" {
 		return filepath.Abs(envDir)
 	}
-	if m.wizardDataDir != "" {
-		return filepath.Abs(filepath.Join(m.wizardDataDir, "wiki"))
+	if dir, _ := FindWiki(); strings.TrimSpace(dir) != "" {
+		return filepath.Abs(dir)
 	}
 	return "", errors.New("wiki_dir not configured")
 }
