@@ -41,3 +41,20 @@ func TestWorkspaceErrMarksUnknownChannelAsGone(t *testing.T) {
 		t.Fatalf("wrapMissedMessagesErr(403) must not wrap ErrChannelGone: %v", got)
 	}
 }
+
+// Only Discord's Unknown Channel code proves the channel was deleted. A 404 without that code
+// (no JSON body from a proxy, an unknown route) must not prune the channel's sessions.
+func TestChannelGoneRequiresUnknownChannelCode(t *testing.T) {
+	for name, err := range map[string]*discordgo.RESTError{
+		"no body":         {Response: &http.Response{StatusCode: http.StatusNotFound}},
+		"code 0":          {Response: &http.Response{StatusCode: http.StatusNotFound}, Message: &discordgo.APIErrorMessage{Message: "404: Not Found"}},
+		"unknown message": {Response: &http.Response{StatusCode: http.StatusNotFound}, Message: &discordgo.APIErrorMessage{Code: discordgo.ErrCodeUnknownMessage}},
+	} {
+		if errors.Is(workspaceErr(err), core.ErrChannelGone) {
+			t.Errorf("%s: workspaceErr wraps ErrChannelGone", name)
+		}
+		if errors.Is(wrapMissedMessagesErr(err), core.ErrChannelGone) {
+			t.Errorf("%s: wrapMissedMessagesErr wraps ErrChannelGone", name)
+		}
+	}
+}
