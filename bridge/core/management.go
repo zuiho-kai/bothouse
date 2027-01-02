@@ -56,6 +56,8 @@ type ManagementServer struct {
 	roleEvents     *roleEventBroker
 	roleBindingsMu sync.Mutex
 	inboxMu        sync.Mutex
+	reviewMu       sync.Mutex
+	reviewDispatch func(ReviewDispatchPacket) error
 
 	mu      sync.RWMutex
 	engines map[string]*Engine // project name → engine
@@ -456,6 +458,7 @@ func (m *ManagementServer) buildHandler(mux *http.ServeMux) http.Handler {
 	mux.HandleFunc(prefix+"/team/inbox", m.wrap(m.handleInbox))     // panel inbox: questions and permission prompts (management_inbox.go)
 	mux.HandleFunc(prefix+"/team/inbox/answer", m.wrap(m.handleInboxAnswer))
 	mux.HandleFunc(prefix+"/team/inbox/seen", m.wrap(m.handleInboxSeen))
+	m.registerReviewRoutes(mux, prefix)
 	mux.HandleFunc(prefix+"/key-requests", m.wrap(m.handleKeyRequests)) // provider ask-key (management_key_request.go)
 	mux.HandleFunc(prefix+"/key-requests/", m.wrap(m.handleKeyRequestAction))
 

@@ -233,6 +233,7 @@ var topLevelCommandHandlers = map[string]func([]string){
 	"model":        runModel,
 	"proactive":    runProactive,
 	"workspace":    runWorkspace,
+	"checkpoint":   runCheckpoint,
 	"channel":      runChannel,
 	"ctx":          runCtx,
 	"timer":        runTimer,

@@ -514,6 +514,11 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 						return err
 					}
 				}
+				checkpointDir := workspaceDir
+				if checkpointDir == "" {
+					checkpointDir = e.baseWorkDir
+				}
+				maybeCreateTurnGitCheckpoint(checkpointDir, e.name, interactiveKey, msg.MessageID)
 				var err error
 				if !preTurnMerged {
 					// #2711: what was said while this turn was being prepared goes out with its first prompt.

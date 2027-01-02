@@ -19,6 +19,7 @@ import {
   Sparkles,
   Inbox,
   Radio,
+  GitPullRequest,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 
@@ -55,6 +56,7 @@ export const navGroups: NavGroup[] = [
   {
     key: 'collab',
     items: [
+      { key: 'review', path: '/review', icon: GitPullRequest },
       { key: 'forum', path: '/forum', icon: Award },
       { key: 'wikiGalaxy', path: '/wiki-galaxy', icon: Sparkles },
     ],
