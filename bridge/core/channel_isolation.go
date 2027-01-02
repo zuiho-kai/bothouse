@@ -359,6 +359,31 @@ func LoadChannelIsolator(dataDir string) *ChannelIsolator {
 	return loadChannelIsolatorWithRules(dataDir, ChannelIsolationRules(dataDir))
 }
 
+func channelIsolatorForStateLocked(e *Engine, st *teamWorkspaceState) *ChannelIsolator {
+	if e == nil {
+		return &ChannelIsolator{}
+	}
+	var rules map[string]map[string]bool
+	if e.channelIsolationConfigured.Load() {
+		if !e.channelIsolationEnabled.Load() {
+			return &ChannelIsolator{}
+		}
+		rules = loadParsedIsolationRules(e.dataDir)
+	} else {
+		rules = ChannelIsolationRules(e.dataDir)
+	}
+	if len(rules) == 0 {
+		return &ChannelIsolator{}
+	}
+	iso := &ChannelIsolator{rules: rules}
+	if st != nil {
+		iso.hasWS = true
+		iso.st.Handoffs = st.Handoffs
+		iso.st.Parents = st.Parents
+	}
+	return iso
+}
+
 func (e *Engine) loadChannelIsolator() *ChannelIsolator {
 	if e == nil {
 		return &ChannelIsolator{}

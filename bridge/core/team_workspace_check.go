@@ -209,8 +209,14 @@ func (e workspaceStateChecker) checkTeamWorkspaceLocked(req TeamWorkspaceCheckRe
 		}
 	case "resume":
 		dispatcher, _ := res.Board["dispatcher"].(string)
-		if workspace || key != teamChatKey(chat) || (!e.isTeamLead() && dispatcher != e.name) {
-			return deny("显式恢复仅允许所属聊天的当前主角色或原委派者")
+		executor, _ := res.Board["executor"].(string)
+		dispatcher = strings.TrimSpace(dispatcher)
+		executor = strings.TrimSpace(executor)
+		if iso := channelIsolatorForStateLocked(e.Engine, st); iso.IsDenied(e.name, chat, nil) || iso.IsDenied(e.name, req.SessionKey, nil) {
+			return deny("当前频道已对本角色隔离，不能显式恢复")
+		}
+		if workspace || key != teamChatKey(chat) || (!e.isTeamLead() && dispatcher != e.name && executor != e.name) {
+			return deny("显式恢复仅允许所属聊天的当前主角色、原委派者或执行者")
 		}
 		if !known {
 			return deny("任务状态未知，不能从旧交接推定恢复权限")

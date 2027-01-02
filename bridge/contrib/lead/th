@@ -936,7 +936,7 @@ def workers(it, chat):
         fixed = it.get('executor') or ''
         project = fixed or it['dispatcher']
         return ([] if isolated(project, chat) else [project]), fixed
-    if it.get('dispatcher') and (it.get('step_goal') or it.get('paused')) and _team.project() != it['dispatcher']:
+    if it.get('dispatcher') and (it.get('step_goal') or it.get('paused') or it.get('executor')) and _team.project() != it['dispatcher']:
         fixed = it.get('executor') or ''
     else:
         fixed = str(_local.call("pick_project", str(it.get("where") or ""), str(it.get("what") or "")) or "").strip()

@@ -325,3 +325,108 @@ func TestCurrentTaskStateBlock_DeduplicatesFieldsAndSkipsUnreferencedBacklog(t *
 		t.Fatalf("explicitly referenced backlog board missing:\n%s", withRef)
 	}
 }
+
+func TestTeamWorkspaceCheckExplicitResumeExecutor(t *testing.T) {
+	for _, entry := range []struct {
+		name, session, dispatcher, executor, handoff string
+		state                                        TeamTaskState
+		known, lead, archived, allowed               bool
+	}{
+		{"own_chat_executor_closed", "discord:200:user", "dispatcher-a", "lead", "", TeamTaskClosed, true, false, true, true},
+		{"own_chat_executor_paused", "discord:200:user", "dispatcher-a", "lead", "", TeamTaskPaused, true, false, false, true},
+		{"own_chat_executor_trimmed", "discord:200:user", "dispatcher-a", " lead ", "", TeamTaskPaused, true, false, false, true},
+		{"own_chat_dispatcher_preserved", "discord:200:user", "lead", "worker-b", "", TeamTaskPaused, true, false, false, true},
+		{"own_chat_lead_preserved", "discord:200:user", "dispatcher-a", "worker-b", "", TeamTaskPaused, true, true, false, true},
+		{"own_chat_third_party_denied", "discord:200:user", "dispatcher-a", "worker-b", "", TeamTaskPaused, true, false, false, false},
+		{"own_chat_empty_executor_denied", "discord:200:user", "dispatcher-a", "", "", TeamTaskPaused, true, false, false, false},
+		{"other_chat_executor_denied", "discord:100:user", "dispatcher-a", "lead", "", TeamTaskPaused, true, false, false, false},
+		{"workspace_channel_executor_denied", "discord:201:user", "dispatcher-a", "lead", "", TeamTaskPaused, true, false, false, false},
+		{"handoff_flag_executor_denied", "discord:200:user", "dispatcher-a", "lead", "12345", TeamTaskPaused, true, false, false, false},
+		{"unknown_state_executor_denied", "discord:200:user", "dispatcher-a", "lead", "", "", false, false, false, false},
+	} {
+		t.Run(entry.name, func(t *testing.T) {
+			row := map[string]any{
+				"id":         410,
+				"chat":       "discord:200",
+				"dispatcher": entry.dispatcher,
+				"executor":   entry.executor,
+			}
+			var active, done []map[string]any
+			if entry.archived {
+				done = []map[string]any{row}
+			} else {
+				active = []map[string]any{row}
+			}
+			tasks := map[int]TeamTask{}
+			if entry.known {
+				tasks[410] = TeamTask{ID: 410, State: entry.state, Chat: "discord:200", SessionWS: "discord:201"}
+			}
+			engine := workspaceCheckFixture2986(t, teamWorkspaceState{
+				Tasks:    tasks,
+				Handoffs: map[string][]TeamHandoff{"discord:201": {{Board: 410, Chat: "discord:200", Owner: "lead"}}},
+			}, active, done)
+			engine.SetTeam(engine.team.dir, "exec", entry.lead)
+			res := (workspaceStateChecker{engine}).CheckTeamWorkspace(TeamWorkspaceCheckRequest{
+				Board:      410,
+				Action:     "resume",
+				Project:    engine.name,
+				SessionKey: entry.session,
+				Handoff:    entry.handoff,
+			})
+			if res.Allowed != entry.allowed {
+				t.Fatalf("explicit resume executor (%s) = %+v, want allowed=%v", entry.name, res, entry.allowed)
+			}
+		})
+	}
+}
+
+func TestTeamWorkspaceCheckExplicitResumeExecutorIsolationAndSwapGuard(t *testing.T) {
+	t.Run("isolated_channel_denies_executor_resume", func(t *testing.T) {
+		engine := workspaceCheckFixture2986(t, teamWorkspaceState{
+			Tasks: map[int]TeamTask{411: {ID: 411, State: TeamTaskPaused, Chat: "discord:200"}},
+		}, []map[string]any{{
+			"id": 411, "chat": "discord:200", "dispatcher": "dispatcher-a", "executor": "lead",
+		}}, nil)
+		engine.SetTeam(engine.team.dir, "exec", false)
+		engine.SetChannelIsolationEnabled(true)
+		isoFile := filepath.Join(engine.dataDir, "channel_isolation.json")
+		if err := os.WriteFile(isoFile, []byte(`{"channels":{"discord:200":{"deny_bots":["lead"]}}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		res := (workspaceStateChecker{engine}).CheckTeamWorkspace(TeamWorkspaceCheckRequest{
+			Board: 411, Action: "resume", Project: engine.name, SessionKey: "discord:200:user",
+		})
+		if res.Allowed || !strings.Contains(res.Message, "隔离") {
+			t.Fatalf("isolated channel unexpectedly allowed executor resume: %+v", res)
+		}
+	})
+
+	t.Run("executor_resume_does_not_weaken_swap_anti_self_review", func(t *testing.T) {
+		engine := workspaceCheckFixture2986(t, teamWorkspaceState{
+			Tasks: map[int]TeamTask{412: {ID: 412, State: TeamTaskPaused, Chat: "discord:200"}},
+		}, []map[string]any{{
+			"id":              412,
+			"chat":            "discord:200",
+			"dispatcher":      "dispatcher-a",
+			"executor":        "lead",
+			"swap_state":      "awaiting_author_verify",
+			"fix_author":      "lead",
+			"fix_commit":      "abc1234",
+			"original_author": "author-orig",
+			"reviewer":        "author-orig",
+		}}, nil)
+		engine.SetTeam(engine.team.dir, "exec", false)
+		res := (workspaceStateChecker{engine}).CheckTeamWorkspace(TeamWorkspaceCheckRequest{
+			Board: 412, Action: "resume", Project: engine.name, SessionKey: "discord:200:user",
+		})
+		if !res.Allowed {
+			t.Fatalf("executor resume denied on swap card: %+v", res)
+		}
+		if err := checkSwapVerifyPass(engine, nil, 412, "lead", "abc1234"); err == nil {
+			t.Fatal("fix_author/executor unexpectedly bypassed anti-self-review pass check")
+		}
+		if err := checkSwapVerifyPass(engine, nil, 412, "author-orig", "abc1234"); err != nil {
+			t.Fatalf("registered verifier unexpectedly rejected: %v", err)
+		}
+	})
+}

@@ -1258,6 +1258,46 @@ class ThTest(unittest.TestCase):
         claim = [c for c in self.bridge_calls() if c["argv"][:2] == ["workspace", "claim"]][-1]
         self.assertEqual(claim["project"], "second")
 
+    def test_again_by_executor_preserves_dispatcher_and_executor_on_non_paused_card(self):
+        p, _ = self.give_one()
+        nid = str(self.board()[0]["id"])
+        rows = self.board()
+        rows[0].pop("ws", None)
+        rows[0].pop("paused", None)
+        rows[0].update(
+            dispatcher="lead-proj",
+            executor="second",
+            returned_at="2026-12-07T20:00:00+00:00",
+            status="待返工",
+            swap_state="awaiting_author_verify",
+            fix_author="second",
+            original_author="lead-proj",
+            reviewer="lead-proj",
+        )
+        (self.root / "board" / "board.jsonl").write_text(json.dumps(rows[0], ensure_ascii=False) + "\n", encoding="utf-8")
+        # Even when dispatcher is cooling down and no pick_project hook is configured,
+        # executor resuming must keep itself as executor and never clobber dispatcher or swap reviewer.
+        self.break_cmd("workspace-claim", "project model is cooling down after quota exhaustion", "lead-proj")
+        self.env["CC_PROJECT"] = "second"
+        r = self.th("again", nid, "继续修")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        it = self.board()[0]
+        self.assertEqual((it.get("executor"), it.get("dispatcher")), ("second", "lead-proj"))
+        self.assertEqual(it.get("reviewer"), "lead-proj")
+        self.assertEqual(it.get("swap_state"), "awaiting_author_verify")
+        claim = [c for c in self.bridge_calls() if c["argv"][:2] == ["workspace", "claim"]][-1]
+        self.assertEqual(claim["project"], "second")
+
+    def test_again_by_executor_still_refuses_halted_card(self):
+        _, nid = self.asked()
+        rows = self.board()
+        rows[0].update(dispatcher="lead-proj", executor="second", halted=True)
+        (self.root / "board" / "board.jsonl").write_text(json.dumps(rows[0], ensure_ascii=False) + "\n", encoding="utf-8")
+        self.env["CC_PROJECT"] = "second"
+        r = self.th("again", nid, "尝试绕过叫停")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("已叫停", r.stderr)
+
     def test_isolated_channel_is_not_sent_to_the_denied_worker(self):
         p, r = self.give_one()
         nid = str(self.board()[0]["id"])
