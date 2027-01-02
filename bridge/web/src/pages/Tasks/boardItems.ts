@@ -1,7 +1,67 @@
-import type { BoardRow } from '@/api/teamBoard';
+import type { BoardRow, CanonicalBoardState } from '@/api/teamBoard';
 
 // Waiting is a user question. Paused is an internal pause (teamTaskBoardStateOf).
 export const BOARD_STATES = ['waiting', 'stuck', 'review', 'paused', 'running', 'release', 'on_hold', 'done'] as const;
+
+/** Unified 4-state enum for task cards and workspace overview. */
+export const CANONICAL_STATES = ['needs_you', 'blocked', 'in_review', 'running'] as const;
+export type ActiveCanonicalState = (typeof CANONICAL_STATES)[number];
+
+export function canonicalStateOf(row: Pick<BoardRow, 'state' | 'canonical_state'>): CanonicalBoardState {
+  if (row.canonical_state) return row.canonical_state;
+  switch ((row.state || '').toLowerCase()) {
+    case 'waiting':
+      return 'needs_you';
+    case 'review':
+      return 'in_review';
+    case 'stuck':
+    case 'paused':
+    case 'on_hold':
+      return 'blocked';
+    case 'done':
+      return 'done';
+    default:
+      return 'running';
+  }
+}
+
+export function checkpointOf(row: BoardRow): string {
+  const raw = row.checkpoint
+    || (row.state === 'waiting' ? row.note || row.status : row.status || row.note)
+    || row.what
+    || row.name;
+  const firstLine = (raw || '').replace(/\r\n/g, '\n').split('\n').map((s) => s.trim()).find(Boolean) ?? '';
+  return firstLine.length > 120 ? `${firstLine.slice(0, 119)}…` : firstLine;
+}
+
+export function elapsedSecondsOf(row: BoardRow, nowMs = Date.now()): number | undefined {
+  if (typeof row.elapsed_seconds === 'number' && row.elapsed_seconds > 0) return row.elapsed_seconds;
+  if (typeof row.at_ts === 'number' && row.at_ts > 0) {
+    const sec = Math.floor(nowMs / 1000 - row.at_ts);
+    return sec > 0 ? sec : undefined;
+  }
+  if (row.at) {
+    const parsed = Date.parse(row.at);
+    if (!Number.isNaN(parsed)) {
+      const sec = Math.floor((nowMs - parsed) / 1000);
+      return sec > 0 ? sec : undefined;
+    }
+  }
+  return undefined;
+}
+
+export function formatElapsed(seconds?: number): string {
+  if (!seconds || seconds <= 0) return '';
+  if (seconds < 60) return `${seconds}s`;
+  const mins = Math.floor(seconds / 60);
+  if (mins < 60) return `${mins}m`;
+  const hrs = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  if (hrs < 24) return remMins > 0 ? `${hrs}h ${remMins}m` : `${hrs}h`;
+  const days = Math.floor(hrs / 24);
+  return `${days}d ${hrs % 24}h`;
+}
+
 const rank = (state: string) => {
   const i = BOARD_STATES.findIndex((s) => s === state);
   return i < 0 ? BOARD_STATES.length : i;

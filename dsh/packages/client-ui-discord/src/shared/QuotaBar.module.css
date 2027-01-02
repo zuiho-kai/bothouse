@@ -277,3 +277,60 @@
 .qPopTrack[data-level='low'] > span {
   background: #e07a2f;
 }
+.qChipLogin {
+  border-color: rgba(217, 119, 6, 0.5);
+  background: rgba(251, 191, 36, 0.12);
+}
+.qWarnBadge {
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: 999px;
+  background: rgba(224, 122, 47, 0.18);
+  color: var(--bh-low-text, #b85614);
+  white-space: nowrap;
+}
+.qPopWarn {
+  font-size: 11px;
+  line-height: 1.4;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--bh-low-bg, #fff3e6);
+  color: var(--bh-low-text, #b85614);
+  font-weight: 500;
+}
+.qPopLoginBox {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(24, 24, 27, 0.05);
+  border: 1px solid var(--bh-chip-border, rgba(24, 24, 27, 0.1));
+}
+.qPopLoginCmd {
+  font-size: 10.5px;
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+  color: var(--bh-ink-1, #161618);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: text;
+}
+.qPopCopyBtn {
+  flex-shrink: 0;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(224, 122, 47, 0.35);
+  background: var(--bh-low-bg, #fff3e6);
+  color: var(--bh-low-text, #b85614);
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.qPopCopyBtn:hover {
+  filter: brightness(0.96);
+}

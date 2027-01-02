@@ -230,6 +230,24 @@ export default function DesktopShell() {
     }
   }, [resolvedScheme]);
 
+  // Global Cmd/Ctrl+Shift+U shortcut: jump directly to Needs You inbox and open the next item.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'u') {
+        e.preventDefault();
+        setActive('inbox');
+        setOpened((prev) => (prev.has('inbox') ? prev : new Set(prev).add('inbox')));
+        try {
+          frameRefs.current.inbox?.contentWindow?.postMessage({ type: 'bothouse:jump-next-needs-you' }, window.location.origin);
+        } catch {
+          // frame not ready yet
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
   const entries: Entry[] = DESKTOP_RAIL_ENTRIES.map((spec) => ({
     key: spec.key,
     group: spec.group,

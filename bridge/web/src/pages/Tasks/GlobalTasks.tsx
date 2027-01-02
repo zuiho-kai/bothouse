@@ -1,22 +1,40 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AlarmClock, ChevronDown, Circle, CircleAlert, CircleCheck, CornerDownRight, ExternalLink, GitBranch, GitFork, Hash, ListChecks, LoaderCircle, MessagesSquare, RefreshCw, Trash2, UserRound } from 'lucide-react';
+import {
+  AlarmClock, ChevronDown, Circle, CircleAlert, CircleCheck, Clock, CornerDownRight,
+  Cpu, ExternalLink, GitBranch, GitFork, Hash, ListChecks, LoaderCircle, MessagesSquare,
+  RefreshCw, RotateCcw, Square, Trash2, UserRound,
+} from 'lucide-react';
 import { EmptyState, PageHeader } from '@/components/ui';
 import { OpenChannels } from '@/components/OpenChannels';
 import { listAllBoards, type BoardRow } from '@/api/teamBoard';
+import { getStatus, type SystemStatus } from '@/api/status';
+import { listModels, setModel } from '@/api/providers';
+import { reloadBridgeConfig, resetRoleStuck, stopProjectAtomic } from '@/api/uxActions';
 import { deleteTimer, listTimers, type TimerJob } from '@/api/cron';
 import { usePageRefresh } from '@/lib/usePageRefresh';
 import { cn, formatTime } from '@/lib/utils';
 import NextReview from './NextReview';
 import CronList from '@/pages/Cron/CronList';
-import { BOARD_STATES, boardItems, type BoardItem, type Step } from './boardItems';
+import {
+  BOARD_STATES,
+  CANONICAL_STATES,
+  boardItems,
+  canonicalStateOf,
+  checkpointOf,
+  elapsedSecondsOf,
+  formatElapsed,
+  type ActiveCanonicalState,
+  type BoardItem,
+  type Step,
+} from './boardItems';
 
 /**
  * The Mac bundle shows Next project work first. Channel boards, scheduled jobs and
  * one-shot timers keep the same controls and routes in every installation.
  */
 
-export { BOARD_STATES };
+export { BOARD_STATES, CANONICAL_STATES };
 
 const STATE_TONE: Record<string, string> = {
   stuck: 'bg-red-500/10 text-red-700 ring-red-500/25 dark:text-red-300',
@@ -27,6 +45,13 @@ const STATE_TONE: Record<string, string> = {
   release: 'bg-teal-500/10 text-teal-700 ring-teal-500/25 dark:text-teal-300',
   on_hold: 'bg-surface-sunken text-ink-soft ring-hairline',
   done: 'bg-emerald-500/10 text-emerald-700 ring-emerald-500/25 dark:text-emerald-300',
+};
+
+const CANONICAL_TONE: Record<ActiveCanonicalState, { pill: string; dot: string }> = {
+  needs_you: { pill: 'bg-sky-500/10 text-sky-700 ring-sky-500/25 dark:text-sky-300', dot: 'bg-sky-500' },
+  blocked: { pill: 'bg-red-500/10 text-red-700 ring-red-500/25 dark:text-red-300', dot: 'bg-red-500' },
+  in_review: { pill: 'bg-violet-500/10 text-violet-700 ring-violet-500/25 dark:text-violet-300', dot: 'bg-violet-500' },
+  running: { pill: 'bg-emerald-500/10 text-emerald-700 ring-emerald-500/25 dark:text-emerald-300', dot: 'bg-emerald-500' },
 };
 
 /** The link a row jumps back to: its task post, else its task card, else its channel. */
@@ -63,6 +88,98 @@ function StateBadge({ row }: { row: BoardRow }) {
     <span className={cn('inline-flex shrink-0 items-center rounded-md px-2 py-0.5 text-xs font-medium ring-1 ring-inset', STATE_TONE[row.state] ?? STATE_TONE.on_hold)}>
       {t(`globalTasks.states.${row.state}`, row.state)}
     </span>
+  );
+}
+
+function CanonicalPill({ row }: { row: BoardRow }) {
+  const { t } = useTranslation();
+  const cs = canonicalStateOf(row);
+  if (cs === 'done') return null;
+  const tone = CANONICAL_TONE[cs];
+  return (
+    <span
+      data-testid={`canonical-state-${row.id}`}
+      data-canonical-state={cs}
+      className={cn('inline-flex shrink-0 items-center gap-1.5 rounded-md px-2 py-0.5 text-[11px] font-semibold ring-1 ring-inset', tone.pill)}
+    >
+      <span className={cn('h-1.5 w-1.5 rounded-full', tone.dot)} aria-hidden="true" />
+      {t(`globalTasks.canonical.${cs}`)}
+    </span>
+  );
+}
+
+function ConfigDriftBanner({ status, onReloaded }: { status: SystemStatus | null; onReloaded: () => void }) {
+  const { t } = useTranslation();
+  const [reloading, setReloading] = useState(false);
+  const [msg, setMsg] = useState('');
+  if (!status) return null;
+  const applied = status.appliedConfigHash ?? status.applied_config_hash ?? '';
+  const saved = status.savedConfigHash ?? status.saved_config_hash ?? '';
+  const drift = Boolean(status.configDrift ?? status.config_drift ?? (applied && saved && applied !== saved));
+  if (!drift && !applied && !saved) return null;
+
+  const handleReload = async () => {
+    setReloading(true);
+    setMsg('');
+    try {
+      await reloadBridgeConfig();
+      setMsg(t('globalTasks.configReloaded'));
+      onReloaded();
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : String(e));
+    } finally {
+      setReloading(false);
+    }
+  };
+
+  if (!drift) {
+    return (
+      <div
+        role="status"
+        data-testid="config-sync-pill"
+        className="flex flex-wrap items-center justify-between gap-2 rounded-card border border-hairline bg-surface-sunken/40 px-4 py-2 text-xs text-ink-soft"
+      >
+        <span className="flex items-center gap-2">
+          <span className="h-2 w-2 rounded-full bg-emerald-500" aria-hidden="true" />
+          {t('globalTasks.configInSync')}
+        </span>
+        <span className="font-mono text-[11px] text-ink-mute">
+          {applied.slice(0, 8)}
+        </span>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      role="status"
+      data-testid="config-drift-banner"
+      className="flex flex-wrap items-center justify-between gap-3 rounded-card border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-900 dark:text-amber-200"
+    >
+      <div className="min-w-0 flex-1 space-y-0.5">
+        <p className="font-semibold">{t('globalTasks.configDriftTitle')}</p>
+        <p className="text-[11px] opacity-85">
+          {t('globalTasks.configDriftDetail', {
+            saved: saved ? saved.slice(0, 8) : '—',
+            applied: applied ? applied.slice(0, 8) : '—',
+          })}
+          {msg ? ` · ${msg}` : ''}
+        </p>
+      </div>
+      <button
+        type="button"
+        disabled={reloading}
+        onClick={handleReload}
+        data-testid="config-drift-reload"
+        className={cn(
+          'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-control bg-amber-600 px-3 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-60',
+          pressable,
+        )}
+      >
+        <RefreshCw size={12} className={cn(reloading && 'animate-spin')} />
+        {t('globalTasks.configApplyNow')}
+      </button>
+    </div>
   );
 }
 
@@ -179,7 +296,158 @@ function StepEvidence({ row }: { row: BoardRow }) {
   );
 }
 
-function Item({ item, byID }: { item: BoardItem; byID: Map<number, BoardRow> }) {
+function ItemActions({ row, onMutated }: { row: BoardRow; onMutated: () => void }) {
+  const { t } = useTranslation();
+  const targetRole = row.dispatcher || row.who || '';
+  const [busy, setBusy] = useState<'stop' | 'reset' | 'model' | null>(null);
+  const [feedback, setFeedback] = useState('');
+  const [modelOpen, setModelOpen] = useState(false);
+  const [models, setModels] = useState<string[]>([]);
+  const [currentModel, setCurrentModel] = useState('');
+
+  if (!targetRole || row.state === 'done') return null;
+
+  const handleStop = async () => {
+    setBusy('stop');
+    setFeedback('');
+    try {
+      await stopProjectAtomic(targetRole, { pause_watch: true });
+      setFeedback(t('globalTasks.stoppedWithWatchPaused', { project: targetRole }));
+      onMutated();
+    } catch (e) {
+      setFeedback(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleReset = async () => {
+    setBusy('reset');
+    setFeedback('');
+    try {
+      await resetRoleStuck(targetRole);
+      setFeedback(t('globalTasks.resetStuckDone', { project: targetRole }));
+      onMutated();
+    } catch (e) {
+      setFeedback(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleToggleModel = async () => {
+    if (modelOpen) {
+      setModelOpen(false);
+      return;
+    }
+    setModelOpen(true);
+    setBusy('model');
+    try {
+      const res = await listModels(targetRole);
+      setModels(res.models ?? []);
+      setCurrentModel(res.current ?? '');
+    } catch {
+      setModels([]);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handlePickModel = async (chosen: string) => {
+    if (!chosen || chosen === currentModel) {
+      setModelOpen(false);
+      return;
+    }
+    setBusy('model');
+    setFeedback('');
+    try {
+      await setModel(targetRole, chosen);
+      setCurrentModel(chosen);
+      setModelOpen(false);
+      setFeedback(t('globalTasks.modelSwitched', { project: targetRole, model: chosen }));
+      onMutated();
+    } catch (e) {
+      setFeedback(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const btnStyle = cn(
+    'inline-flex h-7 items-center gap-1 rounded-control px-2 text-[11px] font-medium ring-1 ring-inset ring-hairline text-ink-soft hover:bg-surface-sunken hover:text-ink disabled:opacity-50',
+    pressable,
+  );
+
+  return (
+    <div className="flex flex-wrap items-center gap-1.5" data-testid={`task-actions-${row.id}`}>
+      <button
+        type="button"
+        disabled={busy !== null}
+        onClick={handleStop}
+        data-testid={`action-stop-${row.id}`}
+        className={cn(btnStyle, 'hover:text-red-600 hover:ring-red-500/40')}
+        title={t('globalTasks.actionStopHint')}
+      >
+        <Square size={11} />
+        {t('globalTasks.actionStop')}
+      </button>
+      <div className="relative">
+        <button
+          type="button"
+          disabled={busy !== null}
+          onClick={handleToggleModel}
+          data-testid={`action-model-${row.id}`}
+          className={btnStyle}
+        >
+          <Cpu size={11} />
+          {t('globalTasks.actionSwitchModel')}
+        </button>
+        {modelOpen && (
+          <div
+            data-testid={`action-model-menu-${row.id}`}
+            className="absolute right-0 top-full z-20 mt-1 min-w-44 rounded-control border border-hairline bg-surface p-1.5 shadow-ui-2"
+          >
+            {models.length === 0 ? (
+              <p className="px-2 py-1 text-[11px] text-ink-mute">{t('globalTasks.noModelsAvailable')}</p>
+            ) : (
+              models.map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => handlePickModel(m)}
+                  className={cn(
+                    'flex w-full items-center justify-between rounded px-2 py-1 text-left text-xs hover:bg-surface-sunken',
+                    m === currentModel ? 'font-semibold text-accent-text' : 'text-ink',
+                  )}
+                >
+                  <span className="truncate">{m}</span>
+                </button>
+              ))
+            )}
+          </div>
+        )}
+      </div>
+      <button
+        type="button"
+        disabled={busy !== null}
+        onClick={handleReset}
+        data-testid={`action-reset-${row.id}`}
+        className={btnStyle}
+        title={t('globalTasks.actionResetStuckHint')}
+      >
+        <RotateCcw size={11} />
+        {t('globalTasks.actionResetStuck')}
+      </button>
+      {feedback && (
+        <span className="text-[11px] text-accent-text" role="status" data-testid={`action-feedback-${row.id}`}>
+          {feedback}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function Item({ item, byID, onMutated }: { item: BoardItem; byID: Map<number, BoardRow>; onMutated: () => void }) {
   const { t } = useTranslation();
   const { tree, members, summary, complete, total, missing } = item;
   const { row } = tree;
@@ -190,23 +458,50 @@ function Item({ item, byID }: { item: BoardItem; byID: Map<number, BoardRow> }) 
   // Waiting carries the user's question in note. Stuck and running often carry
   // just an age there, while status contains the actual blocker or update.
   const text = summary.state === 'waiting' ? summary.note || summary.status : summary.status || summary.note;
+  const checkpoint = checkpointOf(summary);
+  const elapsedLabel = formatElapsed(elapsedSecondsOf(summary) ?? elapsedSecondsOf(row));
+  const hasPricedCost = typeof row.cost_usd === 'number' && !row.unpriced;
+  const costLabel = hasPricedCost ? `$${(row.cost_usd as number).toFixed(2)}` : t('globalTasks.unpriced');
   const hasFlow = tree.children.length > 0;
+
   return (
     <article className="py-4 [overflow-wrap:anywhere]" data-testid={`${row.goal ? 'goal' : 'board-row'}-${row.id}`}>
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <div className="min-w-0 flex-1 basis-72 space-y-1.5">
           <div className="flex flex-wrap items-start gap-2">
+            <CanonicalPill row={summary} />
             <StateBadge row={summary} />
             <h3 className="min-w-0 flex-1 text-[15px] font-semibold leading-5 text-ink">{taskLabel(row)}</h3>
           </div>
-          {(summary !== row || (text && text !== row.name)) && (
-            <p className={cn('line-clamp-2 text-sm leading-5', attention ? 'text-ink' : 'text-ink-soft')}>
-              {summary !== row && <span className="font-medium">{taskLabel(summary)} </span>}{text !== summary.name && text}
+          {(summary !== row || (text && text !== row.name) || (checkpoint && checkpoint !== row.name)) && (
+            <p
+              data-testid={`checkpoint-${row.id}`}
+              className={cn('truncate text-sm leading-5', attention ? 'text-ink' : 'text-ink-soft')}
+            >
+              {summary !== row && <span className="font-medium">{taskLabel(summary)} </span>}
+              {summary.checkpoint || (text && text !== summary.name ? text : checkpoint !== summary.name ? checkpoint : '')}
             </p>
           )}
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-ink-soft">
             <Owner row={row} />
             {row.chat && <span className="text-ink-mute">{channelLabel(row)}</span>}
+            {elapsedLabel && (
+              <span className="inline-flex items-center gap-1 tabular-nums text-ink-mute" data-testid={`elapsed-${row.id}`}>
+                <Clock size={12} aria-hidden="true" />
+                {elapsedLabel}
+              </span>
+            )}
+            <span
+              data-testid={`cost-${row.id}`}
+              className={cn(
+                'inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-medium tabular-nums',
+                hasPricedCost
+                  ? 'bg-surface-sunken text-ink'
+                  : 'bg-surface-sunken text-ink-mute ring-1 ring-inset ring-hairline',
+              )}
+            >
+              {costLabel}
+            </span>
             {row.goal && total > 0 && (
               <span className="inline-flex items-center gap-2 tabular-nums">
                 <span aria-hidden="true" className="h-1.5 w-14 overflow-hidden rounded-full bg-hairline">
@@ -219,7 +514,8 @@ function Item({ item, byID }: { item: BoardItem; byID: Map<number, BoardRow> }) 
           </div>
           <Dependencies row={row} byID={byID} />
         </div>
-        <div className="flex flex-wrap items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <ItemActions row={row} onMutated={onMutated} />
           <BoardLink row={row} />
           {(hasFlow || (row.what && row.what !== row.name) || row.status || row.note || hasEvidence(row)) && (
             <button type="button" data-testid={`flow-toggle-${row.id}`} onClick={() => setOpen(!open)} aria-expanded={open}
@@ -244,6 +540,7 @@ function Item({ item, byID }: { item: BoardItem; byID: Map<number, BoardRow> }) 
           <div className="min-w-0 space-y-3 p-4 text-sm leading-6 text-ink-soft md:p-5" data-testid={`detail-${row.id}`}>
             <h4 className="font-semibold text-ink">{taskLabel(detail)}</h4>
             <div className="flex flex-wrap items-center gap-2 text-xs">
+              <CanonicalPill row={detail === row ? summary : detail} />
               <StateBadge row={detail === row ? summary : detail} /><Owner row={detail} />
               {detail !== row && <BoardLink row={detail} />}
             </div>
@@ -263,13 +560,25 @@ export default function GlobalTasks() {
   const { t } = useTranslation();
   const [rows, setRows] = useState<BoardRow[]>([]);
   const [timers, setTimers] = useState<TimerJob[]>([]);
+  const [sysStatus, setSysStatus] = useState<SystemStatus | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [channel, setChannel] = useState('all');
   const [state, setState] = useState('all');
+  const [canonicalFilter, setCanonicalFilter] = useState<'all' | ActiveCanonicalState>('all');
   const [removing, setRemoving] = useState<string>();
   const inFlight = useRef(false);
+
+  const loadConfigStatus = useCallback(() => {
+    void getStatus()
+      .then((s) => setSysStatus(s && typeof s === 'object' ? s : null))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    loadConfigStatus();
+  }, [loadConfigStatus]);
 
   const refresh = useCallback(async () => {
     if (inFlight.current) return;
@@ -301,8 +610,22 @@ export default function GlobalTasks() {
   // Use the same state for the badge, count and filter. A finished step
   // must never put a blocked item in the completed filter.
   const counts: Record<string, number> = {};
-  for (const { summary } of byChannel) counts[summary.state] = (counts[summary.state] ?? 0) + 1;
-  const shown = byChannel.filter((item) => state === 'all' || item.summary.state === state);
+  const canonicalCounts: Record<ActiveCanonicalState, number> = {
+    needs_you: 0,
+    blocked: 0,
+    in_review: 0,
+    running: 0,
+  };
+  for (const { summary } of byChannel) {
+    counts[summary.state] = (counts[summary.state] ?? 0) + 1;
+    const cs = canonicalStateOf(summary);
+    if (cs !== 'done') canonicalCounts[cs] += 1;
+  }
+  const shown = byChannel.filter((item) => {
+    if (canonicalFilter !== 'all' && canonicalStateOf(item.summary) !== canonicalFilter) return false;
+    if (state !== 'all' && item.summary.state !== state) return false;
+    return true;
+  });
 
   const removeTimer = async (job: TimerJob) => {
     if (!confirm(t('globalTasks.timerDeleteConfirm', { name: job.description || job.id }))) return;
@@ -333,6 +656,8 @@ export default function GlobalTasks() {
         }
       />
 
+      <ConfigDriftBanner status={sysStatus} onReloaded={loadConfigStatus} />
+
       <NextReview />
 
       <section aria-labelledby="global-board-title" className="rounded-card bg-surface p-5 shadow-ui-1">
@@ -355,13 +680,46 @@ export default function GlobalTasks() {
           </label>
         </div>
 
+        {/* 4-State Canonical Overview Strip */}
+        <div className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-4" data-testid="board-4state-bar">
+          {CANONICAL_STATES.map((cs) => {
+            const active = canonicalFilter === cs;
+            const tone = CANONICAL_TONE[cs];
+            return (
+              <button
+                key={cs}
+                type="button"
+                aria-pressed={active}
+                data-testid={`board-4state-${cs}`}
+                onClick={() => {
+                  setCanonicalFilter((prev) => (prev === cs ? 'all' : cs));
+                  setState('all');
+                }}
+                className={cn(
+                  'flex items-center justify-between rounded-control px-3 py-2 text-left text-xs font-medium ring-1 ring-inset transition-colors',
+                  pressable,
+                  active
+                    ? 'bg-ink text-canvas ring-ink'
+                    : 'bg-surface-sunken/70 text-ink-soft ring-hairline hover:bg-surface-sunken hover:text-ink',
+                )}
+              >
+                <span className="flex items-center gap-1.5">
+                  <span className={cn('h-2 w-2 rounded-full', active ? 'bg-canvas' : tone.dot)} aria-hidden="true" />
+                  <span>{t(`globalTasks.canonical.${cs}`)}</span>
+                </span>
+                <span className="text-sm font-semibold tabular-nums">{canonicalCounts[cs]}</span>
+              </button>
+            );
+          })}
+        </div>
+
         <div className="-mx-1 mb-3 flex gap-1 overflow-x-auto px-1 pb-1" role="tablist" aria-label={t('globalTasks.state')}>
           {stateChips.map((key) => (
-            <button key={key} type="button" role="tab" aria-selected={state === key} onClick={() => setState(key)} data-testid={`board-state-${key}`}
+            <button key={key} type="button" role="tab" aria-selected={state === key && canonicalFilter === 'all'} onClick={() => { setState(key); setCanonicalFilter('all'); }} data-testid={`board-state-${key}`}
               className={cn('flex h-8 shrink-0 items-center gap-1.5 rounded-pill px-3 text-[12px] font-medium', pressable,
-                state === key ? 'bg-ink text-canvas shadow-ui-1' : 'bg-surface-sunken text-ink-soft hover:bg-hairline hover:text-ink')}>
+                state === key && canonicalFilter === 'all' ? 'bg-ink text-canvas shadow-ui-1' : 'bg-surface-sunken text-ink-soft hover:bg-hairline hover:text-ink')}>
               {key === 'all' ? t('globalTasks.allStates') : t(`globalTasks.states.${key}`, key)}
-              <span className={cn('tabular-nums', state === key ? 'opacity-70' : 'text-ink-mute')}>{key === 'all' ? byChannel.length : counts[key] ?? 0}</span>
+              <span className={cn('tabular-nums', state === key && canonicalFilter === 'all' ? 'opacity-70' : 'text-ink-mute')}>{key === 'all' ? byChannel.length : counts[key] ?? 0}</span>
             </button>
           ))}
         </div>
@@ -378,7 +736,7 @@ export default function GlobalTasks() {
           </div>
         ) : (
           <div className="divide-y divide-hairline border-t border-hairline" data-testid="global-board">
-            {shown.map((item) => <Item key={item.tree.row.id} item={item} byID={byID} />)}
+            {shown.map((item) => <Item key={item.tree.row.id} item={item} byID={byID} onMutated={refresh} />)}
           </div>
         )}
       </section>

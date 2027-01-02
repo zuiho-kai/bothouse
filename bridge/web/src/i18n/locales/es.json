@@ -164,7 +164,11 @@
     "quotaDaysHours": "{{d}} d {{h}} h",
     "quotaMinutesShort": "{{m}} min",
     "quotaHoursShort": "{{h}} h",
-    "quotaDaysShort": "{{d}} d"
+    "quotaDaysShort": "{{d}} d",
+    "quotaWarningBadge": "≥80%",
+    "quotaWarning80": "Uso ≥80% — prepara una cuenta de respaldo del mismo proveedor o cambia de modelo explícitamente.",
+    "copyLoginCmd": "Copiar comando",
+    "copiedLoginCmd": "Copiado"
   },
   "autostart": {
     "title": "Iniciar al iniciar sesión",
@@ -199,7 +203,8 @@
   "roles": {
     "settings": "Configuración del rol",
     "title": "Gestión de roles",
-    "all": "All",    "subtitle": "Consulta el estado, el trabajo actual, la configuración del modelo y el uso de todos los roles en un solo lugar",
+    "all": "All",
+    "subtitle": "Consulta el estado, el trabajo actual, la configuración del modelo y el uso de todos los roles en un solo lugar",
     "noRoles": "No hay roles configurados",
     "membersIntentOff": "La opción Server Members Intent está desactivada",
     "openDeveloperPortal": "Abrir Discord Developer Portal",
@@ -232,7 +237,6 @@
       "paused": "En pausa",
       "login": "Requiere inicio de sesión"
     }
-
   },
   "dashboard": {
     "title": "Panel",
@@ -330,7 +334,8 @@
       "heartbeat": "Latido",
       "settings": "Ajustes",
       "social": "Publicaciones"
-    },    "select": "Seleccionar",
+    },
+    "select": "Seleccionar",
     "preview": "Vista previa",
     "noPlatforms": "No hay plataformas conectadas",
     "on": "Activado",
@@ -353,7 +358,6 @@
     "deleteFailed": "No se pudieron eliminar los proyectos ({{count}}): {{names}}",
     "deleteNeedsRestart": "Proyectos eliminados. Reinicia el servicio para aplicar los cambios.",
     "deleteBody": "Se eliminarán los {{count}} proyectos seleccionados y su configuración. Esta acción no se puede deshacer."
-
   },
   "sessions": {
     "historyReadOnly": "Esta conversación es de solo lectura. Para enviar mensajes, abre la conversación activa.",
@@ -383,7 +387,8 @@
     "bridgeConnected": "conectado",
     "bridgeConnecting": "conectando...",
     "bridgeDisconnected": "desconectado",
-    "bridgeNotAvailable": "Bridge no disponible. Habilite [bridge] en config.toml para chatear desde la web.",    "select": "Seleccionar",
+    "bridgeNotAvailable": "Bridge no disponible. Habilite [bridge] en config.toml para chatear desde la web.",
+    "select": "Seleccionar",
     "preview": "Vista previa",
     "lastMessage": "Último mensaje",
     "searchPlaceholder": "Buscar sesiones, miembros o mensajes",
@@ -400,7 +405,6 @@
     "deleteFailed": "No se pudieron eliminar los registros de sesión: {{count}}.",
     "deleteTitle": "Eliminar sesiones",
     "deleteBody": "Se eliminarán los registros de las {{count}} sesiones seleccionadas. Esta acción no se puede deshacer."
-
   },
   "providers": {
     "title": "Proveedores",
@@ -609,7 +613,28 @@
       "release": "Pendiente de publicación",
       "on_hold": "En espera",
       "done": "Completada"
-    }
+    },
+    "canonical": {
+      "needs_you": "Needs You",
+      "blocked": "Blocked",
+      "in_review": "In Review",
+      "running": "Running"
+    },
+    "unpriced": "Unpriced",
+    "configInSync": "Configuración aplicada y sincronizada ({{hash}})",
+    "configDriftTitle": "La configuración guardada difiere de la aplicada",
+    "configDriftDetail": "Aplicada {{applied}} · Guardada {{saved}}",
+    "configApplyNow": "Recargar ahora",
+    "configReloaded": "Configuración recargada",
+    "actionStop": "Detener",
+    "actionStopHint": "Detener y pausar reintentos y vigilantes",
+    "actionSwitchModel": "Cambiar modelo",
+    "actionResetStuck": "Restablecer bloqueo",
+    "actionResetStuckHint": "Limpiar estado de sesión bloqueada",
+    "stoppedWithWatchPaused": "{{project}} detenido (reintentos y vigilantes pausados)",
+    "resetStuckDone": "Estado bloqueado restablecido para {{project}}",
+    "modelSwitched": "{{project}} cambiado a {{model}}",
+    "noModelsAvailable": "No hay modelos disponibles"
   },
   "nextReview": {
     "title": "Tareas de proyecto de Next",
@@ -666,10 +691,10 @@
     "confirmDelete": "¿Seguro que desea eliminar esto?",
     "close": "Cerrar",
     "saving": "Guardando…",
-    "saved": "Guardado",    "clearSearch": "Borrar búsqueda",
+    "saved": "Guardado",
+    "clearSearch": "Borrar búsqueda",
     "name": "Nombre",
     "deleting": "Eliminando…"
-
   },
   "setup": {
     "unconfiguredRedirect": "Aún no hay ningún rol configurado, así que se abrió primero el asistente. Al terminarlo podrás abrir la página del equipo y el inicio.",
@@ -713,8 +738,8 @@
       "invalidHttpUrl": "{{field}} debe ser una URL http(s) válida o host[:puerto]",
       "invalidWsUrl": "La URL de WebSocket debe comenzar con ws:// o wss://",
       "publicUrlRequiredGateway": "La URL pública del webhook es obligatoria cuando se establece la URL de registro"
-    },    "acpCommand": "Comando de inicio de ACP"
-
+    },
+    "acpCommand": "Comando de inicio de ACP"
   },
   "fields": {
     "botToken": "Token del bot",
@@ -782,12 +807,35 @@
     "search": "Find a role",
     "you": "You",
     "sessionCount": "{{count}} sesiones",
-    "empty": "Sin mensajes todavía",    "send": "Enviar",
+    "empty": "Sin mensajes todavía",
+    "send": "Enviar",
     "user": "Miembro",
     "chat": "Nombre de la sesión",
     "unsupportedMessage": "[Mensaje no compatible]",
-    "sessionUnavailable": "Esta conversación no está disponible. Elige otra en la lista de sesiones."
-
+    "sessionUnavailable": "Esta conversación no está disponible. Elige otra en la lista de sesiones.",
+    "deliveryModeLabel": "Modo de entrega",
+    "deliverySteer": "Steer",
+    "deliverySteerHint": "Interrumpir el turno actual de inmediato",
+    "deliveryQueue": "Queue",
+    "deliveryQueueHint": "Ejecutar después de terminar el turno actual",
+    "stopAtomic": "Detener",
+    "stopAtomicHint": "Detener la ejecución y pausar reintentos y vigilantes",
+    "stopAtomicNotice": "Ejecución detenida · reintentos y vigilantes pausados ({{retries}} cancelados)",
+    "stopAtomicFallback": "Señal de detención enviada",
+    "rateLimitTitle": "Límite de tasa activo",
+    "rateLimitBackupSelect": "Cuenta de respaldo del mismo proveedor",
+    "rateLimitSwitchBackup": "Cambiar a respaldo y continuar",
+    "rateLimitBackupSwitched": "Cambiado a cuenta de respaldo {{home}} y reanudado",
+    "rateLimitSwitchModel": "Cambiar modelo con resumen",
+    "rateLimitExplicitModelNote": "Elige explícitamente el modelo destino (nunca cambia de proveedor en silencio):",
+    "rateLimitConfirmSwitchModel": "Confirmar y reanudar",
+    "rateLimitModelSwitched": "Cambiado a {{model}} con resumen",
+    "rateLimitSummaryPlaceholder": "Resumen opcional para el nuevo modelo...",
+    "rateLimitHasBackupHint": "Cambia a una cuenta de respaldo del mismo proveedor o cambia de modelo explícitamente.",
+    "rateLimitNoBackupHint": "Sin cuenta de respaldo. Los mensajes enviados permanecen en la cola de cuenta regresiva.",
+    "rateLimitQueueTitle": "Cola en espera ({{count}})",
+    "rateLimitQueueSendNow": "Enviar ahora",
+    "rateLimitInputPlaceholder": "En enfriamiento: los mensajes esperan en la cola superior..."
   },
   "cmd": {
     "search": "Buscar comandos...",
@@ -1008,7 +1056,8 @@
     "download": "Descargar",
     "free": "Gratis",
     "freemium": "Freemium",
-    "paid": "De pago",    "global": "Global, visible para todos los roles",
+    "paid": "De pago",
+    "global": "Global, visible para todos los roles",
     "managed": "Habilidades administradas",
     "pending": "Pendiente de aprobación",
     "awaiting": "Pendiente de aprobación",
@@ -1025,7 +1074,6 @@
     "installUnavailable": "No hay una fuente de instalación disponible",
     "installed": "Instalada",
     "install": "Instalar en la biblioteca administrada"
-
   },
   "theme": {
     "light": "Claro",

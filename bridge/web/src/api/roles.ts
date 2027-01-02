@@ -57,6 +57,12 @@ export interface RoleInfo {
   /** "dsh" = a member DSH runs itself (no pause/restart in DSH); absent = bridge role */
   source?: string;
   quota?: RoleQuota;
+  vendor?: string;
+  cooling_until?: string;
+  quota_warning?: boolean;
+  login_command?: string;
+  account_home?: string;
+  backup_account_homes?: string[];
 }
 
 export async function listRoles(): Promise<{ roles: RoleInfo[]; dsh?: { status: 'running' | 'stopped' | 'error'; error?: string } }> {

@@ -5,7 +5,18 @@ import { shownName } from '@/api/projects';
 import { resolveRoleAvatar, useAvatarStyle } from '@/lib/avatarMap';
 import { cn } from '@/lib/utils';
 import { QuotaBar } from '../../../../../dsh/packages/client-ui-discord/src/shared/QuotaBar.tsx';
-import { quotaLeft, tightestWindow } from '../../../../../dsh/packages/client-ui-discord/src/shared/quota.ts';
+import { LOW, quotaLeft, tightestWindow } from '../../../../../dsh/packages/client-ui-discord/src/shared/quota.ts';
+
+function defaultLoginCommand(agentType: string): string {
+  const k = agentType.toLowerCase().trim();
+  if (k === 'codex') return 'codex login';
+  if (k === 'claudecode' || k === 'claude') return 'claude login';
+  if (k === 'gemini') return 'gemini auth login';
+  if (k === 'cursor') return 'cursor-agent login';
+  if (k === 'qoder') return 'qodercli login';
+  if (k === 'iflow') return 'iflow login';
+  return k ? `${k} login` : '';
+}
 
 function avatarTone(name: string, agentType: string): string {
   const key = `${name} ${agentType}`.toLowerCase();
@@ -68,8 +79,25 @@ export function DesktopQuotaBar({ roles }: { roles: RoleInfo[] }) {
     const label = shownName(role);
     const quota = (balances.source === roles && balances.quotas[role.name]) || role.quota;
     const tightest = tightestWindow(quota);
-    return { id: role.name, name: label, model: role.conversation_model || role.model,
-      quota, tightest, left: tightest ? quotaLeft(tightest) : undefined,
-      avatar: <RoleQuotaAvatar role={role} label={label} avatarStyle={avatarStyle} sizeClass="h-[15px] w-[15px]" /> };
+    const left = tightest ? quotaLeft(tightest) : undefined;
+    const needsLogin = Boolean(role.login);
+    const loginCommand = role.login_command || (needsLogin ? defaultLoginCommand(role.agent_type) : undefined);
+    const quotaWarning = Boolean(role.quota_warning || (left !== undefined && left <= LOW));
+    return {
+      id: role.name,
+      name: label,
+      model: role.conversation_model || role.model,
+      quota,
+      tightest,
+      left,
+      needsLogin,
+      quotaWarning,
+      warningBadgeText: t('desktopQuota.quotaWarningBadge'),
+      warningDetailText: t('desktopQuota.quotaWarning80'),
+      loginCommand,
+      copyLoginLabel: t('desktopQuota.copyLoginCmd'),
+      copiedLoginLabel: t('desktopQuota.copiedLoginCmd'),
+      avatar: <RoleQuotaAvatar role={role} label={label} avatarStyle={avatarStyle} sizeClass="h-[15px] w-[15px]" />,
+    };
   })} />;
 }

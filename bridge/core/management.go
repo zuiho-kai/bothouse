@@ -456,6 +456,7 @@ func (m *ManagementServer) buildHandler(mux *http.ServeMux) http.Handler {
 	mux.HandleFunc(prefix+"/team/inbox", m.wrap(m.handleInbox))     // panel inbox: questions and permission prompts (management_inbox.go)
 	mux.HandleFunc(prefix+"/team/inbox/answer", m.wrap(m.handleInboxAnswer))
 	mux.HandleFunc(prefix+"/team/inbox/seen", m.wrap(m.handleInboxSeen))
+	mux.HandleFunc(prefix+"/team/inbox/archive", m.wrap(m.handleInboxArchive))
 	mux.HandleFunc(prefix+"/key-requests", m.wrap(m.handleKeyRequests)) // provider ask-key (management_key_request.go)
 	mux.HandleFunc(prefix+"/key-requests/", m.wrap(m.handleKeyRequestAction))
 
@@ -1273,6 +1274,8 @@ func (m *ManagementServer) handleProjectRoutes(w http.ResponseWriter, r *http.Re
 		m.handleProjectPersona(w, r, engine)
 	case "account-home":
 		m.handleProjectAccountHome(w, r, projName, engine)
+	case "stop":
+		m.handleProjectStop(w, r, projName, engine)
 	default:
 		mgmtError(w, http.StatusNotFound, "not found")
 	}

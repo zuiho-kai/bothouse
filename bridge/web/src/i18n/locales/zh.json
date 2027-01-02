@@ -160,7 +160,11 @@
     "quotaDaysHours": "{{d}} 天 {{h}} 小时",
     "quotaMinutesShort": "{{m}}分",
     "quotaHoursShort": "{{h}}时",
-    "quotaDaysShort": "{{d}}天"
+    "quotaDaysShort": "{{d}}天",
+    "quotaWarningBadge": "≥80%",
+    "quotaWarning80": "配额已用 ≥80% — 建议准备同厂商备用号或显式换模型。",
+    "copyLoginCmd": "复制登录命令",
+    "copiedLoginCmd": "已复制"
   },
   "autostart": {
     "title": "开机自动启动",
@@ -763,7 +767,30 @@
     "search": "找角色",
     "you": "你",
     "sessionCount": "{{count}} 个会话",
-    "empty": "还没说过话"
+    "empty": "还没说过话",
+    "deliveryModeLabel": "消息投递模式",
+    "deliverySteer": "立即插话 Steer",
+    "deliverySteerHint": "立刻打断当前轮次并优先执行本条消息",
+    "deliveryQueue": "本轮后 Queue",
+    "deliveryQueueHint": "等当前轮次结束后按顺序执行",
+    "stopAtomic": "停止",
+    "stopAtomicHint": "原子化停止当前执行，并同步暂停自动重试与看门",
+    "stopAtomicNotice": "已停止当前执行，并同步暂停自动重试与看门（清理 {{retries}} 条重试）",
+    "stopAtomicFallback": "已向当前会话发送停止指令",
+    "rateLimitTitle": "触发限流冷却中",
+    "rateLimitBackupSelect": "选择同厂商备用账号",
+    "rateLimitSwitchBackup": "切同厂商备用号继续",
+    "rateLimitBackupSwitched": "已切换到同厂商备用号 {{home}} 并自动续跑排队消息",
+    "rateLimitSwitchModel": "显式带摘要换模型",
+    "rateLimitExplicitModelNote": "请手动确认目标模型（严禁静默跨厂商切模型），切换后将携带交接摘要续跑：",
+    "rateLimitConfirmSwitchModel": "确认换模型并续跑",
+    "rateLimitModelSwitched": "已切换至 {{model}} 并携带摘要续跑",
+    "rateLimitSummaryPlaceholder": "可选：输入交给新模型的上下文摘要…",
+    "rateLimitHasBackupHint": "可一键切换同厂商备用号携带排队消息续跑，或显式带摘要换模型。",
+    "rateLimitNoBackupHint": "当前无同厂商备用号，冷却期间发送的消息会自动挂入下方倒计时队列，不丢消息。",
+    "rateLimitQueueTitle": "待发倒计时队列（{{count}} 条）",
+    "rateLimitQueueSendNow": "立即发送",
+    "rateLimitInputPlaceholder": "限流冷却中：输入内容将挂入上方倒计时队列，冷却后自动续发…"
   },
   "cmd": {
     "search": "搜索命令...",
@@ -1109,7 +1136,15 @@
     "hint": "地址可能拼错了，或者这个页面已经挪走。",
     "home": "回首页"
   },
-  "platformName": { "dsh": "聊天频道", "cloud_web": "自建平台", "feishu": "飞书", "weixin": "微信", "wecom": "企业微信", "qq": "QQ", "qqbot": "QQ 机器人" },
+  "platformName": {
+    "dsh": "聊天频道",
+    "cloud_web": "自建平台",
+    "feishu": "飞书",
+    "weixin": "微信",
+    "wecom": "企业微信",
+    "qq": "QQ",
+    "qqbot": "QQ 机器人"
+  },
   "dsh": {
     "channels": "频道",
     "readError": "DSH 读取失败",
@@ -1279,7 +1314,28 @@
       "release": "待上线",
       "on_hold": "等待中",
       "done": "已完成"
-    }
+    },
+    "canonical": {
+      "needs_you": "Needs You",
+      "blocked": "Blocked",
+      "in_review": "In Review",
+      "running": "Running"
+    },
+    "unpriced": "Unpriced",
+    "configInSync": "配置已生效并同步（{{hash}}）",
+    "configDriftTitle": "已保存配置尚未生效（saved ≠ applied）",
+    "configDriftDetail": "运行中 {{applied}} · 已保存 {{saved}}",
+    "configApplyNow": "立即重载生效",
+    "configReloaded": "配置已重载生效",
+    "actionStop": "停止",
+    "actionStopHint": "原子化停止并暂停自动重试与看门",
+    "actionSwitchModel": "换模型",
+    "actionResetStuck": "重置假死",
+    "actionResetStuckHint": "一键清理假死会话状态",
+    "stoppedWithWatchPaused": "已停止 {{project}}（已同步暂停重试与看门）",
+    "resetStuckDone": "已重置 {{project}} 的假死状态",
+    "modelSwitched": "已将 {{project}} 切换至 {{model}}",
+    "noModelsAvailable": "该项目暂无可切换的模型"
   },
   "livestreams": {
     "model": {

@@ -164,7 +164,11 @@
     "quotaDaysHours": "{{d}} дн. {{h}} ч",
     "quotaMinutesShort": "{{m}} мин",
     "quotaHoursShort": "{{h}} ч",
-    "quotaDaysShort": "{{d}} дн."
+    "quotaDaysShort": "{{d}} дн.",
+    "quotaWarningBadge": "≥80%",
+    "quotaWarning80": "Использовано ≥80% квоты — подготовьте резервный аккаунт того же провайдера или смените модель явно.",
+    "copyLoginCmd": "Копировать команду",
+    "copiedLoginCmd": "Скопировано"
   },
   "autostart": {
     "title": "Запуск при входе",
@@ -199,7 +203,8 @@
   "roles": {
     "settings": "Настройки роли",
     "title": "Управление ролями",
-    "all": "All",    "subtitle": "Общий обзор состояния, текущей работы, настроек модели и использования всех ролей",
+    "all": "All",
+    "subtitle": "Общий обзор состояния, текущей работы, настроек модели и использования всех ролей",
     "noRoles": "Роли не настроены",
     "membersIntentOff": "Параметр Server Members Intent выключен",
     "openDeveloperPortal": "Открыть Discord Developer Portal",
@@ -232,7 +237,6 @@
       "paused": "На паузе",
       "login": "Нужен вход"
     }
-
   },
   "dashboard": {
     "title": "Панель",
@@ -330,7 +334,8 @@
       "heartbeat": "Пульс",
       "settings": "Настройки",
       "social": "Записи"
-    },    "select": "Выбрать",
+    },
+    "select": "Выбрать",
     "preview": "Предпросмотр",
     "noPlatforms": "Нет подключённых платформ",
     "on": "Вкл.",
@@ -353,7 +358,6 @@
     "deleteFailed": "Не удалось удалить проекты ({{count}}): {{names}}",
     "deleteNeedsRestart": "Проекты удалены. Перезапустите службу, чтобы применить изменения.",
     "deleteBody": "Будут удалены выбранные проекты ({{count}}) и их настройки. Это действие нельзя отменить."
-
   },
   "sessions": {
     "historyReadOnly": "Этот диалог доступен только для чтения. Для отправки сообщений откройте активный диалог.",
@@ -383,7 +387,8 @@
     "bridgeConnected": "подключено",
     "bridgeConnecting": "подключение…",
     "bridgeDisconnected": "отключено",
-    "bridgeNotAvailable": "Мост недоступен. Включите [bridge] в config.toml, чтобы общаться из веба.",    "select": "Выбрать",
+    "bridgeNotAvailable": "Мост недоступен. Включите [bridge] в config.toml, чтобы общаться из веба.",
+    "select": "Выбрать",
     "preview": "Предпросмотр",
     "lastMessage": "Последнее сообщение",
     "searchPlaceholder": "Поиск сессий, участников или сообщений",
@@ -400,7 +405,6 @@
     "deleteFailed": "Не удалось удалить записи сессий: {{count}}.",
     "deleteTitle": "Удалить сессии",
     "deleteBody": "Будут удалены записи выбранных сессий ({{count}}). Это действие нельзя отменить."
-
   },
   "providers": {
     "title": "Провайдеры",
@@ -609,7 +613,28 @@
       "release": "Ожидает выпуска",
       "on_hold": "Отложено",
       "done": "Готово"
-    }
+    },
+    "canonical": {
+      "needs_you": "Needs You",
+      "blocked": "Blocked",
+      "in_review": "In Review",
+      "running": "Running"
+    },
+    "unpriced": "Unpriced",
+    "configInSync": "Конфигурация применена и синхронизирована ({{hash}})",
+    "configDriftTitle": "Сохранённая конфигурация отличается от применённой",
+    "configDriftDetail": "Применено {{applied}} · Сохранено {{saved}}",
+    "configApplyNow": "Перезагрузить",
+    "configReloaded": "Конфигурация перезагружена",
+    "actionStop": "Стоп",
+    "actionStopHint": "Остановить и поставить повторы и наблюдатели на паузу",
+    "actionSwitchModel": "Сменить модель",
+    "actionResetStuck": "Сбросить зависание",
+    "actionResetStuckHint": "Сбросить зависшее состояние сессии",
+    "stoppedWithWatchPaused": "{{project}} остановлен (повторы и наблюдатели на паузе)",
+    "resetStuckDone": "Зависшее состояние {{project}} сброшено",
+    "modelSwitched": "{{project}} переключён на {{model}}",
+    "noModelsAvailable": "Нет доступных моделей"
   },
   "nextReview": {
     "title": "Задачи проектов Next",
@@ -666,10 +691,10 @@
     "confirmDelete": "Вы уверены, что хотите это удалить?",
     "close": "Закрыть",
     "saving": "Сохранение…",
-    "saved": "Сохранено",    "clearSearch": "Очистить поиск",
+    "saved": "Сохранено",
+    "clearSearch": "Очистить поиск",
     "name": "Имя",
     "deleting": "Удаление…"
-
   },
   "setup": {
     "unconfiguredRedirect": "Ни одна роль ещё не настроена, поэтому сначала открылся мастер настройки. Завершите его, и откроются страница команды и главная.",
@@ -705,8 +730,8 @@
     "manualSetup": "Ручная настройка",
     "manualHint": "Для {{platform}} настройте учётные данные в config.toml и перезапустите сервис.",
     "advancedOptions": "Дополнительно",
-    "unsupportedPlatform": "Неподдерживаемый тип платформы: {{type}}",    "acpCommand": "Команда запуска ACP"
-
+    "unsupportedPlatform": "Неподдерживаемый тип платформы: {{type}}",
+    "acpCommand": "Команда запуска ACP"
   },
   "fields": {
     "botToken": "Токен бота",
@@ -763,12 +788,35 @@
     "search": "Find a role",
     "you": "You",
     "sessionCount": "Сессий: {{count}}",
-    "empty": "Сообщений пока нет",    "send": "Отправить",
+    "empty": "Сообщений пока нет",
+    "send": "Отправить",
     "user": "Участник",
     "chat": "Название сессии",
     "unsupportedMessage": "[Неподдерживаемое сообщение]",
-    "sessionUnavailable": "Этот сеанс недоступен. Выберите другой в списке сеансов."
-
+    "sessionUnavailable": "Этот сеанс недоступен. Выберите другой в списке сеансов.",
+    "deliveryModeLabel": "Режим отправки",
+    "deliverySteer": "Steer",
+    "deliverySteerHint": "Немедленно прервать текущий ход этим сообщением",
+    "deliveryQueue": "Queue",
+    "deliveryQueueHint": "Выполнить после завершения текущего хода",
+    "stopAtomic": "Стоп",
+    "stopAtomicHint": "Остановить выполнение и приостановить автоповторы и наблюдатели",
+    "stopAtomicNotice": "Остановлено · автоповторы и наблюдатели на паузе (отменено: {{retries}})",
+    "stopAtomicFallback": "Команда остановки отправлена",
+    "rateLimitTitle": "Активно ограничение частоты",
+    "rateLimitBackupSelect": "Резервный аккаунт того же провайдера",
+    "rateLimitSwitchBackup": "Переключить резервный аккаунт и продолжить",
+    "rateLimitBackupSwitched": "Переключено на {{home}}, очередь продолжена",
+    "rateLimitSwitchModel": "Сменить модель со сводкой",
+    "rateLimitExplicitModelNote": "Явно выберите целевую модель (без скрытого переключения провайдера):",
+    "rateLimitConfirmSwitchModel": "Подтвердить и продолжить",
+    "rateLimitModelSwitched": "Переключено на {{model}} со сводкой",
+    "rateLimitSummaryPlaceholder": "Краткая сводка контекста для новой модели...",
+    "rateLimitHasBackupHint": "Переключитесь на резервный аккаунт того же провайдера или явно смените модель.",
+    "rateLimitNoBackupHint": "Резервный аккаунт не настроен. Сообщения ждут в очереди обратного отсчёта ниже.",
+    "rateLimitQueueTitle": "Очередь ожидания ({{count}})",
+    "rateLimitQueueSendNow": "Отправить сейчас",
+    "rateLimitInputPlaceholder": "Ограничение частоты: сообщения попадут в очередь ожидания..."
   },
   "cmd": {
     "search": "Поиск команд…",
@@ -989,7 +1037,8 @@
     "download": "Скачать",
     "free": "Бесплатно",
     "freemium": "Freemium",
-    "paid": "Платно",    "global": "Общая, видна всем ролям",
+    "paid": "Платно",
+    "global": "Общая, видна всем ролям",
     "managed": "Управляемые навыки",
     "pending": "Ожидает подтверждения",
     "awaiting": "Ожидает подтверждения",
@@ -1006,7 +1055,6 @@
     "installUnavailable": "Нет доступного источника установки",
     "installed": "Установлен",
     "install": "Установить в управляемую библиотеку"
-
   },
   "theme": {
     "light": "Светлая",

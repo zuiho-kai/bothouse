@@ -160,7 +160,11 @@
     "quotaDaysHours": "{{d}} d {{h}} h",
     "quotaMinutesShort": "{{m}}m",
     "quotaHoursShort": "{{h}}h",
-    "quotaDaysShort": "{{d}}d"
+    "quotaDaysShort": "{{d}}d",
+    "quotaWarningBadge": "≥80%",
+    "quotaWarning80": "Usage reached ≥80% — prepare a same-vendor backup account or switch model explicitly.",
+    "copyLoginCmd": "Copy login cmd",
+    "copiedLoginCmd": "Copied"
   },
   "autostart": {
     "title": "Start at login",
@@ -763,7 +767,30 @@
     "search": "Find a role",
     "you": "You",
     "sessionCount": "{{count}} sessions",
-    "empty": "No messages yet"
+    "empty": "No messages yet",
+    "deliveryModeLabel": "Message delivery mode",
+    "deliverySteer": "Steer",
+    "deliverySteerHint": "Interrupt current turn immediately with this message",
+    "deliveryQueue": "Queue",
+    "deliveryQueueHint": "Run this message after the current turn finishes",
+    "stopAtomic": "Stop",
+    "stopAtomicHint": "Stop active turn and pause automatic retries/watchdogs together",
+    "stopAtomicNotice": "Stopped active run · auto-retry & watchdogs paused ({{retries}} retries cleared)",
+    "stopAtomicFallback": "Stop signal sent to active session",
+    "rateLimitTitle": "Rate limit active",
+    "rateLimitBackupSelect": "Same-vendor backup account",
+    "rateLimitSwitchBackup": "Switch same-vendor backup & continue",
+    "rateLimitBackupSwitched": "Switched to backup account {{home}} and resumed queued prompts",
+    "rateLimitSwitchModel": "Switch model with summary",
+    "rateLimitExplicitModelNote": "Choose the target model explicitly (never silently switched across providers) and carry a handoff summary:",
+    "rateLimitConfirmSwitchModel": "Confirm switch & resume",
+    "rateLimitModelSwitched": "Switched to {{model}} with handoff summary",
+    "rateLimitSummaryPlaceholder": "Optional handoff summary carried to the new model...",
+    "rateLimitHasBackupHint": "Switch to a same-vendor backup account to continue immediately, or explicitly switch models with a summary.",
+    "rateLimitNoBackupHint": "No backup account configured. Messages sent during cooldown stay in the countdown queue below without dropping.",
+    "rateLimitQueueTitle": "Countdown queue ({{count}} pending)",
+    "rateLimitQueueSendNow": "Send now",
+    "rateLimitInputPlaceholder": "Rate-limited: messages will wait in the countdown queue above..."
   },
   "cmd": {
     "search": "Search commands...",
@@ -1109,7 +1136,15 @@
     "hint": "The address may be mistyped, or the page has moved.",
     "home": "Back to dashboard"
   },
-  "platformName": { "dsh": "DSH chat", "cloud_web": "Self-hosted", "feishu": "Feishu", "weixin": "WeChat", "wecom": "WeChat Work", "qq": "QQ", "qqbot": "QQ Bot" },
+  "platformName": {
+    "dsh": "DSH chat",
+    "cloud_web": "Self-hosted",
+    "feishu": "Feishu",
+    "weixin": "WeChat",
+    "wecom": "WeChat Work",
+    "qq": "QQ",
+    "qqbot": "QQ Bot"
+  },
   "dsh": {
     "channels": "Channels",
     "readError": "DSH read failed",
@@ -1279,7 +1314,28 @@
       "release": "To ship",
       "on_hold": "On hold",
       "done": "Done"
-    }
+    },
+    "canonical": {
+      "needs_you": "Needs You",
+      "blocked": "Blocked",
+      "in_review": "In Review",
+      "running": "Running"
+    },
+    "unpriced": "Unpriced",
+    "configInSync": "Config applied & in sync ({{hash}})",
+    "configDriftTitle": "Saved config differs from running config",
+    "configDriftDetail": "Applied {{applied}} · Saved {{saved}}",
+    "configApplyNow": "Reload now",
+    "configReloaded": "Config reloaded",
+    "actionStop": "Stop",
+    "actionStopHint": "Atomically stop run and pause retries/watchdogs",
+    "actionSwitchModel": "Switch model",
+    "actionResetStuck": "Reset stuck",
+    "actionResetStuckHint": "Clear stalled interactive session state",
+    "stoppedWithWatchPaused": "Stopped {{project}} (retries & watchdogs paused)",
+    "resetStuckDone": "Reset stalled state for {{project}}",
+    "modelSwitched": "Switched {{project}} to {{model}}",
+    "noModelsAvailable": "No models available for this project"
   },
   "livestreams": {
     "model": {
